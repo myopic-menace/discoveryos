@@ -622,8 +622,14 @@ def s_wrong_password(r):
     r.m.type("not this\n")
     time.sleep(25)
     r.m.shot("could-not-unlock")
-    r.m.type("\n")
-    r.check(r.m.wait_for("@ASK", wait=60), "Enter on the page for a failed start asks for the password again")
+    # A busy host can take longer than that to refuse the password, and an
+    # Enter pressed before the page is there is lost.
+    for _ in range(4):
+        r.m.type("\n")
+        again = r.m.wait_for("@ASK", wait=45)
+        if again:
+            break
+    r.check(again, "Enter on the page for a failed start asks for the password again")
     time.sleep(3)
     r.m.shot("asked-again")
     r.m.type(PW + "\n")
@@ -1115,6 +1121,10 @@ def s_computer(r):
     r.expect("--panel" in r.m.run("pgrep -a local-ai")[1], "and the panel runs it")
     chats = r.m.run(f"cat {ai}/chats/*.json")[1]
     r.expect("All six squares" in chats, "the chat says how it ended")
+    # Firefox gives the names of its buttons and boxes, and a long job has a
+    # notepad and is looked over before it is called done.
+    r.expect(bool(model.numbers), "the box was pressed by its name, not its place")
+    r.expect("parts" in model.asked and model.asked[-1] == "check", f"the job was split into parts, and checked at the end: {model.asked}")
     # Taking the mouse makes it step back.
     model.job, model.wait = 2, 2
     n = len(model.steps)

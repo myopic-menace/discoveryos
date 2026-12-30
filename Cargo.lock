@@ -3795,7 +3795,9 @@ dependencies = [
  "image 0.25.10",
  "libcosmic",
  "rfd",
+ "serde",
  "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]

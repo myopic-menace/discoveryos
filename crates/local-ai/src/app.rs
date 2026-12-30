@@ -33,6 +33,7 @@ use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_drop as drop;
 use discovery_core::localai_schedule as jobs;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
@@ -51,6 +52,9 @@ pub const APP_ID: &str = "org.discoveryos.LocalAI";
 const NARROW: f32 = 600.0;
 /// The size of the words in a chat, and in the box they are written in.
 const READ: f32 = 15.0;
+/// A chat's name, pin or project stayed as it was.
+const NOT_CHANGED: &str = "That couldn't be changed: the chat's file can't be read or saved. Is there room on the drive?";
+
 const EFFORTS: [&str; 3] = ["Quick", "Normal", "Think hard"];
 
 fn home() -> PathBuf {
@@ -79,6 +83,7 @@ pub enum Tab {
     Forge,
     Skills,
     Schedules,
+    Drop,
     Checkins,
     Phone,
     Voice,
@@ -87,13 +92,14 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, &str); 12] = [
+const TABS: [(Tab, &str, &str); 13] = [
     (Tab::General, "General", "emblem-system-symbolic"),
     (Tab::Models, "Models", "package-x-generic-symbolic"),
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
     (Tab::Forge, "Forge", "applications-engineering-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
+    (Tab::Drop, "Drop folder", "folder-download-symbolic"),
     (Tab::Checkins, "Check-ins", "object-select-symbolic"),
     (Tab::Phone, "Phone", "smartphone-symbolic"),
     (Tab::Voice, "Voice", "audio-input-microphone-symbolic"),
@@ -412,7 +418,7 @@ pub enum Msg {
     PrefDefault(Pick),
     PrefKeep(u32),
     PrefOffline(bool),
-    Forget(usize),
+    Forget(ai::Note),
     ToolUrl(String),
     ToolName(String),
     /// MCP tool servers (5.126): fill in, add (its tools are asked for), refresh.
@@ -511,6 +517,7 @@ pub enum Msg {
     ComputerDone(String, String),
     CheckEveryStep(bool),
     ComputerListens(bool),
+    ComputerLead(bool),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -618,6 +625,10 @@ pub enum Msg {
     PlanOn(String, bool),
     PlanRemove(String),
     PlanRun(String),
+    /// Settings › Drop folder: on or off, one of its jobs, an empty list.
+    DropOn(bool),
+    DropKind(&'static str, bool),
+    DropClear,
     PlaceText(String),
     PlaceFind,
     PlaceFound(Option<extras::Place>),
@@ -997,8 +1008,14 @@ impl App {
 
     fn open(core: Core) -> (App, Task<Msg>) {
         let h = home();
+        if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            ai::sweep(&h);
+        }
+        // Before anything saves them again and they look whole.
+        let damaged = ai::prefs_damaged(&h);
         let prefs = ai::load_prefs(&h);
         ai::tidy_old(&h, prefs.keep_days);
+        drop::kick(&h);
         ui::set_text_size(prefs.text_scale);
         let mut a = App {
             core,
@@ -1141,6 +1158,13 @@ impl App {
             once: None,
             ready: None,
         };
+        if damaged {
+            a.notice = Some(if ai::save_prefs(&a.home, &a.prefs).is_ok() {
+                format!("Local AI's settings were damaged. What could still be read was kept.{} Please look through Settings.", if a.prefs.offline { " Offline only is on." } else { "" })
+            } else {
+                "Local AI's settings are damaged and couldn't be saved again. Is the drive full?".into()
+            });
+        }
         a.online = online::load(&a.home);
         a.folders = discovery_core::ai::Settings::for_user(&a.home);
         a.place_text = a.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -1243,6 +1267,7 @@ impl App {
                         "settings-skills" => Tab::Skills,
                         "settings-forge" => Tab::Forge,
                         "settings-schedules" => Tab::Schedules,
+                        "settings-drop" => Tab::Drop,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -1363,6 +1388,7 @@ impl App {
             if !self.plan_running {
                 ai::forget_waiting(&self.home, &self.chat.id);
             }
+            ai::note_temporary(&self.home, None);
         }
         self.chat_stamp = None;
     }
@@ -2125,6 +2151,44 @@ impl App {
         self.refresh_current();
     }
 
+    /// A switch of this chat (its effort, its tools, a thumb): saved as `save`
+    /// does, but the chat keeps its place in the list. False when it wasn't.
+    fn save_switch(&mut self) -> bool {
+        if self.chat.temporary || self.chat.msgs.is_empty() {
+            return true;
+        }
+        if self.busy.is_some() {
+            self.keep_unfinished();
+            return !self.checkpoint_dirty;
+        }
+        self.take_in_jobs();
+        let saved = ai::save_chat(&self.home, &self.chat);
+        self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        saved.is_ok()
+    }
+
+    /// Something happened to a chat that may not be the open one: the open
+    /// chat, the one being answered elsewhere (saving the copy on the drive
+    /// was lost there when its answer was done, 5.161), or a saved one.
+    /// `f` gets whether an answer is being written in it.
+    fn in_chat(&mut self, id: &str, f: impl FnOnce(&mut Chat, bool)) {
+        if self.chat.id == id {
+            f(&mut self.chat, self.busy.is_some());
+            self.reparse();
+            self.save();
+        } else if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
+            self.with_elsewhere(|a| {
+                f(&mut a.chat, true);
+                a.keep_unfinished();
+            });
+        } else if let Some(mut c) = ai::load_chat(&self.home, id) {
+            f(&mut c, false);
+            if let Err(e) = ai::save_chat(&self.home, &c) {
+                self.notice = Some(format!("What was done couldn't be written into \u{201c}{}\u{201d} ({e}).", c.title));
+            }
+        }
+    }
+
     fn refresh_current(&mut self) {
         let c = &self.chat;
         if c.temporary || c.msgs.is_empty() { return; }
@@ -2206,6 +2270,7 @@ impl App {
             Msg::TempChat => {
                 self.blank_chat("");
                 self.chat.temporary = true;
+                ai::note_temporary(&self.home, Some(&self.chat.id));
             }
             Msg::OpenChat(id) => {
                 if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
@@ -2227,16 +2292,20 @@ impl App {
                     self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
                     return self.opened();
                 }
+                self.notice = Some("That chat can't be read. Its file is damaged, or it was deleted.".into());
             }
             Msg::OpenProject(id) => {
                 self.start_chat(&id);
                 self.close_side();
             }
             Msg::NewProject => {
-                if let Ok(p) = ai::new_project(&self.home, "New project") {
-                    self.refresh_lists();
-                    self.start_chat(&p.id);
-                    return self.update(Msg::Sheet(Sheet::Project(p.id)));
+                match ai::new_project(&self.home, "New project") {
+                    Ok(p) => {
+                        self.refresh_lists();
+                        self.start_chat(&p.id);
+                        return self.update(Msg::Sheet(Sheet::Project(p.id)));
+                    }
+                    Err(e) => self.notice = Some(format!("The project couldn't be made ({e}).")),
                 }
             }
             Msg::ProjectExported(r) => match r {
@@ -2290,9 +2359,7 @@ impl App {
             Msg::PickEffort(e) => {
                 // The menu stays open: its line says what this one does.
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
-                if !self.chat.msgs.is_empty() && !self.chat.temporary {
-                    let _ = ai::save_chat(&self.home, &self.chat);
-                }
+                self.save_switch();
             }
             Msg::Start(s) => {
                 let words = match s {
@@ -2681,7 +2748,10 @@ impl App {
                 None if discovery_core::localai_extras::is_kept_app(&self.home, Path::new(&f)) => crate::run_app::page(&f),
                 None => open(&f),
             },
-            Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
+            Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| match r {
+                Ok(to) => Msg::FileSaved(f.clone(), to),
+                Err(e) => Msg::Exported(Err(e)),
+            }),
             Msg::Attach => {
                 let epoch = self.attachment_epoch;
                 return Task::perform(pick_files(), move |files| Msg::Attached(epoch, files));
@@ -2794,13 +2864,9 @@ impl App {
                 }
                 return self.load_models();
             }
-            Msg::Forget(i) => {
-                let mut m = ai::memory(&self.home);
-                if i < m.len() {
-                    m.remove(i);
-                    if let Err(e) = ai::save_memory(&self.home, &m) {
-                        self.notice = Some(format!("That memory couldn't be removed ({e})."));
-                    }
+            Msg::Forget(note) => {
+                if let Err(e) = ai::forget_note(&self.home, &note) {
+                    self.notice = Some(format!("That memory couldn't be removed ({e})."));
                 }
             }
             Msg::ToolUrl(t) => self.tool_url = t,
@@ -2883,7 +2949,10 @@ impl App {
                 let dst = dir.join(p.file_name().unwrap_or_default());
                 // One already in that folder stays as it is: copied onto itself it would be emptied.
                 let there = p.canonicalize().is_ok_and(|a| dst.canonicalize().is_ok_and(|b| a == b));
-                if there || std::fs::copy(&p, &dst).is_ok() {
+                let copied = if there { Ok(0) } else { std::fs::copy(&p, &dst) };
+                if let Err(e) = copied {
+                    self.notice = Some(format!("The tool couldn't be added ({e})."));
+                } else {
                     let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "tool".into());
                     let mut next = self.prefs.clone();
                     let url = dst.display().to_string();
@@ -3036,6 +3105,8 @@ impl App {
                 let stopped = self.pulling.as_ref().map(|p| p.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let id = self.pulling.take().map(|p| p.0).unwrap_or_default();
                 self.pull_name.clear();
+                // A file in the drop folder may have waited for it.
+                drop::kick(&self.home);
                 if self.away && err.is_none() && !stopped {
                     self.tell("Your model is ready", &id);
                 }
@@ -3419,16 +3490,10 @@ impl App {
                 let words = if results.is_empty() { "The plan was already gone, so nothing was done.".to_string() } else { act::report(&results) };
                 // The results go into the chat the plan came from, even if another is open now.
                 let mine = self.chat.id == id;
-                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return Task::none() } };
-                Self::add_report(&mut chat, mine && self.busy.is_some(), words, "Done after your OK");
+                self.in_chat(&id, |c, writing| Self::add_report(c, writing, words, "Done after your OK"));
                 if mine {
-                    self.chat = chat;
-                    self.reparse();
-                    self.save();
                     self.today = td::load(&self.home);
                     return self.follow_end();
-                } else if !chat.temporary {
-                    let _ = ai::save_chat(&self.home, &chat);
                 }
             }
             Msg::Computer(go) => {
@@ -3548,23 +3613,26 @@ impl App {
                 if aside && self.was_down && self.computer.is_none() {
                     self.tell("Local AI is done", words.lines().next().unwrap_or_default());
                 }
-                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return back } };
-                if !words.is_empty() {
-                    Self::add_report(&mut chat, mine && self.busy.is_some(), words, "On your computer");
-                }
+                self.in_chat(&id, |c, writing| {
+                    if !words.is_empty() {
+                        Self::add_report(c, writing, words, "On your computer");
+                    }
+                });
                 if mine {
-                    self.chat = chat;
-                    self.reparse();
-                    self.save();
                     return Task::batch([back, self.follow_end()]);
-                } else if !chat.temporary {
-                    let _ = ai::save_chat(&self.home, &chat);
                 }
                 return back;
             }
             Msg::ComputerListens(on) => {
                 let mut next = self.prefs.clone();
                 next.computer_deaf = !on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
+            Msg::ComputerLead(on) => {
+                let mut next = self.prefs.clone();
+                next.long_model = if on { String::new() } else { pc::NO_LEAD.into() };
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                 }
@@ -3583,9 +3651,7 @@ impl App {
             }
             Msg::Research => {
                 self.chat.research = !self.chat.research;
-                if !self.chat.msgs.is_empty() && !self.chat.temporary {
-                    let _ = ai::save_chat(&self.home, &self.chat);
-                }
+                self.save_switch();
                 if self.chat.research {
                     self.notice = Some("Research is on for this chat: each question gets a plan, several searches and pages read, then a report with numbered sources. It takes a few minutes.".into());
                 }
@@ -3615,7 +3681,7 @@ impl App {
                     let text = m.text.clone();
                     if !self.chat.temporary {
                         extras::rate(&self.home, &self.chat.id, i, &text, liked);
-                        let _ = ai::save_chat(&self.home, &self.chat);
+                        self.save_switch();
                     }
                 }
             }
@@ -3729,6 +3795,7 @@ impl App {
                 let stopped = self.addon.as_ref().map(|a| a.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let key = self.addon.take().map(|a| a.0).unwrap_or("");
                 let model = self.addon_model.take();
+                drop::kick(&self.home);
                 if key == "pictures" && err.is_none() {
                     // The model just got is the one used from now on.
                     if let Some(m) = model {
@@ -3907,7 +3974,9 @@ impl App {
                 let _ = std::process::Command::new(prog).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
             }
             Msg::MailForget => {
-                let _ = td::forget_mail(&self.home);
+                if let Err(e) = td::forget_mail(&self.home) {
+                    self.notice = Some(format!("The sign-in couldn't be removed ({e})."));
+                }
                 self.account = td::account(&self.home);
                 if !self.account.set_up() && self.prefs.checkins {
                     return self.update(Msg::PrefCheckins(false));
@@ -4117,6 +4186,9 @@ impl App {
             Msg::PlanOn(id, on) => self.plan_note = jobs::switch(&self.home, &id, on).err(),
             Msg::PlanRemove(id) => self.plan_note = Some(jobs::remove(&self.home, &id).map(|_| "Removed. Its chat is still there.".to_string()).unwrap_or_else(|e| e)),
             Msg::PlanRun(id) => self.plan_note = Some(jobs::run_now(&self.home, &id).map(|_| "Working on it now. The answer goes into its chat, with a notice; you can close Local AI.".to_string()).unwrap_or_else(|e| e)),
+            Msg::DropOn(on) => self.notice = drop::switch(&self.home, on).err(),
+            Msg::DropKind(id, on) => self.notice = drop::switch_kind(&self.home, id, on).err(),
+            Msg::DropClear => drop::clear(&self.home),
             Msg::PrefCheckins(on) => {
                 let mut next = self.prefs.clone();
                 next.checkins = on && self.account.set_up();
@@ -4151,8 +4223,10 @@ impl App {
                 }
             }
             Msg::PhoneUnlink => {
-                let _ = phone::drop_link(&self.home);
-                (self.phone.state.link, self.phone.code) = (None, None);
+                self.phone.error = phone::drop_link(&self.home).err().map(|e| e.0);
+                if self.phone.error.is_none() {
+                    (self.phone.state.link, self.phone.code) = (None, None);
+                }
             }
             Msg::PhoneRemove(id) => {
                 self.phone.error = phone::remove(&self.home, id).err().map(|e| e.0);
@@ -4282,6 +4356,8 @@ impl App {
                         } else if c.id == self.chat.id {
                             self.chat.title = c.title;
                         }
+                    } else {
+                        self.notice = Some(NOT_CHANGED.into());
                     }
                     self.refresh_lists();
                 }
@@ -4289,22 +4365,27 @@ impl App {
             Msg::PinChatId(id) => {
                 self.chat_menu = None;
                 let pin = !self.chats.iter().find(|c| c.id == id).map(|c| c.pinned).unwrap_or(false);
-                if id == self.chat.id {
+                if ai::change_chat(&self.home, &id, None, None, Some(pin)).is_none() {
+                    self.notice = Some(NOT_CHANGED.into());
+                } else if id == self.chat.id {
                     self.chat.pinned = pin;
                 } else if let Some(e) = self.elsewhere.as_mut().filter(|e| e.chat.id == id) {
                     e.chat.pinned = pin;
                 }
-                ai::change_chat(&self.home, &id, None, None, Some(pin));
                 self.refresh_lists();
             }
             Msg::MoveChat(id, project) => {
                 self.chat_menu = None;
+                if ai::change_chat(&self.home, &id, None, Some(&project), None).is_none() {
+                    self.refresh_lists();
+                    self.notice = Some(NOT_CHANGED.into());
+                    return Task::none();
+                }
                 if id == self.chat.id {
                     self.chat.project = project.clone();
                 } else if let Some(e) = self.elsewhere.as_mut().filter(|e| e.chat.id == id) {
                     e.chat.project = project.clone();
                 }
-                ai::change_chat(&self.home, &id, None, Some(&project), None);
                 self.refresh_lists();
                 let to = self.projects.iter().find(|p| p.id == project).map(|p| p.name.clone());
                 self.notice = Some(match to {
@@ -4355,7 +4436,7 @@ impl App {
                 }
                 // A switch changes no sidebar metadata. Avoid re-reading every
                 // chat and project on the UI thread or reordering the sidebar.
-                if ai::save_chat(&self.home, &self.chat).is_err() {
+                if !self.save_switch() {
                     self.notice = Some("This tool change only applies until you close the chat. Check free space and try again.".into());
                 }
             }
@@ -4469,7 +4550,9 @@ impl App {
             }
             Msg::OnCancel => self.on = OnlineForm::default(),
             Msg::OnRemove(id) => {
-                let _ = online::remove(&self.home, &id);
+                if let Err(e) = online::remove(&self.home, &id) {
+                    self.notice = Some(format!("The service couldn't be removed ({e}). Its key is still kept on this computer."));
+                }
                 self.online = online::load(&self.home);
                 if online::split(&self.chat.model).is_some_and(|x| x.0 == id) {
                     self.chat.model.clear();
@@ -4596,16 +4679,11 @@ impl App {
                         return Task::none();
                     }
                 };
-                let add = |c: &mut Chat| c.msgs.iter_mut().rev().find(|m| m.files.contains(&page)).map(|m| m.add_file(app.clone(), None)).is_some();
-                if self.chat.id == id {
-                    if add(&mut self.chat) {
-                        self.save();
+                self.in_chat(&id, |c, _| {
+                    if let Some(m) = c.msgs.iter_mut().rev().find(|m| m.files.contains(&page)) {
+                        m.add_file(app, None);
                     }
-                } else if let Some(mut c) = ai::load_chat(&self.home, &id) {
-                    if add(&mut c) && !c.temporary {
-                        let _ = ai::save_chat(&self.home, &c);
-                    }
-                }
+                });
             }
             Msg::RemoveApp(name) => {
                 extras::remove_app(&self.home, &name);
@@ -4771,7 +4849,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
@@ -4852,13 +4930,9 @@ impl App {
     /// The offer to keep a skill was answered in this chat.
     fn skill_answered(&mut self, chat: &str) {
         self.skill_draft.take_if(|d| d.0 == chat);
-        if self.chat.id == chat {
-            sk::offer_answered(&mut self.chat);
-            self.save();
-        } else if let Some(mut c) = ai::load_chat(&self.home, chat) {
-            sk::offer_answered(&mut c);
-            let _ = ai::save_chat(&self.home, &c);
-        }
+        self.in_chat(chat, |c, _| {
+            sk::offer_answered(c);
+        });
     }
 
     /// Out of the way while Local AI works on the screen (so it sees the
@@ -5020,7 +5094,7 @@ impl App {
             screen: self.stepped_aside,
             doing: if !working { String::new() } else if self.stepped_aside { self.doing.clone() } else if status.is_empty() || private { "Writing the answer\u{2026}".into() } else { status.clone() },
             card: self.computer.as_ref().filter(|_| !working && !private).map(|s| panel::Card {
-                words: if !s.needs.is_empty() { s.needs.clone() } else if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words).unwrap_or_default() },
+                words: if !s.needs.is_empty() { s.needs.clone() } else if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words_to_ok).unwrap_or_default() },
                 paused: s.paused,
                 needs: !s.needs.is_empty(),
             }),
@@ -5034,7 +5108,7 @@ impl App {
     /// something full screen covers the window.
     fn tell_card(&self) {
         if let Some(s) = &self.computer {
-            self.tell(if !s.needs.is_empty() { "Local AI waits for you" } else if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words).unwrap_or_else(|| if s.needs.is_empty() { s.task.clone() } else { s.needs.clone() }));
+            self.tell(if !s.needs.is_empty() { "Local AI waits for you" } else if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words_to_ok).unwrap_or_else(|| if s.needs.is_empty() { s.task.clone() } else { s.needs.clone() }));
         }
     }
 
@@ -5305,12 +5379,18 @@ async fn pick_one() -> Option<PathBuf> {
     rfd::AsyncFileDialog::new().set_title("Choose a tool file").add_filter("Tool file", &["json"]).set_directory(home()).pick_file().await.map(|f| f.path().to_path_buf())
 }
 
-async fn save_copy(src: PathBuf) -> Option<String> {
-    let name = src.file_name()?.to_string_lossy().into_owned();
+/// None: the person didn't pick a place.
+async fn save_copy(src: PathBuf) -> Result<Option<String>, String> {
+    let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let docs = home().join("Documents");
-    let f = rfd::AsyncFileDialog::new().set_title("Save the file").set_directory(if docs.is_dir() { docs } else { home() }).set_file_name(&name).save_file().await?;
-    std::fs::copy(&src, f.path()).ok()?;
-    Some(f.path().display().to_string())
+    let f = rfd::AsyncFileDialog::new().set_title("Save the file").set_directory(if docs.is_dir() { docs } else { home() }).set_file_name(&name).save_file().await;
+    let Some(f) = f else { return Ok(None) };
+    // Over itself it would be emptied.
+    if f.path().canonicalize().is_ok_and(|to| src.canonicalize().is_ok_and(|s| s == to)) {
+        return Ok(Some(f.path().display().to_string()));
+    }
+    std::fs::copy(&src, f.path()).map_err(|e| format!("The file couldn't be saved there ({e})."))?;
+    Ok(Some(f.path().display().to_string()))
 }
 
 async fn save_text(name: String, body: String) -> Result<Option<String>, String> {

@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: do what is in Local AI's drop folder
+# Many files put in one after another are many starts, and that is fine.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# It ends when nothing in the folder can be done any more. The computer is
+# kept awake only while a file is worked on. What has to wait is looked at
+# again by discovery-notify, once an hour.
+ExecStart=/usr/bin/discovery ai drop run
+Nice=10
+IOSchedulingClass=idle
+# A long film, or a folder of recordings, takes as long as it takes.
+TimeoutStartSec=infinity

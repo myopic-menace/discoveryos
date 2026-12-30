@@ -10,6 +10,7 @@
 //!   made/CHAT/               files the model made (Save as a file)
 //!   memory.json, prefs.json
 
+use crate::localai_mend as mend;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ use std::sync::Arc;
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
 const MAX_ROUNDS: usize = 14;
+/// With a notepad and a check at the end, a model on this computer may take
+/// more of them: they cost nothing, and the same ask three times still ends it.
+const LONG_ROUNDS: usize = 40;
 
 // ---------------------------------------------------------------- where things live
 
@@ -244,6 +248,10 @@ pub fn title_for(text: &str) -> String {
     let mut t = String::new();
     for w in words {
         if t.chars().count() + w.chars().count() > 44 {
+            // One long word: an address, or a language that has no spaces.
+            if t.is_empty() {
+                t = w.chars().take(44).collect();
+            }
             t.push('\u{2026}');
             break;
         }
@@ -354,6 +362,57 @@ pub fn delete_chat(home: &Path, id: &str) {
     forget_waiting(home, id);
 }
 
+// What a program that was ended from outside (signing out, a crash) left
+// behind (5.161). Nothing else ever took it away.
+
+fn temporary_file(home: &Path) -> PathBuf {
+    data_dir(home).join("temporary.json")
+}
+
+/// A temporary chat begins (Some) or is over (None): only its number is
+/// noted, so its files can go even if the app never gets to close it.
+pub fn note_temporary(home: &Path, id: Option<&str>) {
+    let f = temporary_file(home);
+    let _ = match id {
+        Some(id) => save_json(&f, &[id]),
+        None => fs::remove_file(&f).map_err(Into::into),
+    };
+}
+
+/// As the window opens, the only one there is.
+pub fn sweep(home: &Path) {
+    for id in mend::list::<String>(&temporary_file(home)) {
+        // One that is saved after all isn't temporary.
+        if !chats_dir(home).join(format!("{}.json", safe_id(&id))).exists() {
+            delete_chat(home, &id);
+        }
+    }
+    let _ = fs::remove_file(temporary_file(home));
+    for dir in [util::runtime_dir(), PathBuf::from("/dev/shm")] {
+        sweep_scratch(&dir);
+    }
+}
+
+/// Requests and documents on their way to a model, of programs that are gone.
+fn sweep_scratch(dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    const OURS: [&str; 5] = ["discovery-localai-read-", "discovery-localai-", "discovery-local-ai-hearing-", "discovery-mcp-", "discovery-page"];
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // The name ends in the time, the program's number and a count (new_id).
+        let Some(rest) = OURS.iter().find_map(|o| name.strip_prefix(o)) else { continue };
+        let numbers: Vec<Option<u32>> = rest.split('.').next().unwrap_or("").split('-').map(|n| n.parse().ok()).collect();
+        let [Some(_), Some(pid), Some(_)] = numbers[..] else { continue };
+        let Ok(m) = e.path().symlink_metadata() else { continue };
+        if m.uid() != me || Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        let _ = if m.is_dir() { fs::remove_dir_all(e.path()) } else { fs::remove_file(e.path()) };
+    }
+}
+
 /// Something typed or added and not sent yet. It stays for when the person
 /// comes back to that chat, also after the app was closed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -369,7 +428,7 @@ pub struct Unsent {
 pub type AllUnsent = std::collections::BTreeMap<String, Unsent>;
 
 pub fn load_unsent(home: &Path) -> AllUnsent {
-    let mut all: AllUnsent = load_json(&data_dir(home).join("unsent.json")).unwrap_or_default();
+    let mut all: AllUnsent = mend::object(&data_dir(home).join("unsent.json"));
     for u in all.values_mut() {
         // Only files that are still there, and only ones kept by the app.
         let dir = attachments_dir(home, &u.chat);
@@ -595,6 +654,13 @@ pub fn project_files(home: &Path, id: &str) -> Vec<PathBuf> {
 }
 
 pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
+    let shown = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match fs::metadata(src) {
+        Ok(m) if m.is_file() => {}
+        Ok(m) if m.is_dir() => crate::bail!("{shown} is a folder. Add the files in it instead."),
+        Ok(_) => crate::bail!("{shown} isn't an ordinary file, so it can't be added."),
+        Err(_) => crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it."),
+    }
     let dir = project_files_dir(home, id);
     fs::create_dir_all(&dir)?;
     let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
@@ -645,32 +711,53 @@ pub struct Note {
 }
 
 pub fn memory(home: &Path) -> Vec<Note> {
-    load_json(&data_dir(home).join("memory.json")).unwrap_or_default()
+    mend::list(&data_dir(home).join("memory.json"))
 }
 
-pub fn save_memory(home: &Path, notes: &[Note]) -> Result<()> {
-    save_json(&data_dir(home).join("memory.json"), &notes)
+/// The notes as they are now, for a change to them: a chat, a job at night
+/// and Settings can all make one at once.
+fn change_memory(home: &Path, change: impl FnOnce(&mut Vec<Note>) -> Result<()>) -> Result<()> {
+    let f = data_dir(home).join("memory.json");
+    let _turn = mend::turn(&data_dir(home).join("memory.lock"))?;
+    let mut m: Vec<Note> = mend::read_list(&f)?;
+    let before = m.clone();
+    change(&mut m)?;
+    if m == before {
+        return Ok(());
+    }
+    save_json(&f, &m)
+}
+
+/// Remove this note, wherever it is in the list by now.
+pub fn forget_note(home: &Path, note: &Note) -> Result<()> {
+    change_memory(home, |m| {
+        m.retain(|n| n != note);
+        Ok(())
+    })?;
+    mend::drop_copy(&data_dir(home).join("memory.json"));
+    Ok(())
 }
 
 const NOTES_MOST: usize = 100;
 const NOTE_LONGEST: usize = 500;
 
 pub fn remember(home: &Path, text: &str) -> Result<()> {
-    let mut m = memory(home);
     let t = text.trim().to_string();
     if t.chars().count() > NOTE_LONGEST {
         return Err(util::Error(format!("That note is too long to keep (at most {NOTE_LONGEST} letters). Make it shorter, or two notes.")));
     }
-    if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
-        return Ok(());
-    }
-    // Every chat begins by reading them all, so they can't go on for ever.
-    // None is dropped unasked (5.159).
-    if m.len() >= NOTES_MOST {
-        return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
-    }
-    m.push(Note { text: t, when: util::now_unix() });
-    save_memory(home, &m)
+    change_memory(home, |m| {
+        if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
+            return Ok(());
+        }
+        // Every chat begins by reading them all, so they can't go on for ever.
+        // None is dropped unasked (5.159).
+        if m.len() >= NOTES_MOST {
+            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
+        }
+        m.push(Note { text: t, when: util::now_unix() });
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------- settings
@@ -780,6 +867,9 @@ pub struct Prefs {
     /// The model that looks at the screen ("" = the one that suits this computer).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub computer_model: String,
+    /// The model that plans long jobs on the screen: empty picks one, "off" none.
+    #[serde(default)]
+    pub long_model: String,
     /// Don't listen while it uses the computer (it listens by default, so
     /// the person can steer it or say stop, when the voice add-on is there).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -844,7 +934,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -859,7 +949,26 @@ fn prefs_readable(home: &Path) -> bool {
 }
 
 pub fn load_prefs(home: &Path) -> Prefs {
-    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
+    let (mut p, known) = match mend::read_object::<Prefs>(&data_dir(home).join("prefs.json")) {
+        Ok((p, None)) => return p,
+        Ok((p, Some(known))) => (p, known),
+        Err(_) => (Prefs::default(), Vec::new()),
+    };
+    // Damaged: what can still be read counts (5.161). Of the rest, two are
+    // the careful choice rather than the usual one, since the next change in
+    // Settings saves them for good: no chat is deleted, nothing goes online.
+    if !known.iter().any(|k| k == "keep_days") {
+        p.keep_days = 0;
+    }
+    if !known.iter().any(|k| k == "offline") {
+        p.offline = true;
+    }
+    p
+}
+
+/// The settings are there but not whole (`load_prefs` gives what is left).
+pub fn prefs_damaged(home: &Path) -> bool {
+    !prefs_readable(home)
 }
 
 pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
@@ -888,6 +997,10 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
     let Ok(meta) = fs::metadata(src) else { crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it.") };
     if meta.is_dir() {
         crate::bail!("{shown} is a folder. Add the files in it instead, or share the folder in Settings \u{203a} Tools \u{203a} Your folders.");
+    }
+    // A pipe or a device never comes to an end.
+    if !meta.is_file() {
+        crate::bail!("{shown} isn't an ordinary file, so it can't be added.");
     }
     if meta.len() > 50 << 20 {
         crate::bail!("{} is over 50 MB, too big to add to a chat.", src.display());
@@ -1001,13 +1114,14 @@ fn doc_bytes(p: &Path, stamp: &FileStamp, stop: &AtomicBool)
 }
 
 fn doc_text(bytes: Vec<u8>, plain: bool) -> ExtractResult {
-    if plain && bytes.iter().take(8000).any(|&c| c == 0) {
+    use crate::localai_letters as letters;
+    if plain && !letters::wide(&bytes) && bytes.iter().take(8000).any(|&c| c == 0) {
         return Err(ExtractError::Unsupported);
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = if plain { letters::text(&bytes) } else { String::from_utf8_lossy(&bytes).into_owned() };
     if text.len() > DOC_TEXT_LIMIT { return Err(ExtractError::TooLarge); }
     if text.trim().is_empty() { return Err(ExtractError::Empty); }
-    Ok(Arc::from(text.as_ref()))
+    Ok(Arc::from(text))
 }
 
 /// Converter scratch files belong only to this operation, in RAM-backed
@@ -2198,7 +2312,15 @@ fn file_share(m: &Msg, room: usize) -> usize {
 
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, tools: bool, cache: &ExtractionCache, stop: &AtomicBool) -> String {
-    let mut t = m.text.clone();
+    // A book pasted into the question box: the engine would quietly drop its
+    // beginning (5.161). What it asks stands before or after it.
+    let mut t = if m.user && tokens_of(&m.text) > room * 6 / 10 {
+        let n = m.text.chars().count();
+        let ask: String = m.text.chars().take(400).chain([' ']).chain(m.text.chars().skip(n.saturating_sub(400))).collect();
+        crate::localai_read::fitting(&m.text, &ask, room * 2, None)
+    } else {
+        m.text.clone()
+    };
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
@@ -2980,8 +3102,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if !ollama_loaded(&m.id) {
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
-    for _round in 0..MAX_ROUNDS {
+    let mut pad = LongJob::new(req);
+    for round in 0..LONG_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
+        if let Some(note) = pad.before_round(round, m, stop, emit) {
+            msgs.push(json!({ "role": "user", "content": note }));
+        }
         ctx.cache.validate(&req.home, stop)?;
         fit_results(&mut msgs, room_for(m));
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
@@ -3155,6 +3281,19 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "user", "content": "(From the app, not the person.) Nothing came through. Answer the person now, in plain words, with what you know so far." }));
             continue;
         }
+        // Said to be done: is it?
+        if calls.is_empty() && !cut && !stop.load(Ordering::Relaxed) {
+            match pad.at_the_end(round, m, &text, stop, emit) {
+                AtEnd::GoOn(note) => {
+                    emit(Event::TakeBack(text.clone()));
+                    msgs.push(json!({ "role": "assistant", "content": text }));
+                    msgs.push(json!({ "role": "user", "content": note }));
+                    continue;
+                }
+                AtEnd::Add(words) => emit(Event::Text(format!("\n\n*{words}*"))),
+                AtEnd::Fine => {}
+            }
+        }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {
                 emit(Event::CutShort);
@@ -3174,6 +3313,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             };
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
+            pad.did(&name, &args, &result);
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
                 made_file |= ok;
@@ -3198,6 +3338,142 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
     }
     Err(TOO_MANY_ROUNDS.into())
+}
+
+/// A question to a model on this computer whose answer has a given form.
+/// None: it didn't answer, or was stopped.
+fn ask_in_form(m: &Model, question: &str, form: &Value, stop: &AtomicBool) -> Option<Value> {
+    let mut options = run_options(&m.id);
+    careful(&mut options);
+    options["num_predict"] = json!(1500);
+    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": question }], "stream": true, "format": form, "options": options });
+    if m.think {
+        body["think"] = json!(false);
+    }
+    let mut out = String::new();
+    stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+        if let Ok(v) = serde_json::from_str::<Value>(l) {
+            out.push_str(v["message"]["content"].as_str().unwrap_or(""));
+        }
+    })
+    .ok()?;
+    let out = out.rfind("</think>").map_or(out.as_str(), |i| &out[i + 8..]);
+    serde_json::from_str(out.trim()).ok().filter(|_| !stop.load(Ordering::Relaxed))
+}
+
+/// What is kept about an answer that takes many tools: a notepad with the
+/// parts of the job once it runs past a handful of steps (localai_pad.rs),
+/// and what was really done, so that "done" can be checked.
+struct LongJob {
+    job: String,
+    pad: crate::localai_pad::Pad,
+    did: Vec<String>,
+    began: i64,
+    home: PathBuf,
+    /// Sent back once already.
+    sent_back: bool,
+    /// Why the last job on the screen, or the last file, didn't come off.
+    failed: Option<String>,
+    /// This tool keeps notes of its own and says itself what is done.
+    own_notes: bool,
+}
+
+enum AtEnd {
+    Fine,
+    GoOn(String),
+    Add(String),
+}
+
+/// The notepad is put before the model again after this many rounds.
+const PAD_ROUNDS: usize = 4;
+
+impl LongJob {
+    fn new(req: &Request) -> LongJob {
+        // Only when the newest message is the person's own. After a helper's
+        // report the one before it is an older job, which is done.
+        let own = req.chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs).map_or("", |m| m.text.as_str());
+        LongJob { job: crate::library::clip(own.trim(), 4000).0.to_string(), pad: Default::default(), did: Vec::new(), began: crate::util::now_unix(), home: req.home.clone(), sent_back: false, failed: None, own_notes: false }
+    }
+
+    fn did(&mut self, name: &str, args: &Value, result: &Value) {
+        self.own_notes |= matches!(name, "build_app" | "research");
+        let failed = result["error"].as_str().map(str::to_string).or_else(|| (result["finished"] == false).then(|| result["why"].as_str().unwrap_or("it stopped before the end").to_string()));
+        let what = crate::library::clip(&args.to_string(), 160).0;
+        self.did.push(match &failed {
+            Some(e) => format!("- {name} {what}: did NOT work: {}", crate::library::clip(e, 160).0),
+            None => format!("- {name} {what}: worked"),
+        });
+        if name == "use_computer" {
+            self.failed = failed;
+        }
+    }
+
+    fn what_was_done(&self) -> String {
+        let from = self.did.len().saturating_sub(40);
+        let files = crate::localai_computer::files_since(&self.home, self.began);
+        let files = if files.is_empty() { String::new() } else { format!("\nThese files are there now, made or changed since then (names only): {}", files.join(", ")) };
+        format!("{}{files}", self.did[from..].join("\n"))
+    }
+
+    fn check(&mut self, round: usize, m: &Model, stop: &AtomicBool) -> Option<crate::localai_pad::Found> {
+        use crate::localai_pad::Pad;
+        let v = ask_in_form(m, &self.pad.check_question(&self.job, &self.what_was_done(), false), &Pad::check_form(), stop)?;
+        v["parts"].is_array().then(|| self.pad.note(&v, &self.job, round))
+    }
+
+    fn before_round(&mut self, round: usize, m: &Model, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Option<String> {
+        use crate::localai_pad as pad;
+        if self.own_notes || self.job.is_empty() || round < pad::HANDFUL {
+            return None;
+        }
+        if !self.pad.made {
+            emit(Event::Status("Writing down the parts of the job\u{2026}".into()));
+            let parts = ask_in_form(m, &pad::parts_question(&self.job), &pad::parts_form(), stop).map(|v| pad::read_parts(&v, &self.job)).unwrap_or_default();
+            self.pad.take(parts, round);
+        } else if round < self.pad.checked + PAD_ROUNDS {
+            return None;
+        }
+        if !self.pad.in_use() || stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        emit(Event::Status("Going over what is done and what is left\u{2026}".into()));
+        self.pad.checked = round;
+        self.check(round, m, stop);
+        Some(format!("(From the app, not the person.){}Go on with the job. When every part is done, answer the person.", self.pad.told()))
+    }
+
+    fn at_the_end(&mut self, round: usize, m: &Model, text: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> AtEnd {
+        // A job on the screen that failed is never told as done.
+        if let Some(why) = self.failed.take().filter(|_| !admits(text)) {
+            return AtEnd::Add(format!("This wasn't finished: {}.", only_words(&why).trim_end_matches('.')));
+        }
+        if self.own_notes || !self.pad.in_use() {
+            return AtEnd::Fine;
+        }
+        emit(Event::Status("Checking that it is really done\u{2026}".into()));
+        let Some(f) = self.check(round, m, stop) else { return AtEnd::Fine };
+        if f.not.is_empty() || admits(text) {
+            return AtEnd::Fine;
+        }
+        if !std::mem::replace(&mut self.sent_back, true) {
+            let list: Vec<String> = f.not.iter().map(|(w, _)| format!("- {w}")).collect();
+            return AtEnd::GoOn(format!("(From the check, not the person.) This isn't done yet, as far as what you did shows:\n{}\nDo it now with your tools. If it is done after all, or can't be done, answer the person and say plainly what is and what isn't done.", list.join("\n")));
+        }
+        AtEnd::Add(self.pad.sum(&f))
+    }
+}
+
+/// Words that may come from a page, as plain words: no links, no Markdown.
+fn only_words(t: &str) -> String {
+    let t: String = t.split_whitespace().filter(|w| !w.contains("://") && !w.to_lowercase().contains("www.")).collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().filter(|c| !crate::localai_actions::hidden(*c) && !"[]()*_`#<>|!~\\".contains(*c)).collect();
+    crate::library::clip(t.trim(), 300).0.to_string()
+}
+
+/// Does this answer own up to something not having worked?
+fn admits(text: &str) -> bool {
+    let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
+    ["n't ", " not ", " cannot ", " unable ", " failed", " stopped", " paused", " unfinished", " incomplete", " still needs", " still to ", " waiting", " waits "].iter().any(|w| t.contains(w))
 }
 
 /// Goes with the picture of a page the model just made.
@@ -3610,7 +3886,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 emit(Event::Text(t.to_string()));
             }
             for tc in d["tool_calls"].as_array().cloned().unwrap_or_default() {
+                // No answer has this many; a wrong number would fill the memory.
                 let i = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                if i >= 256 {
+                    continue;
+                }
                 while calls.len() <= i {
                     calls.push(Default::default());
                     notes.push(Value::Null);
@@ -3949,6 +4229,38 @@ mod table_tests {
 }
 
 #[cfg(test)]
+mod long_jobs {
+    use super::*;
+
+    fn job(text: &str) -> LongJob {
+        let mut chat = Chat::default();
+        chat.msgs.push(Msg { user: true, text: text.into(), ..Default::default() });
+        LongJob { job: text.into(), pad: Default::default(), did: vec![], began: crate::util::now_unix() + 9, home: PathBuf::from("/nowhere"), sent_back: false, failed: None, own_notes: false }
+    }
+
+    #[test]
+    fn a_failed_job_is_never_told_as_done() {
+        let m = Model::default();
+        let (stop, mut quiet) = (AtomicBool::new(false), |_: Event| {});
+        let mut j = job("save it");
+        j.did("use_computer", &json!({ "task": "save it" }), &json!({ "finished": false, "why": "It was going in circles." }));
+        assert!(j.did[0].contains("did NOT work: It was going in circles."));
+        match j.at_the_end(1, &m, "All done, it's saved.", &stop, &mut quiet) {
+            AtEnd::Add(w) => assert_eq!(w, "This wasn't finished: It was going in circles."),
+            _ => panic!(),
+        }
+        j.did("use_computer", &json!({}), &json!({ "finished": false, "why": "x" }));
+        assert!(matches!(j.at_the_end(1, &m, "I couldn\u{2019}t finish it.", &stop, &mut quiet), AtEnd::Fine));
+        // It worked the second time.
+        j.did("use_computer", &json!({}), &json!({ "finished": false, "why": "x" }));
+        j.did("use_computer", &json!({}), &json!({ "finished": true }));
+        assert!(matches!(j.at_the_end(1, &m, "Done.", &stop, &mut quiet), AtEnd::Fine));
+        // A quick question never gets a notepad.
+        assert!(j.before_round(crate::localai_pad::HANDFUL - 1, &m, &stop, &mut quiet).is_none() && !j.pad.made);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn thinking_out_loud_is_not_the_answer() {
@@ -4031,6 +4343,9 @@ mod tests {
         assert_eq!(title_for("\n\n  hi  "), "Hi");
         assert!(title_for(&"word ".repeat(40)).ends_with('\u{2026}'));
         assert_eq!(title_for(""), "New chat");
+        // Languages without spaces, and a long address: their beginning.
+        let t = title_for(&"\u{6211}\u{60f3}\u{77e5}\u{9053}".repeat(20));
+        assert!(t.starts_with('\u{6211}') && t.ends_with('\u{2026}') && t.chars().count() == 45, "{t}");
         let file = Msg { attachments: vec![Attachment { name: "garden_plan 2026.pdf".into(), ..Default::default() }], ..Msg::ask("") };
         assert_eq!(title_of(&file), "Garden plan 2026");
     }
@@ -4154,6 +4469,13 @@ mod tests {
         save_prefs(&h, &Prefs { computer: true, ..load_prefs(&h) }).unwrap();
         assert!(say(&job).contains("Call use_computer now"));
         assert!(user_text(&job, &h, "c", true, 16_384, true, &cache, &stop).contains("in this chat"));
+        // A book pasted into the question box: its beginning and the question
+        // at its end are both there, and it leaves room for the answer.
+        for line in ["The usual rules hold in the hall. ", "\u{5927}\u{5385}\u{91cc}\u{901a}\u{5e38}\u{7684}\u{89c4}\u{5219}\u{90fd}\u{9002}\u{7528}\u{3002}"] {
+            let t = say(&Msg::ask(format!("Rules of the house\n\n{}\n\nWho wrote these rules?", line.repeat(20_000))));
+            assert!(t.starts_with("[Only parts") && t.contains("Rules of the house") && t.contains("Who wrote these rules?"), "{}", &t[..200]);
+            assert!(tokens_of(&t) < 16_384 * 6 / 10, "{}", tokens_of(&t));
+        }
         assert_eq!(say(&Msg { at: 0, ..t }), "How long until 5 pm?");
         // Chats kept by earlier builds still open, and new ones stay small.
         let old: Msg = serde_json::from_str(r#"{"user":true,"text":"hello"}"#).unwrap();
@@ -4305,6 +4627,46 @@ mod tests {
             }
         });
         assert!(error.unwrap().contains("can't see pictures"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn what_an_ended_program_left_is_taken_away() {
+        let h = tmp_home("sweep");
+        let gone = h.join("scratch");
+        fs::create_dir_all(gone.join(format!("discovery-localai-read-5-{}-0", u32::MAX))).unwrap();
+        for n in [format!("discovery-localai-5-{}-0.json", u32::MAX), format!("discovery-localai-5-{}-0.json", std::process::id()), "discovery-local-ai.now".into(), "discovery-localai-notes.json".into()] {
+            fs::write(gone.join(n), "words").unwrap();
+        }
+        sweep_scratch(&gone);
+        let mut left: Vec<String> = fs::read_dir(&gone).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), 3, "{left:?}");
+        // A temporary chat's files, and never those of one that was saved.
+        let mut kept = Chat::new("", "m", 1);
+        kept.msgs.push(Msg::ask("hello"));
+        save_chat(&h, &kept).unwrap();
+        for id in [kept.id.as_str(), "private"] {
+            fs::create_dir_all(attachments_dir(&h, id)).unwrap();
+            fs::write(attachments_dir(&h, id).join("letter.txt"), "secret").unwrap();
+            note_temporary(&h, Some(id));
+            sweep(&h);
+        }
+        assert!(attachments_dir(&h, &kept.id).join("letter.txt").exists() && !attachments_dir(&h, "private").exists());
+        assert!(!temporary_file(&h).exists());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_pipe_is_not_waited_on() {
+        let h = tmp_home("pipe");
+        fs::create_dir_all(&h).unwrap();
+        let p = h.join("pipe");
+        assert!(Command::new("mkfifo").arg(&p).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h2, p2) = (h.clone(), p.clone());
+        std::thread::spawn(move || tx.send((attach(&h2, "c", &p2).is_err(), add_project_file(&h2, "p", &p2).is_err())));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok((true, true)));
         let _ = fs::remove_dir_all(&h);
     }
 

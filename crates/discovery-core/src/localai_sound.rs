@@ -711,7 +711,7 @@ pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn Fn
     if text.is_empty() {
         return Err("I couldn't hear any words in it.".into());
     }
-    fs::write(words_file(file), &text).map_err(|e| format!("What was said couldn't be kept ({e})."))?;
+    util::write_atomic(&words_file(file), text.as_bytes(), 0o600).map_err(|e| format!("What was said couldn't be kept ({e})."))?;
     // The two sides are only for this; the recording itself stays.
     for s in sides {
         let _ = fs::remove_file(s);
