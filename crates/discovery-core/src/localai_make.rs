@@ -245,7 +245,12 @@ fn picture_in<'a>(ctx: &'a Ctx) -> impl Fn(&str) -> Option<PathBuf> + 'a {
 /// Save a file the model wrote. The same name again in the same answer
 /// takes the earlier one's place (it's the model putting it right).
 pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
-    let name = safe_name(name);
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    let mut name = safe_name(name);
+    // "A spreadsheet" is one that opens as one, with sums that work.
+    if ext_of(&name) == "csv" && ["spreadsheet", "excel"].iter().any(|w| asked.contains(w)) && !asked.contains("csv") {
+        name = name_of(&Path::new(&name).with_extension("xlsx"));
+    }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
@@ -255,8 +260,8 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     if let Some(gone) = old.and_then(|o| written_over(&o, content)).filter(|_| m.problems.is_empty() && matches!(ext_of(&name).as_str(), "pptx" | "docx" | "pdf" | "md")) {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
-    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
-    Ok(match no_total(&name, content, &asked).filter(|_| m.problems.is_empty()) {
+    let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
+    Ok(match no_total(&name, content, &asked).or_else(|| wrong_total(content).filter(|_| sheet)).filter(|_| m.problems.is_empty()) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     })
@@ -284,6 +289,37 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
         (rows.len() > 2 && all.len() == rows.len() - 1).then(|| format!("{} {:.2}", rows[0].get(c).map_or("", |s| s.trim()), all.iter().sum::<f64>()))
     }).collect();
     (!sums.is_empty()).then(|| format!("The person asked for the total and the sheet has none. Add a last row that starts with Total. The columns add up to: {}.", sums.join(", ")))
+}
+
+/// The last row is the total, and it isn't what the rows add up to, or its
+/// formula stops short of the last of them.
+fn wrong_total(text: &str) -> Option<String> {
+    let rows = slides::read_csv(text);
+    let last = rows.len().checked_sub(1).filter(|n| *n >= 3)?;
+    if !["total", "totals", "sum", "grand total"].contains(&rows[last].first()?.trim().trim_end_matches(':').to_lowercase().as_str()) {
+        return None;
+    }
+    (1..rows[last].len()).find_map(|c| {
+        let cell = rows[last][c].trim().to_uppercase();
+        let head = rows[0].get(c).map_or("", |s| s.trim());
+        // =SUM(B2:B5) in row 7 leaves row 6 out.
+        if let Some(to) = cell.strip_prefix("=SUM(").and_then(|r| r.strip_suffix(')')).and_then(|r| r.split_once(':')).and_then(|(_, b)| b.trim_start_matches(|x: char| x.is_ascii_alphabetic() || x == '$').parse::<usize>().ok()) {
+            return (to != last).then(|| format!("The total of \u{201c}{head}\u{201d} adds up to row {to}, and the last row above it is row {last}. Put the formula right."));
+        }
+        let all: Option<Vec<f64>> = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect();
+        let (all, said) = (all?, crate::localai_read::number(&rows[last][c])?);
+        let sum: f64 = all.iter().sum();
+        ((sum - said).abs() > 0.011).then(|| format!("The total of \u{201c}{head}\u{201d} says {}, but the rows above it add up to {}. Put it right.", rows[last][c].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0)))
+    })
+}
+
+#[test]
+fn a_total_goes_with_its_rows() {
+    let t = "Item,Amount\nRent,1340\nPower,86\nPhone,25\n";
+    assert!(wrong_total(&format!("{t}Total,1451\n")).is_none() && wrong_total(t).is_none());
+    assert!(wrong_total(&format!("{t}Internet,45\nTotal,1451\n")).unwrap().contains("add up to 1496"));
+    assert!(wrong_total(&format!("{t}Total,=SUM(B2:B4)\n")).is_none());
+    assert!(wrong_total(&format!("{t}Internet,45\nTotal,=SUM(B2:B4)\n")).unwrap().contains("row 4, and the last row above it is row 5"));
 }
 
 #[test]
@@ -338,9 +374,15 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
+    // A total that was right and isn't any more.
+    let off = wrong_total(&text).filter(|_| matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx") && wrong_total(&before).is_none());
+    let with = |mut m: Made| {
+        m.problems.extend(off.clone());
+        Made { now: now.clone(), ..m }
+    };
     let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);
     if mine {
-        return write(ctx, &from, &text, Some(from.clone())).map(|m| Made { now, ..m });
+        return write(ctx, &from, &text, Some(from.clone())).map(with);
     }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -348,7 +390,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     while to.exists() {
         to = dir.join(next_version(&name_of(&to)));
     }
-    write(ctx, &to, &text, None).map(|m| Made { now, ..m })
+    write(ctx, &to, &text, None).map(with)
 }
 
 /// A row that a change left half of: in a table where every row had the same

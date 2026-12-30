@@ -1311,6 +1311,37 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outco
 /// have been read for it, it falls back to matching words in file names and
 /// inside files, and says so.
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
+    let mut o = find_in_my_files(ctx, question);
+    let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
+    if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
+        o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
+    }
+    o
+}
+
+/// The shared folder somebody's words name ("in Documents/Recipes", "my
+/// Recipes folder"), and the files in it: the deepest that fits. A search
+/// gives the best passages, never "all of them", and it says nothing at all
+/// before the files have been read for it.
+fn folder_named(home: &Path, ask: &str) -> Option<(String, Vec<String>)> {
+    let ai = crate::ai::Settings::for_user(home);
+    let g = crate::ai::Guard::new(&ai, home);
+    let flat = |t: &str| format!(" {} ", t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let said = flat(ask);
+    let folders = |d: &Path| std::fs::read_dir(d).map(|l| l.flatten().map(|e| e.path()).filter(|p| p.is_dir() && g.existing(&p.to_string_lossy(), home).is_ok()).take(200).collect::<Vec<_>>()).unwrap_or_default();
+    let tops: Vec<std::path::PathBuf> = ai.folders.iter().filter(|_| ai.files).map(|f| crate::ai::under(home, f)).collect();
+    let mut at = tops.iter().flat_map(|t| folders(t)).collect::<Vec<_>>();
+    let more: Vec<_> = at.iter().flat_map(|d| folders(d)).collect();
+    at.extend(more);
+    // One-letter names and the like fit anything.
+    let hit = at.into_iter().filter(|d| { let n = flat(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); n.trim().len() > 3 && said.contains(&n) }).max_by_key(|d| d.components().count())?;
+    let mut files: Vec<String> = std::fs::read_dir(&hit).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file() && g.existing(&p.to_string_lossy(), home).is_ok()).filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
+    files.sort();
+    files.truncate(40);
+    (!files.is_empty()).then(|| (hit.display().to_string(), files))
+}
+
+fn find_in_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let question = question.trim();
     if question.is_empty() {
         return Outcome { result: json!({ "error": "Say what to look for." }), words: "Nothing to look for".into(), file: None };
