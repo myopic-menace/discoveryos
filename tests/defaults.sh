@@ -121,6 +121,7 @@ for u in discovery-ai-webui discovery-ai-files discovery-ai-library; do ln -sfn 
 run
 check "Open WebUI and its folder helper no longer start by themselves; the library helper still does" '[ ! -e "$W/discovery-ai-webui.service" ] && [ ! -L "$W/discovery-ai-files.service" ] && [ -L "$W/discovery-ai-library.service" ]'
 check "a force-quit Open WebUI stays stopped" 'grep -qx "RestartPreventExitStatus=SIGKILL" iso/airootfs/usr/lib/systemd/user/discovery-ai-webui.service'
+check "with AppArmor's switch off, its profiles aren't loaded at a start either" 'grep -qx "ConditionPathExists=!/etc/discovery/apparmor-off" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
 check "Ollama gives way to the desktop and the network" 'grep -qx "Nice=5" iso/airootfs/usr/lib/systemd/system/ollama.service.d/discovery-share.conf'
 # The login keyring opens at sign-in (5.111): Arch's rule files get the lines once.
 P="$T/etc/pam.d"; mkdir -p "$P"

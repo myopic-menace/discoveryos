@@ -497,7 +497,7 @@ fn run(args: &[String]) -> Result<u8> {
             Ok(0)
         }),
         "stage-packages" => internal(&l, || {
-            let _lock = Lock::take(&l.lock_file())?;
+            let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
             progress::start("");
             progress::step("Adding new packages");
             let r = deploy::add_to_staged(&l, rest);
@@ -1314,8 +1314,13 @@ fn app_update_words(listing: &str) -> String {
     }
 }
 
+/// How long something asked for by a person waits for another task to finish.
+/// The tidy-up after a start holds the lock for a few seconds, and going back
+/// or undoing just then used to be turned away.
+const WAIT: u64 = 15;
+
 fn back(l: &Layout, rest: &[String]) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     // A small number counts versions back; anything else is a version's name.
     let named = match rest.first().map(|s| s.as_str()) {
         Some(n) if n.len() <= 2 && n.parse::<usize>().is_ok() => {
@@ -1368,7 +1373,7 @@ fn prepare_say(removing: bool) -> impl FnMut(&str) {
 }
 
 fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     let points = undo::available(l)?;
     let first = rest.first().map(|s| s.as_str());
     if first == Some("--list") || (first.is_none() && points.is_empty()) {
@@ -1527,7 +1532,7 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let todo: Vec<&space::Item> = items.iter().filter(|i| i.key != "versions" && (i.key != "trash" || with_trash)).collect();
     let steps = todo.len() + 1;
     window::step(1, steps, "clearing old system versions");
-    let lock = Lock::take(&l.lock_file());
+    let lock = Lock::take_wait(&l.lock_file(), WAIT);
     match &lock {
         Ok(_) => match deploy::ensure_top(l).and_then(|_| deploy::prune(l, KEEP_OTHERS)) {
             Ok(removed) => println!("  System versions removed: {}", removed.len()),
@@ -2388,7 +2393,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
 }
 
 fn pin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     let booted = deploy::booted_id()?;
     let label = rest.join(" ");
     if label.starts_with('-') {
@@ -2401,7 +2406,7 @@ fn pin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
 }
 
 fn unpin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     deploy::ensure_top(l)?;
     let st = State::load(l);
     let Some(which) = rest.first() else {
@@ -2537,7 +2542,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
 }
 
 fn reset(l: &Layout) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so it cannot be reset this way")?;
     hint!("DiscoveryOS reset\n");
     println!("This prepares a new system version without the {} packages added since installation,", packages.len());
@@ -3102,7 +3107,7 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
         Some("off") => false,
         Some(other) => bail!("'{other}' is neither on nor off"),
     };
-    let _lock = Lock::take(&l.lock_file())?;
+    let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     if State::load(l).staged.is_some() {
         bail!("an update is waiting for a restart. Restart first, then run this again.");
     }
@@ -3150,7 +3155,7 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
     // in, or the weekly one catching up) it gave up, and this start was never
     // noted as a good one: no tidy-up, no settings copy for 'undo settings',
     // an older recovery entry. It now waits for the update (5.53).
-    let _lock = if after_boot { Lock::take_wait(&l.lock_file(), 3600)? } else { Lock::take(&l.lock_file())? };
+    let _lock = if after_boot { Lock::take_wait(&l.lock_file(), 3600)? } else { Lock::take_wait(&l.lock_file(), WAIT)? };
     if after_boot {
         upgrade_sign_in_once();
         // Only tidy up once the running version has proven itself.
@@ -3886,6 +3891,10 @@ fn notify(l: &Layout) -> Result<u8> {
         if !marker_exists("look-duskfall-2") {
             discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-duskfall-2");
+        }
+        // The USB stick's Firefox is gone: so is its place in the panel (5.164).
+        if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(&home, Path::new("/")) {
+            set_marker("firefox-unpinned");
         }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
@@ -5704,7 +5713,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }),
         Some("off") => as_root(args, || {
             readonly::set(false)?;
-            println!("System files stay writable, as before build 5. Turn it back on with: sudo discovery read-only on");
+            println!("System files stay writable. Turn it back on with: sudo discovery read-only on");
             Ok(0)
         }),
         Some("unlock") => as_root(args, || {

@@ -1467,6 +1467,17 @@ fn a_lesson_is_asked_for_taken_and_kept() {
     let n = a.chat.msgs.len();
     press(&mut a, Do::Open(1));
     assert_eq!((a.chat.msgs.len(), a.chat.lesson.as_ref().unwrap().at), (n, 0));
+    // "Lesson 2: …" made into a question is one; the lesson stays beside it.
+    let at = a.chat.msgs.iter().position(|m| matches!(m.learn, Learn::Open(_))).unwrap();
+    a.editing = Some((at, text_editor::Content::with_text("What is magma?")));
+    let _ = a.update(Msg::EditSend);
+    assert_eq!((a.chat.msgs[at].learn, a.chat.lesson.is_some()), (Learn::No, true));
+    a.busy = None;
+    // The question the lessons were made for, changed: they go with it.
+    a.editing = Some((0, text_editor::Content::with_text("Rainbows")));
+    let _ = a.update(Msg::EditSure);
+    assert_eq!((a.chat.msgs[0].learn, a.chat.lesson.is_none()), (Learn::Topic, true));
+    a.busy = None;
     // Asked for in words, in a chat of its own; other questions stay ordinary.
     let _ = a.update(Msg::NewChat);
     assert!(a.chat.lesson.is_none());

@@ -64,6 +64,7 @@ pub mod localai_sound;
 pub mod localai_subtitles;
 pub mod localai_words;
 pub mod localai_doc;
+pub mod localai_jam;
 pub mod localai_lesson;
 pub mod localai_make;
 pub mod localai_apk;
