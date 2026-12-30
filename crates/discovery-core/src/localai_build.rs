@@ -730,11 +730,35 @@ fn read_answer(text: &str, web: bool) -> Written {
     out
 }
 
+/// The marks of a change written shorter or longer than asked (`<<<`, `===`,
+/// `>>>`), at their full length. Only where all three follow each other: a
+/// line of `===` alone can be a heading in somebody's text.
+fn full_marks(text: &str) -> String {
+    let mark = |l: &str, c: char, w: &str| {
+        let t = l.trim_end().trim_end_matches(w).trim_end();
+        t.len() >= 3 && t.chars().all(|x| x == c)
+    };
+    let mut l: Vec<String> = text.lines().map(String::from).collect();
+    let mut i = 0;
+    while i < l.len() {
+        let from = |a: usize, c: char, w: &str| (a..l.len()).take_while(|k| !mark(&l[*k], '<', "SEARCH") && !l[*k].starts_with("### ")).find(|k| mark(&l[*k], c, w));
+        if let (true, Some(m)) = (mark(&l[i], '<', "SEARCH"), from(i + 1, '=', "")) {
+            if let Some(e) = from(m + 1, '>', "REPLACE") {
+                (l[i], l[m], l[e]) = ("<<<<<<< SEARCH".into(), "=======".into(), ">>>>>>> REPLACE".into());
+                i = e;
+            }
+        }
+        i += 1;
+    }
+    l.join("\n") + "\n"
+}
+
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
     let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
     let fence = |l: &str| l.trim_start().starts_with("```");
+    let text = &full_marks(text);
     let l: Vec<&str> = text.lines().collect();
     let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
     while i < l.len() {
@@ -774,6 +798,11 @@ fn hunks(body: &str) -> Vec<(String, String)> {
     for l in body.lines() {
         let t = l.trim_end();
         if t.starts_with("<<<<<<<") {
+            // Without its end mark, the next one or the end of the code
+            // block ends it: a block that was cut off never gets here.
+            if let Some((f, Some(r))) = at.take() {
+                out.push((f, r));
+            }
             at = Some((String::new(), None));
         } else if t.starts_with("=======") && at.as_ref().is_some_and(|a| a.1.is_none()) {
             if let Some(a) = &mut at {
@@ -789,7 +818,38 @@ fn hunks(body: &str) -> Vec<(String, String)> {
             to.push('\n');
         }
     }
+    if let Some((f, Some(r))) = at {
+        out.push((f, r));
+    }
     out
+}
+
+/// The top of a Rust file written again, nothing but `use` and `mod` lines:
+/// those that are new go in, a list of names takes the place of the one
+/// there. None when it's anything else.
+fn swap_top(file: &str, body: &str) -> Option<String> {
+    let top = |l: &str| l.ends_with(';') && ["use ", "mod ", "pub use ", "pub mod "].iter().any(|w| l.starts_with(w));
+    let new: Vec<&str> = body.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    let mut t: Vec<&str> = file.lines().collect();
+    if new.is_empty() || !new.iter().all(|l| top(l)) {
+        return None;
+    }
+    for l in new {
+        let list = l.split_once('{').map(|x| x.0);
+        if t.contains(&l) {
+            continue;
+        }
+        match t.iter().position(|o| top(o) && list.is_some() && o.split_once('{').map(|x| x.0) == list) {
+            Some(i) => t[i] = l,
+            None => {
+                // Under the last of its kind, or first of all, below the
+                // words about the file.
+                let at = t.iter().rposition(|o| top(o)).map(|i| i + 1).unwrap_or_else(|| t.iter().take_while(|o| o.starts_with("//!") || o.starts_with("#![")).count());
+                t.insert(at, l);
+            }
+        }
+    }
+    Some(t.join("\n") + "\n")
 }
 
 /// The parts of a file that stand on their own at the left edge, by what
@@ -933,7 +993,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
             continue;
         };
-        match swap_parts(&t, body) {
+        match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)) {
             Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
             _ => wrong.push(format!("The edit of {name} didn't say which lines it is for. Write the lines as they are now between <<<<<<< SEARCH and =======, and the new ones between ======= and >>>>>>> REPLACE.")),
         }
@@ -1078,7 +1138,7 @@ fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
 fn like(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
-        Kind::Cosmic => ("src/app.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
+        Kind::Cosmic => ("src/app/name.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
         Kind::Own => ("folder/name", "the files"),
     }
@@ -1296,11 +1356,15 @@ impl Work<'_> {
             let mut still = String::new();
             let mut polished = false;
             let mut looked = 0;
+            let mut stuck = false;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
                 }
-                let think = attempt > 0 || round >= looked + 2;
+                // Thinking long is for when a quick answer got it nowhere:
+                // half of such thoughts went round in circles for as long as
+                // they were let, and each round that helps is worth more.
+                let think = attempt > 0 || stuck;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
                 let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
@@ -1326,6 +1390,7 @@ impl Work<'_> {
                     told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
                 }
                 let mut tried = None;
+                let before = best.as_ref().map(|b| b.0.score());
                 if !nothing {
                     now = next;
                     if !now.contains_key(&own) {
@@ -1385,11 +1450,12 @@ impl Work<'_> {
                 }
                 let same = said == last;
                 last = said.clone();
+                stuck = same || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
                 if same && round >= looked + 3 {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes, in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
