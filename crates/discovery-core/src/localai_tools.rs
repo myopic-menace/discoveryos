@@ -599,7 +599,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         let mail = if crate::localai_today::account(ctx.home).has_mail() { "" } else { " There is no step for email, as no mail account is connected: when they ask you to email somebody, write the email in your answer, say plainly that you couldn't send it, and that they can connect their mail in Settings \u{203a} Check-ins. Don't put it in a file or on a list instead." };
         // Only the steps it can do now: "add_to_note (path: ...)" is add_to_note.
         let steps: Vec<&str> = can.iter().flat_map(|c| c.split("; ")).filter_map(|c| c.split(' ').next()).filter(|c| crate::localai_actions::ACTIONS.contains(c)).collect();
-        add("propose_plan", "act", &format!("Whenever the person asks you to change something in their files, mail or lists, don't do it yourself (a new document, letter, sheet or deck to hand them is save_file, not this): call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{mail}{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+        add("propose_plan", "act", &format!("Whenever the person asks you to change something in their files, mail or lists, don't do it yourself (a new document, letter, sheet or deck to hand them is save_file, and a file they dropped into this chat is changed with edit_file, not this): call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{mail}{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
     }
     if ai.files && !ai.editable().is_empty() {
         add("tidy_movies", "act", "Give the movie files in one of the person's folders clear names, like Heat (1995).mkv, when they ask for that. It works out the names itself and lays them out as a plan for their OK; never rename movies with propose_plan. Movies it isn't sure about are left out.", obj(json!({ "folder": s("Full path of the folder with the movies") }), &["folder"]));
@@ -1123,6 +1123,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     }
 }
 
+/// Did the person drop a file of this name into the chat?
+fn dropped_in(ctx: &Ctx, name: &str) -> bool {
+    ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).any(|a| a.name.eq_ignore_ascii_case(name))
+}
+
 /// Do these words ask for something to be changed?
 fn asks_for_change(t: &str) -> bool {
     const WORDS: [&str; 18] = ["add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
@@ -1140,6 +1145,13 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
     let text_of = |f: &Path| g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok());
     let whole = "Call propose_plan again with the whole new contents in text: everything in it now, changed only where the person asked.";
+    // A file dropped into the chat isn't in their folders: a plan would make
+    // a second one somewhere, and they'd wait for the changed one.
+    if let Some(n) = p.steps.iter().filter(|s| s.action == "write_file").map(|s| crate::ai::meant(ctx.home, &s.path)).filter(|f| !f.exists()).map(|f| name(&f)).find(|n| dropped_in(ctx, n)) {
+        if first(format!("dropped in {n}")) {
+            return Err(format!("{n} was dropped into this chat, it isn't in the person's folders. Nothing was laid out. Call edit_file with the name {n} and the changes: they get the changed file right away, with no plan."));
+        }
+    }
     if let Err((why, unread)) = crate::localai_actions::check(ctx.home, p, &seen) {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
@@ -1360,6 +1372,9 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outco
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
+    if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| question.to_lowercase().contains(&a.name.to_lowercase())).filter(|_| o.result.is_object()) {
+        o.result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
+    }
     if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
         o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
     }

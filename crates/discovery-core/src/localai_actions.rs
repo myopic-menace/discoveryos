@@ -150,7 +150,7 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
         // Models say "content" or "body" as often as "text".
         let s = Step {
             action: v["action"].as_str().unwrap_or("").trim().into(),
-            path: v["path"].as_str().or(v["from"].as_str()).unwrap_or("").trim().into(),
+            path: v["path"].as_str().or(v["from"].as_str()).or(v["to"].as_str().filter(|_| v["action"] == "write_file")).unwrap_or("").trim().into(),
             to: v["to"].as_str().unwrap_or("").trim().into(),
             subject: v["subject"].as_str().unwrap_or("").trim().into(),
             text: v["text"].as_str().or(v["content"].as_str()).or(v["body"].as_str()).unwrap_or("").into(),
