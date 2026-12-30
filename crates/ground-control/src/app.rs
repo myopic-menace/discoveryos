@@ -1589,10 +1589,11 @@ impl App {
         let boxes = work(|| { read_boxes() }, Msg::BoxesRead);
         let online = self.check_online();
         let weekly = work(|| { Updates::next_weekly_day() }, Msg::NextWeekly);
+        let tv = if self.tv.open { Task::done(Msg::TvLook) } else { Task::none() };
         if stale {
-            Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly])
+            Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly, tv])
         } else {
-            Task::batch([boxes, online, weekly])
+            Task::batch([boxes, online, weekly, tv])
         }
     }
 
@@ -2968,7 +2969,8 @@ fn page_named(name: &str) -> Option<Page> {
     Some(match name {
         "ai" => Page::Ai,
         "updates" => Page::Updates,
-        "settings" => Page::Settings,
+        // "tv" with the TV hotspot unfolded.
+        "settings" | "tv" => Page::Settings,
         "tools" | "fix" => Page::Tools,
         "personalization" | "personal" => Page::Personal,
         "help" | "bug" | "crash" => Page::Help,
@@ -3003,6 +3005,7 @@ impl cosmic::Application for App {
             if p == Page::Android {
                 w.android = AndroidUi::read();
             }
+            w.tv.open = flags.page.as_deref() == Some("tv");
             if flags.page.as_deref() == Some("crash") {
                 w.bug = std::mem::take(&mut w.bug).for_crash();
             }

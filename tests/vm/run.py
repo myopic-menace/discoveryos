@@ -1996,7 +1996,7 @@ def s_tv(r):
     print(person("discovery tv password popcorn and pickles")[1], person("discovery tv name Den TV")[1], person("discovery tv band older")[1])
     r.expect(join("Den TV", "popcorn and pickles"), "the TV joins again after they were changed")
     r.expect(r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")[0] == 0, "and plays")
-    window(r, "ground-control --page settings", "gc-tv")
+    window(r, "ground-control --page tv", "gc-tv", 14)
     # Left alone, it switches itself off (an hour as shipped, a minute here).
     r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")
     said = person("discovery tv watch 1", wait=240)[1]

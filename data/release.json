@@ -1,6 +1,15 @@
 {
-  "version": "5.167",
+  "version": "5.168",
   "history": [
+    {
+      "version": "5.168",
+      "date": "2026-12-30",
+      "changes": [
+        "Watch Jellyfin on a TV without a router. TV hotspot, in Ground Control's Settings, makes this computer its own Wi-Fi for the TV and starts Jellyfin with one switch, with or without internet",
+        "It shows the name, the password and the address to type in the TV's Jellyfin app, and a code that phones and tablets scan to join. Only Jellyfin can be reached over it",
+        "The computer stays awake while the hotspot is on, and it switches itself off when nothing has been on it for an hour"
+      ]
+    },
     {
       "version": "5.167",
       "date": "2026-12-30",
