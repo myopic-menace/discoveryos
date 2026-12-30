@@ -1355,6 +1355,9 @@ def main():
     p.add_argument("--disk-gb", type=int, default=40)
     p.add_argument("--cuts", type=int, default=8)
     p.add_argument("--seed", type=int, default=int(time.time()))
+    p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
+    import stress  # it uses this file
+    SCENARIOS.update(stress.SCENARIOS)
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
@@ -1373,7 +1376,9 @@ def main():
     serve(web)
     bad = 0
     print(f"seed {a.seed}")
-    for name in a.scenario or SCENARIOS:
+    for name in a.scenario or list(SCENARIOS):
+        name, _, minutes = name.partition("@")
+        a.minutes = int(minutes or a.minutes)
         print(f"\n== {name}: {(SCENARIOS[name].__doc__ or '').strip()}", flush=True)
         r = Run(a, name)
         try:
