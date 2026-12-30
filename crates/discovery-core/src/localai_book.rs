@@ -1,4 +1,4 @@
-//! The book maker (build 5.161): a PDF becomes an EPUB that reads well on a
+//! The book maker (build 5.162): a PDF becomes an EPUB that reads well on a
 //! phone, with the PDF's own first page as its cover.
 //!
 //! 1. poppler (it comes with the printing system) tells which words stand

@@ -7789,7 +7789,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             Ok(0)
         }
-        // The book maker (5.161): PDFs into EPUBs, each beside its PDF.
+        // The book maker (5.162): PDFs into EPUBs, each beside its PDF.
         "book" => {
             use discovery_core::localai_book as book;
             if rest.len() < 2 {
