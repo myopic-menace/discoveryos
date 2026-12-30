@@ -390,6 +390,9 @@ pub fn route(text: &str) -> Vec<&'static str> {
     let t = format!(" {} ", text.to_lowercase());
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     let mut g = Vec::new();
+    if has(&["movie", "film", "subtitle"]) {
+        g.push("movies");
+    }
     if has(&["http://", "https://", "www.", ".com", ".org", ".net", "link", "website", "web page", "webpage", "article"]) {
         g.push("web");
     }
@@ -440,6 +443,29 @@ pub fn route(text: &str) -> Vec<&'static str> {
     once
 }
 
+/// The movie tidier as a plan: only names it is sure of, and only the count
+/// of the rest goes to the model.
+fn tidy_movies(ctx: &Ctx, folder: &str) -> std::result::Result<Outcome, String> {
+    use crate::localai_actions as act;
+    let ai = crate::ai::Settings::for_user(ctx.home);
+    let g = crate::ai::Guard::new(&ai, ctx.home);
+    let dir = g.existing(folder, ctx.home)?;
+    let mut found = crate::localai_movies::look(&dir, ctx.stop)?;
+    // Folders kept from Local AI inside it stay so.
+    found.movies.retain(|m| g.existing(&m.path.to_string_lossy(), ctx.home).is_ok());
+    let list = crate::localai_movies::for_plan(&found);
+    let unsure = found.movies.iter().filter(|m| !m.sure).count();
+    let rest = "For the ones it isn't sure about, and for subtitles, the person can use Tidy movies in the + menu under the question box.";
+    if list.is_empty() {
+        return Ok(Outcome { result: json!({ "renames": 0, "movies_not_sure": unsure, "note": format!("There is nothing to rename for sure. {rest}") }), words: "Looked at the movies in that folder".into(), file: None });
+    }
+    let more = list.len().saturating_sub(50);
+    let steps: Vec<act::Step> = list.iter().take(50).map(|(a, b)| act::Step { action: act::NAME_MOVIE.into(), path: a.display().to_string(), to: b.display().to_string(), ..Default::default() }).collect();
+    let n = steps.len();
+    act::propose(ctx.home, ctx.chat_id, &act::Plan { summary: "Give your movies clear names".into(), steps, made: util::now_unix() }).map_err(|e| e.to_string())?;
+    Ok(Outcome { result: json!({ "waiting_for_ok": true, "renames": n, "more_after_this": more, "movies_not_sure": unsure, "note": format!("The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop. {rest}") }), words: format!("Laid out {n} new name{} for your OK", if n == 1 { "" } else { "s" }), file: None })
+}
+
 /// "Every Friday at 5", "on weekdays", "each month": a job at set times (5.151).
 fn set_times(t: &str) -> bool {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
@@ -462,7 +488,7 @@ pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     // too. Tools that turn up halfway make the model read everything again
     // (5.143).
     let to_change = wanted.contains(&"changing") || crate::localai_make::any_to_change(ctx) || crate::localai_make::guide(ctx.chat).is_some();
-    let all: Vec<Tool> = all.into_iter().filter(|x| to_change || !matches!(x.name.as_str(), "edit_file" | "page_to_android_app" | "look_in_file")).collect();
+    let all: Vec<Tool> = all.into_iter().filter(|x| x.name != "tidy_movies" || wanted.contains(&"movies")).filter(|x| to_change || !matches!(x.name.as_str(), "edit_file" | "page_to_android_app" | "look_in_file")).collect();
     // The meaning search is always at hand (5.122): questions about one's
     // own papers rarely use the words the router listens for.
     let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group) || x.name == "search_my_files").cloned().collect();
@@ -550,6 +576,9 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         // Only the steps it can do now: "add_to_note (path: ...)" is add_to_note.
         let steps: Vec<&str> = can.iter().flat_map(|c| c.split("; ")).filter_map(|c| c.split(' ').next()).filter(|c| crate::localai_actions::ACTIONS.contains(c)).collect();
         add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+    }
+    if ai.files && !ai.editable().is_empty() {
+        add("tidy_movies", "act", "Give the movie files in one of the person's folders clear names, like Heat (1995).mkv, when they ask for that. It works out the names itself and lays them out as a plan for their OK; never rename movies with propose_plan. Movies it isn't sure about are left out.", obj(json!({ "folder": s("Full path of the folder with the movies") }), &["folder"]));
     }
     {
         let ks = crate::localai_skills::on(ctx.home, p);
@@ -722,6 +751,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
+        },
+        "tidy_movies" => match tidy_movies(ctx, &a("folder")) {
+            Ok(o) => o,
+            Err(e) => err(&e, "Couldn't tidy the movies"),
         },
         "shared_folders" | "list_folder" | "search_files" | "read_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
@@ -1130,7 +1163,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
-        "write_file" | "propose_plan" => "act",
+        "write_file" | "propose_plan" | "tidy_movies" => "act",
         "use_skill" => "skills",
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
@@ -1903,7 +1936,7 @@ fn behind_proxy() -> bool {
 /// nothing on the home network (the router's pages, a printer, a NAS), at
 /// the first address and at every address it is sent on to. A name that
 /// turns out to lead to such an address has its answer thrown away unread.
-fn fetch_public(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn fetch_public(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _hop in 0..6 {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1970,7 +2003,7 @@ fn test_host_allowed(host: &str) -> bool {
     cfg!(debug_assertions) && std::env::var("DISCOVERY_TEST_PUBLIC_HOST").is_ok_and(|h| h == host)
 }
 
-fn pct(s: &str) -> String {
+pub(crate) fn pct(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

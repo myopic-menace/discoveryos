@@ -279,6 +279,7 @@ impl App {
             Popup::Add => {
                 c = c.push(way("mail-attachment-symbolic", "Add files", "Documents, pictures, sound", false, Some(Msg::Attach)));
                 c = c.push(way("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see", false, Some(Msg::Snap)));
+                c = c.push(way("video-x-generic-symbolic", "Tidy movies", "Clear names, and subtitles", false, Some(Msg::Sheet(Sheet::Movies))));
                 if self.can_research() {
                     c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }

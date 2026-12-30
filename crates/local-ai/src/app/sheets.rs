@@ -9,6 +9,7 @@ impl App {
         let (name, inside) = match &self.sheet {
             Sheet::Search => ("Search chats", self.search_sheet()),
             Sheet::Today => ("Today", self.today_sheet()),
+            Sheet::Movies => ("Tidy movies", self.movies_sheet()),
             Sheet::Project(id) => ("Project", self.project_sheet(id)),
             Sheet::None | Sheet::Settings | Sheet::Models => return cosmic::widget::context_drawer_disabled(),
         };
@@ -16,7 +17,10 @@ impl App {
         if self.sheet == Sheet::Today && self.account.set_up() {
             return d.actions(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)));
         }
-        d
+        match self.movies_foot().filter(|_| self.sheet == Sheet::Movies) {
+            Some(f) => d.footer(f),
+            None => d,
+        }
     }
 
     fn search_sheet(&self) -> Element<'_, Msg> {

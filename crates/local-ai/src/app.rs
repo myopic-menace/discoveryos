@@ -9,6 +9,7 @@ mod chat;
 mod keys;
 mod marks;
 mod models;
+mod movies;
 mod place;
 mod settings;
 mod sheets;
@@ -304,6 +305,8 @@ pub enum Sheet {
     Models,
     /// The Today list (5.128).
     Today,
+    /// Tidy movies: clear names and subtitles.
+    Movies,
 }
 
 /// A choice in the model list.
@@ -451,6 +454,7 @@ pub enum Msg {
     Pulled(PullEvent),
     PullStop,
     Place(place::PlaceMsg),
+    Movies(movies::MoviesMsg),
     RemoveModel(String),
     Removed(Result<(), String>),
     TextSize(f32),
@@ -871,6 +875,7 @@ pub struct App {
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     place: place::Place,
+    movies: movies::Movies,
     /// A folder picked for the models, and what it would mean.
     place_ask: Option<(PathBuf, discovery_core::localai_place::Look)>,
     moving: Option<place::Moving>,
@@ -1075,6 +1080,7 @@ impl App {
             pull_name: String::new(),
             pulling: None,
             place: Default::default(),
+            movies: Default::default(),
             place_ask: None,
             moving: None,
             status: String::new(),
@@ -1423,7 +1429,7 @@ impl App {
 
     /// Something is open beside the chat.
     fn beside(&self) -> bool {
-        matches!(self.sheet, Sheet::Search | Sheet::Today | Sheet::Project(_))
+        matches!(self.sheet, Sheet::Search | Sheet::Today | Sheet::Movies | Sheet::Project(_))
     }
 
     /// In a small window the side covers the chat, so it goes when something is picked in it.
@@ -1918,7 +1924,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some() || self.moving.is_some());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -1937,7 +1943,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.movies.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -1988,6 +1994,7 @@ impl App {
         }
         let working = self.answering() || self.pulling.is_some() || self.addon.is_some();
         self.stop_moving();
+        self.movies.halt();
         if let Some(stop) = self.busy.take() {
             stop.store(true, Ordering::Relaxed);
             self.keep_unfinished();
@@ -2215,7 +2222,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Sheet(Sheet::Movies)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2801,6 +2808,9 @@ impl App {
                     self.account = td::account(&self.home);
                 }
                 self.close_side();
+                if self.sheet == Sheet::Movies {
+                    return self.open_movies();
+                }
                 if self.sheet == Sheet::Search {
                     return Task::batch([text_input::focus(Id::new("search")), self.begin_search()]);
                 }
@@ -3104,6 +3114,7 @@ impl App {
                 return self.load_models();
             }
             Msg::Place(m) => return self.update_place(m),
+            Msg::Movies(m) => return self.update_movies(m),
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
                     p.3.store(true, Ordering::Relaxed);

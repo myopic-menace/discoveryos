@@ -1381,6 +1381,50 @@ fn models_can_be_moved_and_picked_up_again() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// Tidy movies: what is ticked, picked and typed is what gets done, and
+/// nothing can be changed while it works.
+#[test]
+fn movies_are_done_as_shown() {
+    use super::movies::MoviesMsg as M;
+    use discovery_core::localai_movies as mv;
+    let mut a = app("movies");
+    let d = a.home.join("Films");
+    std::fs::create_dir_all(&d).unwrap();
+    for f in ["Heat.1995.1080p.mkv", "Alien.1979.1080p.mkv", "beach.mp4", "Up (2009).mkv"] {
+        std::fs::write(d.join(f), f).unwrap();
+        std::fs::File::options().write(true).open(d.join(f)).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    }
+    let _ = a.update(Msg::Sheet(Sheet::Movies));
+    let _ = a.update(Msg::Movies(M::Picked(Some(d.clone()))));
+    let found = mv::look(&d, &AtomicBool::new(false)).unwrap();
+    // A look that was overtaken doesn't count.
+    let _ = a.update(Msg::Movies(M::Found(99, Ok(mv::Found::default()))));
+    let _ = a.update(Msg::Movies(M::Found(1, Ok(found))));
+    let _ = a.update(Msg::Movies(M::Inside(1, vec![])));
+    let to = |a: &App| a.movies.todo().into_iter().filter_map(|t| t.to).collect::<Vec<_>>();
+    assert_eq!(to(&a), ["Alien (1979)", "Heat (1995)"]);
+    let _ = a.update(Msg::Movies(M::Tick(d.join("Alien.1979.1080p.mkv"), false)));
+    let _ = a.update(Msg::Movies(M::Edit(d.join("beach.mp4"))));
+    let _ = a.update(Msg::Movies(M::Typed("The Beach (2000)".into())));
+    let _ = a.update(Msg::Movies(M::TypedDone));
+    assert_eq!(to(&a), ["The Beach (2000)", "Heat (1995)"]);
+    // No key yet: the switch asks for one, and nothing is looked for.
+    let _ = a.update(Msg::Movies(M::Online(true)));
+    assert!(a.movies.todo().iter().all(|t| !t.subtitles));
+    let list = a.movies.todo();
+    let _ = a.update(Msg::Movies(M::Go));
+    assert!(a.movies.busy() && a.at_work());
+    let _ = a.update(Msg::Movies(M::Tick(d.join("Heat.1995.1080p.mkv"), false)));
+    assert_eq!(a.movies.todo(), list);
+    let r = mv::tidy_all(&a.home, &list, mv::How::default(), &AtomicBool::new(false), &mut |_, _| {});
+    let _ = a.update(Msg::Movies(M::Done(r)));
+    assert!(!a.movies.busy() && d.join("The Beach (2000).mp4").exists() && d.join("Heat (1995).mkv").exists() && d.join("Alien.1979.1080p.mkv").exists());
+    let id = mv::last(&a.home).unwrap().id;
+    mv::undo(&a.home, &id).unwrap();
+    assert!(d.join("beach.mp4").exists());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
 /// A job's answer that another program wrote into a chat while it was open
 /// here stays, whichever switch is pressed first (5.161).
 #[test]

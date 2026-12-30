@@ -99,13 +99,17 @@ pub fn key(home: &Path, id: &str) -> Option<String> {
     util::read_opt(&key_path(home, id)).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
-fn save_key(home: &Path, id: &str, k: &str) -> Result<()> {
+pub(crate) fn save_key(home: &Path, id: &str, k: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let p = key_path(home, id);
     let d = p.parent().expect("keys folder");
     fs::create_dir_all(d)?;
     fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
     util::write_atomic(&p, k.trim().as_bytes(), 0o600)
+}
+
+pub(crate) fn forget_key(home: &Path, id: &str) {
+    let _ = fs::remove_file(key_path(home, id));
 }
 
 /// A key as pasted: no spaces or line breaks inside, and not obviously
