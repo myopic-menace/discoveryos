@@ -9,7 +9,7 @@ READY-MADE PARTS (they exist already; use them, never write them again)
 h('div', {class:'x', onclick:fn}, child, 'text')  makes an element. Children may be text, elements or arrays; null and false are skipped. Text is always shown as text.
 addScreen({id:'today', name:'Today', icon:'home', title:'Today', draw(el, data){ el.append(...) }, actions(data){ return [iconButton('add','Add a meal',fn)] }})
   Screens show in the menu in the order they were added (2 to 5 of them). hidden:true or under:'today' keeps one out of the menu, for a page opened from another; it gets a back button by itself. title can be a function of data.
-go('id', data) opens a screen. redraw() draws the open one again: call it after every change. back() goes back. leaving(fn) runs fn when the screen is left (stop a timer there).
+go('id', data) opens a screen. redraw() draws the open one again: call it after every change. Never from the oninput of a box, which would lose what is being typed: there, change only the part under it with part.replaceChildren(...). back() goes back. leaving(fn) runs fn when the screen is left (stop a timer there).
 load('key', fallback) and save('key', value) keep things for good (any JSON). Always save at once after a change. id() gives a new id.
 card(title, ...children)   list(items, x => ({title, detail, left, right, onclick}))   empty('No meals yet.', button(...))
 button('Add', fn, 'main' or 'quiet' or 'danger' or '')   iconButton('edit','Edit',fn)   buttons(b1, b2)   checkbox('Done', true, on => {...})
