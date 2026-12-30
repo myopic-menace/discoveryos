@@ -44,7 +44,7 @@ const IN_IT: &str = "the words beside or in the field";
 const BESIDE_IT: &str = "the words beside or over the field, so give each field such words and not only a placeholder (`settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it); only a search field goes by the words in it";
 
 /// The kit's `look` neither sees nor opens a dropdown.
-const NO_LISTS: &str = "A test can't see or open a `dropdown`. For up to five choices use buttons in a row, the chosen one `button::suggested` and the others `button::standard`: quicker for the person, and a test can press them. Leave a dropdown's choice out of the tests.";
+const NO_LISTS: &str = "A test can't see or open a `dropdown`. For up to five choices use buttons in a row, quicker for the person, and a test can press them: `let b = if self.order == i { button::suggested(words) } else { button::standard(words) }; r = r.push(b.on_press(Msg::Order(i)));` for each choice. Leave a dropdown's choice out of the tests.";
 
 /// A step that fills in the search field by the words in it, which is all
 /// that such a field has. When it's the only field in the window, that's it.
@@ -397,7 +397,7 @@ fn proposed(json: &str, f: &Files) -> (Left, Files) {
             (!all.is_empty() && all.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1 && w[0].1 != w[1].1)).then_some(all)
         });
         let one = one.or_else(|| match m["code"]["code"].as_str() {
-            Some("E0515") => lent(&m, f),
+            Some("E0515" | "E0597") => lent(&m, f),
             Some("E0283") => into_twice(&m, f),
             _ => None,
         });
@@ -425,11 +425,12 @@ fn proposed(json: &str, f: &Files) -> (Left, Files) {
 /// next build says.
 fn lent(m: &serde_json::Value, f: &Files) -> Option<Vec<(String, usize, usize, String)>> {
     let mut out = Vec::new();
-    for s in m["spans"].as_array()?.iter().filter(|s| s["label"].as_str().is_some_and(|l| l.ends_with("is borrowed here"))) {
+    for s in m["spans"].as_array()?.iter().filter(|s| s["label"].as_str().is_some_and(|l| l.ends_with("is borrowed here") || l == "borrowed value does not live long enough")) {
         let (name, a, b) = (s["file_name"].as_str()?, s["byte_start"].as_u64()? as usize, s["byte_end"].as_u64()? as usize);
         let t = f.get(name)?;
         let what = t.get(a..b)?;
-        let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_');
+        // A name, or a field of one (`month.label`).
+        let plain = |w: &str| !w.is_empty() && !w.starts_with("self") && w.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
         if let Some(w) = what.strip_prefix('&').filter(|w| plain(w)) {
             out.push((name.to_string(), a, b, format!("{w}.clone()")));
         } else if plain(what) && t[b..].starts_with(".as_str()") {
@@ -888,6 +889,10 @@ mod tests {
         };
         let (_, out) = proposed(&(said("&cur", 4) + &said("typed", 5) + &said("&self.x", 7)), &f);
         assert_eq!(out["src/app.rs"], "text_input(\"Page\", cur.clone()); text(typed.clone()); text(&self.x)");
+        // Words of a thing gone at the end of its loop.
+        let f = Files::from([("src/app.rs".to_string(), "for m in s.clone() { text(m.label.as_str()) }".to_string())]);
+        let gone = serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": "E0597"}, "children": [], "spans": [{"file_name": "src/app.rs", "byte_start": 26, "byte_end": 33, "label": "borrowed value does not live long enough"}]}}).to_string();
+        assert_eq!(proposed(&gone, &f).1["src/app.rs"], "for m in s.clone() { text(m.label.clone()) }");
     }
 
     #[test]

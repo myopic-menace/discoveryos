@@ -45,6 +45,8 @@ const ROUNDS: usize = 5;
 /// Pieces the check at the end may add, and pictures looked at in one go.
 const MOST_MISSING: usize = 3;
 const MOST_LOOKS: usize = 3;
+/// Letters of earlier tests shown to begin the next piece's from.
+const MOST_BEFORE: usize = 1200;
 const MOST_QUESTIONS: usize = 4;
 const LONGEST_FILE: usize = 60_000;
 /// Undo points kept for one app. They are a few files of text each.
@@ -584,6 +586,28 @@ impl std::fmt::Debug for Tried {
 /// Which test it is: "Test “name”", without what went wrong in it.
 fn which(words: &str) -> &str {
     words.split_once('\u{201d}').map_or(words, |x| x.0)
+}
+
+/// Tests of the newest piece that works, for the model to begin its own from:
+/// it guessed what a button it had made itself was called, and every test of
+/// the next piece stopped at its first step.
+fn tests_before(p: &Project, i: usize, f: &Files) -> String {
+    if p.kind == Kind::Own {
+        return String::new();
+    }
+    let Some(t) = p.pieces[..i].iter().rev().filter(|x| x.state == State::Done).find_map(|x| f.get(&p.test_file(x.n))) else { return String::new() };
+    let mut some = String::new();
+    for one in t.trim().split("\n\n") {
+        if !some.is_empty() && some.len() + one.len() > MOST_BEFORE {
+            break;
+        }
+        some.push_str(one);
+        some.push_str("\n\n");
+    }
+    if some.len() > 2 * MOST_BEFORE {
+        return String::new();
+    }
+    format!("\nTests of an earlier piece that pass. Begin yours the same way, with the same names of buttons and fields:\n```\n{}\n```\n", some.trim_end())
 }
 
 impl Tried {
@@ -1354,8 +1378,9 @@ impl Work<'_> {
         let there = |n: &str| code.as_ref().and_then(|c| c.text(base, n)).or_else(|| guide::text(self.home, p, n));
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let file = like(p.kind).0;
+        let before = tests_before(p, i, base);
         let whole = if p.kind.web() { "A function that changes in many places: only the new one, whole, in a code block of its own without those marks; it takes the old one's place.\n" } else { "" };
-        let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
+        let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}{before}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
         let known: Vec<(String, String)> = if p.kind != Kind::Own && p.pieces.iter().any(|x| x.state == State::Shaky) {

@@ -504,3 +504,18 @@ fn every_real_answer_is_read() {
         println!("{} {} heads, {} whole, {} edits, {} loose{}", v["at"], heads, w.whole.len(), w.edits.iter().map(|e| e.1.len()).sum::<usize>(), w.loose.len(), if odd { "  <<<" } else { "" });
     }
 }
+
+#[test]
+fn a_piece_sees_how_earlier_tests_begin() {
+    let one = "test: a book can be added\npress Add a book\nfill Title = Milkman\npress Add\nsee Milkman";
+    let long = format!("test: long\n{}", "see Milkman\n".repeat(120));
+    let piece = |n, state| Piece { n, state, ..Default::default() };
+    let mut p = Project { kind: Kind::Cosmic, pieces: vec![piece(1, State::Done), piece(2, State::Shaky), piece(3, State::Todo)], ..Default::default() };
+    let f: Files = [("tests-01.txt".to_string(), format!("{one}\n\n{long}")), ("tests-02.txt".to_string(), "test: wrong\nsee no\n".to_string())].into_iter().collect();
+    // From the newest that works, not from one with a test that fails.
+    let t = tests_before(&p, 2, &f);
+    assert!(t.contains(one) && !t.contains("test: long") && !t.contains("test: wrong"), "{t}");
+    assert_eq!(tests_before(&p, 0, &f), "");
+    p.kind = Kind::Own;
+    assert_eq!(tests_before(&p, 2, &f), "");
+}
