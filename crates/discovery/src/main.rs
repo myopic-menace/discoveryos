@@ -5678,6 +5678,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             let Some((prog, args)) = cmd.split_first() else {
                 bail!("which command? For example: sudo discovery read-only --run sbctl sign-all");
             };
+            next_version_misses_it(l);
             match undo::take(l, &format!("ran {prog} by hand")) {
                 Ok(_) => eprintln!("DiscoveryOS: saved a copy of the system first ('discovery undo' returns to it)."),
                 Err(e) => eprintln!("DiscoveryOS: could not save an undo copy ({e}). Continuing."),
@@ -5722,6 +5723,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 Ok(_) => println!("Saved a copy of the system first ('discovery undo' returns to it)."),
                 Err(e) => println!("Could not save an undo copy ({e}). Continuing."),
             }
+            next_version_misses_it(l);
             readonly::unlock_until_restart()?;
             // A running firmware updater keeps the view of the drives it
             // started with; restart it so it sees the open partition (5.30).
@@ -5754,6 +5756,20 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }
         Some(other) => bail!("'{other}' is not a read-only option. Try: discovery read-only on, off or unlock"),
     }
+}
+
+/// The version that starts next is there already, so what is done by hand to
+/// this one's system files is not in it (a language made with locale-gen was
+/// gone after the restart).
+fn next_version_misses_it(l: &Layout) {
+    let next = if State::load(l).staged.is_some() {
+        "An update is waiting for a restart. It was prepared before this, so changes made to the system files now won't be in it"
+    } else if deploy::going_back(l) {
+        "The computer goes back to an earlier version at the next restart. Changes made to the system files now won't be in it"
+    } else {
+        return;
+    };
+    eprintln!("DiscoveryOS: {next}: make them again after the restart.");
 }
 
 // ------------------------------------------------------------------ firmware
