@@ -374,7 +374,7 @@ pub fn words_to_ok(s: &Step) -> String {
         let at = (0..all.len()).find(|i| final_name(&all[*i..(i + 3).min(all.len())].join(" "))).unwrap_or(0);
         format!("{} \u{2026} {}", clip(n, 30), clip(&all[at..].join(" "), 70))
     };
-    format!("{w}. What is there is called {}", names.iter().take(4).map(|n| format!("\u{201c}{}\u{201d}", short(n))).collect::<Vec<_>>().join(" and "))
+    format!("{w}. It says {} there", names.iter().take(4).map(|n| format!("\u{201c}{}\u{201d}", short(n))).collect::<Vec<_>>().join(" and "))
 }
 
 /// A step in plain words, for the notice.
@@ -4104,7 +4104,7 @@ mod tests {
             assert!(!needs_ok(&st(&real_name(&named(kind, name))), false), "{name}");
         }
         // The card says what is really there.
-        assert!(words_to_ok(&st("Delete mail")).contains("Delete mail") && !words_to_ok(&st("")).contains("called"));
+        assert!(words_to_ok(&st("Delete mail")).contains("Delete mail") && !words_to_ok(&st("")).contains("It says"));
         // An OK for a thing without a name isn't one for Delete.
         assert!(!same_step(&st(""), &st("Delete mail")) && same_step(&st(""), &st("Next")) && same_step(&st("Delete mail"), &st("Delete mail")));
         // A space presses what the keyboard is in, whatever is said of it.
@@ -4181,7 +4181,7 @@ mod tests {
         }
         // The card names what counts, whatever else is there.
         assert!(words_to_ok(&st("OK", "the bookmark")).contains("\u{201c}OK\u{201d}") && words_to_ok(&st("Send", "the sender's name")).contains("\u{201c}Send\u{201d}"));
-        assert!(words_to_ok(&st(&format!("{}{BESIDE}Delete", "Add ".repeat(50).trim()), "the next button")).contains("called \u{201c}Delete\u{201d}"));
+        assert!(words_to_ok(&st(&format!("{}{BESIDE}Delete", "Add ".repeat(50).trim()), "the next button")).contains("It says \u{201c}Delete\u{201d}"));
         assert!(words_to_ok(&st(&format!("{}delete it", "word ".repeat(40)), "x")).contains("delete it"));
         assert!(same_step(&st("Send (3)", "Send"), &st("Send (2)", "Send")) && !same_step(&st("Delete (3)", "Delete"), &st("Delete (14)", "Delete")));
         // "OK" in a window that asks whether to delete.

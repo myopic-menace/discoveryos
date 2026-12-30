@@ -432,7 +432,9 @@ fn asks_for_a_site(t: &str) -> bool {
     let host = site.unwrap_or(first).split(['/', ':']).next().unwrap_or("");
     let ends = host.rsplit_once('.').map(|(_, e)| e);
     // "notes.md" and "report.pdf" are files.
-    site.is_some() && !host.is_empty() || ends.is_some_and(|e| matches!(e, "com" | "org" | "net" | "io" | "gov" | "edu" | "tv" | "dev" | "app" | "co" | "uk" | "de" | "ca" | "us" | "me" | "ai" | "gg" | "fm" | "info"))
+    // The router's page, or something running at home.
+    let home = host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok();
+    site.is_some() && !host.is_empty() || home || ends.is_some_and(|e| matches!(e, "local" | "com" | "org" | "net" | "io" | "gov" | "edu" | "tv" | "dev" | "app" | "co" | "uk" | "de" | "ca" | "us" | "me" | "ai" | "gg" | "fm" | "info"))
 }
 
 fn words_of(t: &str) -> impl Iterator<Item = &str> {
@@ -464,6 +466,12 @@ fn names_app(what: &str, all: &[App]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_at_home_is_a_site_too() {
+        assert!(asks_for_computer("open 192.168.1.1 and press the login button", &[]) && asks_for_computer("go to localhost:8080", &[]) && asks_for_computer("open jellyfin.local", &[]));
+        assert!(!asks_for_computer("open 3.14", &[]) && !asks_for_computer("what is 192.168.1.1", &[]));
+    }
 
     fn some() -> Vec<App> {
         let e = |id: &str, body: &str| read(Path::new(&format!("/usr/share/applications/{id}.desktop")), &format!("[Desktop Entry]\nType=Application\nExec=x\n{body}")).unwrap();
