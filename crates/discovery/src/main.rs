@@ -1866,7 +1866,12 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
         window::doing(&format!("backing up your files to {}", c.name()));
         hint!("Backing up your files to {}. You can keep using the computer.\n", c.name());
     }
-    match backup::run(l, &mut c, &system, interactive, password.as_deref()) {
+    // The first one can take hours, with nobody at the computer: it used to
+    // fall asleep halfway. (One that runs by itself never holds off sleep.)
+    let awake = interactive.then(|| util::KeepAwake::new("DiscoveryOS", "Backing up your files"));
+    let ended = backup::run(l, &mut c, &system, interactive, password.as_deref());
+    drop(awake);
+    match ended {
         Ok(o) => {
             util::log(&format!("backup: finished to {} ({})", c.name(), o.folder));
             // A later failure is news again (5.52).
