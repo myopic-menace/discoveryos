@@ -2931,6 +2931,63 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     result
 }
 
+/// A local model gets precise corrections for malformed arguments, with
+/// nothing dispatched until its argument object fits the tool definition.
+fn run_local_tool(ctx: &Ctx, name: &str, raw: &Value, offered: &[Tool], changes: &mut Vec<(String, Value)>, wanted: &mut Vec<&'static str>, emit: &mut dyn FnMut(Event)) -> (Value, bool) {
+    let rejected = |why: &str| (json!({ "error": why, "note": "This call did not run. Correct just this call using the tool definition if still needed, or answer using what you already have." }), false);
+    if ctx.stop.load(Ordering::Relaxed) {
+        return rejected("The person stopped this answer.");
+    }
+    // A disabled tool gets the same explanation as before, even if the
+    // local model remembers its older name.
+    if let Some(o) = tools::refusal(ctx, name) {
+        return (o.result, false);
+    }
+    let original = match raw {
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v) => v,
+            Err(_) => return rejected("Arguments must be a complete JSON object."),
+        },
+        v => v.clone(),
+    };
+    if !original.is_object() {
+        return rejected("Arguments must be a JSON object.");
+    }
+    // Preserve the existing shorthand for a proposed plan of one step.
+    // It still needs the person's OK, and the plan tool must be on offer.
+    let alias = offered.iter().all(|t| t.name != name).then(|| crate::localai_actions::as_plan(name, &original)).flatten();
+    let (name, original) = match alias.as_ref() {
+        Some(p) => ("propose_plan", p),
+        None => (name, &original),
+    };
+    let Some(tool) = offered.iter().find(|t| t.name == name) else {
+        return rejected("That tool is not on offer. Use a tool from the definitions, or more_tools if available.");
+    };
+    let args = match tools::checked_local_args(name, original, &tool.params) {
+        Ok(a) => a,
+        Err(e) => return rejected(&e),
+    };
+    // A result that says "error" need not mean nothing changed. Don't let
+    // a local model submit the very same change a second time in this turn.
+    // For reads, normal tool-loop handling still applies.
+    let changes_things = match name {
+        "timers" => args["cancel"].as_str().is_some_and(|s| !s.trim().is_empty()),
+        "stopwatch" => args["action"] != "read",
+        "scheduled_jobs" => args["action"] != "list",
+        "today_list" => args["action"] != "read",
+        "run_command" => !crate::localai_shell::read_only(args["command"].as_str().unwrap_or("")),
+        "save_file" | "edit_file" | "page_to_android_app" | "make_picture" | "remember" | "set_timer" | "schedule_job" | "do_overnight" | "start_helper" | "draft_email" | "propose_plan" | "use_computer" => true,
+        _ => tool.group == "extra",
+    };
+    if changes_things {
+        if changes.iter().any(|(n, a)| n == name && a == &args) {
+            return (json!({ "error": "That exact change was already attempted in this answer; it was not run again.", "note": "Use the earlier result. If it went wrong, inspect what happened and say what wasn't done. Do not automatically repeat the change." }), false);
+        }
+        changes.push((name.into(), args.clone()));
+    }
+    (run_tool(ctx, name, &args, wanted, emit), true)
+}
+
 /// Drawing takes a while and reports how far along it is, so it runs here.
 fn picture_tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> tools::Outcome {
     let change = args["change_last_picture"].as_bool().unwrap_or(false);
@@ -3089,6 +3146,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
     let mut asked: Vec<String> = Vec::new();
+    let mut changes = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
     // says so too): a few words instead of a bare "…".
     if !ollama_loaded(&m.id) {
@@ -3299,17 +3357,16 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut look = None;
         for c in &calls {
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
-            let args = match &c["function"]["arguments"] {
-                Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
-                v => v.clone(),
-            };
-            job &= !does_the_job(&name);
-            let mut result = run_tool(ctx, &name, &args, wanted, emit);
-            pad.did(&name, &args, &result);
-            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
-                let ok = result["error"].is_null();
-                made_file |= ok;
-                file_failed = !ok;
+            let args = &c["function"]["arguments"];
+            let (mut result, ran) = run_local_tool(ctx, &name, args, &tl, &mut changes, wanted, emit);
+            if ran {
+                job &= !does_the_job(&name);
+                pad.did(&name, args, &result);
+                if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
+                    let ok = result["error"].is_null();
+                    made_file |= ok;
+                    file_failed = !ok;
+                }
             }
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
@@ -5327,6 +5384,83 @@ mod tests {
         let counted: String = (1..60).map(|n| format!("Step {n}: add one more spoonful of flour.\n")).collect();
         assert!(!repeating(&counted));
         assert!(!repeating(""));
+    }
+
+    #[test]
+    fn local_model_repairs_invalid_arguments_before_dispatch() {
+        let home = tmp_home("tool-repair");
+        let chat = Chat::new("", "local", 1);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let mut wanted = vec!["changing"];
+        let offered = tools::available(&ctx, false, &wanted);
+        let mut changes = Vec::new();
+        let mut events = Vec::new();
+        for raw in [json!("{broken"), Value::Null, json!(["hello"]), json!({"name":"notes.txt"}), json!({"name":"notes.txt","content":5})] {
+            let (v, ran) = run_local_tool(&ctx, "save_file", &raw, &offered, &mut changes, &mut wanted, &mut |e| events.push(e));
+            assert!(!ran && v["error"].is_string() && v["note"].is_string(), "{v}");
+        }
+        let (v, ran) = run_local_tool(&ctx, "calculate", &json!({"expression": 42}), &offered, &mut changes, &mut wanted, &mut |e| events.push(e));
+        assert!(!ran && v["error"].as_str().unwrap().contains("expression"));
+        let (v, ran) = run_local_tool(&ctx, "calculate", &json!("{\"expression\":\"6*7\"}"), &offered, &mut changes, &mut wanted, &mut |e| events.push(e));
+        assert!(ran);
+        assert_eq!(v["result"], "42");
+        let args = json!({"name":"notes.txt","content":"Keep this line.\nAnd this line."});
+        let (_, ran) = run_local_tool(&ctx, "save_file", &args, &offered, &mut changes, &mut wanted, &mut |e| events.push(e));
+        assert!(ran);
+        let made = outputs_dir(&home, &chat.id);
+        let files: Vec<_> = events.iter().filter_map(|e| match e { Event::File(p) => Some(p.clone()), _ => None }).collect();
+        assert_eq!(files.len(), 1, "an invalid call must not create a file");
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), "Keep this line.\nAnd this line.");
+        // The same save, as a JSON string rather than an object, must not
+        // create a second file. A missing nested replacement must not
+        // silently delete text.
+        let (v, ran) = run_local_tool(&ctx, "save_file", &json!(args.to_string()), &offered, &mut changes, &mut wanted, &mut |e| events.push(e));
+        assert!(!ran && v["error"].as_str().unwrap().contains("already attempted"));
+        let (v, ran) = run_local_tool(&ctx, "edit_file", &json!({"name":"notes.txt","changes":[{"find":"Keep this line."}]}), &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(!ran && v["error"].as_str().unwrap().contains("replace"));
+        let bad_edit = json!({"name":"notes.txt","changes":[{"find":"not present","replace":"new"}]});
+        let (v, ran) = run_local_tool(&ctx, "edit_file", &bad_edit, &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(ran && v["error"].is_string()); // The real editor tried and failed.
+        let (v, ran) = run_local_tool(&ctx, "edit_file", &bad_edit, &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(!ran && v["error"].as_str().unwrap().contains("already attempted"));
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), "Keep this line.\nAnd this line.");
+        assert_eq!(fs::read_dir(made).unwrap().filter_map(std::result::Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "txt")).count(), 1);
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn local_tool_checks_respect_disabled_tools_stop_and_legacy_edits() {
+        let home = tmp_home("tool-repair-switches");
+        let chat = Chat::new("", "local", 1);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let mut wanted = vec!["changing"];
+        let offered = tools::available(&ctx, false, &wanted);
+        let schema = &offered.iter().find(|t| t.name == "edit_file").unwrap().params;
+        let normalized = tools::checked_local_args("edit_file", &json!({"name":"a.txt","find":"word","replace":""}), schema).unwrap();
+        assert_eq!(normalized["changes"][0]["replace"], "");
+        assert!(tools::checked_local_args("edit_file", &json!({"name":"a.txt","changes":"not json"}), schema).is_err());
+        assert!(tools::checked_local_args("edit_file", &json!({"name":null,"find":"word","replace":""}), schema).unwrap().get("name").is_none());
+        let mut changes = Vec::new();
+        // A batch uses the same offered definitions: more_tools expands the
+        // next round's set without blocking another valid call in this one.
+        let (v, ran) = run_local_tool(&ctx, "more_tools", &json!({"groups":["time"]}), &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(ran && v["ok"].is_string() && wanted.contains(&"time"));
+        let (v, ran) = run_local_tool(&ctx, "calculate", &json!({"expression":"2+3"}), &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(ran && v["result"] == "5");
+        let next_round = tools::available(&ctx, false, &wanted);
+        assert!(next_round.iter().any(|t| t.name == "set_timer"));
+        let (_, ran) = run_local_tool(&ctx, "web_search", &json!({"query":"never send"}), &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(!ran);
+        stop.store(true, Ordering::Relaxed);
+        let (_, ran) = run_local_tool(&ctx, "save_file", &json!({"name":"no.txt","content":"no"}), &offered, &mut changes, &mut wanted, &mut |_| ());
+        assert!(!ran && changes.is_empty() && !outputs_dir(&home, &chat.id).exists());
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

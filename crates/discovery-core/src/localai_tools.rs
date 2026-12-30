@@ -323,6 +323,133 @@ fn tidy_args(args: &Value) -> Value {
     v
 }
 
+/// Prepare the small model's arguments before dispatch. Only the spellings
+/// the existing tools already understand are normalized. Never substitute
+/// an empty object for arguments that did not parse.
+pub(crate) fn checked_local_args(name: &str, raw: &Value, schema: &Value) -> std::result::Result<Value, String> {
+    let mut args = match raw {
+        Value::String(s) => serde_json::from_str(s).map_err(|_| "Arguments must be a complete JSON object.")?,
+        v => v.clone(),
+    };
+    if !args.is_object() {
+        return Err("Arguments must be a JSON object.".into());
+    }
+    // tidy_args accepts these spellings; an unrelated string must not turn
+    // into a false switch before we check it.
+    for k in ["inside_files", "change_last_picture", "wallpaper_style"] {
+        if let Some(s) = args[k].as_str() {
+            if !matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "false" | "no" | "0") {
+                return Err(format!("{k} must be true or false."));
+            }
+        }
+    }
+    args = tidy_args(&args);
+    // edit_file already accepts a bare change or a serialized list. Make
+    // those forms explicit before checking the individual required fields.
+    if name == "edit_file" {
+        let list = match &args["changes"] {
+            Value::String(t) => serde_json::from_str(t).map_err(|_| "changes must be a complete JSON array.")?,
+            Value::Null if args["find"].is_string() => json!([{ "find": args["find"], "replace": args["replace"] }]),
+            v => v.clone(),
+        };
+        if !list.is_null() {
+            args["changes"] = if list.is_object() { json!([list]) } else { list };
+            // The bare form has the same effect as one change in the list.
+            if let Some(o) = args.as_object_mut() {
+                o.remove("find");
+                o.remove("replace");
+            }
+        }
+    }
+    // An optional null has the same meaning as leaving the field out in
+    // the native tools. The third-party tool's own schema is authoritative.
+    if group_of(name).is_some() || matches!(name, "read_document" | "read_project_file" | "more_tools") {
+        omit_optional_nulls(schema, &mut args);
+    }
+    check_shape(schema, &args, "arguments")?;
+    // A plan step's content is conditional on its action. In particular a
+    // blank file is valid only when its text was supplied, not by omission.
+    if name == "propose_plan" {
+        for (i, step) in args["steps"].as_array().into_iter().flatten().enumerate() {
+            if step["action"] == "write_file" && !["text", "content", "body"].iter().any(|k| step[*k].is_string()) {
+                return Err(format!("arguments.steps[{i}] needs the file's text (an empty string only for an intentionally empty file)."));
+            }
+        }
+    }
+    Ok(args)
+}
+
+fn omit_optional_nulls(schema: &Value, value: &mut Value) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|k, v| !(v.is_null() && schema["properties"].get(k).is_some() && !schema["required"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some(k)))));
+        for (k, v) in fields {
+            if let Some(def) = schema["properties"].get(k) {
+                omit_optional_nulls(def, v);
+            }
+        }
+    } else if let Some(items) = value.as_array_mut() {
+        for item in items {
+            omit_optional_nulls(&schema["items"], item);
+        }
+    }
+}
+
+/// Check the object, required fields, primitive types, lists and enums used
+/// by Local AI's tool definitions. This is not a general JSON Schema engine:
+/// extra tools may specify other constraints, which their own runner must
+/// still enforce.
+fn check_shape(schema: &Value, value: &Value, path: &str) -> std::result::Result<(), String> {
+    let matches_type = |kind: &str| match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => true,
+    };
+    if let Some(kind) = schema["type"].as_str() {
+        if !matches_type(kind) {
+            return Err(format!("{path} must be {kind}."));
+        }
+    }
+    if let Some(kinds) = schema["type"].as_array() {
+        if !kinds.iter().filter_map(Value::as_str).any(matches_type) {
+            return Err(format!("{path} has the wrong value type."));
+        }
+    }
+    if let Some(choices) = schema["enum"].as_array() {
+        if !choices.contains(value) {
+            // Don't echo model-supplied values; the tool definition already
+            // tells the model the allowed choices.
+            return Err(format!("{path} must use one of the choices in the tool definition."));
+        }
+    }
+    if let Some(required) = schema["required"].as_array() {
+        for key in required.iter().filter_map(Value::as_str) {
+            if value.get(key).is_none() || value[key].is_null() {
+                return Err(format!("{path} is missing the required field {key}."));
+            }
+        }
+    }
+    if let Some(fields) = value.as_object() {
+        for (key, v) in fields {
+            if let Some(def) = schema["properties"].get(key) {
+                check_shape(def, v, &format!("{path}.{key}"))?;
+            } else if schema["additionalProperties"] == false {
+                return Err(format!("{path} has an unknown field."));
+            }
+        }
+    }
+    if let Some(items) = value.as_array().filter(|_| schema["items"].is_object()) {
+        for (i, v) in items.iter().enumerate() {
+            check_shape(&schema["items"], v, &format!("{path}[{i}]"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Every piece of text in a tool's result, as it reads.
 fn collect_words(v: &Value, out: &mut String) {
     match v {
