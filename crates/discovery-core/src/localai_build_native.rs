@@ -636,6 +636,9 @@ fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool
                 let shown = || words.chars().take(300).collect::<String>();
                 for s in &steps[i..j] {
                     match s {
+                        // The side menu can be pressed but isn't among the
+                        // words: what nothing says and can be pressed is there.
+                        Step::See(w) if !has(&words, w) && run(&[done.clone(), vec![format!("press {w}")]].concat(), false)?.is_ok() => {}
                         Step::See(w) if !has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be in the window and isn't. The window says: {}", shown()))),
                         Step::Gone(w) if has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be gone and is still in the window: {}", shown()))),
                         _ => {}
@@ -823,8 +826,12 @@ mod tests {
             Ok(Ok(words))
         });
         assert!(r == Ok(Ok(())) && said == ["2true", "0false"], "{r:?} {said:?}");
-        let r = do_test(&t[1].1, &mut runs, &mut |_, _| Ok(Ok("something".into())));
+        let mut nothing = |s: &[String], _: bool| Ok(if s.is_empty() { Ok("something".to_string()) } else { Err(format!("nothing says {}", s[0])) });
+        let r = do_test(&t[1].1, &mut runs, &mut nothing);
         assert!(matches!(&r, Ok(Err(e)) if e.contains("The window says: something")), "{r:?}");
+        // A place in the side menu is there when it can be pressed.
+        let r = do_test(&[Step::See("Months".into())], &mut runs, &mut |s, _| if s == ["press Months"] { Ok(Ok("July".into())) } else { nothing(s, false) });
+        assert_eq!(r, Ok(Ok(())));
     }
 
     #[test]
