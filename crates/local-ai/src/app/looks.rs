@@ -453,6 +453,29 @@ fn skills_and_schedules_look_right() {
     looks::none(out);
 }
 
+/// What is new in 5.161: the drop folder, off, on, and with a list.
+#[test]
+fn the_drop_folder_looks_right() {
+    let mut out = Vec::new();
+    let mut a = used("look-drop");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Drop));
+    a = look("drop folder off", a, &mut out);
+    let fill = |a: &App| {
+        drop::switch(&a.home, true).unwrap();
+        let e = |name: &str, state: drop::State, words: &str| drop::Entry { name: name.into(), at: 1, state, words: words.into(), place: a.home.clone() };
+        let list = [
+            e("Meeting with the roofers about the flat above the bakery, second part.m4a", drop::State::Done, "Its notes and every word are ready"),
+            e("Voice memo.mp3", drop::State::Waiting, "To hear a recording, Local AI needs its voice. Get it in Settings \u{203a} Voice; the file is done after that."),
+            e("holiday.zip", drop::State::NotDone, "A .zip file fits no job that is on."),
+        ];
+        let f = ai::data_dir(&a.home).join("drop.json");
+        std::fs::write(f, serde_json::json!({ "on": true, "list": list }).to_string()).unwrap();
+    };
+    fill(&a);
+    look("drop folder", a, &mut out);
+    looks::none(out);
+}
+
 /// Thousands of random presses in every part: nothing may crash,
 /// and Esc always leads back to the chat (`looks::Cat`).
 #[test]
@@ -531,6 +554,15 @@ fn draw_every_screen() {
     for (t, name, _) in TABS {
         all.push((format!("set-{name}"), Box::new(|| used("draw")), Some(Msg::OpenSettingsAt(t))));
     }
+    all.push(("drop-used".into(), Box::new(|| {
+        let mut a = used("draw");
+        drop::switch(&a.home, true).unwrap();
+        let e = |name: &str, state: drop::State, words: &str| drop::Entry { name: name.into(), at: 1, state, words: words.into(), place: a.home.clone() };
+        let list = [e("holiday.zip", drop::State::NotDone, "A .zip file fits no job that is on."), e("Team meeting.m4a", drop::State::Done, "Its notes and every word are ready")];
+        std::fs::write(ai::data_dir(&a.home).join("drop.json"), serde_json::json!({ "on": true, "list": list }).to_string()).unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Drop));
+        a
+    }), None));
     // The model library on a computer with a 16 GB card, in its states.
     let lib = |set: fn(&mut App)| -> Make {
         Box::new(move || {

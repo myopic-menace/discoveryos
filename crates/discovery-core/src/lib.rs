@@ -64,6 +64,7 @@ pub mod localai_apk;
 pub mod localai_apps;
 pub mod localai_page;
 pub mod localai_poster;
+pub mod localai_drop;
 pub mod localai_schedule;
 pub mod localai_shell;
 pub mod localai_slides;

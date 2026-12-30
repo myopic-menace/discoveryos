@@ -32,6 +32,7 @@ use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_drop as drop;
 use discovery_core::localai_schedule as jobs;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
@@ -80,6 +81,7 @@ pub enum Tab {
     Tools,
     Skills,
     Schedules,
+    Drop,
     Checkins,
     Phone,
     Voice,
@@ -88,12 +90,13 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, &str); 11] = [
+const TABS: [(Tab, &str, &str); 12] = [
     (Tab::General, "General", "emblem-system-symbolic"),
     (Tab::Models, "Models", "package-x-generic-symbolic"),
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
+    (Tab::Drop, "Drop folder", "folder-download-symbolic"),
     (Tab::Checkins, "Check-ins", "object-select-symbolic"),
     (Tab::Phone, "Phone", "smartphone-symbolic"),
     (Tab::Voice, "Voice", "audio-input-microphone-symbolic"),
@@ -615,6 +618,10 @@ pub enum Msg {
     PlanOn(String, bool),
     PlanRemove(String),
     PlanRun(String),
+    /// Settings › Drop folder: on or off, one of its jobs, an empty list.
+    DropOn(bool),
+    DropKind(&'static str, bool),
+    DropClear,
     PlaceText(String),
     PlaceFind,
     PlaceFound(Option<extras::Place>),
@@ -1000,6 +1007,7 @@ impl App {
         let damaged = ai::prefs_damaged(&h);
         let prefs = ai::load_prefs(&h);
         ai::tidy_old(&h, prefs.keep_days);
+        drop::kick(&h);
         ui::set_text_size(prefs.text_scale);
         let mut a = App {
             core,
@@ -1245,6 +1253,7 @@ impl App {
                         "settings-phone" => Tab::Phone,
                         "settings-skills" => Tab::Skills,
                         "settings-schedules" => Tab::Schedules,
+                        "settings-drop" => Tab::Drop,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -3078,6 +3087,8 @@ impl App {
                 let stopped = self.pulling.as_ref().map(|p| p.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let id = self.pulling.take().map(|p| p.0).unwrap_or_default();
                 self.pull_name.clear();
+                // A file in the drop folder may have waited for it.
+                drop::kick(&self.home);
                 if self.away && err.is_none() && !stopped {
                     self.tell("Your model is ready", &id);
                 }
@@ -3754,6 +3765,7 @@ impl App {
                 let stopped = self.addon.as_ref().map(|a| a.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let key = self.addon.take().map(|a| a.0).unwrap_or("");
                 let model = self.addon_model.take();
+                drop::kick(&self.home);
                 if key == "pictures" && err.is_none() {
                     // The model just got is the one used from now on.
                     if let Some(m) = model {
@@ -4133,6 +4145,9 @@ impl App {
             Msg::PlanOn(id, on) => self.plan_note = jobs::switch(&self.home, &id, on).err(),
             Msg::PlanRemove(id) => self.plan_note = Some(jobs::remove(&self.home, &id).map(|_| "Removed. Its chat is still there.".to_string()).unwrap_or_else(|e| e)),
             Msg::PlanRun(id) => self.plan_note = Some(jobs::run_now(&self.home, &id).map(|_| "Working on it now. The answer goes into its chat, with a notice; you can close Local AI.".to_string()).unwrap_or_else(|e| e)),
+            Msg::DropOn(on) => self.notice = drop::switch(&self.home, on).err(),
+            Msg::DropKind(id, on) => self.notice = drop::switch_kind(&self.home, id, on).err(),
+            Msg::DropClear => drop::clear(&self.home),
             Msg::PrefCheckins(on) => {
                 let mut next = self.prefs.clone();
                 next.checkins = on && self.account.set_up();
@@ -4790,7 +4805,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
