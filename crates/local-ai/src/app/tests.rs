@@ -1446,3 +1446,131 @@ fn what_could_not_be_done_is_said() {
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn what_was_typed_for_a_project_stays_however_it_is_left() {
+    let mut a = app("project-left");
+    let _ = a.update(Msg::NewProject);
+    let Sheet::Project(id) = a.sheet.clone() else { panic!("it opens") };
+    // Pressed again before anything was done with it: no second empty one.
+    let _ = a.update(Msg::NewProject);
+    assert_eq!((ai::list_projects(&a.home).len(), &a.sheet), (1, &Sheet::Project(id.clone())));
+    let _ = a.update(Msg::ProjName("Garden".into()));
+    a.proj_text = text_editor::Content::with_text("Zone 5b");
+    let _ = a.update(Msg::Escape);
+    let p = ai::load_project(&a.home, &id).unwrap();
+    assert_eq!((a.sheet == Sheet::None, p.name.as_str(), p.instructions.as_str()), (true, "Garden", "Zone 5b"));
+    // Another project, chat or page.
+    let _ = a.update(Msg::Sheet(Sheet::Project(id.clone())));
+    let _ = a.update(Msg::ProjName("Balcony".into()));
+    let _ = cosmic::Application::update(&mut a, Msg::NewProject);
+    assert_eq!(ai::load_project(&a.home, &id).unwrap().name, "Balcony");
+    assert_eq!(ai::list_projects(&a.home).len(), 2);
+    // An emptied name isn't kept, and a deleted project stays gone.
+    let _ = a.update(Msg::Sheet(Sheet::Project(id.clone())));
+    let _ = a.update(Msg::ProjName(" ".into()));
+    let _ = a.update(Msg::Sheet(Sheet::None));
+    assert_eq!(ai::load_project(&a.home, &id).unwrap().name, "Balcony");
+    let _ = a.update(Msg::Sheet(Sheet::Project(id.clone())));
+    let _ = a.update(Msg::ProjName("Gone".into()));
+    let _ = a.update(Msg::ProjDelete);
+    assert!(ai::load_project(&a.home, &id).is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn half_written_jobs_and_skills_wait_while_another_page_is_open() {
+    let mut a = app("half-written");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    let _ = a.update(Msg::PlanNew);
+    // Nothing typed yet: it closes.
+    let _ = a.update(Msg::SettingsTab(Tab::Models));
+    assert!(a.plan_form.is_none());
+    let _ = a.update(Msg::PlanNew);
+    let _ = a.update(Msg::PlanName("Water plants".into()));
+    let _ = a.update(Msg::SkillNew);
+    let _ = a.update(Msg::SkillWhen("When I ask for a recipe".into()));
+    let _ = a.update(Msg::SettingsTab(Tab::Models));
+    let _ = a.update(Msg::Sheet(Sheet::None));
+    let _ = a.update(Msg::Start(Start::Daily));
+    assert!(a.tab == Tab::Schedules && a.plan_form.as_ref().is_some_and(|f| f.name == "Water plants"));
+    assert!(a.skill_form.as_ref().is_some_and(|f| f.when == "When I ask for a recipe"));
+    let _ = a.update(Msg::PlanCancel);
+    let _ = a.update(Msg::SkillCancel);
+    assert!(a.plan_form.is_none() && a.skill_form.is_none());
+    // What is wrong with a calendar's address is said beside it.
+    let _ = a.update(Msg::CalText("my calendar".into()));
+    let _ = a.update(Msg::CalAdd);
+    assert!(a.mail.cal_error.is_some() && a.mail.error.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_notice_waits_until_somebody_looks() {
+    let mut a = app("notice-waits");
+    let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(9);
+    let words = "Download stopped.".to_string();
+    a.notice = Some(words.clone());
+    a.notice_seen = Some((words.clone(), long_ago));
+    a.focused = false;
+    let _ = a.update(Msg::Tick);
+    assert_eq!(a.notice.as_ref(), Some(&words));
+    a.focused = true;
+    let _ = a.update(Msg::Tick);
+    assert!(a.notice.is_some(), "its time starts now");
+    a.notice_seen = Some((words, long_ago));
+    let _ = a.update(Msg::Tick);
+    assert!(a.notice.is_none());
+    // Long words get the time it takes to read them.
+    let long = "word ".repeat(40);
+    a.notice = Some(long.clone());
+    a.notice_seen = Some((long, long_ago));
+    let _ = a.update(Msg::Tick);
+    assert!(a.notice.is_some());
+    // Enter while it answers says why nothing is sent.
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.draft = text_editor::Content::with_text("and roots?");
+    let _ = a.update(Msg::Send);
+    assert!(a.notice.as_ref().is_some_and(|n| n.contains("Still answering")) && a.draft.text().contains("roots"));
+    a.busy = None;
+    // A starter pressed twice writes its words once.
+    a.draft = text_editor::Content::new();
+    let _ = a.update(Msg::Start(Start::Writing));
+    let once = a.draft.text();
+    let _ = a.update(Msg::Start(Start::Writing));
+    assert_eq!(a.draft.text(), once);
+    // A name that couldn't be fetched can be put right.
+    a.pull_name = "qwen3.5:2bb".into();
+    a.pulling = Some(("qwen3.5:2bb".into(), 0, 0, Arc::new(AtomicBool::new(false))));
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some("There's no model called qwen3.5:2bb.".into()))));
+    assert_eq!(a.pull_name, "qwen3.5:2bb");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_new_chat_is_seen_when_it_is_asked_for() {
+    let mut a = app("new-chat-seen");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.sheet, Sheet::None);
+    let _ = a.update(Msg::NewProject);
+    let _ = a.update(Msg::TempChat);
+    assert!(a.sheet == Sheet::None && a.chat.temporary);
+    // The Today list stays beside the chat where there is room for both.
+    a.width = 1400.0;
+    a.place_beside();
+    let _ = a.update(Msg::Sheet(Sheet::Today));
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.sheet, Sheet::Today);
+    a.width = 600.0;
+    a.place_beside();
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.sheet, Sheet::None);
+    // The keyboard leaving a chat's name keeps it; Esc doesn't, nor stops an answer.
+    a.renaming = Some(("x".into(), "New name".into()));
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    let _ = a.update(Msg::Escape);
+    assert!(a.renaming.is_none() && !stop.load(Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&a.home);
+}

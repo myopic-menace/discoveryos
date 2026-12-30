@@ -342,7 +342,7 @@ impl App {
                     let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
                     let stop = quiet("Stop sharing", Some(Msg::FolderShare(f.clone(), false)));
                     rows.push(if self.narrow() {
-                        column![body(f.clone()), row![choice, fill(), stop].align_y(Alignment::Center)].spacing(8).into()
+                        column![body(f.clone()), ui::buttons(vec![choice.into(), stop])].spacing(8).into()
                     } else {
                         row![row![symbol("folder-symbolic", 16, Tone::Accent), body(f.clone())].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).into()
                     });
@@ -426,7 +426,7 @@ impl App {
                     let ctl: Element<Msg> = if is_shared && !own {
                         Space::new().into()
                     } else if own {
-                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).into()
+                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).wrap().into()
                     } else {
                         btn("Share it", Some(Msg::FolderShare(key.clone(), true)))
                     };
@@ -799,10 +799,8 @@ impl App {
             small(format!("{help} The address is kept on this computer only.")),
             row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
         ].spacing(8);
-        if a.has_mail() {
-            if let Some(e) = &self.mail.error {
-                add = add.push(body(e.clone()).tone(Tone::Warn));
-            }
+        if let Some(e) = &self.mail.cal_error {
+            add = add.push(body(e.clone()).tone(Tone::Warn));
         }
         rows.push(add.into());
         c = c.push(section("Calendars", rows));

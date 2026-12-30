@@ -88,6 +88,10 @@ impl App {
                 self.place = p;
             }
             PlaceMsg::Pick => {
+                if self.pulling.is_some() {
+                    self.notice = Some("Wait for the download to finish, or stop it, then move the models.".into());
+                    return Task::none();
+                }
                 let at = self.place.shown.clone();
                 return Task::perform(async move { rfd::AsyncFileDialog::new().set_title("A folder for your models").set_directory(if at.starts_with("/var") || !at.is_dir() { home() } else { at }).pick_folder().await.map(|f| f.path().to_path_buf()) }, |p| Msg::Place(PlaceMsg::Picked(p)));
             }
@@ -220,7 +224,7 @@ impl App {
         if let Some(w) = &p.missing {
             about = w.clone();
         }
-        rows.push(self.item(tilde(&p.shown), about, Some(btn("Change\u{2026}", self.pulling.is_none().then_some(Msg::Place(PlaceMsg::Pick))))));
+        rows.push(self.item(tilde(&p.shown), about, Some(btn("Change\u{2026}", Some(Msg::Place(PlaceMsg::Pick))))));
         for f in p.others.iter().take(3) {
             rows.push(self.item(format!("{} found in {}", count(f.models.len()), pl::shown(&f.dir).display()), format!("{} \u{00b7} no download needed", pl::list_words(f)), Some(go("Use them", Some(Msg::Place(PlaceMsg::Picked(Some(f.dir.clone()))))))));
         }

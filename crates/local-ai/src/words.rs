@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 const SIZE: Size = Size::new(600.0, 640.0);
 const BOX: &str = "words-ask";
+/// The words themselves, when none were highlighted.
+const GIVEN: &str = "words-given";
 const PAGE: &str = "words-page";
 
 /// Set when the new words are to be pasted, once the window is gone.
@@ -149,7 +151,7 @@ impl Words {
             Msg::Highlighted(t) => {
                 self.typing = t.is_empty();
                 self.given = Some(t);
-                return text_input::focus(Id::new(BOX));
+                return text_input::focus(Id::new(if self.typing { GIVEN } else { BOX }));
             }
             Msg::Model(m) => {
                 let there = m.is_some();
@@ -174,6 +176,10 @@ impl Words {
                 if !self.busy() && !self.words().trim().is_empty() {
                     self.ask.clear();
                     return self.start(Job::Own(t));
+                }
+                if self.typing && self.words().trim().is_empty() {
+                    // Nothing to do it to yet.
+                    return text_input::focus(Id::new(GIVEN));
                 }
             }
             Msg::Do(j) => return self.start(j),
@@ -262,7 +268,7 @@ impl Words {
     fn page(&self) -> Element<'_, Msg> {
         let words = self.given.as_deref().unwrap_or("");
         let given: Element<Msg> = if self.typing {
-            ui::field("Paste or type the words here", words).on_input(Msg::Typed).into()
+            ui::named(GIVEN, ui::field("Paste or type the words here", words).on_input(Msg::Typed))
         } else {
             // Enough to know it by: the page below is for the answer.
             let t = words.split_whitespace().collect::<Vec<_>>().join(" ");
