@@ -1,16 +1,13 @@
 package forge.app;
 
 import android.Manifest;
-import android.app.Activity;
+import android.app.*;
 import android.content.pm.PackageManager;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
+import android.hardware.*;
 import android.location.Location;
 import android.location.LocationManager;
-import android.os.Bundle;
-import android.widget.LinearLayout;
+import android.os.*;
+import android.widget.*;
 import java.time.LocalDate;
 
 // <part>

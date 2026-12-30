@@ -1,10 +1,9 @@
 package forge.app;
 
-import android.app.Activity;
+import android.app.*;
 import android.appwidget.AppWidgetManager;
-import android.content.ComponentName;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.content.*;
+import android.widget.*;
 
 // <part>
 public class MainActivity extends Activity {

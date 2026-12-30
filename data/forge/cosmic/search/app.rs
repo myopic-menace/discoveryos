@@ -49,7 +49,14 @@ pub fn found(recipes: &[Recipe], search: &str, order: usize) -> Vec<usize> {
             words.iter().all(|w| name.contains(w.as_str()))
         })
         .collect();
-    l.sort_by_key(|&i| (if order == 1 { recipes[i].minutes } else { 0 }, recipes[i].name.to_lowercase()));
+    l.sort_by(|&a, &b| {
+        let (a, b) = (&recipes[a], &recipes[b]);
+        let names = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        match order {
+            1 => a.minutes.cmp(&b.minutes).then(names), // b.cmp(&a) is the other way round
+            _ => names,
+        }
+    });
     l
 }
 // </part>

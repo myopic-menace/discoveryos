@@ -1,17 +1,8 @@
 package forge.app;
 
-import android.app.AlarmManager;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import java.time.LocalDate;
-import java.time.LocalTime;
-import java.time.ZonedDateTime;
+import android.app.*;
+import android.content.*;
+import java.time.*;
 
 // <part>
 /** A reminder every day at the same time. The phone forgets alarms when it restarts, so this sets it again then. */

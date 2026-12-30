@@ -1,13 +1,11 @@
 package forge.app;
 
-import android.app.Activity;
-import android.os.Bundle;
-import android.widget.EditText;
-import android.widget.LinearLayout;
+import android.app.*;
+import android.os.*;
+import android.widget.*;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 public class MainActivity extends Activity {
     private boolean bars;

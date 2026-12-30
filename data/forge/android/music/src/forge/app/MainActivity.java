@@ -1,20 +1,14 @@
 package forge.app;
 
 import android.Manifest;
-import android.app.Activity;
-import android.content.ComponentName;
-import android.content.ContentUris;
-import android.content.Context;
-import android.content.Intent;
-import android.content.ServiceConnection;
+import android.app.*;
+import android.content.*;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.os.Build;
-import android.os.IBinder;
+import android.os.*;
 import android.provider.MediaStore;
-import android.widget.LinearLayout;
-import java.util.ArrayList;
-import java.util.List;
+import android.widget.*;
+import java.util.*;
 
 /** The songs on the phone, and what is playing. */
 public class MainActivity extends Activity implements ServiceConnection {

@@ -1,18 +1,12 @@
 package forge.app;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.os.Bundle;
+import android.app.*;
+import android.os.*;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.TextView;
-import java.util.List;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
 
 // <part>
 /** A list with thousands of rows, a search, an order, and Undo. */

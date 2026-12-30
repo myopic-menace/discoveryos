@@ -1,25 +1,13 @@
 package forge.app;
 
-import android.content.Context;
+import android.content.*;
 import android.content.pm.PackageManager;
-import android.health.connect.AggregateRecordsRequest;
-import android.health.connect.AggregateRecordsResponse;
-import android.health.connect.HealthConnectException;
-import android.health.connect.HealthConnectManager;
-import android.health.connect.InsertRecordsResponse;
-import android.health.connect.LocalTimeRangeFilter;
-import android.health.connect.ReadRecordsRequestUsingFilters;
-import android.health.connect.ReadRecordsResponse;
-import android.health.connect.datatypes.Metadata;
-import android.health.connect.datatypes.StepsRecord;
-import android.health.connect.datatypes.WeightRecord;
+import android.health.connect.*;
+import android.health.connect.datatypes.*;
 import android.health.connect.datatypes.units.Mass;
-import android.os.Build;
-import android.os.OutcomeReceiver;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.util.List;
+import android.os.*;
+import java.time.*;
+import java.util.*;
 import java.util.function.Consumer;
 
 // <part>

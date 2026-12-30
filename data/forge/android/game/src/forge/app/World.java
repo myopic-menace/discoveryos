@@ -1,8 +1,6 @@
 package forge.app;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Random;
+import java.util.*;
 
 // <part>
 /** The rules, in made-up units: 100 wide, 150 high. No Android, so they can be tested. */

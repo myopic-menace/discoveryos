@@ -1,17 +1,14 @@
 package forge.app;
 
 import android.Manifest;
-import android.app.Activity;
-import android.app.NotificationManager;
-import android.app.TimePickerDialog;
-import android.content.Intent;
+import android.app.*;
+import android.content.*;
 import android.content.pm.PackageManager;
-import android.os.Build;
-import android.os.Bundle;
+import android.os.*;
 import android.provider.Settings;
 import android.text.format.DateFormat;
-import android.widget.LinearLayout;
-import java.util.Calendar;
+import android.widget.*;
+import java.util.*;
 
 // <part>
 public class MainActivity extends Activity {

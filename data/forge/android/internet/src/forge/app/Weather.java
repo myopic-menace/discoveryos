@@ -1,11 +1,9 @@
 package forge.app;
 
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 import org.json.JSONException;
 import org.json.JSONObject;
 

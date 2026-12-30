@@ -1,12 +1,9 @@
 package forge.app;
 
-import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.view.MotionEvent;
-import android.view.View;
-import java.util.List;
+import android.content.*;
+import android.graphics.*;
+import android.view.*;
+import java.util.*;
 
 // <part>
 /** A line or bars with a scale and a goal. A finger on it says the value there. */
