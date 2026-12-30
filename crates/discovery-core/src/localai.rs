@@ -3463,7 +3463,16 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
             if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool()) && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
-                if !told_undone {
+                let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
+                if let Some((rest, args)) = spoken {
+                    // The whole changed file is in the answer: put it in the file.
+                    emit(Event::TakeBack(text.clone()));
+                    text = rest;
+                    if !text.is_empty() {
+                        emit(Event::Text(text.clone()));
+                    }
+                    calls.push(json!({ "function": { "name": "edit_file", "arguments": args } }));
+                } else if !told_undone {
                     told_undone = true;
                     emit(Event::TakeBack(text.clone()));
                     match (n, change_it_now(&req.chat)) {
@@ -3476,8 +3485,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         }
                     }
                     continue;
-                }
-                if let Some(w) = n.words() {
+                } else if let Some(w) = n.words() {
                     emit(Event::Text(format!("\n\n*{w}*")));
                 }
             }
@@ -3920,10 +3928,48 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
 }
 
+/// "The spreadsheet now looks like this:" and the changed file in a block:
+/// the words around it, and the edit it stands for. Only when the block is
+/// plainly the newest file, whole.
+fn spoken_change(chat: &Chat, text: &str) -> Option<(String, Value)> {
+    let f = newest_to_change(chat)?;
+    let old = small_made_file(Path::new(&f), 0)?;
+    let (before, rest) = text.split_once("```")?;
+    let (block, after) = rest.split_once('\n')?.1.split_once("```")?;
+    let (old, new) = (old.trim(), block.trim());
+    let (was, now) = (old.lines().count(), new.lines().count());
+    let whole = was > 2 && new.lines().next() == old.lines().next() && now + 1 >= was && !new.lines().any(|l| matches!(l.trim(), "..." | "\u{2026}"));
+    if !whole || new == old || after.contains("```") {
+        return None;
+    }
+    let rest = [before, after].iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    Some((rest, json!({ "name": Path::new(&f).file_name()?.to_string_lossy(), "changes": [{ "find": old, "replace": new }] })))
+}
+
+fn newest_to_change(chat: &Chat) -> Option<String> {
+    chat.msgs.iter().rev().find_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().filter(|a| !a.image).map(|a| a.path.clone())).find(|f| can_change(Path::new(f))))
+}
+
+#[test]
+fn a_change_written_into_the_answer_is_found() {
+    let d = std::env::temp_dir().join(format!("spoken-change-{}", std::process::id()));
+    fs::create_dir_all(&d).unwrap();
+    let f = d.join("bills.csv");
+    fs::write(&f, "Item,Amount\nRent,1340\nPhone,25\nTotal,=SUM(B2:B3)\n").unwrap();
+    let mut c = Chat::new("", "m", 1);
+    c.msgs = vec![Msg { files: vec![f.to_string_lossy().into_owned()], ..Default::default() }, Msg::ask("Add the internet, 45")];
+    let (rest, args) = spoken_change(&c, "I've added it. It now looks like this:\n\n```csv\nItem,Amount\nRent,1340\nPhone,25\nInternet,45\nTotal,=SUM(B2:B4)\n```\n").unwrap();
+    assert_eq!((rest.as_str(), args["name"].as_str(), args["changes"][0]["replace"].as_str()), ("I've added it. It now looks like this:", Some("bills.csv"), Some("Item,Amount\nRent,1340\nPhone,25\nInternet,45\nTotal,=SUM(B2:B4)")));
+    for not in ["I've added it.", "```\nInternet,45\n```", "```\nItem,Amount\n...\nInternet,45\nTotal,1\n```", "```\nItem,Amount\nRent,1340\nPhone,25\nTotal,=SUM(B2:B3)\n```"] {
+        assert!(spoken_change(&c, not).is_none(), "{not}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The change asked for once more, with the file's name and its text, so
 /// that the next thing the model writes is the call.
 fn change_it_now(chat: &Chat) -> Option<String> {
-    let f = chat.msgs.iter().rev().find_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().filter(|a| !a.image).map(|a| a.path.clone())).find(|f| can_change(Path::new(f))))?;
+    let f = newest_to_change(chat)?;
     let name = Path::new(&f).file_name()?.to_string_lossy().into_owned();
     let now = small_made_file(Path::new(&f), 0).filter(|t| t.len() < 6000).map(|t| format!(" Its text now:\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
     Some(format!("(From the app, not the person.) {name} hasn't been changed yet. Only edit_file changes it; saying so in an answer doesn't.{now} Call edit_file now, with name \"{name}\" and the changes the person asked for, a total or anything else that goes with them too. Answer after it has run."))
