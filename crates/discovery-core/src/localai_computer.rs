@@ -2308,6 +2308,17 @@ fn only_goes_there(s: &Session, last: Option<&Step>, now: &Step) -> bool {
     contains_word(&place, "search") && !text.contains("://") && words(&text).iter().all(|w| theirs.contains(w))
 }
 
+/// "the Reply button in Firefox" is "the Reply button".
+fn without_app(target: &str, app: &str) -> String {
+    let t = target.trim().trim_end_matches('.');
+    if app.is_empty() {
+        return t.into();
+    }
+    let low = t.to_lowercase();
+    let a = app.to_lowercase();
+    [format!(" in {a}"), format!(" (in {a})"), format!(" in the {a} window"), format!(" of {a}"), format!(" in the {a}")].iter().find_map(|e| low.strip_suffix(e.as_str())).filter(|h| !h.trim().is_empty() && low.len() == t.len()).map_or(t.to_string(), |h| t[..h.len()].trim_end().to_string())
+}
+
 /// Put the step's place, or places, exactly on what it is about. Gives back
 /// why not, when that isn't there; the second time running the model is taken
 /// at its word, as a close-up can be misread too.
@@ -2316,14 +2327,16 @@ fn take_aim(eyes: &mut dyn Eyes, shot: &Shot, step: &mut Step, doubted: &mut Str
         return None;
     }
     let (Some(x), Some(y)) = (step.x, step.y) else { return None };
-    let what = if step.app.is_empty() || step.target.is_empty() { step.target.clone() } else { format!("{} (in {})", step.target, step.app) };
+    // Without the app's name: the piece shows no Firefox, and Qwen3 VL 8B then
+    // says "the Reply button (in Firefox)" isn't there, with Reply in plain sight.
+    let what = without_app(&step.target, &step.app);
     match aim(eyes, shot, &what, x, y, stop) {
         Some((x, y)) => {
             (step.x, step.y) = (Some(x), Some(y));
             doubted.clear();
             // Where it is dropped matters as much; not found, it stays as given.
             if let ("drag", Some(a), Some(b)) = (step.action.as_str(), step.to_x, step.to_y) {
-                if let Some((a, b)) = aim(eyes, shot, &step.to, a, b, stop) {
+                if let Some((a, b)) = aim(eyes, shot, &without_app(&step.to, &step.app), a, b, stop) {
                     (step.to_x, step.to_y) = (Some(a), Some(b));
                 }
             }
@@ -4146,6 +4159,14 @@ mod tests {
         let mut d = W(vec![win("Firefox", true, 0, 500), win("Mail", false, 500, 500)], vec![vec![], has("Delete mail", (780, 240, 40, 20))], 0, vec![]);
         let (end, notes) = go(&mut d, vec![click, click]);
         assert!(matches!(&end, End::Ask(st) if st.real == "Delete mail") && d.3.is_empty() && notes[0].contains("came to the front"), "{end:?} {notes:?}");
+    }
+
+    #[test]
+    fn the_closer_look_asks_without_the_app() {
+        assert_eq!(without_app("the Reply button in Firefox", "Firefox"), "the Reply button");
+        assert_eq!(without_app("the Reply button (in Firefox).", "Firefox"), "the Reply button");
+        assert_eq!(without_app("the link Install in Firefox now", "Firefox"), "the link Install in Firefox now");
+        assert_eq!(without_app("the star in the row of Eli Park", "Mail"), "the star in the row of Eli Park");
     }
 
     #[test]
