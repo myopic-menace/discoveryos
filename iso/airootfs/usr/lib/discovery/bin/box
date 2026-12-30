@@ -124,8 +124,9 @@ export_new_apps() {
     # One that was taken off inside the box leaves your apps too: its entry
     # would open nothing.
     while IFS= read -r app; do
-        [ -n "$app" ] && ! grep -Fxq -- "$app" <<< "$now" || continue
-        rm -f "$HOME/.local/share/applications/$name-$app"
+        if [ -n "$app" ] && ! grep -Fxq -- "$app" <<< "$now"; then
+            rm -f "$HOME/.local/share/applications/$name-$app"
+        fi
     done < <(cat "$STATE/$name.apps" 2>/dev/null)
     mv "$next" "$STATE/$name.apps"
 }
