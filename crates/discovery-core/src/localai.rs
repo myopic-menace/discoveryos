@@ -26,6 +26,9 @@ use std::sync::Arc;
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
 const MAX_ROUNDS: usize = 14;
+/// With a notepad and a check at the end, a model on this computer may take
+/// more of them: they cost nothing, and the same ask three times still ends it.
+const LONG_ROUNDS: usize = 40;
 
 // ---------------------------------------------------------------- where things live
 
@@ -865,6 +868,9 @@ pub struct Prefs {
     /// The model that looks at the screen ("" = the one that suits this computer).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub computer_model: String,
+    /// The model that plans long jobs on the screen: empty picks one, "off" none.
+    #[serde(default)]
+    pub long_model: String,
     /// Don't listen while it uses the computer (it listens by default, so
     /// the person can steer it or say stop, when the voice add-on is there).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -929,7 +935,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -3132,8 +3138,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if !ollama_loaded(&m.id) {
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
-    for _round in 0..MAX_ROUNDS {
+    let mut pad = LongJob::new(req);
+    for round in 0..LONG_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
+        if let Some(note) = pad.before_round(round, m, stop, emit) {
+            msgs.push(json!({ "role": "user", "content": note }));
+        }
         ctx.cache.validate(&req.home, stop)?;
         fit_results(&mut msgs, room_for(m));
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
@@ -3307,6 +3317,19 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "user", "content": "(From the app, not the person.) Nothing came through. Answer the person now, in plain words, with what you know so far." }));
             continue;
         }
+        // Said to be done: is it?
+        if calls.is_empty() && !cut && !stop.load(Ordering::Relaxed) {
+            match pad.at_the_end(round, m, &text, stop, emit) {
+                AtEnd::GoOn(note) => {
+                    emit(Event::TakeBack(text.clone()));
+                    msgs.push(json!({ "role": "assistant", "content": text }));
+                    msgs.push(json!({ "role": "user", "content": note }));
+                    continue;
+                }
+                AtEnd::Add(words) => emit(Event::Text(format!("\n\n*{words}*"))),
+                AtEnd::Fine => {}
+            }
+        }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {
                 emit(Event::CutShort);
@@ -3326,6 +3349,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             };
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
+            pad.did(&name, &args, &result);
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
                 made_file |= ok;
@@ -3345,6 +3369,142 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
     }
     Err(TOO_MANY_ROUNDS.into())
+}
+
+/// A question to a model on this computer whose answer has a given form.
+/// None: it didn't answer, or was stopped.
+fn ask_in_form(m: &Model, question: &str, form: &Value, stop: &AtomicBool) -> Option<Value> {
+    let mut options = run_options(&m.id);
+    careful(&mut options);
+    options["num_predict"] = json!(1500);
+    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": question }], "stream": true, "format": form, "options": options });
+    if m.think {
+        body["think"] = json!(false);
+    }
+    let mut out = String::new();
+    stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+        if let Ok(v) = serde_json::from_str::<Value>(l) {
+            out.push_str(v["message"]["content"].as_str().unwrap_or(""));
+        }
+    })
+    .ok()?;
+    let out = out.rfind("</think>").map_or(out.as_str(), |i| &out[i + 8..]);
+    serde_json::from_str(out.trim()).ok().filter(|_| !stop.load(Ordering::Relaxed))
+}
+
+/// What is kept about an answer that takes many tools: a notepad with the
+/// parts of the job once it runs past a handful of steps (localai_pad.rs),
+/// and what was really done, so that "done" can be checked.
+struct LongJob {
+    job: String,
+    pad: crate::localai_pad::Pad,
+    did: Vec<String>,
+    began: i64,
+    home: PathBuf,
+    /// Sent back once already.
+    sent_back: bool,
+    /// Why the last job on the screen, or the last file, didn't come off.
+    failed: Option<String>,
+    /// This tool keeps notes of its own and says itself what is done.
+    own_notes: bool,
+}
+
+enum AtEnd {
+    Fine,
+    GoOn(String),
+    Add(String),
+}
+
+/// The notepad is put before the model again after this many rounds.
+const PAD_ROUNDS: usize = 4;
+
+impl LongJob {
+    fn new(req: &Request) -> LongJob {
+        // Only when the newest message is the person's own. After a helper's
+        // report the one before it is an older job, which is done.
+        let own = req.chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs).map_or("", |m| m.text.as_str());
+        LongJob { job: crate::library::clip(own.trim(), 4000).0.to_string(), pad: Default::default(), did: Vec::new(), began: crate::util::now_unix(), home: req.home.clone(), sent_back: false, failed: None, own_notes: false }
+    }
+
+    fn did(&mut self, name: &str, args: &Value, result: &Value) {
+        self.own_notes |= matches!(name, "build_app" | "research");
+        let failed = result["error"].as_str().map(str::to_string).or_else(|| (result["finished"] == false).then(|| result["why"].as_str().unwrap_or("it stopped before the end").to_string()));
+        let what = crate::library::clip(&args.to_string(), 160).0;
+        self.did.push(match &failed {
+            Some(e) => format!("- {name} {what}: did NOT work: {}", crate::library::clip(e, 160).0),
+            None => format!("- {name} {what}: worked"),
+        });
+        if name == "use_computer" {
+            self.failed = failed;
+        }
+    }
+
+    fn what_was_done(&self) -> String {
+        let from = self.did.len().saturating_sub(40);
+        let files = crate::localai_computer::files_since(&self.home, self.began);
+        let files = if files.is_empty() { String::new() } else { format!("\nThese files are there now, made or changed since then (names only): {}", files.join(", ")) };
+        format!("{}{files}", self.did[from..].join("\n"))
+    }
+
+    fn check(&mut self, round: usize, m: &Model, stop: &AtomicBool) -> Option<crate::localai_pad::Found> {
+        use crate::localai_pad::Pad;
+        let v = ask_in_form(m, &self.pad.check_question(&self.job, &self.what_was_done(), false), &Pad::check_form(), stop)?;
+        v["parts"].is_array().then(|| self.pad.note(&v, &self.job, round))
+    }
+
+    fn before_round(&mut self, round: usize, m: &Model, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Option<String> {
+        use crate::localai_pad as pad;
+        if self.own_notes || self.job.is_empty() || round < pad::HANDFUL {
+            return None;
+        }
+        if !self.pad.made {
+            emit(Event::Status("Writing down the parts of the job\u{2026}".into()));
+            let parts = ask_in_form(m, &pad::parts_question(&self.job), &pad::parts_form(), stop).map(|v| pad::read_parts(&v, &self.job)).unwrap_or_default();
+            self.pad.take(parts, round);
+        } else if round < self.pad.checked + PAD_ROUNDS {
+            return None;
+        }
+        if !self.pad.in_use() || stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        emit(Event::Status("Going over what is done and what is left\u{2026}".into()));
+        self.pad.checked = round;
+        self.check(round, m, stop);
+        Some(format!("(From the app, not the person.){}Go on with the job. When every part is done, answer the person.", self.pad.told()))
+    }
+
+    fn at_the_end(&mut self, round: usize, m: &Model, text: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> AtEnd {
+        // A job on the screen that failed is never told as done.
+        if let Some(why) = self.failed.take().filter(|_| !admits(text)) {
+            return AtEnd::Add(format!("This wasn't finished: {}.", only_words(&why).trim_end_matches('.')));
+        }
+        if self.own_notes || !self.pad.in_use() {
+            return AtEnd::Fine;
+        }
+        emit(Event::Status("Checking that it is really done\u{2026}".into()));
+        let Some(f) = self.check(round, m, stop) else { return AtEnd::Fine };
+        if f.not.is_empty() || admits(text) {
+            return AtEnd::Fine;
+        }
+        if !std::mem::replace(&mut self.sent_back, true) {
+            let list: Vec<String> = f.not.iter().map(|(w, _)| format!("- {w}")).collect();
+            return AtEnd::GoOn(format!("(From the check, not the person.) This isn't done yet, as far as what you did shows:\n{}\nDo it now with your tools. If it is done after all, or can't be done, answer the person and say plainly what is and what isn't done.", list.join("\n")));
+        }
+        AtEnd::Add(self.pad.sum(&f))
+    }
+}
+
+/// Words that may come from a page, as plain words: no links, no Markdown.
+fn only_words(t: &str) -> String {
+    let t: String = t.split_whitespace().filter(|w| !w.contains("://") && !w.to_lowercase().contains("www.")).collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().filter(|c| !crate::localai_actions::hidden(*c) && !"[]()*_`#<>|!~\\".contains(*c)).collect();
+    crate::library::clip(t.trim(), 300).0.to_string()
+}
+
+/// Does this answer own up to something not having worked?
+fn admits(text: &str) -> bool {
+    let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
+    ["n't ", " not ", " cannot ", " unable ", " failed", " stopped", " paused", " unfinished", " incomplete", " still needs", " still to ", " waiting", " waits "].iter().any(|w| t.contains(w))
 }
 
 /// Goes with the picture of a page the model just made.
@@ -4086,6 +4246,38 @@ mod table_tests {
         let code = "```\n| a | b |\n|---|---|\n```";
         assert_eq!(super::tables_as_text(code), code);
         assert_eq!(super::tables_as_text("a | b"), "a | b");
+    }
+}
+
+#[cfg(test)]
+mod long_jobs {
+    use super::*;
+
+    fn job(text: &str) -> LongJob {
+        let mut chat = Chat::default();
+        chat.msgs.push(Msg { user: true, text: text.into(), ..Default::default() });
+        LongJob { job: text.into(), pad: Default::default(), did: vec![], began: crate::util::now_unix() + 9, home: PathBuf::from("/nowhere"), sent_back: false, failed: None, own_notes: false }
+    }
+
+    #[test]
+    fn a_failed_job_is_never_told_as_done() {
+        let m = Model::default();
+        let (stop, mut quiet) = (AtomicBool::new(false), |_: Event| {});
+        let mut j = job("save it");
+        j.did("use_computer", &json!({ "task": "save it" }), &json!({ "finished": false, "why": "It was going in circles." }));
+        assert!(j.did[0].contains("did NOT work: It was going in circles."));
+        match j.at_the_end(1, &m, "All done, it's saved.", &stop, &mut quiet) {
+            AtEnd::Add(w) => assert_eq!(w, "This wasn't finished: It was going in circles."),
+            _ => panic!(),
+        }
+        j.did("use_computer", &json!({}), &json!({ "finished": false, "why": "x" }));
+        assert!(matches!(j.at_the_end(1, &m, "I couldn\u{2019}t finish it.", &stop, &mut quiet), AtEnd::Fine));
+        // It worked the second time.
+        j.did("use_computer", &json!({}), &json!({ "finished": false, "why": "x" }));
+        j.did("use_computer", &json!({}), &json!({ "finished": true }));
+        assert!(matches!(j.at_the_end(1, &m, "Done.", &stop, &mut quiet), AtEnd::Fine));
+        // A quick question never gets a notepad.
+        assert!(j.before_round(crate::localai_pad::HANDFUL - 1, &m, &stop, &mut quiet).is_none() && !j.pad.made);
     }
 }
 
