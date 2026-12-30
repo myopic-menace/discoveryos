@@ -64,7 +64,7 @@ async fn ask_open() -> Result<Option<PathBuf>, String> {
 }
 
 async fn ask_save(name: String) -> Result<Option<PathBuf>, String> {
-    match file_chooser::save::Dialog::new().title("Save the weights").file_name(name).save_file().await {
+    match file_chooser::save::Dialog::new().title("Save the weights".to_string()).file_name(name).save_file().await {
         Ok(r) => Ok(r.url().and_then(|u| u.to_file_path().ok())),
         Err(file_chooser::Error::Cancelled) => Ok(None),
         Err(e) => Err(e.to_string()),
