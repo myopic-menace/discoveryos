@@ -559,9 +559,11 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         } else {
             String::new()
         };
+        // Said, or a small model writes the email into a file and calls it sent.
+        let mail = if crate::localai_today::account(ctx.home).has_mail() { "" } else { " There is no step for email, as no mail account is connected: when they ask you to email somebody, write the email in your answer, say plainly that you couldn't send it, and that they can connect their mail in Settings \u{203a} Check-ins. Don't put it in a file or on a list instead." };
         // Only the steps it can do now: "add_to_note (path: ...)" is add_to_note.
         let steps: Vec<&str> = can.iter().flat_map(|c| c.split("; ")).filter_map(|c| c.split(' ').next()).filter(|c| crate::localai_actions::ACTIONS.contains(c)).collect();
-        add("propose_plan", "act", &format!("Whenever the person asks you to change something in their files, mail or lists, don't do it yourself (a new document, letter, sheet or deck to hand them is save_file, not this): call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+        add("propose_plan", "act", &format!("Whenever the person asks you to change something in their files, mail or lists, don't do it yourself (a new document, letter, sheet or deck to hand them is save_file, not this): call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{mail}{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
     }
     {
         let ks = crate::localai_skills::on(ctx.home, p);
@@ -1094,6 +1096,9 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
         if lost > 0 && first(format!("lines lost {}", f.display())) {
             return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
         }
+    }
+    if let Some(same) = crate::localai_actions::just_as_well(ctx.home, p, &asked, &g).filter(|_| first("which one".into())) {
+        return Err(format!("More than one file fits what the person said: {}. Nothing was laid out. Unless they said before which one they mean, ask them now, naming these files, and don't pick one yourself.", same.join(", ")));
     }
     if let Some(left) = crate::localai_actions::left_out(ctx.home, p, &asked, &g).filter(|_| first("left out".into())) {
         return Err(format!("The person asked for all of them, and these are in the same folder but not in the plan: {left}. Nothing was laid out yet. Call propose_plan again with a move step for every file they meant."));

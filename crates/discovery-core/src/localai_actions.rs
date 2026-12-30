@@ -264,6 +264,27 @@ pub fn left_out(home: &Path, p: &Plan, asked: &str, g: &crate::ai::Guard) -> Opt
     (!left.is_empty()).then(|| left.join(", "))
 }
 
+/// "My report", when there are two: the files that fit what was said just
+/// as well as the one a plan picked.
+pub fn just_as_well(home: &Path, p: &Plan, asked: &str, g: &crate::ai::Guard) -> Option<Vec<String>> {
+    let split = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let said = split(asked);
+    // These say which one.
+    if ["all", "every", "each", "both", "newest", "latest", "last", "recent", "oldest", "first", "biggest", "largest", "smallest", "any", "files"].iter().any(|w| said.iter().any(|s| s == w)) {
+        return None;
+    }
+    let named: Vec<PathBuf> = p.steps.iter().filter(|s| matches!(s.action.as_str(), "move" | "write_file")).map(|s| crate::ai::meant(home, &s.path)).filter(|f| f.is_file()).collect();
+    let [one] = named.as_slice() else { return None };
+    let stem = |f: &Path| f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let fits: Vec<String> = split(&stem(one)).into_iter().filter(|w| said.contains(w)).collect();
+    if fits.is_empty() || fits.len() == split(&stem(one)).len() {
+        return None;
+    }
+    let mut same: Vec<String> = fs::read_dir(one.parent()?).ok()?.flatten().map(|e| e.path()).filter(|f| f.is_file() && f.extension() == one.extension() && fits.iter().all(|w| split(&stem(f)).contains(w)) && g.existing(&f.to_string_lossy(), home).is_ok()).filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+    same.sort();
+    (same.len() > 1 && same.len() <= 12).then_some(same)
+}
+
 fn plan_file(home: &Path, chat: &str) -> PathBuf {
     let safe: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     localai::data_dir(home).join("plans").join(format!("{safe}.json"))
@@ -461,6 +482,12 @@ mod tests {
         let one = from_args(&json!({ "steps": [{ "action": "move", "path": "/Documents/a.pdf", "to": "/Documents/P/" }] })).unwrap();
         assert_eq!(left_out(&h, &one, "move all the pdfs", &g).as_deref(), Some("b.pdf"));
         assert!(left_out(&h, &one, "move a.pdf", &g).is_none() && left_out(&h, &one, "move all the photos", &g).is_none());
+        for n in ["report-spring.txt", "report-autumn.txt"] {
+            fs::write(h.join("Documents").join(n), "x").unwrap();
+        }
+        let one = from_args(&json!({ "steps": [{ "action": "move", "path": "~/Documents/report-spring.txt", "to": "~/Documents/final-report.txt" }] })).unwrap();
+        assert_eq!(just_as_well(&h, &one, "rename my report to final-report.txt", &g).unwrap(), ["report-autumn.txt", "report-spring.txt"]);
+        assert!(just_as_well(&h, &one, "rename my spring report", &g).is_none() && just_as_well(&h, &one, "rename the newest report", &g).is_none());
         // Later steps may use what earlier ones make.
         assert_eq!(check(json!([{ "action": "make_folder", "path": "~/Documents/A/B" }, { "action": "write_file", "path": "~/Documents/A/n.txt", "text": "n" }, { "action": "move", "path": "~/Documents/A/n.txt", "to": "~/Documents/A/B" }, { "action": "add_todo", "text": "t" }]), false), Ok(()));
         let _ = fs::remove_dir_all(&h);
