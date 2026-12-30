@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+body { margin: 0; padding: calc(var(--top, 0px) + 20px) 20px calc(var(--bottom, 0px) + 20px); color: #F4F6FA; font: 16px sans-serif; background: linear-gradient(#04091A, #141F38 55%, #000103) fixed; min-height: 100vh; box-sizing: border-box; }
+button { font: inherit; min-height: 48px; padding: 0 24px; border: 0; border-radius: 99px; background: #B4C0FF; color: #060A14; }
+</style>
+<h1 id="count"></h1>
+<button id="add">Count</button>
+<script>
+const at = () => Number(Phone.load('count') || 0);
+const draw = () => { document.getElementById('count').textContent = at(); };
+document.getElementById('add').onclick = () => { Phone.save('count', String(at() + 1)); Phone.buzz(20); draw(); };
+// The phone's back key. Say true when the page went back itself, false to leave the app.
+window.onBack = () => false;
+draw();
+</script>
+</html>
