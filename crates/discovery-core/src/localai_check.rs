@@ -73,6 +73,9 @@ fn plain(line: &str) -> String {
 
 /// What is inside the braces `s` starts with, and where they end.
 fn braces(s: &str) -> Option<(String, usize)> {
+    if !s.starts_with('{') {
+        return None;
+    }
     let mut deep = 0;
     for (i, c) in s.char_indices() {
         match c {
@@ -1151,6 +1154,24 @@ mod tests {
         }
     }
 
+    /// Right programs that need what the box hasn't: nobody is told that
+    /// they are wrong.
+    #[test]
+    fn what_the_box_lacks_is_no_mistake_of_the_program() {
+        if !box_here() {
+            return;
+        }
+        let go = AtomicBool::new(false);
+        let run = |c: &str| run_code(c, &[], &[], &go);
+        for c in ["import sys\nfor l in sys.stdin.readlines():\n    print(l)", "import sys\nd = sys.stdin.buffer.read()", "import sys\nprint(sys.stdin.fileno())", "import os\nk = os.environ['API_KEY']", "import sys\n_, a, b = sys.argv", "import subprocess\nsubprocess.run(['false'], check=True)", "import locale\nlocale.setlocale(locale.LC_ALL, 'xx_XX')"] {
+            assert_eq!(run(c).state, "cannot", "{c}");
+        }
+        for (c, says) in [("import sys\nsys.stdout.reconfigure(encoding='utf-8')\nsys.stdout.buffer.write(b'hi')", "hi"), ("import sys\nsys.stdout.writelines(['a', 'b'])", "ab"), ("import pickle\nclass A:\n    x = 3\nprint(pickle.loads(pickle.dumps(A())).x)", "3")] {
+            let r = run(c);
+            assert_eq!((r.state.as_str(), r.printed.trim()), ("fine", says), "{c}: {}", r.why);
+        }
+    }
+
     #[test]
     fn the_box_for_unasked_code_is_shut() {
         if !box_here() {
@@ -1258,5 +1279,33 @@ mod tests {
             writeln!(out, "{v}").unwrap();
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn odd_text_does_no_harm() {
+        let bits = ["\\boxed", "\\boxed{", "}", "{", "\u{539f}", "\u{e9}", "=", " = ", "3", "4.5", ".", ",", "+", "-", "*", "/", "^", "%", "(", ")", " ", "\n", "```", "```python\n", "~~~", "\\frac{", "\\text{", "**", "x", "\u{2248}", "\u{1f600}", "\u{a0}", "$", "1/3", "\u{2212}", "12", "'", "\"", "\t", "- ", "\u{130}", "of", "about ", "\u{b2}", "\u{663}"];
+        let mut n = 7u64;
+        for _ in 0..60_000 {
+            let mut t = String::new();
+            for _ in 0..(n >> 7) % 14 + 1 {
+                n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                t.push_str(bits[(n >> 33) as usize % bits.len()]);
+            }
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let r = std::panic::catch_unwind(|| {
+                sums_off(&t);
+                asks_math(&t);
+                finals(&t);
+                blocks(&t);
+                outside_code(&t);
+                python_in(&t);
+                program_in(&t);
+                other_code(&t);
+                agrees(&t, 3.0);
+                squeezed(&t);
+                swapped(&t, "3", "4");
+            });
+            assert!(r.is_ok(), "{t:?}");
+        }
     }
 }

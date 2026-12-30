@@ -830,7 +830,11 @@ fn agrees(q: &Step, check: &Value) -> bool {
     let letters: Vec<usize> = a.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() == 1).filter_map(|w| order.get((w.as_bytes()[0].to_ascii_uppercase()).wrapping_sub(b'A') as usize).copied()).collect();
     match q.kind {
         Kind::Say => true,
+        // "A plant" is no letter A.
         Kind::Choice => match letters.as_slice() {
+            _ if q.options.iter().any(|o| bare(o) == bare(&a)) => bare(&a) == bare(&q.answer),
+            // "C) a plant".
+            [one, ..] if bare(&a).split_once(' ').is_some_and(|(l, words)| l.len() == 1 && words == bare(&q.options[*one])) => q.options[*one] == q.answer,
             [one] => q.options[*one] == q.answer,
             _ => bare(&a) == bare(&q.answer),
         },
@@ -897,6 +901,8 @@ fn write(stop: &Stop, before: &[Stop], page: &Page, most: usize, ask: &mut Ask, 
 /// The start of a page, which says what a thing is, and the passages about
 /// the lesson's question.
 fn piece(text: &str, stop: &Stop, most: usize) -> String {
+    // The start is counted from the first letter on.
+    let text = text.trim();
     if text.len() <= most {
         return text.to_string();
     }
@@ -1283,5 +1289,28 @@ mod tests {
         assert!(t.starts_with("What is in it?") && t.contains("cloud of electrons") && !t.contains("The right answer"), "{t}");
         l.answer("shell");
         assert!(with_text(&l, "Why?", ATOM, 4000).contains("The right answer: nucleus"));
+    }
+
+    #[test]
+    fn a_worded_answer_with_a_small_word_in_it_is_no_letter() {
+        let s = |options: &[&str], answer: &str| Step { kind: Kind::Choice, options: options.iter().map(|o| o.to_string()).collect(), answer: answer.into(), ..Default::default() };
+        let q = s(&["a rock", "a cloud", "a plant"], "a plant");
+        let yes = |a: &str| json!({ "supported": true, "the_answer": a });
+        assert!(agrees(&q, &yes("a plant")) && !agrees(&q, &yes("a rock")));
+        let at = check_order(&q).iter().position(|o| *o == 2).unwrap() as u8;
+        let l = (b'A' + at) as char;
+        for a in [format!("{l}"), format!("{l}) a plant"), format!("({l})"), format!("{l}. a plant")] {
+            assert!(agrees(&q, &yes(&a)), "{a}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_begins_with_space_is_cut_between_letters() {
+        for lead in 0..4 {
+            let t = format!("{}{}", "\n".repeat(lead), "\u{539f}\u{5b50}\u{3068}\u{306f}\u{4f55}\u{304b}\u{3002} ".repeat(900));
+            for most in 1000..1012 {
+                let _ = piece(&t, &Stop { title: "\u{539f}\u{5b50}".into(), question: "\u{4f55}".into(), ..Default::default() }, most);
+            }
+        }
     }
 }

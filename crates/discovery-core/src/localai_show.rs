@@ -94,30 +94,61 @@ pub fn without_secrets(t: &str) -> String {
         // Card numbers are written with spaces or lines between them too.
         let mut l = String::new();
         let mut run = String::new();
-        let put = |run: &mut String, l: &mut String| {
-            let digits: Vec<u32> = run.chars().filter_map(|c| c.to_digit(10)).collect();
-            if (13..=19).contains(&digits.len()) && luhn(&digits) {
-                l.push_str("(a card number, left out)");
-                if run.ends_with(' ') {
-                    l.push(' ');
-                }
-            } else {
-                l.push_str(run);
-            }
-            run.clear();
-        };
         for c in line.chars() {
             if c.is_ascii_digit() || !run.is_empty() && matches!(c, ' ' | '-') {
                 run.push(c);
             } else {
-                put(&mut run, &mut l);
+                l.push_str(&without_cards(&std::mem::take(&mut run)));
                 l.push(c);
             }
         }
-        put(&mut run, &mut l);
-        out.push(l.split(' ').map(|w| if like_a_key(w) { "(a key or code, left out)" } else { w }).collect::<Vec<_>>().join(" "));
+        l.push_str(&without_cards(&run));
+        // A key is one too with a full stop or quotes around it.
+        let mut kept = String::new();
+        for w in l.split_inclusive(|c: char| c.is_whitespace() || ":;,\"'()[]{}<>".contains(c)) {
+            let word = w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && !"-_+=".contains(c));
+            if like_a_key(word) {
+                kept.push_str("(a key or code, left out)");
+                kept.push_str(&w[word.len()..]);
+            } else {
+                kept.push_str(w);
+            }
+        }
+        out.push(kept);
     }
     out.join("\n")
+}
+
+/// Digits with spaces and lines between them, without the card numbers. Other
+/// digits may stand right beside one: the day it runs out, a number before it.
+fn without_cards(run: &str) -> String {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in run.char_indices().filter(|x| x.1.is_ascii_digit()) {
+        match groups.last_mut() {
+            Some(g) if g.1 == i => g.1 = i + c.len_utf8(),
+            _ => groups.push((i, i + c.len_utf8())),
+        }
+    }
+    let card = |g: &[(usize, usize)]| {
+        let digits: Vec<u32> = g.iter().flat_map(|&(a, b)| run[a..b].chars()).filter_map(|c| c.to_digit(10)).collect();
+        // All there is, or written as cards are: four digits first, and no small groups.
+        let written = g.len() == groups.len() || g.len() == 1 || g[0].1 - g[0].0 == 4 && g.iter().all(|x| (3..=7).contains(&(x.1 - x.0)));
+        written && (13..=19).contains(&digits.len()) && luhn(&digits)
+    };
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    while i < groups.len() {
+        // No card has more groups than digits.
+        match (i + 1..=groups.len().min(i + 19)).rev().find(|to| card(&groups[i..*to])) {
+            Some(to) => {
+                out.push_str(&run[from..groups[i].0]);
+                out.push_str("(a card number, left out)");
+                (from, i) = (groups[to - 1].1, to);
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&run[from..]);
+    out
 }
 
 fn luhn(d: &[u32]) -> bool {
@@ -1157,16 +1188,16 @@ fn shown_file(home: &Path) -> std::path::PathBuf {
 }
 
 fn shown_list(home: &Path) -> HashMap<String, String> {
-    fs::read(shown_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::object(&shown_file(home))
 }
 
 /// The person looked this skill over and saved it: its steps, exactly as they
 /// stand, are their own words. Only the app's Save calls this.
 pub fn looked_over(home: &Path, k: &Skill) -> Result<(), String> {
-    let mut all = shown_list(home);
+    let (mut all, _): (HashMap<String, String>, _) = crate::localai_mend::read_object(&shown_file(home)).map_err(|e| e.to_string())?;
     all.retain(|n, _| skills::find(home, n).is_some());
     all.insert(k.name.clone(), k.body.clone());
-    crate::util::write_atomic(&shown_file(home), &serde_json::to_vec(&all).unwrap_or_default(), 0o600).map_err(|e| e.to_string())
+    crate::util::write_atomic(&shown_file(home), &serde_json::to_vec_pretty(&all).unwrap_or_default(), 0o600).map_err(|e| e.to_string())
 }
 
 /// Was this skill shown, and are its steps still the ones the person saved? A
@@ -1602,5 +1633,38 @@ mod tests {
         let t = std::time::Instant::now();
         let d = write_down(&home, "qwen3.5:4b", acts, &AtomicBool::new(false), &mut |s| println!("{:?} {s}", t.elapsed())).unwrap();
         println!("{:?}\nNAME {}\nWHEN {}\n{}", t.elapsed(), d.name, d.when, d.steps);
+    }
+
+    #[test]
+    fn a_card_number_beside_other_digits_and_a_key_in_a_sentence_are_left_out() {
+        for t in ["4111 1111 1111 1111 12/27", "1 4111 1111 1111 1111", "4111 1111 1111 1111 123", "4111-1111-1111-1111 12 27", "Card 2: 5500 0000 0000 0004 98109"] {
+            let w = without_secrets(t);
+            assert!(!w.contains("1111") && !w.contains("0000") && w.contains("(a card number, left out)"), "{t}: {w}");
+        }
+        assert_eq!(without_secrets("1 4111 1111 1111 1111 12/27"), "1 (a card number, left out) 12/27");
+        for t in ["Use sk9a8B7c6D5e4F3g2H1i0J9k8.", "(sk9a8B7c6D5e4F3g2H1i0J9k8)", "\"sk9a8B7c6D5e4F3g2H1i0J9k8\",", "key\tsk9a8B7c6D5e4F3g2H1i0J9k8", "key:sk9a8B7c6D5e4F3g2H1i0J9k8"] {
+            assert!(!without_secrets(t).contains("sk9a"), "{t}: {}", without_secrets(t));
+        }
+        for t in ["Call 206 555 0100 or 206 555 0111 by 2027-01-08", "10 20 30 40 50 60 70 80", "2026-12-30 03:51"] {
+            assert_eq!(without_secrets(t), t);
+        }
+    }
+
+    #[test]
+    fn one_damaged_line_in_the_list_of_shown_jobs_loses_no_other() {
+        let h = std::env::temp_dir().join(format!("shown-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::fs::create_dir_all(&h).unwrap();
+        for n in ["One job", "Two job", "Three job"] {
+            let k = skills::save(&h, n, "When asked", &format!("Do {n}")).unwrap();
+            looked_over(&h, &k).unwrap();
+        }
+        let f = shown_file(&h);
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, &t[..t.len() - 5]).unwrap();
+        let k = skills::save(&h, "Four job", "When asked", "Do four").unwrap();
+        looked_over(&h, &k).unwrap();
+        assert!(shown_list(&h).len() >= 3, "{:?}", shown_list(&h));
+        let _ = std::fs::remove_dir_all(&h);
     }
 }

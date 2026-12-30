@@ -1,5 +1,5 @@
 # Run inside the sealed box (localai_check.rs): runs a program and says how it went.
-import ast, builtins, json, re, sys, traceback
+import ast, builtins, json, os, re, sys, traceback
 
 job = json.load(sys.stdin)
 code, tests = job["code"], job.get("tests", [])
@@ -15,11 +15,24 @@ class Kept:
 
     def write(self, s):
         if len(self.text) < 20000:
-            self.text += str(s)
+            self.text += bytes(s).decode("utf-8", "replace") if isinstance(s, (bytes, bytearray, memoryview)) else str(s)
         return len(s)
+
+    def writelines(self, lines):
+        for x in lines:
+            self.write(x)
+
+    def reconfigure(self, **how):
+        pass
+
+    @property
+    def buffer(self):
+        return self
 
     def flush(self):
         pass
+
+    close = flush
 
     def isatty(self):
         return False
@@ -32,7 +45,17 @@ class Nobody:
     def read(self, *a):
         raise EOFError("nobody to type")
 
-    readline = read
+    readline = readlines = read
+
+    def close(self):
+        pass
+
+    def reconfigure(self, **how):
+        pass
+
+    @property
+    def buffer(self):
+        return self
 
     def __iter__(self):
         raise EOFError("nobody to type")
@@ -48,7 +71,6 @@ sys.stdin, sys.stdout, sys.stderr = Nobody(), kept, Kept()
 def end(state, why="", **more):
     say.write("\n" + json.dumps({"state": state, "why": why[:400], "printed": kept.text, **more}))
     say.flush()
-    import os
     os._exit(0)
 
 
@@ -69,17 +91,27 @@ def judge(e):
     if isinstance(e, ModuleNotFoundError):
         top = (e.name or "").split(".")[0]
         return "cannot", f"it needs {top}"
+    if isinstance(e, ImportError) and "cannot import name" not in str(e):
+        return "cannot", "it needs something that isn't there"
     if isinstance(e, EOFError):
         return "cannot", "it waits for something to be typed"
+    if type(e).__module__ in NOT_IN_BOX or isinstance(e, RuntimeError) and "start new thread" in str(e):
+        return "cannot", "it needs a window, a terminal or other programs"
+    if isinstance(e, AttributeError) and isinstance(getattr(e, "obj", None), (Kept, Nobody)):
+        return "cannot", "it needs a terminal"
+    if isinstance(e, KeyError) and "environ" in code:
+        return "cannot", "it needs something set before it starts"
     if isinstance(e, NameError) and getattr(e, "name", "") not in FORGOTTEN:
         return "cannot", "it is a part of something bigger"
-    if isinstance(e, IndexError) and "argv" in code:
+    if isinstance(e, IndexError) and "argv" in code or isinstance(e, ValueError) and "argv" in words_of(e):
         return "cannot", "it is started with something after its name"
     if isinstance(e, (OSError, MemoryError)):
         return "cannot", "it uses files, the internet or more memory than it gets here"
     return "wrong", words_of(e)
 
 
+# Whose errors say that the box lacks something.
+NOT_IN_BOX = {"_tkinter", "tkinter", "_curses", "curses", "locale", "subprocess", "termios"}
 # Names people use from the standard library and forget to import.
 FORGOTTEN = set("math random re json os sys time datetime itertools functools collections string statistics decimal fractions heapq bisect operator copy csv defaultdict Counter deque namedtuple OrderedDict List Dict Tuple Set Optional Union Any Callable Iterable dataclass field reduce lru_cache wraps partial Decimal Fraction timedelta Path combinations permutations product groupby Enum ABC abstractmethod".split())
 
@@ -170,7 +202,10 @@ for n in ast.walk(tree):
 if remarks:
     program = compile(ast.fix_missing_locations(tree), "answer.py", "exec")
 
-g = {"__name__": "__main__", "__file__": "answer.py", "__saw__": saw}
+# A module of its own: what copies things for later looks them up in it.
+own, sys.modules["__main__"] = sys.modules["__main__"], type(sys)("__main__")
+g = sys.modules["__main__"].__dict__
+g.update(__file__="answer.py", __saw__=saw)
 try:
     exec(program, g)
 except SystemExit:
