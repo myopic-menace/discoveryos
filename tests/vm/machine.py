@@ -237,6 +237,19 @@ class Machine:
         self.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", dx), ("y", dy))])
         time.sleep(0.05)
 
+    def click_low(self):
+        """A click near the bottom, a little right of the middle: where Local AI's box for questions is."""
+        for _ in range(30):
+            self.nudge(-120, 120)
+        for _ in range(112):
+            self.nudge(8, 0)
+        for _ in range(10):
+            self.nudge(0, -8)
+        for down in (True, False):
+            self.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(0.1)
+        time.sleep(0.5)
+
     # ------------------------------------------------------------ talking to the system inside
 
     def _line(self, until):

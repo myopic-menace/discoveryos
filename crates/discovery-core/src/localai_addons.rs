@@ -728,7 +728,12 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             }
         }
     }
-    fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())
+    // On the drive first, then said to be: a power cut in between left
+    // programs and models that were there by name and empty.
+    util::settle_all();
+    fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())?;
+    util::sync_dir(&d);
+    Ok(())
 }
 
 /// Move a file or folder to a place, over what was there.
