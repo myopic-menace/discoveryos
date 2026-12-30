@@ -1104,6 +1104,21 @@ fn show(p: &Project, f: &Files, about: &[String], room: usize) -> String {
 /// Letters a model may think before it writes: about 6,000 words of it. One
 /// that goes round in circles isn't left at it for a quarter of an hour.
 const MOST_THOUGHT: usize = 32_000;
+/// The same over a plan: it is settled long before, and what follows weighs
+/// three pieces against four.
+const MOST_PLANNED: usize = 12_000;
+
+/// The question again after all thought and no answer, with what was thought
+/// last: a plan worked out for minutes isn't thrown away.
+fn settled(msgs: &[Value], thought: &str) -> Vec<Value> {
+    let mut m = msgs.to_vec();
+    let n = thought.chars().count();
+    let last: String = thought.chars().skip(n.saturating_sub(6000)).collect();
+    if let Some(x) = m.last_mut().filter(|_| !last.trim().is_empty()) {
+        x["content"] = json!(format!("{}\n\nYour own notes on this so far (their end):\n{}\n\nDon't weigh it again. Give the answer now, as they have it.", x["content"].as_str().unwrap_or(""), last.trim()));
+    }
+    m
+}
 
 /// How much the model keeps in mind while it builds. A big app needs more of
 /// it than a chat does, and with plenty of memory in the computer there's
@@ -1120,7 +1135,8 @@ fn room_of(m: &Model) -> usize {
 
 /// One answer of a model on this computer to a whole conversation. `tick`
 /// hears how much is written so far, and whether it's still thinking.
-fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, notes: &mut String, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+    let most = if format.is_some() { MOST_PLANNED } else { MOST_THOUGHT };
     let mut options = localai::run_options(&model.id);
     options["temperature"] = json!(if think { 0.6 } else { 0.4 });
     options["num_predict"] = json!(if think { 20_000 } else { 10_000 });
@@ -1135,20 +1151,20 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         body["format"] = f.clone();
     }
     let (mut out, mut err, mut cut) = (String::new(), None::<String>, false);
-    let (mut thought, mut looked) = (0usize, 0usize);
+    let mut looked = 0usize;
     let halt = AtomicBool::new(false);
     localai::stream_lines_until(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &halt, &mut |l| {
         let Ok(v) = serde_json::from_str::<Value>(l) else { return };
         if let Some(e) = v["error"].as_str() {
             err = Some(e.to_string());
         }
-        thought += v["message"]["thinking"].as_str().unwrap_or("").len();
+        notes.push_str(v["message"]["thinking"].as_str().unwrap_or(""));
         out.push_str(v["message"]["content"].as_str().unwrap_or(""));
         cut |= v["done_reason"] == "length";
-        if out.len() + thought >= looked + 240 {
-            looked = out.len() + thought;
+        if out.len() + notes.len() >= looked + 240 {
+            looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && thought > MOST_THOUGHT) {
+            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1281,10 +1297,11 @@ impl Work<'_> {
                 emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
         };
-        let (text, cut) = talk(&m, msgs, think, format, stop, &mut tick)?;
+        let mut notes = String::new();
+        let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
-            return talk(&m, msgs, false, format, stop, &mut tick);
+            return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
         }
         Ok((text, cut))
     }

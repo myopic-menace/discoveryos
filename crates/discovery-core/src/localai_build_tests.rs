@@ -531,3 +531,12 @@ fn a_whole_block_between_lines_that_say_the_rest_stays() {
     assert_eq!(swap_parts(file, "impl Extras for App {\n    // ... existing code ...\n    fn place(&self) -> usize { 2 }\n}\n"), None);
     assert_eq!(swap_parts("function a() {\n  one();\n}\n", "function a() {\n  // ... rest unchanged\n  two();\n}\n"), None);
 }
+
+#[test]
+fn notes_of_a_cut_thought_go_along() {
+    let q = [msg("system", "s"), msg("user", "Plan it.")];
+    let m = settled(&q, &format!("{}three pieces", "x".repeat(9000)));
+    let t = m[1]["content"].as_str().unwrap();
+    assert!(m.len() == 2 && t.starts_with("Plan it.") && t.contains("three pieces") && t.len() < 6300, "{}", t.len());
+    assert_eq!(settled(&q, ""), q);
+}
