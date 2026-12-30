@@ -911,6 +911,15 @@ def s_sys_cuts(r):
         r.boot()
         r.files_ok(f"after cut {n} ({name})")
         empty = set(unpacked(r.m.ok(f"{FILES.format('-size 0')} | gzip -9 | base64 -w0", wait=200).split()))
+        made = {f for f in empty & before if "/.config/gtk-4.0/cosmic/" in f}
+        if made:
+            # COSMIC's own copy of the colors, for other apps: it writes them
+            # in place, so a cut can empty one, and again with the next look.
+            do(DOINGS[0][1])
+            time.sleep(5)
+            still = [f for f in made if r.m.run(f"test -s {shlex.quote(f)}")[0]]
+            r.expect(not still, f"COSMIC made its colors for other apps again after cut {n} ({name}) {sorted(made)} {still}")
+            empty -= made
         r.expect(not empty & before, f"no file was emptied by cut {n} ({name}) {sorted(empty & before)[:12]}")
         db = r.m.run("pacman -Dk 2>&1 | tail -5; pacman -Q >/dev/null 2>/tmp/q || cat /tmp/q; ls /var/lib/pacman/db.lck 2>/dev/null")[1].strip()
         r.expect("No database errors" in db and "db.lck" not in db, f"the list of programs is sound after cut {n} ({name}) {db[-500:]}")
