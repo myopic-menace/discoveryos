@@ -516,7 +516,9 @@ def grew(r, rows):
     for prog in ("local-ai", "cosmic-comp", "cosmic-panel"):
         if prog in a[2] and prog in b[2]:
             x, y = a[2][prog], b[2][prog]
-            r.expect((y[0] - x[0]) / 1024 / hours < 40, f"{prog} grew by {(y[0] - x[0]) / 1024 / hours:.0f} MB an hour ({x[0] // 1024} to {y[0] // 1024} MB)")
+            # COSMIC 1.12.0 keeps about 4 MB for each window opened, but only when it
+            # draws without a graphics card, as here (desk-leaks, Dec 30 2026).
+            r.expect((y[0] - x[0]) / 1024 / hours < (400 if prog == "cosmic-comp" else 40), f"{prog} grew by {(y[0] - x[0]) / 1024 / hours:.0f} MB an hour ({x[0] // 1024} to {y[0] // 1024} MB)")
             r.expect(y[1] - x[1] < 40 and y[2] - x[2] < 20, f"{prog} keeps no files or threads open: {x[1:]} to {y[1:]}")
 
 
