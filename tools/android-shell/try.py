@@ -102,7 +102,7 @@ def tap(pattern, tries=8):
                     return True
         time.sleep(1.5)
     words = [w for w in re.findall(r'(?:text|content-desc)="([^"]+)"', ui)][:25]
-    print("  not on the screen:", pattern, "| there is:", words)
+    print("  not on the screen:", pattern, "| there is:", str(words)[:160])
     return False
 
 
@@ -125,11 +125,11 @@ wrong = []
 
 def check(what, got, wants):
     ok = bool(re.search(wants, str(got)))
-    print(("ok    " if ok else "WRONG ") + what + ": " + str(got)[:300], flush=True)
+    print(("ok    " if ok else "WRONG ") + what + ": " + str(got)[:300].replace("\n", " "), flush=True)
     if not ok:
         wrong.append(what)
         # What the app itself complained about, the newest last.
-        mine = [l for l in adb("logcat", "-d", "-v", "tag", "*:I").splitlines() if re.search(r"CHECK .*failed|MediaPlayer|AudioFocus|MediaFocus|E/AndroidRuntime|Music|[Dd]ocuments[Uu][Ii]|WebView", l) and "ok" not in l[:3]]
+        mine = [l for l in adb("logcat", "-d", "-v", "tag", "*:I").splitlines() if re.search(r"CHECK .*failed|MediaPlayer|AudioFocus|MediaFocus|E/AndroidRuntime|Music|appshellcheck", l) and "Skipping" not in l]
         print("\n".join("      " + l[:200] for l in mine[-8:]))
         picture("wrong%d" % len(wrong)) if len(wrong) < 4 else None
 
@@ -237,9 +237,8 @@ def phone(first, second, api):
     tap("^save$")
     check("backed up", wait("backup", 20), "true")
     mark(); press("restore"); time.sleep(4)
-    if not tap("Shell Check backup", 3):
-        tap("show roots", 2); tap("^downloads$", 2); tap("Shell Check backup", 3)
-    print("  after choosing:", screen())
+    if not tap("^Shell Check backup", 3):
+        tap("show roots", 2); tap("^downloads$", 2); tap("^Shell Check backup", 3)
     check("brought back", wait("kept drinks", 25), "^2$")
 
     # The widget, placed and pressed with the app not running.
@@ -252,7 +251,10 @@ def phone(first, second, api):
     sh("am", "kill", ID); time.sleep(2)
     print("  running:", sh("pidof", ID).strip() or "no")
     mark()
-    check("a button on the widget", tap(r"^\+1 glass$"), "True")
+    # Older home screens put it on the next page.
+    if not tap(r"^\+1 glass$", 2):
+        sh("input", "swipe", "900", "1000", "100", "1000", "200"); time.sleep(2); mark()
+        check("a button on the widget", tap(r"^\+1 glass$", 3), "True")
     check("it counts with the app closed", wait("drinks", 20), "^3$")
     time.sleep(3)
     sh("uiautomator", "dump", "/sdcard/ui.xml")
@@ -280,6 +282,7 @@ def phone(first, second, api):
         sh("input", "keyevent", "HOME"); time.sleep(3)
         check("the home button comes here", sh("dumpsys", "activity", "activities"), "(?i)resumed.*appshellcheck")
         check("  and the page hears it", wait("homebutton", 5), "heard")
+        print("  the page said:", {k: v[:40] for k, v in said().items()})
     crash = adb("logcat", "-d", "-b", "crash")
     check("nothing crashed", ID in crash and crash[-3000:], "^False$")
 
