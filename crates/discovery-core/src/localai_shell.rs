@@ -213,10 +213,11 @@ fn glob_fits(glob: &str, name: &str) -> bool {
                 let rest = &g[g.iter().take_while(|c| **c == '*').count()..];
                 (0..=n.len()).any(|i| at(rest, &n[i..]))
             }
-            Some('[') => match g.iter().skip(2).position(|c| *c == ']') {
-                Some(e) => !n.is_empty() && at(&g[e + 3..], &n[1..]),
-                None => n.first() == Some(&'[') && at(&g[1..], &n[1..]),
-            },
+            // Where it closes isn't always at the first ]: "[]a]", "[!]a]", "[[:alpha:]]".
+            Some('[') => {
+                let ends = || g.iter().enumerate().skip(2).filter(|(_, c)| **c == ']').map(|(i, _)| i);
+                !n.is_empty() && ends().any(|e| at(&g[e + 1..], &n[1..])) || n.first() == Some(&'[') && at(&g[1..], &n[1..])
+            }
             Some('?') => !n.is_empty() && at(&g[1..], &n[1..]),
             Some(c) => n.first().is_some_and(|x| x.eq_ignore_ascii_case(c)) && at(&g[1..], &n[1..]),
         }
@@ -591,6 +592,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pattern_is_read_as_bash_reads_it() {
+        for g in [".ssh", ".s*", ".?sh", ".[s]sh", ".[]s]sh", ".[!]x]sh", ".[[:alpha:]]sh", ".[[:alpha:]_]*"] {
+            assert!(glob_fits(g, ".ssh"), "{g}");
+        }
+        for g in [".config", ".sh", ".[s]", "[ssh"] {
+            assert!(!glob_fits(g, ".ssh"), "{g}");
+        }
+        assert!(!read_only("cat ~/.[[:alpha:]]sh/config"));
+    }
     #[test]
     fn what_never_runs_is_seen_in_any_spelling() {
         let through: Vec<&str> = ["rm --recurs --force ~", "chmod --rec 777 /usr", "bash -c 'rm -rf ~'", "sh -ec \"cd /tmp; rm -rf /usr\"", "bash -c 'sudo pacman -Syu'", "env A=1 bash -lc 'rm -rf $HOME'", "eval 'rm -rf ~'", "rm -rf -- ~", "rm -rf ~/ x", "rm -rf ~/.", "cd /tmp && chmod -R 777 /."].into_iter().filter(|c| refused(c).is_none()).collect();
