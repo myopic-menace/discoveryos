@@ -733,7 +733,7 @@ fn read_answer(text: &str, web: bool) -> Written {
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
-    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`']).eq_ignore_ascii_case(w);
+    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
     let fence = |l: &str| l.trim_start().starts_with("```");
     let l: Vec<&str> = text.lines().collect();
     let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
@@ -848,6 +848,18 @@ fn in_another(f: &Files, not: &str, find: &str) -> Option<String> {
     let mut at = f.iter().filter(|(n, t)| *n != not && !is_test(n) && find.trim().len() > 12 && t.matches(find.trim_end()).count() == 1).map(|x| x.0.clone());
     let one = at.next()?;
     at.next().is_none().then_some(one)
+}
+
+/// How the next message to the model begins. An answer that didn't fit leaves
+/// the app as it was, and the model has to hear again what is wrong with it:
+/// told only that its edit was turned away, it went and built something else.
+fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
+    if tried {
+        still.clone_from(said);
+        return "Your files were put in and the app was tried out.";
+    }
+    said.clone_from(still);
+    if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
 /// The files with what the model wrote put in, and what couldn't be.
@@ -1280,6 +1292,8 @@ impl Work<'_> {
             let mut now = base.clone();
             let mut msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}", first(base, &spots)))];
             let mut last = String::new();
+            // What was wrong when the app was last tried out.
+            let mut still = String::new();
             let mut polished = false;
             let mut looked = 0;
             for round in 0..rounds {
@@ -1363,6 +1377,7 @@ impl Work<'_> {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
                 }
+                let head = goes_on(tried.is_some(), &mut said, &mut still);
                 let helps = guide::help(self.home, p, &said);
                 said.push_str(&helps);
                 if !told.is_empty() {
@@ -1374,7 +1389,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("Your files were put in and the app was tried out.\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);

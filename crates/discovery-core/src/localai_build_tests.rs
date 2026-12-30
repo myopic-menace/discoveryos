@@ -351,6 +351,8 @@ fn an_edit_needs_no_code_block() {
     // The two words with a code block each.
     let w = read_answer("### EDIT: t.js\nSEARCH\n```\ntwo\n```\nREPLACE\n```\n2\n```\n", true);
     assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
+    let w = read_answer("### EDIT: t.js\n```\n// SEARCH\ntwo\n\nREPLACE\n2\n```\n", true);
+    assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
     // Both words in one code block, and the first in a block with the word.
     let w = read_answer("### EDIT: t.js\n```\nSEARCH:\none\nREPLACE:\n1\n```\n\n```\nSEARCH:\ntwo\nthree\n```\nREPLACE:\n```rust\n2\n3\n```\n\n### TESTS\n```\ntest('a')\n```\n", true);
     let (out, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None);
@@ -421,4 +423,16 @@ fn an_edit_under_the_wrong_name_finds_its_file() {
     let (out, wrong) = go("function one() {\n  return 1;");
     assert!(wrong.is_empty() && out["a.js"].contains("11") && out["b-screen.js"] == f["b-screen.js"], "{out:?} {wrong:?}");
     assert_eq!(go("function none() {\n  return 1;").1.len(), 1);
+}
+
+#[test]
+fn what_is_broken_is_said_again_after_an_answer_that_did_not_fit() {
+    let (mut said, mut still) = ("It breaks:\n- a lifetime\n".to_string(), String::new());
+    assert!(goes_on(true, &mut said, &mut still).contains("tried out"));
+    said = String::new();
+    assert!(goes_on(false, &mut said, &mut still).contains("as it was before") && said.contains("a lifetime"));
+    // Once it works, nothing old is brought up again.
+    said = String::new();
+    goes_on(true, &mut said, &mut still);
+    assert!(goes_on(false, &mut said, &mut still).starts_with("Nothing of your answer") && said.is_empty());
 }
