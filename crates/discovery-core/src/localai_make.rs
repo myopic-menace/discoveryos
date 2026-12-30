@@ -389,7 +389,9 @@ fn total_put_right(before: &str, after: &str) -> Option<String> {
         if old.to_uppercase().starts_with("=SUM(") {
             let (from, to) = old.split_once(':')?;
             let col: String = to.chars().take_while(|x| x.is_ascii_alphabetic() || *x == '$').collect();
-            *cell = format!("{from}:{col}{last})");
+            // "*1.08" behind it stays.
+            let rest = to[col.len()..].trim_start_matches(|x: char| x.is_ascii_digit() || x == '$');
+            *cell = format!("{from}:{col}{last}{rest}");
         } else if old.parse::<f64>().is_ok() {
             let sum: f64 = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>()?.iter().sum();
             let places = old.split_once('.').map_or(0, |(_, d)| d.len()).max(if (sum - sum.round()).abs() > 0.001 { 2 } else { 0 });
@@ -405,6 +407,10 @@ fn a_total_goes_with_its_rows() {
     let old = "Item,Amount\nRent,1340\nPower,86\nPhone,25\nTotal,=SUM(B2:B4)\n";
     let new = old.replace("Phone,25\n", "Phone,25\nInternet,45\n");
     assert_eq!(total_put_right(old, &new).unwrap(), new.replace("B4", "B5"));
+    // What stands behind the sum stays.
+    let two = "Item,Amount,With tax\nRent,10,10\nPower,20,20\nPhone,30,30\nTotal,=SUM(B2:B4),=SUM(C2:C4)*1.08\n";
+    let t = total_put_right(two, &two.replace("Phone,30,30\n", "Phone,30,30\nInternet,40,40\n"));
+    assert_eq!(t.unwrap().lines().last(), Some("Total,=SUM(B2:B5),=SUM(C2:C5)*1.08"));
     let sums = |t: &str| t.replace("=SUM(B2:B4)", "1451");
     assert_eq!(total_put_right(&sums(old), &sums(&new)).unwrap(), new.replace("=SUM(B2:B4)", "1496"));
     assert!(total_put_right(old, old).is_none() && total_put_right("a,b\nx,1\n", &sums(&new)).is_none());

@@ -3894,7 +3894,10 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // Right after a file was made or dropped in, "Added it" is about that file.
     let just_now = chat.msgs.iter().rev().take(2).any(|m| !m.files.is_empty() || m.attachments.iter().any(|a| !a.image));
     let start: String = t.chars().take(200).collect();
-    let says_so = just_now && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
+    // "What should I change?" and "tell me what it says" want words, no change:
+    // the answer's "the fee was added" is about what the file says.
+    let wants_words = ws.first().is_some_and(|w| ["what", "which", "how", "why", "who", "when", "where", "is", "are", "was", "were", "does", "do", "did", "should"].contains(w)) || q_has(&["tell", "explain", "summarize", "summary", "translate"]) || ["simpler", "plain words", "other words", "own words"].iter().any(|w| q.contains(w));
+    let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
     if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
         return Some(NotDone::Change);
     }
@@ -6043,6 +6046,20 @@ mod tests {
         assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
         assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
         assert_eq!(not_done("Open the menu.", &ask("How do I make a CSV of my contacts?", &[]), &[], false), None);
+        // Questions about a file, whose answer happens to say "changed".
+        for (q, a) in [
+            ("What should I change in this letter?", "The second paragraph could be changed to sound warmer."),
+            ("Take a look at this file and tell me what it says", "It says the prices were updated in May."),
+            ("Why does the shop add a fee?", "The fee was added to cover delivery."),
+            ("Put this in simpler words", "The rules were changed so that dogs may come in."),
+        ] {
+            let mut c = ask(q, &[]);
+            c.msgs[1].attachments.push(Attachment { name: "letter.txt".into(), ..Default::default() });
+            assert_eq!(not_done(a, &c, &[], false), None, "{q}");
+        }
+        let mut c = ask("Can you add milk to it?", &[]);
+        c.msgs[1].attachments.push(Attachment { name: "list.txt".into(), ..Default::default() });
+        assert_eq!(not_done("Sure, I added milk.", &c, &[], false), Some(NotDone::Change));
         let museum = ask("Is the museum open? Please look it up.", &[]);
         assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));
         assert_eq!(not_done("It is closed.", &museum, &["web_search {}".into()], false), None);
