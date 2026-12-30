@@ -147,9 +147,15 @@ impl From<String> for Fail {
     }
 }
 
+/// Its name, with room for " - every word.txt" and such within the 255 bytes
+/// a name may have: 80 Japanese letters fill it.
 fn stem(p: &Path) -> String {
     let s = if p.is_dir() { p.file_name() } else { p.file_stem() };
-    s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into())
+    let mut s = s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
+    while s.len() > 200 {
+        s.pop();
+    }
+    s
 }
 
 pub fn folder(home: &Path) -> PathBuf {
@@ -203,7 +209,7 @@ fn book_file(home: &Path) -> PathBuf {
 }
 
 fn book(home: &Path) -> Book {
-    fs::read(book_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::object(&book_file(home))
 }
 
 /// Settings and the folder's program both change the list: each waits for the other.
@@ -236,6 +242,7 @@ pub fn entries(home: &Path) -> Vec<Entry> {
 /// Take what is finished off the list. The files stay.
 pub fn clear(home: &Path) {
     let _ = change(home, |b| b.list.retain(|e| e.state == State::Waiting));
+    crate::localai_mend::drop_copy(&book_file(home));
 }
 
 pub fn is_on(home: &Path) -> bool {
@@ -633,9 +640,24 @@ fn write_up(home: &Path, name: &str, state: State, words: &str, place: &Path) {
 /// How long a file has to stay the same before it counts as whole.
 const STILL: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3 });
 
+/// How long a file that is only half there may stay the same before it is
+/// left until the next look.
+const STUCK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 300 });
+
+/// It waits where it is, and why. Said once, not every hour.
+fn waits(home: &Path, name: &str, why: &str, item: &Path) {
+    let new = !book(home).list.iter().any(|e| e.state == State::Waiting && e.name == name && e.words == why);
+    write_up(home, name, State::Waiting, why, item);
+    if new {
+        tell("Something in the drop folder is waiting", name, why);
+    }
+}
+
 /// Do all that is in the folder. Gives how many were done.
 pub fn run(home: &Path) -> usize {
-    run_kinds(home, KINDS)
+    // Not on the main thread, where a fault ends the program
+    // (util::end_at_a_fault): it takes its one file along, not the rest.
+    util::caught_apart(|| run_kinds(home, KINDS)).unwrap_or(0)
 }
 
 fn run_kinds(home: &Path, kinds: &'static [Kind]) -> usize {
@@ -673,9 +695,19 @@ fn run_kinds(home: &Path, kinds: &'static [Kind]) -> usize {
                     Instant::now()
                 }
             };
-            if since.elapsed() >= STILL && !half_inside(p) && !being_written(p) {
+            if since.elapsed() < STILL {
+                continue;
+            }
+            let half = half_inside(p);
+            if !half && !being_written(p) {
                 ready = Some(p.clone());
                 break;
+            }
+            // A download given up on, or a program that never lets go of it.
+            if since.elapsed() >= STUCK {
+                let why = if half { "Half a download is in this folder. It is looked at again within the hour; if the download was given up, take its unfinished file out." } else { "Another program still has it open to write in. It is looked at again within the hour." };
+                waits(home, &p.file_name().unwrap_or_default().to_string_lossy(), why, p);
+                later.insert(p.clone(), ino(p));
             }
         }
         let Some(item) = ready else {
@@ -797,12 +829,7 @@ fn one(home: &Path, kinds: &'static [Kind], item: &Path) -> End {
         }
         Err(Fail::Later(why)) => {
             clean();
-            // Said once, not every hour.
-            let new = !book(home).list.iter().any(|e| e.state == State::Waiting && e.name == name && e.words == why);
-            write_up(home, &name, State::Waiting, &why, item);
-            if new {
-                tell("Something in the drop folder is waiting", &name, &why);
-            }
+            waits(home, &name, &why, item);
             End::Later
         }
     }
@@ -866,7 +893,8 @@ fn notes_at(w: &mut Work, desk: &Path) -> Result<Made, Fail> {
     let model = model(w.home)?;
     let full = |e: io::Error| Fail::Later(format!("There is no room to work in ({e})."));
     fs::create_dir_all(desk).map_err(full)?;
-    let link = desk.join(&name);
+    // Not by its own name: with more behind it, a long one would be too long.
+    let link = desk.join(w.file.extension().map(|e| format!("sound.{}", e.to_string_lossy())).unwrap_or_else(|| "sound".into()));
     std::os::unix::fs::symlink(w.file, &link).map_err(full)?;
     w.say("Listening to it");
     let stop = w.stop.clone();
@@ -1124,6 +1152,56 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join("New/Name.a")).unwrap(), "name");
         assert!(!h.join("escaped").exists() && !folder(&h).join("escaped").exists() && !to.join("x").exists());
         assert_eq!((clean_name("../../x"), clean_name("a\nb/c"), clean_name("...")), ("x".into(), "a b c".into(), String::new()));
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn a_very_long_name_is_done_too() {
+        // 82 Japanese letters: 246 bytes, and a name may have 255.
+        let h = home("long");
+        let name = format!("{}.a", "\u{4f1a}".repeat(82));
+        put(&h, &name, "hello");
+        assert_eq!(run_kinds(&h, &TESTS), 1, "{:?}", entries(&h));
+        let to = entries(&h)[0].place.clone();
+        assert_eq!(fs::read_to_string(to.join(&name)).unwrap(), "hello", "its own name stays");
+        assert_eq!(files_in(&to).len(), 2);
+        // Once more: the next free name still fits.
+        put(&h, &name, "hello");
+        assert_eq!(run_kinds(&h, &TESTS), 1, "{:?}", entries(&h));
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn a_damaged_list_leaves_the_folder_on() {
+        let h = home("damaged");
+        switch_kind(&h, "n", false).unwrap();
+        put(&h, "one.a", "hello");
+        assert_eq!(run_kinds(&h, &TESTS), 1);
+        let t = fs::read_to_string(book_file(&h)).unwrap();
+        fs::write(book_file(&h), &t[..t.rfind("\"place\"").unwrap()]).unwrap();
+        assert!(is_on(&h) && !kind_on(&h, "n"), "{:?}", book(&h));
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn half_a_download_that_stays_is_told() {
+        let h = home("half");
+        put(&h, "Pile/one.a", "1");
+        put(&h, "Pile/two.a.part", "2");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let there = h.clone();
+        let t = std::thread::spawn(move || {
+            let n = run_kinds(&there, &TESTS);
+            let _ = tx.send(());
+            n
+        });
+        // It ends by itself, says what it waits for, and is tried again later.
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "it looks for ever");
+        assert_eq!(t.join().unwrap(), 0);
+        assert!(matches!(&entries(&h)[..], [e] if e.state == State::Waiting && e.words.contains("download")), "{:?}", entries(&h));
+        fs::remove_file(folder(&h).join("Pile/two.a.part")).unwrap();
+        assert_eq!(run_kinds(&h, &TESTS), 1);
+        assert!(matches!(&entries(&h)[..], [e] if e.state == State::Done));
         let _ = fs::remove_dir_all(h);
     }
 
