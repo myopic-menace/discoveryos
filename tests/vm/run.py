@@ -710,6 +710,13 @@ def s_wrong_password(r):
     r.restart(password=["not this", "nor this", "or this", "still wrong", PW])
     r.say("the right password works after four wrong ones")
     r.healthy("after wrong passwords")
+    # A password with an accent, on a Spanish keyboard: there these keys type ñ, the accent and an a.
+    dev = "/dev/disk/by-uuid/$(sed -n 's/.*rd.luks.name=\\([^=]*\\)=.*/\\1/p' /etc/kernel/cmdline)"
+    r.m.ok(f"cp /etc/vconsole.conf /root/keys; printf '{PW}' > /run/old; printf 'contrase\\303\\261\\303\\2411' > /run/new; cryptsetup luksAddKey --batch-mode --key-file /run/old {dev} /run/new"
+           " && printf 'KEYMAP=es\\nXKBLAYOUT=es\\n' > /etc/vconsole.conf && discovery read-only --run mkinitcpio -P", wait=400)
+    r.restart(password="contrase;'a1")
+    r.say("a password with letters that take a dead key opens the drive")
+    r.m.ok("cp /root/keys /etc/vconsole.conf")
     # The way it was: three tries (here one), then systemd gives up.
     r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && discovery read-only --run mkinitcpio -P", wait=300)
     r.m.off()
