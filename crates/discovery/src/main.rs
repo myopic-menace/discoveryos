@@ -73,10 +73,45 @@ fn output_failure(said: &str) -> Option<(i32, Option<&str>)> {
     Some(if said.contains("(os error 32)") || said.contains("(os error 5)") { (141, None) } else { (1, Some(why)) })
 }
 
+/// These say more about themselves than their lines in 'discovery help'.
+const HELPS_ITSELF: [&str; 6] = ["boxes", "firmware", "ask", "report", "hardware", "drives"];
+
+/// What 'discovery help' says about one command.
+fn help_about(cmd: &str) -> Option<String> {
+    let cmd = match cmd {
+        "rollback" => "back",
+        "secure-boot" => "secureboot",
+        "battery" => "power",
+        "setup" => "apps",
+        "microphone" => "mic",
+        "changelog" => "about",
+        c => c,
+    };
+    let of = |l: &&str| {
+        let mut w = l.split_whitespace().skip_while(|w| *w == "sudo");
+        w.next() == Some("discovery") && w.next() == Some(cmd)
+    };
+    let lines: String = HELP.lines().filter(of).map(|l| format!("{l}\n")).collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
 fn run(args: &[String]) -> Result<u8> {
     let l = Layout::from_env();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("status");
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    // Asking what a command does must never do it: 'discovery windows --help'
+    // restarted the computer (5.164).
+    if let (Some("--help" | "-h"), Some(lines)) = (rest.last().map(|a| a.as_str()), help_about(cmd)) {
+        // A question and a dev box's command may hold any words.
+        let own = if rest.len() == 1 { HELPS_ITSELF.contains(&cmd) } else { matches!(cmd, "ask" | "boxes") };
+        if !own {
+            print!("{lines}");
+            return Ok(0);
+        }
+    }
+    if let (Some(extra), "windows" | "reset" | "secureboot" | "secure-boot" | "cleanup") = (rest.first().filter(|r| !(cmd == "cleanup" && *r == "--after-boot")), cmd) {
+        bail!("'{extra}' means nothing to 'discovery {cmd}', so nothing was done. Try: discovery {cmd} --help");
+    }
     match cmd {
         "status" => status(&l),
         "update" => as_root(args, || update(&l, rest)),
@@ -1948,6 +1983,20 @@ fn backup_folders(rest: &[String]) -> Result<u8> {
             return Ok(0);
         }
         Some("add") | Some("remove") if rest.len() < 2 => bail!("name a folder, for example: discovery backup folders add Videos"),
+        // Everything is copied: naming one folder must not quietly leave the
+        // rest out of the next backup.
+        Some("add") if c.everything => {
+            for p in &rest[1..] {
+                named(p)?;
+            }
+            println!("Your whole home folder is copied already, so nothing was changed.");
+            println!("To copy only some folders instead: discovery backup folders default, then add the others.");
+            return Ok(0);
+        }
+        Some("remove") if c.everything => {
+            named(&rest[1])?;
+            bail!("your whole home folder is copied, so nothing was changed. To leave a folder out of it: discovery backup skip {}", shell_word(&rest[1]));
+        }
         Some("add") => {
             for p in &rest[1..] {
                 let f = named(p)?;
@@ -2359,6 +2408,9 @@ fn pin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     let booted = deploy::booted_id()?;
     let label = rest.join(" ");
+    if label.starts_with('-') {
+        bail!("a name can't start with '-', so nothing was done. Try: discovery pin NAME");
+    }
     deploy::pin(l, &booted, "manual", label.trim())?;
     println!("The version running now ({}) is kept until you unpin it.", deploy::id_when(&booted));
     println!("'discovery' lists it; 'discovery unpin' releases it.");
@@ -3230,11 +3282,13 @@ fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
         eprintln!();
         return Ok(1);
     }
-    // Going back to an earlier version: this one keeps what is added to it now.
-    if let Some(c) = State::load(l).chosen.filter(|c| deploy::booted_id().is_ok_and(|b| b != *c)) {
+    // The version being left goes away, with what is put into it now.
+    if deploy::going_back(l) {
         eprintln!();
-        eprintln!("The computer goes back to the version from {} at the next restart. That one won't have this change.", deploy::id_when(&c));
+        eprintln!("The computer goes back to an earlier version at the next restart. Packages installed now would be missing after it.");
+        eprintln!("Restart first, then try again.");
         eprintln!();
+        return Ok(1);
     }
     // The copy is a convenience: failing to take it never blocks the change.
     let what = std::env::var("DISCOVERY_WHAT").unwrap_or_else(|_| parent_command());
@@ -3372,6 +3426,24 @@ fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     Ok(0)
 }
 
+/// "Notes (from 2026-12-30 0412).md". A name can't be longer than 255 bytes,
+/// so a very long one gives up its end, or it could never be brought back.
+fn restored_name(stem: &str, stamp: &str, ext: &str) -> String {
+    let more = format!(" (from {stamp}){ext}");
+    let mut end = stem.len().min(255usize.saturating_sub(more.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{more}", stem[..end].trim_end())
+}
+
+#[test]
+fn a_restored_copy_of_a_very_long_name_still_fits() {
+    assert_eq!(restored_name("Notes", "2026-12-30 0412", ".md"), "Notes (from 2026-12-30 0412).md");
+    let long = restored_name(&"\u{3042}".repeat(84), "2026-12-30 0412", ".md");
+    assert!(long.len() <= 255 && long.starts_with('\u{3042}') && long.ends_with(" (from 2026-12-30 0412).md"), "{long}");
+}
+
 fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     let Some(arg) = rest.first() else { bail!("which file? For example: discovery restore Documents/notes.md") };
     let path = home_path(arg)?;
@@ -3413,7 +3485,7 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
         Some((s, e)) if !s.is_empty() && src.is_file() => (s.to_string(), format!(".{e}")),
         _ => (name.to_string(), String::new()),
     };
-    let dest = path.with_file_name(format!("{stem} (from {stamp}){ext}"));
+    let dest = path.with_file_name(restored_name(&stem, &stamp, &ext));
     // Restored with the rights of the home folder's owner (5.84), so a folder
     // on the way that is a link can't put the copy anywhere of root's.
     let top: PathBuf = path.components().take(3).collect();
@@ -3831,6 +3903,10 @@ fn notify(l: &Layout) -> Result<u8> {
         if !marker_exists("look-duskfall-2") {
             discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-duskfall-2");
+        }
+        // The USB stick's Firefox is gone: so is its place in the panel (5.164).
+        if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(&home, Path::new("/")) {
+            set_marker("firefox-unpinned");
         }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
@@ -5664,7 +5740,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }),
         Some("off") => as_root(args, || {
             readonly::set(false)?;
-            println!("System files stay writable, as before build 5. Turn it back on with: sudo discovery read-only on");
+            println!("System files stay writable. Turn it back on with: sudo discovery read-only on");
             Ok(0)
         }),
         Some("unlock") => as_root(args, || {

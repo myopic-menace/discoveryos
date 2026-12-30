@@ -456,6 +456,9 @@ pub fn set(on: bool) -> Result<()> {
     switch_in(&root(), on, &|what| {
         let _ = util::run(&["systemctl", what, UNITS[0], UNITS[1]]);
     })?;
+    // The services' links as well, not only the switch (apparmor.service also
+    // looks at the switch itself: apparmor.service.d/50-discovery-switch.conf).
+    util::settle_all();
     if !kernel_on() {
         return Ok(());
     }

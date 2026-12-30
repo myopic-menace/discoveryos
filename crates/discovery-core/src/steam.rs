@@ -14,7 +14,7 @@
 //! `old-steam-tools` in the same library instead of deleting them. Once
 //! Steam has a working copy again, the old one is removed.
 
-use crate::util::Result;
+use crate::util::{self, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,34 @@ pub const ASIDE: &str = "old-steam-tools";
 /// Steam's folder in a home.
 pub fn steam_dir(home: &Path) -> PathBuf {
     home.join(".local/share/Steam")
+}
+
+/// Up to which line of Steam's log its complaints were seen to.
+fn seen_file(home: &Path) -> PathBuf {
+    crate::crash::state_dir(home).join("steam-tools-seen")
+}
+
+/// When a line was written ("[2026-12-10 08:16:06] ..."), as it stands there.
+fn written(line: &str) -> Option<&str> {
+    line.strip_prefix('[')?.split_once(']').map(|x| x.0).filter(|t| t.len() == 19 && t.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The tools Steam cannot use now. A complaint that was seen to before is
+/// about the copy that went aside then, not about the fresh one that Steam
+/// fetched since: its line can stay in the log for a long time, and each time
+/// the fresh copy would go aside too, for Steam to fetch it once more.
+pub fn broken_now(home: &Path) -> Vec<u32> {
+    let log = log_of(home);
+    let seen = util::read_opt(&seen_file(home)).unwrap_or_default();
+    // Written with a clock that was ahead: it says nothing.
+    let now = util::fmt_time(util::now_unix(), "%Y-%m-%d %H:%M:%S", true);
+    let seen = Some(seen.trim()).filter(|s| *s <= now.as_str()).unwrap_or_default();
+    let fresh: Vec<&str> = log.lines().filter(|l| written(l).is_none_or(|t| t > seen)).collect();
+    broken_tools(&fresh.join("\n"))
+}
+
+fn log_of(home: &Path) -> String {
+    fs::read(steam_dir(home).join("logs/console_log.txt")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
 /// The ids of the tools Steam's log says it could not use.
@@ -167,10 +195,16 @@ pub struct Tidy {
 /// The whole job for one home, with Steam closed.
 pub fn tidy(home: &Path) -> Result<Tidy> {
     let steam = steam_dir(home);
-    let log = fs::read_to_string(steam.join("logs/console_log.txt")).unwrap_or_default();
-    let broken = broken_tools(&log);
+    let broken = broken_now(home);
     let libs = libraries(&steam);
     let set_aside = if broken.is_empty() { Vec::new() } else { set_aside(&libs, &broken)? };
+    if let Some(last) = log_of(home).lines().filter(|l| !broken_tools(l).is_empty()).filter_map(written).max().filter(|_| !broken.is_empty()) {
+        let f = seen_file(home);
+        if let Some(d) = f.parent() {
+            fs::create_dir_all(d)?;
+        }
+        util::write_atomic(&f, last.as_bytes(), 0o644)?;
+    }
     let removed = drop_replaced(&libs, &broken);
     Ok(Tidy { set_aside, removed })
 }
@@ -236,6 +270,15 @@ mod tests {
         assert_eq!(r.removed, 1);
         assert!(!lib.join("old-steam-tools/Proton - Experimental").exists());
         assert!(lib.join("old-steam-tools/appmanifest_1628350.acf").exists());
+        // Steam goes on in the same log, with the old lines still in it: the
+        // fresh copy stays. Only a new complaint counts.
+        let log = steam.join("logs/console_log.txt");
+        fs::write(&log, LOG).unwrap();
+        assert!(broken_now(&home).is_empty());
+        assert!(tidy(&home).unwrap().set_aside.is_empty());
+        assert!(steam.join("steamapps/common/Proton - Experimental").is_dir());
+        fs::write(&log, format!("{LOG}[2026-12-11 09:00:00] x : Tool 1493710 \"Proton Experimental\" unsupported version 0.\n")).unwrap();
+        assert_eq!(tidy(&home).unwrap().set_aside, vec!["Proton Experimental".to_string()]);
         let _ = fs::remove_dir_all(&t);
     }
 }

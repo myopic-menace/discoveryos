@@ -107,6 +107,8 @@ echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== dev boxes"
 bash tests/boxes.sh | tail -1
+echo "== Android app files"
+bash tests/android.sh | tail -1
 echo "== Power Saver on battery"
 bash tests/power.sh | tail -1
 echo "== memory settings for compressed memory"

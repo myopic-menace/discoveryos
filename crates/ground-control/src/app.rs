@@ -249,6 +249,9 @@ pub enum Msg {
     /// The check when the window opens: it never asks for a password.
     CheckQuietly,
     Checked(Option<Report>),
+    CheckFailed(String),
+    /// Look at the page again: what it shows is read as it is drawn.
+    Look,
     Fix(String),
     Set(Switch, bool),
     UnlockDesign(&'static str),
@@ -279,6 +282,7 @@ pub enum Msg {
     RollbackReport,
     RollbackReported(Result<String, String>),
     BoxesRead(Boxes),
+    BoxRemoved(Result<(), String>, Boxes),
     /// A newer DiscoveryOS build on GitHub (or none).
     OnlineChecked(Option<discovery_core::online::Latest>),
     NextWeekly(String),
@@ -1165,7 +1169,17 @@ fn autostart_file() -> Option<PathBuf> {
 }
 
 fn spawn(program: &str, args: &[&str]) {
-    let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut c) = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // Waited for, or each one closed stays on the list of programs as a dead one.
+        std::thread::spawn(move || c.wait());
+    }
+}
+
+/// A folder's path as it is kept in the settings; None for one with a step
+/// back in it (a folder may well be called "Notes..old").
+fn plain_path(p: &Path) -> Option<String> {
+    let steps_back = p.components().any(|c| c == std::path::Component::ParentDir);
+    Some(p.to_string_lossy().trim_end_matches('/').to_string()).filter(|s| !steps_back && !s.is_empty())
 }
 
 /// A System76 keyboard (the Launch family) is plugged in: same check as the
@@ -1310,13 +1324,25 @@ fn as_admin(args: Vec<String>) -> Result<String, String> {
     let o = util::run(&argv).map_err(|e| sentence_case(&e.to_string()))?;
     let last = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
     match o.code {
-        0 => Ok(last(&o.out)),
+        0 => Ok(no_commands(&last(&o.out))),
         126 | 127 => Err("Cancelled. Nothing was changed.".into()),
         _ => {
             let why = last(&o.err);
-            Err(why_words(&if why.is_empty() { last(&o.out) } else { why }))
+            Err(why_words(&no_commands(&if why.is_empty() { last(&o.out) } else { why })))
         }
     }
+}
+
+/// What a command says at its end, without the parts that name another
+/// command to type: here there are buttons for those.
+fn no_commands(said: &str) -> String {
+    let typed = |s: &str| ["sudo discovery ", "'discovery ", "'fwupdmgr "].iter().any(|c| s.contains(c));
+    let mut t = said.to_string();
+    while let Some((a, b)) = t.match_indices(" (").find_map(|(a, _)| t[a..].find(')').map(|n| (a, a + n + 1)).filter(|(a, b)| typed(&t[*a..*b]))) {
+        t.replace_range(a..b, "");
+    }
+    let kept: String = t.split_inclusive(". ").filter(|s| !typed(s)).collect();
+    if kept.trim().is_empty() { said.to_string() } else { kept.trim().to_string() }
 }
 
 /// Why a discovery command stopped, as a sentence to show: its errors start
@@ -1333,15 +1359,15 @@ fn why_words(why: &str) -> String {
 /// Run the health check now and read its result. `ask`: the person pressed
 /// Check again, so a password may be asked for; the check that runs by itself
 /// when the window opens never asks.
-fn check_now(ask: bool) -> Option<Report> {
+fn check_now(ask: bool) -> Result<Option<Report>, String> {
     let l = Layout::from_env();
     // An administrator may start the read-only check without a password.
     // Anyone else is not asked twice (by systemctl, then by the fallback).
     let ok = util::run(&["systemctl", "start", "--no-ask-password", "discovery-doctor.service"]).map(|o| o.code == 0).unwrap_or(false);
     if !ok && ask {
-        let _ = as_admin(vec!["doctor".into(), "--save".into()]);
+        as_admin(vec!["doctor".into(), "--save".into()])?;
     }
-    Report::load(&l)
+    Ok(Report::load(&l))
 }
 
 fn ago(unix: i64) -> String {
@@ -1538,8 +1564,19 @@ impl App {
         }
     }
 
+    /// Why nothing else can be started right now, on the page it was asked for.
+    fn say_not_now(&mut self, page: Page) {
+        let why = if self.upd.running {
+            "An update is being prepared right now. Try this again when it is done."
+        } else {
+            "Something else is still running. Try this again when it is done."
+        };
+        self.note = Some((page, why.into(), false));
+    }
+
     fn run_admin(&mut self, page: Page, doing: &str, args: Vec<String>) -> Task<Msg> {
         if !self.free() {
+            self.say_not_now(page);
             return Task::none();
         }
         self.busy = Some((page, doing.to_string()));
@@ -1558,8 +1595,25 @@ impl App {
         Task::batch([self.run_admin(page, doing, args), to_top()])
     }
 
+    /// The apps being set up, and Local AI once it is there. Read again
+    /// whenever something may have changed them: picking apps in Change your
+    /// apps, which is a window of its own, or trying failed ones again.
+    fn read_setup(&mut self) {
+        self.jobs = read_jobs();
+        let there = discovery_core::ai::installed(Path::new("/"));
+        if !there {
+            self.ai = None;
+        } else if self.ai.is_none() {
+            self.ai = Some(home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default());
+            self.claude = std::mem::take(&mut self.claude).refreshed();
+        }
+    }
+
     fn reread(&mut self) {
         self.read_at = Instant::now();
+        self.read_setup();
+        self.file_history = unit_enabled("discovery-home-snapshot.timer");
+        self.help_installed = flatpak_has(REMOTE_HELP);
         let l = Layout::from_env();
         self.rollback = deploy::rollback(&l);
         self.settings = Settings::read();
@@ -1570,6 +1624,11 @@ impl App {
             self.report = Some(rep);
         }
         self.find_upgrade();
+    }
+
+    /// Where a restart was asked for: Home has the button too.
+    fn restart_page(&self) -> Page {
+        if self.page == Page::Home { Page::Home } else { Page::Updates }
     }
 
     fn start_update(&mut self) {
@@ -1614,9 +1673,15 @@ impl App {
         let ids: Vec<_> = self.nav.iter().collect();
         for id in ids {
             let Some(p) = self.nav.data::<Page>(id).copied() else { continue };
-            if p == Page::Updates {
-                self.nav.text_set(id, if ready { "Updates (1 ready)" } else { "Updates" });
-            }
+            // What runs on a page that is not the one being looked at.
+            let job = self.job.as_ref().filter(|j| j.page == p && p != self.page);
+            let name = NAV.iter().find(|n| n.0 == p).map_or("", |n| n.1);
+            self.nav.text_set(id, match job {
+                Some(j) if j.ask.is_some() => format!("{name} (asks you)"),
+                Some(j) if !j.running() => format!("{name} (finished)"),
+                _ if p == Page::Updates && ready => "Updates (1 ready)".into(),
+                _ => name.to_string(),
+            });
             if p == self.page {
                 self.nav.activate(id);
             }
@@ -1662,17 +1727,25 @@ impl App {
                 self.tour_since = Instant::now();
             }
             Msg::Go(p) => {
-                self.page = p;
-                // A finished command's panel makes way for its page.
-                if self.job.as_ref().is_some_and(|j| !j.running()) {
+                // A finished command's panel, and the last result, make way
+                // for their page once they have been seen. What ended while
+                // another page was open waits there.
+                if self.job.as_ref().is_some_and(|j| !j.running() && j.page == self.page) {
                     self.job = None;
                 }
+                if self.note.as_ref().is_some_and(|n| n.0 == self.page) {
+                    self.note = None;
+                }
+                self.page = p;
                 if p == Page::Android {
                     return work(|| { AndroidUi::read() }, Msg::AndroidRead);
                 }
             }
             Msg::Focus(on) => {
                 self.focused = on;
+                if on {
+                    self.read_setup();
+                }
                 // A window left open for days: when it is looked at again it
                 // shows what is true now (an update the weekly run prepared,
                 // a newer health check), not what was true when it opened.
@@ -1682,6 +1755,10 @@ impl App {
                 // Back from the browser: a set just downloaded can be offered.
                 if on && self.page == Page::Personal {
                     self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
+                }
+                // Back from a box's terminal: one may have been made.
+                if on && self.page == Page::Boxes {
+                    return work(read_boxes, Msg::BoxesRead);
                 }
             }
             Msg::CloseRequested => {
@@ -1710,7 +1787,10 @@ impl App {
                 if !self.checking {
                     self.checking = true;
                     let ask = matches!(m, Msg::CheckAgain);
-                    return work(move || { check_now(ask) }, Msg::Checked);
+                    return work(move || { check_now(ask) }, |r| match r {
+                        Ok(r) => Msg::Checked(r),
+                        Err(why) => Msg::CheckFailed(why),
+                    });
                 }
             }
             Msg::Checked(r) => {
@@ -1718,6 +1798,11 @@ impl App {
                 if r.is_some() {
                     self.report = r;
                 }
+            }
+            Msg::CheckFailed(why) => {
+                self.checking = false;
+                let page = if self.page == Page::Tools { Page::Tools } else { Page::Home };
+                self.note = Some((page, why, false));
             }
             Msg::Fix(name) => {
                 // In a panel that names its steps, like the fixes on Fix a problem.
@@ -1771,6 +1856,10 @@ impl App {
             }
             Msg::Done(page, r) => {
                 self.busy = None;
+                // Closing the window must not take the reason along.
+                if r.as_ref().is_err_and(|why| !why.starts_with("Cancelled")) {
+                    self.close_after = false;
+                }
                 self.reread();
                 if page == Page::Android {
                     self.android_reset_ask = false;
@@ -1879,6 +1968,17 @@ impl App {
             }
             Msg::AndroidRun(args) => return self.run_admin(Page::Android, "Changing Android\u{2026} (it restarts, which takes a minute or two)", args),
             Msg::AndroidUser(what, arg) => {
+                if !self.free() {
+                    self.say_not_now(Page::Android);
+                    return Task::none();
+                }
+                let doing = match what {
+                    "start" => "Starting Android\u{2026}",
+                    "stop" => "Stopping Android\u{2026}",
+                    "remove" => "Removing the app from Android\u{2026}",
+                    _ => "Opening Android\u{2026}",
+                };
+                self.busy = Some((Page::Android, doing.into()));
                 self.note = None;
                 return work(move || {
                         let mut a = vec!["android", what];
@@ -1902,19 +2002,17 @@ impl App {
                 );
             }
             Msg::AndroidUserDone(r) => {
+                self.busy = None;
                 self.android = AndroidUi::read();
-                self.note = Some(match r {
-                    Ok(t) => (Page::Android, if t.is_empty() { "Done.".into() } else { t }, true),
-                    Err(t) => (Page::Android, t, false),
-                });
+                self.note = match r {
+                    Ok(t) => (!t.is_empty()).then_some((Page::Android, t, true)),
+                    Err(t) => Some((Page::Android, t, false)),
+                };
             }
             Msg::AndroidResetAsk(on) => self.android_reset_ask = on,
             Msg::AndroidPicked(None) => {}
             Msg::AndroidPicked(Some(path)) => {
-                let dir = path.to_string_lossy().trim_end_matches('/').to_string();
-                if !dir.starts_with('/') || dir.contains("..") {
-                    return Task::none();
-                }
+                let Some(dir) = plain_path(&path) else { return Task::none() };
                 return self.run_admin(Page::Android, "Sharing the folder with Android\u{2026} (the first time takes a few minutes)", vec!["android".into(), "share".into(), dir]);
             }
             Msg::AndroidUnshare(path) => {
@@ -2107,6 +2205,10 @@ impl App {
             Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
             Msg::Upd(UpdEv::End(code, why)) => {
                 self.upd.running = false;
+                // The word about closing the window (CloseRequested) is over.
+                if self.close_after && self.note.as_ref().is_some_and(|n| n.0 == Page::Updates) {
+                    self.note = None;
+                }
                 self.reread();
                 match code {
                     0 => {
@@ -2133,6 +2235,8 @@ impl App {
                         let why = why.trim_start_matches("discovery:").trim_start_matches("error:").trim();
                         // The page adds "Nothing was changed" itself: not twice.
                         let why = why.strip_suffix("Nothing was changed.").unwrap_or(why).trim();
+                        // Closing the window must not take the reason along.
+                        self.close_after = false;
                         self.upd.failed = Some(if why.is_empty() { "It stopped without saying why. What it printed is in ~/.local/state/discovery/ground-control-update.log.".into() } else { sentence_case(why) });
                     }
                 }
@@ -2143,12 +2247,12 @@ impl App {
                 if self.job.take().is_some() {
                     self.page = Page::Updates;
                 }
-                self.note = Some((Page::Updates, "Restarting\u{2026}".into(), true));
+                self.note = Some((self.restart_page(), "Restarting\u{2026}".into(), true));
                 return work(|| { util::run(&["systemctl", "reboot"]).map(|o| o.code == 0).unwrap_or(false) }, Msg::UpdRestarted);
             }
             Msg::UpdRestarted(ok) => {
                 if !ok {
-                    self.note = Some((Page::Updates, "The computer could not restart just now. Try again, or restart from the power button in the panel.".into(), false));
+                    self.note = Some((self.restart_page(), "The computer could not restart just now. Try again, or restart from the power button in the panel.".into(), false));
                 }
             }
             Msg::UpdLater => {
@@ -2288,13 +2392,32 @@ impl App {
             Msg::BoxesRead(b) => self.boxes = b,
             Msg::BoxOpen(name) => spawn("cosmic-term", &["-e", name]),
             Msg::BoxRemove(name) => {
+                if !self.free() {
+                    self.say_not_now(Page::Boxes);
+                    return Task::none();
+                }
+                self.busy = Some((Page::Boxes, format!("Removing the {} box\u{2026}", box_title(&name))));
+                self.note = None;
                 return work(move || {
-                        let _ = util::run(&[BOX_SCRIPT, "--remove", &name]);
-                        read_boxes()
+                        let r = match util::run(&[BOX_SCRIPT, "--remove", &name]) {
+                            Ok(o) if o.code == 0 => Ok(()),
+                            Ok(o) => Err(why_words(o.out.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or(""))),
+                            Err(e) => Err(why_words(&e.to_string())),
+                        };
+                        (r, read_boxes())
                     },
-                    Msg::BoxesRead,
+                    |(r, b)| Msg::BoxRemoved(r, b),
                 );
             }
+            Msg::BoxRemoved(r, b) => {
+                self.busy = None;
+                self.boxes = b;
+                self.note = Some(match r {
+                    Ok(()) => (Page::Boxes, "The box and the apps in it are gone. Its settings are kept for the next time.".into(), true),
+                    Err(why) => (Page::Boxes, if why.is_empty() { "The box could not be removed.".into() } else { why }, false),
+                });
+            }
+            Msg::Look => {}
             Msg::AiFolder(f, on) => {
                 if let Some(s) = &mut self.ai {
                     s.folders.retain(|x| x != &f);
@@ -2320,7 +2443,7 @@ impl App {
                     }
                     None => path.to_string_lossy().trim_end_matches('/').to_string(),
                 };
-                if f.is_empty() || f.contains("..") {
+                if plain_path(Path::new(&f)).is_none() {
                     return Task::none();
                 }
                 if let Some(s) = &mut self.ai {
@@ -2357,10 +2480,7 @@ impl App {
             }
             Msg::ModelsPick => return pick_path("A folder to keep AI models in", true, Msg::ModelsPicked),
             Msg::ModelsPicked(Some(path)) => {
-                let dir = path.to_string_lossy().trim_end_matches('/').to_string();
-                if !dir.starts_with('/') || dir.contains("..") {
-                    return Task::none();
-                }
+                let Some(dir) = plain_path(&path) else { return Task::none() };
                 return self.run_admin(Page::Ai, "Changing where models are kept\u{2026}", vec!["ai".into(), "models".into(), dir]);
             }
             Msg::RestorePick(folder) => {
@@ -2401,12 +2521,7 @@ impl App {
                 // is put beside the file, never over it.
                 return self.start_job(Page::Backup, "Bring a file back", &["restore", util::path_str(&path)]);
             }
-            Msg::JobsTick => {
-                self.jobs = read_jobs();
-                if self.ai.is_none() && discovery_core::ai::installed(Path::new("/")) {
-                    self.ai = Some(home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default());
-                }
-            }
+            Msg::JobsTick => self.read_setup(),
             // open-assistant finds tools in ~/.local/bin (a plain `bash -lc`
             // didn't, 5.60) and sets Claude Code up first when it is missing.
             Msg::AssistantOpen(cmd) => {
@@ -2422,18 +2537,22 @@ impl App {
                 }
             }
             Msg::KeySave => {
-                let k = std::mem::take(&mut self.claude.key_input);
+                let k = self.claude.key_input.clone();
                 let r = home().ok_or_else(|| "no home folder".to_string()).and_then(|h| claude::save_key(&h, &k).map_err(|e| e.0));
+                // A key that was not kept stays in its field, to be put right.
+                let saved = r.is_ok();
                 self.note = Some(match r {
                     Ok(()) => (Page::Ai, "Key saved on this computer, readable only by you.".into(), true),
                     Err(e) => (Page::Ai, format!("Not saved: {e}."), false),
                 });
-                self.claude = ClaudeUi { key_input: String::new(), ..ClaudeUi::read() };
+                if saved {
+                    self.claude = ClaudeUi { key_input: String::new(), key_open: false, ..std::mem::take(&mut self.claude).refreshed() };
+                }
             }
             Msg::KeyRemove => {
                 let ok = home().map(|h| claude::remove_key(&h).is_ok()).unwrap_or(false);
                 self.note = Some(if ok { (Page::Ai, "Key removed. The Claude helpers are hidden again.".into(), true) } else { (Page::Ai, "The key could not be removed.".into(), false) });
-                self.claude = ClaudeUi::read();
+                self.claude = std::mem::take(&mut self.claude).refreshed();
             }
             Msg::Who(w) => {
                 // The choice is shown only once it is saved.
@@ -2545,6 +2664,10 @@ impl App {
                 return Task::batch([clipboard::write(self.claude.chat_text()), copied_later()]);
             }
             Msg::ChatForget => {
+                // With its answer still on the way it would be back in a moment.
+                if self.claude.asking {
+                    return Task::none();
+                }
                 if let (Some(h), Some(id)) = (home(), self.claude.chat_id.clone()) {
                     claude::forget_chat(&h, &id);
                     self.claude.chats = claude::list_chats(&h);
@@ -2677,6 +2800,11 @@ impl App {
         // While apps download in the background, their progress is read every few seconds.
         if self.jobs.iter().any(|j| !j.done && !j.failed) {
             subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Msg::JobsTick));
+        }
+        // A backup drive that is plugged in shows up by itself, and with it
+        // the button to back up now.
+        if self.page == Page::Backup && self.focused && !self.job_running() {
+            subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Msg::Look));
         }
         if self.upd.running {
             subs.push(Subscription::run_with((self.upd.run, self.upd.anyway), |(_, anyway)| {
@@ -3069,8 +3197,62 @@ mod tests {
         w.tour = None;
         let _ = w.update(Msg::UpdRestarted(true));
         assert!(w.note.is_none());
-        let _ = w.update(Msg::UpdRestarted(false));
-        assert!(matches!(&w.note, Some((Page::Updates, t, false)) if t.contains("could not restart")));
+        // On the page whose button was pressed: Home has one too.
+        for p in [Page::Home, Page::Updates] {
+            w.page = p;
+            let _ = w.update(Msg::UpdRestarted(false));
+            assert!(matches!(&w.note, Some((at, t, false)) if *at == p && t.contains("could not restart")));
+        }
+    }
+
+    #[test]
+    fn a_button_that_cannot_start_now_says_why() {
+        let mut w = blank();
+        w.tour = None;
+        w.upd.running = true;
+        w.page = Page::Tools;
+        let _ = w.update(Msg::Fix("printer".into()));
+        assert!(w.job.is_none());
+        assert!(matches!(&w.note, Some((Page::Tools, t, false)) if t.contains("update is being prepared")));
+        // Closing the window while it fails keeps the window and the reason.
+        w.close_after = true;
+        let _ = w.update(Msg::Done(Page::Tools, Err("It broke.".into())));
+        assert!(!w.close_after);
+        // Being cancelled isn't a failure to stay for.
+        w.close_after = true;
+        let _ = w.update(Msg::Done(Page::Tools, Err("Cancelled.".into())));
+        assert!(w.close_after);
+    }
+
+    #[test]
+    fn android_and_boxes_show_what_they_are_doing() {
+        let mut w = blank();
+        w.tour = None;
+        let _ = w.update(Msg::AndroidUser("start", None));
+        assert!(!w.free(), "a second press waits for the first");
+        let _ = w.update(Msg::AndroidUser("stop", None));
+        assert!(matches!(&w.busy, Some((Page::Android, t)) if t.contains("Starting")));
+        let _ = w.update(Msg::AndroidUserDone(Err("No.".into())));
+        assert!(w.free() && matches!(&w.note, Some((Page::Android, t, false)) if t == "No."));
+        w.busy = Some((Page::Boxes, "Removing".into()));
+        let _ = w.update(Msg::BoxRemoved(Err("In use.".into()), Boxes::default()));
+        assert!(w.free() && matches!(&w.note, Some((Page::Boxes, t, false)) if t.contains("In use.")));
+    }
+
+    #[test]
+    fn results_do_not_ask_for_typed_commands() {
+        assert_eq!(no_commands("System files stay writable. Turn it back on with: sudo discovery read-only on"), "System files stay writable.");
+        assert_eq!(no_commands("Updates come by themselves ('sudo discovery update' does it now)."), "Updates come by themselves.");
+        assert_eq!(no_commands("Kept 3 (of 5) copies. All is well."), "Kept 3 (of 5) copies. All is well.");
+        // Better a command than nothing at all.
+        assert_eq!(no_commands("Run: sudo discovery fix"), "Run: sudo discovery fix");
+    }
+
+    #[test]
+    fn folders_with_two_dots_in_their_name_are_fine() {
+        assert_eq!(plain_path(Path::new("/home/ev/a..b/")).as_deref(), Some("/home/ev/a..b"));
+        assert_eq!(plain_path(Path::new("/home/ev/../root")), None);
+        assert_eq!(plain_path(Path::new("/")), None);
     }
 
     /// 5.78: asking again after a failure does not send the question twice.

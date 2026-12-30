@@ -148,7 +148,7 @@ fn find_at(api: &str, key: &str, m: &Movie, lang: &str, stop: &AtomicBool) -> An
         } else {
             Command::new("curl").args(["-sS", link]).output().map(|o| o.stdout).unwrap_or_default()
         };
-        let t = as_text(&b);
+        let t = as_text(&b, lang);
         if checked(&t, m.sound.seconds, exact) {
             return Ok(Some(t));
         }
@@ -187,10 +187,32 @@ fn fitting(v: &Value, m: &Movie, by_hash: bool) -> Vec<(u64, bool)> {
     out.into_iter().map(|x| (x.1, by_hash)).collect()
 }
 
-/// Older files are written in Western letters of one byte each.
-fn as_text(b: &[u8]) -> String {
-    let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    let t = String::from_utf8(b.to_vec()).unwrap_or_else(|_| b.iter().map(|c| *c as char).collect());
+/// The text of a subtitle file. Older ones are written in the letters
+/// Windows used for that language, and don't say so.
+fn as_text(b: &[u8], lang: &str) -> String {
+    use crate::localai_letters as letters;
+    let mut t = letters::text(b);
+    if !letters::wide(b) && std::str::from_utf8(b).is_err() {
+        // A few bad spots in a file that is UTF-8 leave far more good letters than bad ones.
+        let as_utf8 = String::from_utf8_lossy(b);
+        let bad = as_utf8.chars().filter(|c| *c == '\u{fffd}').count();
+        let good = as_utf8.chars().filter(|c| !c.is_ascii()).count() - bad;
+        if bad >= good {
+            let kind = match lang {
+                "pl" | "cs" | "hu" | "ro" => "CP1250",
+                "ru" | "uk" => "CP1251",
+                "el" => "CP1253",
+                "tr" => "CP1254",
+                "he" => "CP1255",
+                "ar" => "CP1256",
+                "ja" => "CP932",
+                "ko" => "CP949",
+                "zh" => "GB18030",
+                _ => "CP1252",
+            };
+            t = letters::decode(b, kind).unwrap_or(t);
+        }
+    }
     t.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
@@ -342,7 +364,14 @@ mod tests {
         let long = |to: u32| (0..150).map(|i| format!("{}\n{} --> {}\nHi\n\n", i + 1, stamp((i * to / 150) as f32), stamp(((i + 1) * to / 150) as f32))).collect::<String>();
         assert!(checked(&long(6000), 6300.0, false) && checked(&long(6000), 0.0, true));
         assert!(!checked(&long(6000), 5000.0, false) && !checked(&long(3000), 6300.0, false) && !checked("<html>no</html>", 6300.0, true));
-        assert_eq!(as_text(b"\xef\xbb\xbfcaf\xe9\r\n\x1b[0m"), "caf\u{e9}\n[0m");
+        assert_eq!(as_text(b"\xef\xbb\xbfcaf\xc3\xa9\r\n\x1b[0m", "en"), "caf\u{e9}\n[0m");
+        // Older files: curly quotes stay, and each language has its own letters.
+        assert_eq!(as_text(b"caf\xe9, I don\x92t", "en"), "caf\u{e9}, I don\u{2019}t");
+        assert_eq!(as_text(b"\xcf\xf0\xe8\xe2\xe5\xf2", "ru"), "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}");
+        assert_eq!(as_text(b"Za\xbf\xf3\xb3\xe6", "pl"), "Za\u{17c}\u{f3}\u{142}\u{107}");
+        // Written as "Unicode" by Windows, and UTF-8 with one bad spot.
+        assert_eq!(as_text(b"\xff\xfeH\0i\0", "ru"), "Hi");
+        assert_eq!(as_text("\u{41f}\u{440}\u{438}".bytes().chain([0xff]).collect::<Vec<_>>().as_slice(), "ru"), "\u{41f}\u{440}\u{438}\u{fffd}");
     }
 
     #[test]

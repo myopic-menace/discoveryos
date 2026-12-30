@@ -30,7 +30,7 @@ struct Before {
 pub struct Bring {
     pub sources: Vec<Source>,
     looking: bool,
-    /// A drive came or went while the last look was still going.
+    /// Drives came or went during that look: another one follows.
     again: bool,
     /// The step has been shown with the drives that are here now.
     seen: bool,
@@ -266,7 +266,6 @@ impl App {
         match what {
             Do::Drives => {
                 if self.bring.looking {
-                    // That look may have started before this drive was there.
                     self.bring.again = true;
                 } else if !self.demo {
                     self.bring.looking = true;
@@ -275,12 +274,12 @@ impl App {
             }
             Do::Found(found) => {
                 self.bring.looking = false;
-                let next = if std::mem::take(&mut self.bring.again) { Task::done(Msg::Bring(Do::Drives)) } else { Task::none() };
                 // An older answer must not change what an installation uses.
                 if matches!(self.step, Step::Installing | Step::Done) {
                     return Task::none();
                 }
-                let Ok(found) = found else { return next };
+                let more = if std::mem::take(&mut self.bring.again) { self.bring_do(Do::Drives) } else { Task::none() };
+                let Ok(found) = found else { return more };
                 let known: BTreeSet<&str> = self.bring.sources.iter().flat_map(|s| [s.uuid.as_str(), s.luks_uuid.as_str()]).collect();
                 if found.iter().any(|s| !known.contains(s.uuid.as_str())) && self.step != Step::Restore {
                     self.bring.seen = false;
@@ -294,7 +293,7 @@ impl App {
                 if self.step == Step::Restore && !self.bring_offered() {
                     self.step = Step::Region;
                 }
-                return next;
+                return more;
             }
             Do::Fresh => {
                 self.bring_reset();
@@ -598,6 +597,19 @@ mod tests {
         let _ = a.update(Msg::User("robin".into()));
         let _ = a.update(Msg::Bring(Do::Pick(0, 0)));
         assert_eq!((a.name.as_str(), a.user.as_str()), ("Robin", "robin"));
+    }
+
+    #[test]
+    fn a_drive_that_comes_during_a_look_is_looked_at_too() {
+        let mut a = app(false);
+        a.demo = false;
+        let _ = a.update(Msg::Bring(Do::Drives));
+        // The second part of the same drive shows up a moment later.
+        let _ = a.update(Msg::Bring(Do::Drives));
+        let _ = a.update(Msg::Bring(Do::Found(Ok(Vec::new()))));
+        assert!(a.bring.looking, "nothing would look at it any more");
+        let _ = a.update(Msg::Bring(Do::Found(Ok(demo_sources(false)))));
+        assert!(!a.bring.looking && a.bring_offered());
     }
 
     #[test]

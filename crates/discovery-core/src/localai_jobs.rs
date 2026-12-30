@@ -286,7 +286,7 @@ fn sheet(f: &Path) -> String {
 
 /// Every web address in the answer is one of the pages there are.
 fn real_links(t: &str) -> Wrong {
-    t.split(|c: char| c.is_whitespace() || "()[]<>\"'|*".contains(c)).filter_map(|w| w.find("http").map(|i| w[i..].trim_end_matches(['.', ',', ';', ':', '/']))).filter(|u| {
+    t.split(|c: char| c.is_whitespace() || "()[]<>\"'|*`".contains(c)).filter_map(|w| w.find("http").map(|i| w[i..].trim_end_matches(['.', ',', ';', ':', '/']))).filter(|u| {
         let u = u.replace("https://", "").replace("http://", "").replace(&format!(":{PORT}"), "");
         !pages().iter().any(|p| p.0.trim_end_matches('/') == u.trim_end_matches('/'))
     }).map(|u| format!("made up link: {u}")).collect()

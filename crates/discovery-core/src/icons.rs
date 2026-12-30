@@ -103,8 +103,83 @@ pub fn refresh_desktop() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return;
     }
-    for p in ["cosmic-panel", "cosmic-app-library", "cosmic-launcher"] {
-        let _ = std::process::Command::new("pkill").args(["-u", &unsafe { libc::getuid() }.to_string(), "-x", p]).status();
+    let mine: Vec<Proc> = processes(Path::new("/proc"), unsafe { libc::getuid() });
+    let send = |pid: i32, signal: i32| {
+        // SAFETY: a plain call; the number is one process of this account.
+        unsafe { libc::kill(pid, signal) };
+    };
+    for (panel, parts) in panels(&mine) {
+        // The buttons in the panel first, while it is held still so it can't
+        // start them again. Left behind by their panel, all fifteen or so
+        // crashed, and each crash was written to the drive (5.164).
+        send(panel, libc::SIGSTOP);
+        parts.iter().for_each(|p| send(*p, libc::SIGTERM));
+        send(panel, libc::SIGTERM);
+        send(panel, libc::SIGCONT);
+    }
+    for p in mine.iter().filter(|p| ["cosmic-app-library", "cosmic-launcher"].iter().any(|n| p.is(n))) {
+        send(p.pid, libc::SIGTERM);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Proc {
+    pid: i32,
+    parent: i32,
+    name: String,
+}
+
+impl Proc {
+    /// The system keeps 15 letters of a program's name.
+    fn is(&self, program: &str) -> bool {
+        self.name == program.chars().take(15).collect::<String>()
+    }
+}
+
+/// The programs account `uid` runs (`proc`: /proc).
+fn processes(proc: &Path, uid: u32) -> Vec<Proc> {
+    let read = |d: &Path| {
+        let text = std::fs::read_to_string(d.join("status")).ok()?;
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
+        let own = get("Uid:")?.split_whitespace().next()?.parse::<u32>().ok()? == uid;
+        let pid = get("Pid:")?.parse().ok().filter(|p| *p > 1)?;
+        own.then_some(Proc { pid, parent: get("PPid:")?.parse().ok()?, name: get("Name:")?.to_string() })
+    };
+    std::fs::read_dir(proc).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).filter_map(|e| read(&e.path())).collect()
+}
+
+/// Each panel, with the parts of it that run as programs of their own. An app
+/// opened from the panel is never one of them.
+fn panels(all: &[Proc]) -> Vec<(i32, Vec<i32>)> {
+    let part = |p: &Proc| p.name.starts_with("cosmic-applet") || p.is("cosmic-app-list") || p.is("cosmic-panel-button");
+    all.iter().filter(|p| p.is("cosmic-panel")).map(|panel| (panel.pid, all.iter().filter(|p| p.parent == panel.pid && part(p)).map(|p| p.pid).collect())).collect()
+}
+
+/// Which apps are pinned in the panel.
+const PINNED: &str = ".config/cosmic/com.system76.CosmicAppList/v1/favorites";
+
+/// `list` (COSMIC's own notation) without the app `id`. None: it isn't in it.
+fn without_pin(list: &str, id: &str) -> Option<String> {
+    let want = format!("\"{id}\"");
+    let at = list.find(&want)?;
+    // With its comma, and the line it was on.
+    let rest = list[at + want.len()..].trim_start();
+    let rest = rest.strip_prefix(',').unwrap_or(rest);
+    Some(format!("{}{}", list[..at].trim_end_matches([' ', '\t', '\n']), if rest.starts_with(['\n', ']']) { rest.to_string() } else { format!(" {}", rest.trim_start()) }))
+}
+
+/// The Firefox of the USB stick is pinned for every new account and goes once
+/// Zen is there (setup::usb_firefox_goes). Its pin stayed, as a blank grey
+/// icon that opened nothing (5.164). True once there is nothing left to do.
+pub fn unpin_gone_firefox(home: &Path, root: &Path) -> bool {
+    let apps = [root.join("usr/share/applications"), root.join("usr/local/share/applications"), home.join(".local/share/applications")];
+    if root.join(crate::setup::USB_FIREFOX.trim_start_matches('/')).exists() || apps.iter().any(|d| d.join("firefox.desktop").exists()) {
+        return false;
+    }
+    let file = home.join(PINNED);
+    match util::read_opt(&file).as_deref().and_then(|t| without_pin(t, "firefox")) {
+        Some(t) => util::write_atomic(&file, t.as_bytes(), 0o644).is_ok(),
+        None => true,
     }
 }
 
@@ -489,6 +564,46 @@ pub fn cursor_first_time(home: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_panel_goes_with_its_parts_and_nothing_else() {
+        let p = |pid, parent, name: &str| Proc { pid, parent, name: name.into() };
+        let all = [p(10, 5, "cosmic-panel"), p(11, 10, "cosmic-applet-b"), p(12, 10, "cosmic-app-list"), p(13, 10, "cosmic-panel-bu"), p(14, 10, "cosmic-term"), p(15, 5, "cosmic-applet-b"), p(16, 5, "cosmic-app-libr")];
+        assert_eq!(panels(&all), vec![(10, vec![11, 12, 13])]);
+        assert!(all[6].is("cosmic-app-library"), "found by the short name the system keeps");
+        assert!(processes(Path::new("/proc"), unsafe { libc::getuid() }).iter().any(|p| p.pid == std::process::id() as i32));
+    }
+
+    #[test]
+    fn the_usb_sticks_firefox_leaves_the_panel() {
+        // As in iso/airootfs/etc/skel (the ISO build runs this without that folder).
+        let shipped = r#"[
+    "app.zen_browser.zen",
+    "firefox",
+    "com.system76.CosmicFiles",
+    "com.system76.CosmicTerm",
+    "com.system76.CosmicSettings",
+]"#;
+        let left = without_pin(shipped, "firefox").unwrap();
+        assert_eq!(left, shipped.replace("    \"firefox\",\n", ""));
+        assert_eq!(without_pin("[\"firefox\"]", "firefox").as_deref(), Some("[]"));
+        assert_eq!(without_pin("[\"a\", \"firefox\", \"b\"]", "firefox").as_deref(), Some("[\"a\", \"b\"]"));
+        assert_eq!(without_pin("[\"org.mozilla.firefox\"]", "firefox"), None);
+
+        let d = std::env::temp_dir().join(format!("discovery-unpin-{}", std::process::id()));
+        let (home, root) = (d.join("home"), d.join("root"));
+        let file = home.join(PINNED);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("etc/discovery")).unwrap();
+        std::fs::write(&file, shipped).unwrap();
+        std::fs::write(root.join("etc/discovery/usb-firefox"), "").unwrap();
+        assert!(!unpin_gone_firefox(&home, &root), "still there: looked at again later");
+        std::fs::remove_file(root.join("etc/discovery/usb-firefox")).unwrap();
+        assert!(unpin_gone_firefox(&home, &root));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), left);
+        assert!(unpin_gone_firefox(&home, &root));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn switches_once_and_respects_a_choice() {

@@ -131,10 +131,11 @@ impl Choice {
 }
 
 /// A folder as kept in a choice: a plain path inside the home folder, or
-/// None. Nothing that could reach outside it or act as an rsync pattern.
+/// None. Nothing that could reach outside it. (A name like "Photos [2019]"
+/// is fine: the rules for rsync spell it out, see `literal`.)
 pub fn clean_folder(f: &str) -> Option<String> {
     let f = f.trim().trim_matches('/');
-    if f.is_empty() || f.len() > 300 || f.chars().any(|c| c.is_control() || matches!(c, '*' | '?' | '[' | ']' | '\\')) {
+    if f.is_empty() || f.len() > 300 || f.chars().any(char::is_control) {
         return None;
     }
     if f.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
@@ -242,12 +243,12 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
         for f in folders {
             let parts: Vec<&str> = f.split('/').collect();
             for i in 1..parts.len() {
-                add(format!("--include=/{user}/{}/", parts[..i].join("/")));
+                add(format!("--include=/{user}/{}/", literal(&parts[..i].join("/"))));
             }
-            add(format!("--include=/{user}/{f}/***"));
+            add(format!("--include=/{user}/{}/***", spelled(&f, true)));
             if parts.len() > 1 {
                 // The wallpaper is a file, not a folder.
-                add(format!("--include=/{user}/{f}"));
+                add(format!("--include=/{user}/{}", literal(&f)));
             }
         }
         // Local AI's chats and projects ride along with whatever is backed up (5.83).
@@ -514,7 +515,13 @@ pub fn to_prune(names: &[String]) -> Vec<String> {
 /// backslash as "the next letter as it is" only in a pattern that has one
 /// of * ? [ in it.)
 fn literal(path: &str) -> String {
-    if !path.contains(['*', '?', '[']) {
+    spelled(path, false)
+}
+
+/// The same for a path that goes into a rule with stars of its own ("/***"),
+/// where a backslash always means "the next letter as it is".
+fn spelled(path: &str, stars: bool) -> String {
+    if !stars && !path.contains(['*', '?', '[']) {
         return path.to_string();
     }
     let mut out = String::with_capacity(path.len() + 4);
@@ -807,7 +814,9 @@ fn hands_off(latest: &Path, source: &Path, keep: &Keep) -> Vec<String> {
     let here = people_in(source);
     let mut v: Vec<String> = people_in(latest).into_iter().filter(|p| !here.contains(p)).collect();
     v.extend(keep.paths.iter().filter_map(|p| clean_folder(p)));
-    v.iter().map(|p| format!("--filter=P /{p}{}", if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { "/***" } else { "" })).collect()
+    v.iter()
+        .map(|p| if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { format!("--filter=P /{}/***", spelled(p, true)) } else { format!("--filter=P /{}", literal(p)) })
+        .collect()
 }
 
 /// The largest file FAT32 can hold.
@@ -1958,7 +1967,7 @@ mod tests {
         assert_eq!(Choice::default().folders, vec!["Documents", "Pictures", "Music"]);
         assert_eq!(Choice::default().words(), "Documents, Pictures and Music");
         assert_eq!(clean_folder("/Projects/site/"), Some("Projects/site".into()));
-        for bad in ["", "..", "a/../b", "*", "Pic[t]ures", "a//b", "./x"] {
+        for bad in ["", "..", "a/../b", "a\nb", "a//b", "./x"] {
             assert_eq!(clean_folder(bad), None, "{bad}");
         }
         let al = Choice { folders: vec!["Documents".into(), "Projects/site".into(), "BigDrive".into()], everything: false };
@@ -2010,6 +2019,40 @@ mod tests {
         assert!(all.join("Videos/v.mp4").exists() && all.join("top.txt").exists());
         assert!(fs::symlink_metadata(all.join("BigDrive")).unwrap().file_type().is_symlink());
         assert!(!all.join("BigDrive").canonicalize().unwrap().starts_with(&drive), "nothing from the other drive was copied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_with_brackets_in_its_name_is_backed_up_and_protected() {
+        let c = Choice { folders: vec!["Photos [2019]".into(), "a\\b".into(), "What? *now*/x\\y".into()], everything: false };
+        let scope = scope_filters(&[("al".into(), c)]);
+        if !util::have("rsync") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("discovery-backup-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(&drive).unwrap();
+        for d in ["Photos [2019]", "Photos 2", "a\\b", "ab", "What? *now*/x\\y", "What? *now*/xy"] {
+            fs::create_dir_all(src.join("al").join(d)).unwrap();
+            fs::write(src.join("al").join(d).join("f"), "x").unwrap();
+        }
+        // A drive with one folder ("latest"), as FAT and exFAT ones have.
+        let (folder, _) = copy(&src, &drive, "exfat", &[], &scope, 1_800_000_000, false).unwrap();
+        let at = drive.join(FOLDER).join(host()).join("latest/al");
+        assert!(at.is_dir(), "{folder}");
+        for (d, there) in [("Photos [2019]", true), ("Photos 2", false), ("a\\b", true), ("ab", false), ("What? *now*/x\\y", true), ("What? *now*/xy", false)] {
+            assert_eq!(at.join(d).join("f").exists(), there, "{d}");
+        }
+        // What did not fit on this computer stays on the drive.
+        let keep = Keep { paths: vec!["al/Photos [2019]".into(), "al/a\\b".into()], ..Default::default() };
+        for d in ["Photos [2019]", "a\\b", "What? *now*"] {
+            fs::remove_dir_all(src.join("al").join(d)).unwrap();
+        }
+        copy_to(&src, &drive, &host(), "exfat", &[], &scope, 1_800_090_000, false, &keep).unwrap();
+        for (d, there) in [("Photos [2019]", true), ("a\\b", true), ("What? *now*/x\\y", false)] {
+            assert_eq!(at.join(d).join("f").exists(), there, "{d} after the next backup");
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
