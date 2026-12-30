@@ -16,7 +16,7 @@ Java 17, Android's own classes only (`android.*`, `java.*`). No Kotlin, Compose,
 - Screens are made in Java with `Ui` (page, text, button, add) as in the starter, or as res/layout files.
 - What the person saves goes in `Store` (SQLite). A new table or column: raise the version number and add it in `onUpgrade`, or what they saved is lost.
 - Slow work (files, internet, big lists) never on the screen's thread: an `ExecutorService`, then `runOnUiThread`.
-- Permissions a person has to allow (`POST_NOTIFICATIONS`, `CAMERA`, location) are asked with `requestPermissions` when they are first needed, and the app goes on without them.
+- Permissions a person has to allow (`POST_NOTIFICATIONS`, `CAMERA`, location) are asked with `requestPermissions` when they are first needed, and the app goes on without them. `look` and `try` say yes to those AndroidManifest.xml lists.
 - A `PendingIntent` needs `FLAG_IMMUTABLE`, a notification a channel and a small icon, `registerReceiver` a flag `RECEIVER_NOT_EXPORTED`.
 - An app reaches under the status bar: `Ui.page` keeps clear of it. Pressable things are 48dp or taller.
 - Colors come from the theme (`Ui.color`), so the app is right in the dark too.

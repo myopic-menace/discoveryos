@@ -1141,19 +1141,34 @@ fn packages_back() -> Result<()> {
     if go.is_empty() {
         return Ok(());
     }
-    let add = |names: &[&str]| pacman_patiently(&[&["pacman", "-S", "--needed", "--noconfirm", "--"], names].concat());
-    match add(&go) {
-        Err(e) if is_transient(&e.0) || crate::pkg::is_lock_error(&e.0) => Err(e),
-        Err(_) => {
-            for p in go {
-                if let Err(e) = add(&[p]) {
-                    util::log(&format!("from the earlier computer, not installed: {p}: {e}"));
+    add_each(&go, |names| pacman_patiently(&[&["pacman", "-S", "--needed", "--noconfirm", "--"], names].concat()))
+}
+
+/// All of them at once, or one by one when that does not work. One that can't
+/// go in is passed over, but only for a reason of its own: offline, or with
+/// pacman busy, the whole step is tried again later, or the rest of them
+/// would be written off for good.
+fn add_each(go: &[&str], mut add: impl FnMut(&[&str]) -> Result<()>) -> Result<()> {
+    match add(go) {
+        Err(e) if !is_transient(&e.0) => {}
+        r => return r,
+    }
+    let mut later = None;
+    let mut in_a_row = 0;
+    for p in go {
+        match add(&[p]) {
+            Err(e) if is_transient(&e.0) => {
+                in_a_row += 1;
+                later = Some(e);
+                if in_a_row == 3 {
+                    break;
                 }
             }
-            Ok(())
+            Err(e) => util::log(&format!("from the earlier computer, not installed: {p}: {e}")),
+            Ok(()) => in_a_row = 0,
         }
-        Ok(()) => Ok(()),
     }
+    later.map_or(Ok(()), Err)
 }
 
 fn run_named(name: &str, q: &Queue) -> Result<()> {
@@ -1882,7 +1897,7 @@ fn work_through(l: &Layout) -> Result<Status> {
         }
         Ok(disk.clone())
     })?;
-    let update_waiting = deploy::being_prepared(l) || State::load(l).staged.is_some();
+    let update_waiting = deploy::restart_first(l);
     let mut online_now: Option<bool> = None;
     let mut skipped: Vec<String> = Vec::new();
     let mut deferred: Vec<String> = Vec::new();
@@ -1936,8 +1951,8 @@ fn work_through(l: &Layout) -> Result<Status> {
         let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:") || r == BACK_PACKAGES);
         // Looked up for each such job, not once: an update can finish
         // preparing while an earlier job (a big download) was still running.
-        let wait = if system_packages && (deploy::being_prepared(l) || State::load(l).staged.is_some()) {
-            // System packages wait until the prepared update has been restarted into.
+        let wait = if system_packages && deploy::restart_first(l) {
+            // System packages wait until the other version has been restarted into.
             true
         } else if job.actions.run.iter().any(|r| r == "firmware-updates") && crate::policy::on_battery() {
             util::log("firmware updates: on battery, left for another time");
@@ -2171,6 +2186,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn programs_from_the_earlier_computer_are_not_lost_to_a_bad_connection() {
+        let go = ["a", "broken", "c", "d"];
+        // One that can't go in at all does not hold up the rest.
+        let mut inn = Vec::new();
+        add_each(&go, |n| {
+            if n.contains(&"broken") {
+                return Err("conflicting dependencies".into());
+            }
+            inn.extend(n.iter().map(|x| x.to_string()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(inn, ["a", "c", "d"]);
+        // The connection drops, or an update begins, in the middle: again later.
+        for why in ["failed retrieving file 'c.pkg'", "unable to lock database", "failed to run transaction hooks"] {
+            let r = add_each(&go, |n| if n.contains(&"broken") { Err("conflicting dependencies".into()) } else if n[0] == "a" { Ok(()) } else { Err(why.into()) });
+            assert!(r.is_err(), "{why}");
+        }
+    }
 
     #[test]
     fn an_open_program_is_seen_by_its_name() {

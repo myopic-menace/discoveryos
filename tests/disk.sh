@@ -23,12 +23,16 @@ ESPFS=""; grep -qw vfat /proc/filesystems || ESPFS=ext4
 
 # A 64 GB drive laid out the way Windows does it: startup partition,
 # reserved space, Windows itself, and a recovery partition at the end.
+# SHIFT: Windows starts this many sectors after a whole mebibyte, as on a
+# cloned drive.
+SHIFT=0
 windows_drive() {
   rm -f "$T/disk.img"; truncate -s 64G "$T/disk.img"
   sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -c 1:"EFI system partition" -n 2:0:+16M -t 2:0c01 \
-         -n 3:0:+62G -t 3:0700 -c 3:"Basic data partition" -n 4:0:+900M -t 4:2700 "$T/disk.img" >/dev/null
+         -n 4:$((239616+62*2097152)):+900M -t 4:2700 "$T/disk.img" >/dev/null
+  sgdisk -a 1 -n 3:$((239616+SHIFT)):$((239616+62*2097152-1)) -t 3:0700 -c 3:"Basic data partition" "$T/disk.img" >/dev/null
   local l; l=$(losetup --find --show -o $((1<<20)) --sizelimit $((100<<20)) "$T/disk.img"); mkfs.fat -F 32 "$l" >/dev/null 2>&1 || mkfs.ext4 -q -F "$l"; losetup -d "$l"
-  l=$(losetup --find --show -o $((117<<20)) --sizelimit $((62<<30)) "$T/disk.img"); mkntfs -Q -q -L Windows "$l" >/dev/null
+  l=$(losetup --find --show -o $(((117<<20)+SHIFT*512)) --sizelimit $(((62<<30)-SHIFT*512)) "$T/disk.img"); mkntfs -Q -q -L Windows "$l" >/dev/null
   # Some files, so that Windows has a size it cannot go below.
   if command -v ntfs-3g >/dev/null && mkdir -p "$T/mnt" && ntfs-3g "$l" "$T/mnt" 2>/dev/null; then
     head -c 300000000 /dev/urandom > "$T/mnt/pagefile.sys"; echo "holiday photos" > "$T/mnt/photos.txt"; umount "$T/mnt"
@@ -88,6 +92,21 @@ losetup -d "$L"
 L=$(losetup --find --show -o $(( (239616+32*2097152)*512 )) --sizelimit $((1<<30)) "$T/disk.img")
 check "the new startup partition is formatted" 'blkid -p "$L" | grep -Eq "vfat|ext4"'
 losetup -d "$L"
+
+echo "2b. The same on a cloned drive, where Windows starts between two mebibytes"
+SHIFT=63; windows_drive
+PLAN=$(plan "
+p=[x for x in d['parts'] if x['number']==3][0]
+room=30*GIB; end=(p['start']+p['size'])//MIB*MIB; fs=end-room
+plan={'mode':'alongside','shrink':{'part':{'number':3,'start':p['start'],'size':p['size']},'new_size':fs-p['start']},
+ 'create':[{'start':fs,'size':2*GIB,'role':'esp'},{'start':fs+2*GIB,'size':room-2*GIB,'role':'root'}]}")
+run "$PLAN"
+check "the plan was carried out" '[ "$RC" = 0 ]'
+check "Windows ends exactly where the new space starts" '[ "$(part img3 start)" = 239679 ] && [ "$(part img3 size)" = $((32*2097152-63)) ]'
+L=$(losetup --find --show -o $(((117<<20)+63*512)) --sizelimit $(((32<<30)-63*512)) "$T/disk.img")
+check "Windows is still a sound filesystem there" 'ntfsresize --info --force --no-progress-bar "$L" 2>&1 | grep -q "You might resize"'
+losetup -d "$L"
+SHIFT=0
 
 echo "3. Refusing what would do harm"
 windows_drive

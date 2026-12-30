@@ -2628,7 +2628,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                 told_off.set(told_off.get() || t.contains("Settings"));
             }
             Event::Tool(n) if does_the_job(&n.name) => tried.set(true),
-            Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
+            Event::File(_) | Event::FileInstead(..) => said = true,
+            // Taken back whole, with nothing after it, is no answer.
+            Event::TakeBack(_) => said = made || !whole.trim().is_empty(),
             Event::CutShort => cut = true,
             _ => {}
         }
@@ -3214,6 +3216,14 @@ fn library_ready() -> bool {
     Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty()
 }
 
+/// Where a thinking mark begins that hasn't come whole yet, or the end: some
+/// models write it letter by letter ("</", "think", ">").
+fn half_a_mark(t: &str) -> usize {
+    let from = t.rfind('<').unwrap_or(t.len());
+    let end = &t[from..];
+    if ["<think>", "</think>"].iter().any(|m| m.len() > end.len() && m.starts_with(end)) { from } else { t.len() }
+}
+
 /// Asked not to think, a small model can still think out loud and only mark
 /// where that ended ("Four </think> Four"): what came before, and the answer.
 fn thought_aloud(text: &str, new: &str) -> Option<(String, String)> {
@@ -3263,6 +3273,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut made_file, mut file_failed) = (false, false);
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
+    let mut told_undone = false;
     let mut fixing = false;
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
@@ -3305,6 +3316,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let halt = AtomicBool::new(false);
         let (mut thought, mut looked_at) = (String::new(), 0usize);
         let mut aloud = String::new();
+        // What may be the start of a mark: "</th".
+        let mut held = String::new();
         stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
@@ -3318,7 +3331,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 thought.push_str(t);
                 emit(Event::Thinking(t.to_string()));
             }
-            if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string) {
+            if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(|t| std::mem::take(&mut held) + t) {
+                held = t.split_off(half_a_mark(&t));
                 // Models that think in the open: <think>...</think> goes to the thinking box.
                 if t.contains("<think>") {
                     in_think = true;
@@ -3381,6 +3395,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 e
             }
         })?;
+        if !held.is_empty() {
+            if in_think {
+                emit(Event::Thinking(held));
+            } else {
+                text.push_str(&held);
+                emit(Event::Text(held));
+            }
+        }
         if let Some(e) = err {
             // A tool call too garbled for Ollama to read ends the answer
             // there: asked for once more.
@@ -3435,6 +3457,23 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "assistant", "content": text }));
             msgs.push(json!({ "role": "user", "content": JOB_NUDGE }));
             continue;
+        }
+        // Said, but not done (seen with Qwen 4 35B too): asked for the real
+        // thing once, and told plainly when it still doesn't come.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
+            let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool()) && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+                if !told_undone {
+                    told_undone = true;
+                    emit(Event::TakeBack(text.clone()));
+                    msgs.push(json!({ "role": "assistant", "content": text }));
+                    msgs.push(json!({ "role": "user", "content": n.nudge() }));
+                    continue;
+                }
+                if let Some(w) = n.words() {
+                    emit(Event::Text(format!("\n\n*{w}*")));
+                }
+            }
         }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.
@@ -3787,6 +3826,83 @@ pub fn claims_saved(text: &str) -> bool {
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
 }
 
+/// What an answer says it did when no tool was asked for it.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum NotDone {
+    Plan,
+    Change,
+    File,
+    Search,
+}
+
+impl NotDone {
+    fn tool(self) -> &'static str {
+        match self {
+            NotDone::Plan => "propose_plan",
+            NotDone::Change => "edit_file",
+            NotDone::File => "save_file",
+            NotDone::Search => "web_search",
+        }
+    }
+
+    fn nudge(self) -> &'static str {
+        match self {
+            NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
+            NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
+            NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Call save_file now with its name and whole content.",
+            NotDone::Search => "(From the app, not the person.) The person asked you to look this up, and nothing was searched. Call web_search now, then answer from what it finds.",
+        }
+    }
+
+    fn words(self) -> Option<&'static str> {
+        match self {
+            NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
+            NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
+            // Said well enough by an answer that has the table in it.
+            NotDone::File | NotDone::Search => None,
+        }
+    }
+}
+
+fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<NotDone> {
+    let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
+    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file"]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+        return Some(NotDone::Plan);
+    }
+    let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    let asks_back = t.trim_end().ends_with('?');
+    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    // "I'll move all three for you", and then nothing.
+    if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
+        return Some(NotDone::Plan);
+    }
+    // "Make me a spreadsheet", not "write a summary of this PDF".
+    let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
+        ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(6).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
+    });
+    if wants_file && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+        return Some(NotDone::File);
+    }
+    let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
+    let did = ["added", "updated", "changed", "removed", "replaced"].iter().any(|w| t.trim_start().starts_with(w) || t.contains(&format!("done. {w}")) || t.contains(&format!("i've {w}")) || t.contains(&format!("i have {w}")));
+    // Right after a file was made or dropped in, "Added it" is about that file.
+    let just_now = chat.msgs.iter().rev().take(2).any(|m| !m.files.is_empty() || m.attachments.iter().any(|a| !a.image));
+    let start: String = t.chars().take(200).collect();
+    let says_so = just_now && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
+    if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
+        return Some(NotDone::Change);
+    }
+    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
+        return Some(NotDone::Change);
+    }
+    let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
+    (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
+}
+
 /// Does this answer hand over a file by name that was never made? ("I've
 /// created the Word document `budget.docx`", seen with Qwen 3.5 4B.) One the
 /// chat has already, or the person spoke of, doesn't count.
@@ -3858,10 +3974,12 @@ fn ollama_words(e: &str, m: &Model) -> String {
         w
     } else if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
-    } else if ["memory", "oom", "unable to allocate", "runner process", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
+    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
+    } else if unreadable_call(e) {
+        format!("{} asked for a tool in a way that couldn't be read, twice. Press Try again, or pick another model.", m.label())
     } else {
         format!("Local AI said: {e}")
     }
@@ -4238,6 +4356,21 @@ pub fn stream_lines(url: &str, headers: &[String], body: &impl Serialize, stop: 
 /// answer has gone wrong, such as a model repeating itself), without it
 /// counting as the person pressing Stop.
 pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+    stream_looking(url, headers, body, stop, halt, each, crate::localai_jam::USUAL)
+}
+
+/// The same; a jammed Ollama is freed and asked again, once.
+fn stream_looking(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: crate::localai_jam::Look) -> std::result::Result<i32, String> {
+    let model = crate::localai_jam::base(url).and_then(|b| Some((b.to_string(), serde_json::to_value(body).ok()?["model"].as_str()?.to_string())));
+    let mut jammed = false;
+    let r = stream_once(url, headers, body, stop, halt, each, model.as_ref().map(|m| (m, look)), &mut jammed);
+    let Some((base, id)) = model.filter(|_| jammed) else { return r };
+    crate::localai_jam::free(&base, &id);
+    stream_once(url, headers, body, stop, halt, each, None, &mut jammed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: Option<(&(String, String), crate::localai_jam::Look)>, jammed: &mut bool) -> std::result::Result<i32, String> {
     if stop.load(Ordering::Relaxed) { return Ok(0); }
     let dir = util::runtime_dir();
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
@@ -4269,9 +4402,12 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
         }
         let pid = child.id() as i32;
         let done = Arc::new(AtomicBool::new(false));
+        // Whether anything came yet, and whether nothing will (localai_jam.rs).
+        let (came, still) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         // A watcher stops curl as soon as Stop is pressed, without waiting for the next line.
         let watcher = {
-            let done = done.clone();
+            let (done, came, still) = (done.clone(), came.clone(), still.clone());
+            let mut watch = look.map(|(m, l)| (m.clone(), crate::localai_jam::Watch::new(l)));
             let stop_ptr = stop as *const AtomicBool as usize;
             let halt_ptr = halt as *const AtomicBool as usize;
             std::thread::spawn(move || {
@@ -4283,27 +4419,54 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
                         unsafe { libc::kill(pid, libc::SIGTERM) };
                         return;
                     }
+                    if let Some((m, w)) = watch.as_mut().filter(|_| !came.load(Ordering::Relaxed)) {
+                        if w.still() && crate::localai_jam::in_memory(&m.0, &m.1) && !came.load(Ordering::Relaxed) {
+                            still.store(true, Ordering::Relaxed);
+                            unsafe { libc::kill(pid, libc::SIGTERM) };
+                            return;
+                        }
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(80));
                 }
             })
         };
         let out = child.stdout.take();
-        if let Some(out) = out {
+        // A fault in here goes on its way only once curl, the watcher (which
+        // looks at `halt`) and the file with the question are gone.
+        let mut some = false;
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(out) = out else { return };
             for line in BufReader::new(out).lines() {
+                came.store(true, Ordering::Relaxed);
                 match line {
-                    Ok(l) => each(&l),
+                    Ok(l) => {
+                        some = true;
+                        each(&l);
+                    }
                     Err(_) => break,
                 }
                 if halt.load(Ordering::Relaxed) {
                     break;
                 }
             }
+        }));
+        if let Err(fault) = read {
+            let _ = child.kill();
+            let _ = child.wait();
+            done.store(true, Ordering::Relaxed);
+            let _ = watcher.join();
+            let _ = fs::remove_file(&file);
+            std::panic::resume_unwind(fault);
         }
         let st = child.wait_with_output().map_err(|e| e.to_string());
         done.store(true, Ordering::Relaxed);
         let _ = watcher.join();
         let o = st?;
         if stop.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        if still.load(Ordering::Relaxed) && !some {
+            *jammed = true;
             return Ok(0);
         }
         if !o.status.success() {
@@ -5488,7 +5651,7 @@ mod tests {
                 let _ = std::io::Read::read_exact(&mut r, &mut b);
                 keep.lock().unwrap().push(serde_json::from_slice(&b).unwrap_or(Value::Null));
                 let a = &answers[n.min(answers.len() - 1)];
-                let out = if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
+                let out = if let Some(parts) = a.as_array() { parts.iter().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + "{\"done\":true,\"done_reason\":\"stop\"}\n" } else if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
                 let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
             }
         });
@@ -5537,6 +5700,61 @@ mod tests {
         assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
         let (_, end, seen) = with_answers("words2", vec![over]);
         assert!(end.unwrap().contains("repeating itself") && seen.len() == 2);
+        // Thrown away, and nothing after it: that is said, not an empty answer.
+        let over = json!({ "content": "The answer is forty-two, as anybody can see from here. ".repeat(30) });
+        let (text, end, _) = with_answers("words3", vec![over, json!({ "content": "" })]);
+        assert!(text.is_empty() && end.unwrap().contains("without writing an answer"));
+    }
+
+    /// Something going wrong while an answer is read leaves nothing behind:
+    /// no program that goes on fetching it, and none of the question's words.
+    #[test]
+    fn a_fault_while_reading_an_answer_leaves_nothing_running() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (gone, tell) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\none\n");
+            let mut b = [0u8; 4096];
+            // Nothing more to read: the other end let go.
+            while let Ok(n) = std::io::Read::read(&mut c, &mut b) {
+                if n == 0 {
+                    let _ = gone.send(());
+                    return;
+                }
+            }
+        });
+        let mark = format!("word-{port}");
+        let r = std::panic::catch_unwind(|| {
+            let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+            stream_lines_until(&format!("http://127.0.0.1:{port}/"), &[], &json!({ "q": mark }), &stop, &halt, &mut |_| panic!("on purpose"))
+        });
+        assert!(r.is_err());
+        assert!(tell.recv_timeout(std::time::Duration::from_secs(4)).is_ok(), "it is still being fetched");
+        let left = fs::read_dir(util::runtime_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("discovery-localai-") && fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&mark))).count();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn thinking_marks_that_come_in_pieces_are_still_marks() {
+        for (parts, says) in [
+            (json!(["<", "think", ">", "Six sevens, ", "so 42.", "</", "think", ">", "\n\nYes, ", "both are 42."]), "Yes, both are 42."),
+            (json!(["Six sevens. ", "</thi", "nk>", "Yes."]), "Yes."),
+            (json!(["Yes: 41 ", "<", " 42 and 43 >", " 42, x</"]), "Yes: 41 < 42 and 43 > 42, x</"),
+        ] {
+            let (text, end, _) = with_answers("marks", vec![parts]);
+            assert_eq!((text.as_str(), end), (says, None));
+        }
+    }
+
+    #[test]
+    fn what_ollama_says_is_put_in_plain_words() {
+        let m = Model { name: "Small".into(), ..Default::default() };
+        let w = ollama_words("model runner has unexpectedly stopped, this may be due to resource limitations or an internal error, check ollama server logs for details", &m);
+        assert!(w.contains("needs more memory"), "{w}");
+        assert!(!ollama_words("error parsing tool call: raw='{\"expression\": 6*' err=unexpected end of JSON input", &m).contains("raw="));
     }
 
     #[test]
@@ -5544,7 +5762,7 @@ mod tests {
         let bad = json!({ "error": "error parsing tool call: raw='{\"expression\": 6*' err=unexpected end of JSON input" });
         let (text, end, _) = with_answers("bad", vec![bad.clone(), json!({ "content": "Yes." })]);
         assert_eq!((text.as_str(), end), ("Yes.", None));
-        assert!(with_answers("bad2", vec![bad]).1.unwrap().contains("parsing tool call"));
+        assert!(with_answers("bad2", vec![bad]).1.unwrap().contains("couldn't be read"));
         assert!(!unreadable_call("model runner has unexpectedly stopped"));
         // Not JSON: the model hears of it, and nothing is done.
         let (_, _, seen) = with_answers("text", vec![json!({ "content": "", "tool_calls": [{ "function": { "name": "calculate", "arguments": "6 times 7" } }] }), json!({ "content": "Yes." })]);
@@ -5726,6 +5944,66 @@ mod tests {
         let _ = srv.join();
     }
 
+    /// Ollama that takes a question and never answers until the model is
+    /// taken out of memory (localai_jam.rs).
+    #[test]
+    fn a_jammed_ollama_is_freed_and_asked_again() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = said.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let (mut b, mut got) = ([0u8; 4096], String::new());
+                    while !(got.contains("\r\n\r\n") && (got.starts_with("GET") || got.ends_with('}'))) {
+                        match s.read(&mut b) {
+                            Ok(n) if n > 0 => got.push_str(&String::from_utf8_lossy(&b[..n])),
+                            _ => return,
+                        }
+                    }
+                    let freed = {
+                        let mut log = log.lock().unwrap();
+                        log.push(format!("{} {}", got.split(' ').nth(1).unwrap(), got.split("\r\n\r\n").nth(1).unwrap()));
+                        log.iter().any(|l| l.starts_with("/api/generate"))
+                    };
+                    let out = if got.starts_with("GET") {
+                        json!({ "models": if freed { json!([]) } else { json!([{ "name": "m:1b" }]) } }).to_string()
+                    } else if got.contains("/api/chat") && !freed {
+                        let _ = s.read(&mut b); // until the other end goes away
+                        return;
+                    } else {
+                        "{\"message\":{\"content\":\"hi\"},\"done\":true}\n".into()
+                    };
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                });
+            }
+        });
+        let body = json!({ "model": "m:1b", "messages": [], "stream": true });
+        let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+        let look = |worked| crate::localai_jam::Look { every: std::time::Duration::from_millis(80), quiet: 3, worked };
+        let mut lines = Vec::new();
+        let r = stream_looking(&format!("{base}/api/chat"), &[], &body, &stop, &halt, &mut |l| lines.push(l.to_string()), look(|| Some(4)));
+        assert!(r.is_ok() && lines.len() == 1 && lines[0].contains("hi"), "{r:?} {lines:?}");
+        let log = said.lock().unwrap().clone();
+        assert_eq!(log.iter().filter(|l| l.starts_with("/api/chat")).count(), 2, "{log:?}");
+        assert!(log.iter().any(|l| l.starts_with("/api/generate") && l.contains("\"keep_alive\":0") && l.contains("m:1b")));
+        // Stop still works at once while it stands still.
+        said.lock().unwrap().clear();
+        let t = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                stop.store(true, Ordering::Relaxed);
+            });
+            assert!(stream_lines_until(&format!("{base}/api/chat"), &[], &body, &stop, &halt, &mut |_| panic!("nothing comes")).is_ok());
+        });
+        assert!(t.elapsed().as_secs() < 3 && !said.lock().unwrap().iter().any(|l| l.starts_with("/api/generate")));
+    }
+
     #[test]
     fn downloads_check_room_first_and_errors_read_plainly() {
         assert!(room_to_download(1 << 20, Path::new("/")).is_ok());
@@ -5734,6 +6012,37 @@ mod tests {
         assert_eq!(pull_words("pull model manifest: file does not exist", "x:1b"), "There's no model called x:1b.");
         assert!(pull_words("Get \"https://registry.ollama.ai/v2/\": dial tcp: lookup registry.ollama.ai: no such host", "x").contains("carries on"));
         assert!(pull_words("write /var/lib/ollama/blobs/x: no space left on device", "x").contains("drive is full"));
+    }
+
+    #[test]
+    fn what_was_said_but_not_done_is_noticed() {
+        let ask = |q: &str, files: &[&str]| { let mut c = Chat::new("", "m", 1); c.msgs = vec![Msg { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() }, Msg::ask(q)]; c };
+        let mail = ask("Email Dana that I'm late", &[]);
+        let said = "I\u{2019}ve set up a draft. The plan is ready, press **Do it** to send it.";
+        assert_eq!(not_done(said, &mail, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
+        assert_eq!(not_done(said, &mail, &[], true), None);
+        let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("Done \u{2014} added Internet at 45. New total is $1,496.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("I haven't added it: which month is it for?", &bills, &[], false), None);
+        let mut list = ask("Change the price of the oak shelf and give me the changed file.", &[]);
+        list.msgs[1].attachments.push(Attachment { name: "price-list.csv".into(), ..Default::default() });
+        assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
+        let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
+        assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
+        assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
+        let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
+        assert_eq!(not_done("| Invoice | Amount |\n|---|---|\n| 102 | 486 |", &sheet, &["read_file {}".into()], false), Some(NotDone::File));
+        assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
+        assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
+        assert_eq!(not_done("Open the menu.", &ask("How do I make a CSV of my contacts?", &[]), &[], false), None);
+        let museum = ask("Is the museum open? Please look it up.", &[]);
+        assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));
+        assert_eq!(not_done("It is closed.", &museum, &["web_search {}".into()], false), None);
     }
 
     #[test]
