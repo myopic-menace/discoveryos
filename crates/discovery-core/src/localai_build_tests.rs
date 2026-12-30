@@ -338,3 +338,14 @@ fn an_app_goes_by_the_guide() {
     }
     delete(&home, &p.id);
 }
+
+#[test]
+fn an_edit_needs_no_code_block() {
+    let mut f = Files::new();
+    f.insert("t.js".into(), "one\ntwo\nthree\n".into());
+    let w = read_answer("Here it is.\n### EDIT: t.js\n<<<<<<< SEARCH\none\n=======\n1\n>>>>>>> REPLACE\n\n<<<<<<< SEARCH\nthree\n=======\n3\n>>>>>>> REPLACE\n\n### TESTS\n```js\ntest('a', async t => {});\n```\n", true);
+    let (out, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(out["t.js"], "1\ntwo\n3\n");
+    assert!(out["tests-01.js"].contains("test('a'"));
+}

@@ -681,9 +681,18 @@ fn read_answer(text: &str, web: bool) -> Written {
             }),
         }
     };
+    // A change written without a code block around it ends with its own mark.
+    let mut bare = false;
     for l in text.lines() {
         if let Some(c) = &mut code {
-            if l.trim_end() == "```" {
+            if bare && l.starts_with(">>>>>>>") {
+                c.push_str(l);
+                c.push('\n');
+                if let (Some(w), Some(c)) = (&now, code.take()) {
+                    take(w, c);
+                }
+                (code, bare) = (None, false);
+            } else if !bare && l.trim_end() == "```" {
                 if let (Some(w), Some(c)) = (&now, code.take()) {
                     take(w, c);
                 }
@@ -694,6 +703,8 @@ fn read_answer(text: &str, web: bool) -> Written {
             }
         } else if l.trim_start().starts_with("```") {
             code = Some(String::new());
+        } else if l.starts_with("<<<<<<<") && now.is_some() {
+            (code, bare) = (Some(format!("{l}\n")), true);
         } else if let Some(w) = head(l) {
             now = Some(w);
         }
