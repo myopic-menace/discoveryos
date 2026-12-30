@@ -156,7 +156,9 @@ impl App {
             if let Some(f) = &c.fix {
                 let (what, undo) = health::fix_about(f).unwrap_or(("", ""));
                 // Only promise an undo where there is something to undo.
-                let tail = if undo.starts_with("Nothing to undo") { "It asks for your password." } else { "It asks for your password and can be undone." };
+                let tail = if health::FIXES_AS_YOU.contains(&f.as_str()) {
+                    ""
+                } else if undo.starts_with("Nothing to undo") { "It asks for your password." } else { "It asks for your password and can be undone." };
                 col = col.push(small(format!("{what} {tail}")));
                 // One main button on the page: the first fix.
                 let b = if std::mem::take(&mut first) { primary } else { plain };
@@ -961,7 +963,7 @@ impl App {
         }));
 
         // Every check, problems first, folded.
-        let when = self.report.as_ref().map(|r| format!("{} checks, {}", r.checks.len(), ago(r.when))).unwrap_or_else(|| "Not checked yet".into());
+        let when = self.report.as_ref().map(|r| format!("{} check{}, {}", r.checks.len(), if r.checks.len() == 1 { "" } else { "s" }, ago(r.when))).unwrap_or_else(|| "Not checked yet".into());
         page.push(fold("Every check", when, self.all_checks, Msg::Fold(1), || {
             let mut sorted: Vec<_> = self.report.iter().flat_map(|r| &r.checks).collect();
             sorted.sort_by_key(|c| match c.level {
@@ -971,9 +973,20 @@ impl App {
             });
             let again = plain(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain));
             let mut rows = vec![self.item("Check now", "It takes a few seconds.", Some(again))];
-            for c in sorted {
+            let line = |c: &health::Check| {
                 let about = if c.level == Level::Good { String::new() } else { c.detail.clone() };
-                rows.push(Item::Row(row![mark(level_tone(c.level), 16), label(c.title.clone(), about)].spacing(room()).align_y(Alignment::Center).into()));
+                Item::Row(row![mark(level_tone(c.level), 16), label(c.title.clone(), about)].spacing(room()).align_y(Alignment::Center).into())
+            };
+            // What passed is one line, which opens (picked Dec 29 2026).
+            let (good, look): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|c| c.level == Level::Good);
+            rows.extend(look.into_iter().map(line));
+            if !good.is_empty() {
+                let words = if good.len() == 1 { "1 check passed".into() } else { format!("{} checks passed", good.len()) };
+                let arrow = symbol(if self.good_checks { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain);
+                rows.push(Item::Press(widget::list::button(row![mark(Tone::Good, 16), label(words, ""), arrow].spacing(room()).align_y(Alignment::Center)).on_press(Msg::Fold(10))));
+                if self.good_checks {
+                    rows.extend(good.into_iter().map(line));
+                }
             }
             rows
         }))

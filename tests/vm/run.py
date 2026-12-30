@@ -759,6 +759,12 @@ def s_ground_control(r):
     desk(r, "(setsid discovery-installer --welcome --page updates > /tmp/old.log 2>&1 &)")
     time.sleep(6)
     r.expect(desk(r, "pgrep -u test -x ground-control >/dev/null")[0] == 0, "the old name still opens it")
+    # Fixes as Ground Control runs them: each names its steps, then its outcome.
+    for fix, steps in [("fix boot-entry", 3), ("fix sleep", 3), ("fix app-store", 4), ("space free --yes", 2)]:
+        code, said = r.m.run(f"bash -c 'discovery --window {fix} < <(sleep 900 2>/dev/null) 2>&1'", wait=900)
+        print(said)
+        named = [l for l in said.splitlines() if l.startswith("@at ") and not l.startswith("@at 0 0")]
+        r.expect(code == 0 and len(named) >= steps and "@result" in said, f"'{fix}' names its steps and says how it went")
     # Light mode, changed while it is open.
     desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1; echo false > ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark")
     time.sleep(6)

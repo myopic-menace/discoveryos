@@ -219,3 +219,34 @@ fn a_real_kit_tries_its_starter() {
     let t = std::time::Instant::now();
     eprintln!("{:?} in {:?}", hand_over(&home, &mut p), t.elapsed());
 }
+
+/// With the Android kit and an app's code in "App code": one line of it
+/// changed, its own tests run, and files for the phone made.
+/// DISCOVERY_TRY_OUT=home, DISCOVERY_TRY_OWN=name, DISCOVERY_TRY_EDIT="file|find|put"
+#[test]
+#[ignore = "needs the Android kit and an app's code"]
+fn a_real_app_is_changed() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let (home, edit) = (PathBuf::from(var("DISCOVERY_TRY_OUT")), var("DISCOVERY_TRY_EDIT"));
+    let e: Vec<&str> = edit.split('|').collect();
+    let stop = AtomicBool::new(false);
+    let mut p = own::begin(&home, &var("DISCOVERY_TRY_OWN")).unwrap();
+    let mut emit = |_: Event| {};
+    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new() };
+    let t = std::time::Instant::now();
+    w.before_own(&mut p, &Files::new()).unwrap();
+    eprintln!("[{:?}] web {} opens {} failing {:?}\n{}", t.elapsed(), p.web, p.opens, p.failing, p.summary);
+    let c = own::Code::open(&home, &p).unwrap();
+    p.web = c.web();
+    let w = Written { edits: vec![(e[0].into(), vec![(e[1].into(), e[2].into())])], ..Default::default() };
+    let (f, wrong) = put_in(Kind::Own, &Files::new(), &w, "test/forge-01.test.js", &|n| c.text(&Files::new(), n));
+    assert!(wrong.is_empty(), "{wrong:?}");
+    eprintln!("{:?} [{:?}]", try_out(&home, &p, &f, &stop).unwrap(), t.elapsed());
+    keep(&home, &mut p, Some(&f)).unwrap();
+    let made = hand_over(&home, &mut p);
+    eprintln!("{made:?} [{:?}]\n{}", t.elapsed(), own::words(&p));
+    // And back again.
+    keep(&home, &mut p, Some(&Files::new())).unwrap();
+    hand_over(&home, &mut p).unwrap();
+    eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
+}
