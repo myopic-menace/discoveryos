@@ -581,7 +581,19 @@ impl std::fmt::Debug for Tried {
     }
 }
 
+/// Which test it is: "Test “name”", without what went wrong in it.
+fn which(words: &str) -> &str {
+    words.split_once('\u{201d}').map_or(words, |x| x.0)
+}
+
 impl Tried {
+    /// Tests that failed before this piece was begun aren't its doing: a
+    /// piece that went in with one check wrong would have made every piece
+    /// after it fail as well, and be left out for it.
+    fn without(mut self, known: &[(String, String)]) -> Tried {
+        self.failed.retain(|(f, w)| !known.iter().any(|k| k.0 == *f && k.1 == which(w)));
+        self
+    }
     fn fine(&self) -> bool {
         self.broken.is_empty() && self.failed.is_empty()
     }
@@ -1346,6 +1358,12 @@ impl Work<'_> {
         let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
+        let known: Vec<(String, String)> = if p.kind != Kind::Own && p.pieces.iter().any(|x| x.state == State::Shaky) {
+            self.say(format!("{}\u{2026}", doing("trying out what is there")));
+            try_out(self.home, p, base, self.stop)?.failed.iter().map(|(f, w)| (f.clone(), which(w).to_string())).collect()
+        } else {
+            Vec::new()
+        };
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
@@ -1397,11 +1415,11 @@ impl Work<'_> {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
-                    let mut t = try_out(self.home, p, &now, self.stop)?;
+                    let mut t = try_out(self.home, p, &now, self.stop)?.without(&known);
                     if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
                         if let Some(f) = native::put_right(self.home, p, &now, self.stop)? {
                             now = f;
-                            t = try_out(self.home, p, &now, self.stop)?;
+                            t = try_out(self.home, p, &now, self.stop)?.without(&known);
                         }
                     }
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
@@ -1442,6 +1460,7 @@ impl Work<'_> {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
                 }
+                let was = still.clone();
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
                 let helps = guide::help(self.home, p, &said);
                 said.push_str(&helps);
@@ -1450,12 +1469,12 @@ impl Work<'_> {
                 }
                 let same = said == last;
                 last = said.clone();
-                stuck = same || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
+                stuck = same || tried.is_some() && still == was || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
                 if same && round >= looked + 3 {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes, in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);

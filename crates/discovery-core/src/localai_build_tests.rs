@@ -472,6 +472,18 @@ fn edits_without_their_end_mark_and_the_top_of_a_file() {
     assert!(swap_top("use a;\n", "use b;\nfn x() {}\n").is_none());
 }
 
+/// The real model left a test in that expects 200 days where 2 is right: the
+/// pieces after it aren't to blame for that one, only for others.
+#[test]
+fn a_test_that_failed_before_does_not_count_against_a_piece() {
+    let f = |file: &str, name: &str, why: &str| (file.to_string(), format!("Test \u{201c}{name}\u{201d}: {why}"));
+    let old = f("tests-02.txt", "days left", "\u{201c}200\u{201d} isn't there");
+    let known = vec![(old.0.clone(), which(&old.1).to_string())];
+    let t = Tried { failed: vec![f("tests-02.txt", "days left", "said otherwise now"), f("tests-02.txt", "back to shelf", "gone"), f("tests-03.txt", "days left", "new")], ..Default::default() };
+    assert_eq!(t.without(&known).failed.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Test \u{201c}back to shelf\u{201d}: gone", "Test \u{201c}days left\u{201d}: new"]);
+    assert!(Tried { failed: vec![old], ..Default::default() }.without(&known).fine());
+}
+
 /// Everything a real model wrote, from a log of its answers (a JSON object
 /// with "text" a line): DISCOVERY_TRY_LOG=file. Prints what isn't understood.
 #[test]
