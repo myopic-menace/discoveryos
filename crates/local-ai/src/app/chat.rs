@@ -205,7 +205,10 @@ impl App {
     /// A button that opens one of the menus under it.
     fn menu_button<'a>(&'a self, p: Popup, face: impl Into<Element<'a, Msg>>, width: f32) -> Element<'a, Msg> {
         let open = self.popup == p && self.sheet == Sheet::None;
-        let b = cosmic::widget::button::custom(face).class(theme::Button::Text).selected(open).padding([6, 12]).on_press(Msg::Popup(p));
+        // The window's bar gives it 32: bigger words take from the rim, or
+        // they would stand lower than what is beside them.
+        let rim = (16.0 - ui::px(20.0) / 2.0).clamp(0.0, 6.0);
+        let b = cosmic::widget::button::custom(face).class(theme::Button::Text).selected(open).padding([rim, 12.0]).on_press(Msg::Popup(p));
         let mut pop = popover(b).position(popover::Position::Bottom).on_close(Msg::Popup(Popup::None));
         if open {
             // Never higher or wider than the window has room for.
