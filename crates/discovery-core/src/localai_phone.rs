@@ -1247,6 +1247,7 @@ fn parts(text: &str) -> Vec<String> {
 fn for_phone(md: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let (mut code, mut head): (bool, Option<Vec<String>>) = (false, None);
+    let md = crate::localai_math::plain(md);
     let lines: Vec<&str> = md.trim().lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
@@ -1308,7 +1309,14 @@ fn inline(s: &str) -> String {
             out.push_str(piece);
             continue;
         }
-        let piece = links(piece).replace("**", "\u{1}").replace("__", "\u{1}");
+        // "\\*" is a star and no italics: kept aside until the end.
+        let mut piece = piece.to_string();
+        if piece.contains('\\') {
+            for (from, to) in [("\\*", "\u{2}"), ("\\_", "\u{3}"), ("\\[", "\u{4}"), ("\\]", "\u{5}"), ("\\$", "$"), ("\\-", "-"), ("\\+", "+"), ("\\=", "="), ("\\<", "<"), ("\\>", ">"), ("\\~", "~"), ("\\#", "#")] {
+                piece = piece.replace(from, to);
+            }
+        }
+        let piece = links(&piece).replace("**", "\u{1}").replace("__", "\u{1}");
         // What is still one star on both sides was italic.
         let mut c = piece.chars().peekable();
         let mut open = false;
@@ -1327,7 +1335,7 @@ fn inline(s: &str) -> String {
             before = x;
         }
     }
-    out
+    out.replace('\u{2}', "*").replace('\u{3}', "_").replace('\u{4}', "[").replace('\u{5}', "]")
 }
 
 /// "[words](address)" as "words (address)", which every SimpleX shows.
@@ -1564,6 +1572,11 @@ mod tests {
         assert_eq!(items(next_turn(&[pic.clone(), w(2, 5, "hi", false, 104)], &[], 105)), [5], "another phone doesn't wait for it");
         assert_eq!(items(next_turn(&[pic, w(1, 2, "/new", false, 104)], &[], 105)), [1]);
         assert_eq!(items(next_turn(&[w(1, 2, "/new", false, 104), w(1, 3, "hi", false, 104)], &[], 105)), [2]);
+    }
+
+    #[test]
+    fn formulas_reach_a_phone_in_plain_signs() {
+        assert_eq!(for_phone("$x_i \\times 2 = a*b$, **so** $-5$ is \\$5"), "x_i \u{d7} 2 = a*b, *so* $-5$ is $5");
     }
 
     #[test]
