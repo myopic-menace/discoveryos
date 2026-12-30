@@ -8,8 +8,12 @@
   // Whole words only: 'Water' is not in 'Watered'.
   const has = (t, w) => { const letter = c => !!c && /[\p{L}\p{N}]/u.test(c); for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) if (!(letter(t[i - 1]) && letter(w[0])) && !(letter(t[i + w.length]) && letter(w[w.length - 1]))) return true; return false; };
   // What a person reads there, as it was written, without what's in drawings.
-  const says = () => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } return out.join(' / ').slice(0, 700); };
+  const says = () => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } const v = filled(); return (out.join(' / ') + (v.length ? ' / in the boxes: ' + v.join(' / ') : '')).slice(0, 700); };
+  // What the boxes hold can be read as well.
+  const filled = () => [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) && !['checkbox', 'radio', 'password'].includes(e.type)).map(e => e.tagName === 'SELECT' ? e.selectedOptions[0]?.text || '' : e.value).filter(Boolean);
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
+  // What else a press could have meant, told when the test then fails.
+  let meant = [];
   const find = (what, n) => {
     if (what instanceof Element) return what;
     let l = [];
@@ -18,6 +22,8 @@
       const all = [...top().querySelectorAll('button,[role=button],a[href],summary,label,option,[onclick],.item')].filter(shown), w = what.toLowerCase();
       l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) l = all.filter(e => has(words(e).toLowerCase(), w));
       l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
+      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && has(words(e).toLowerCase(), w)) : [];
+      if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
     if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some());
@@ -35,7 +41,7 @@
   const T = {
     async tap(what, n) { const e = find(what, n); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
     async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
-    sees(text) { return D.body.innerText.toLowerCase().includes(String(text).toLowerCase()); },
+    sees(text) { const w = String(text).toLowerCase(); return D.body.innerText.toLowerCase().includes(w) || filled().some(v => v.toLowerCase().includes(w)); },
     async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
     async gone(text) { for (let i = 0; i < 15; i++) { if (!T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there.'); },
     check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },
@@ -46,10 +52,10 @@
   window.TRY = {
     names: () => JSON.stringify(tests.map(t => t[0])),
     async run(i) {
-      const [name, run] = tests[i]; let late = null; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
+      const [name, run] = tests[i]; let late = null; meant = []; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
       try { await Promise.race([run(T), wait(8000).then(() => { throw new Error('it took longer than 8 seconds'); })]); await wait(80); if (late) throw late; return '[]'; } catch (e) {
         const at = String((e && e.stack) || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
-        return JSON.stringify([name, String((e && e.message) || e), at.join(' ')]); }
+        return JSON.stringify([name, [String((e && e.message) || e), ...meant.slice(-2)].join(' Mind: '), at.join(' ')]); }
     },
   };
 })();

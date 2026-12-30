@@ -374,3 +374,18 @@ fn a_sentence_cut_off_ends_whole() {
     assert_eq!(tidy("Counts rows.", 200, "x"), "Counts rows.");
     assert_eq!(tidy("\u{6c34}\u{3002}", 200, "\u{6c34}"), "\u{6c34}\u{3002}");
 }
+
+#[test]
+fn a_test_reads_boxes_and_hears_what_else_a_press_could_mean() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let p = Project { id: "app-meant".into(), name: "Moods".into(), ..Default::default() };
+    let mut f = Files::new();
+    f.insert("m-screen.js".into(), "addScreen({ id: 'm', name: 'M', icon: 'home', draw(el) { el.append(button('Mood', () => form('Log', [{ name: 'v', label: 'Value', type: 'number' }], { v: 73 }, () => {})), list(['Mood 3 of 5'], x => ({ title: x, onclick() { toast('changed'); } }))); } });".into());
+    f.insert("tests-01.js".into(), "test('reads a box', async t => { await t.tap('Mood'); await t.see('73'); });\ntest('says what else', async t => { await t.tap('Mood'); await t.see('changed'); });\ntest('by more words', async t => { await t.tap('Mood 3'); await t.see('changed'); });\n".into());
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.len() == 1, "{:?} {:?}", t.broken, t.failed);
+    assert!(t.failed[0].1.contains("Mind:") && t.failed[0].1.contains("Mood 3 of 5") && t.failed[0].1.contains("in the boxes: 73"), "{:?}", t.failed);
+}
