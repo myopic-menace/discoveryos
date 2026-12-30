@@ -638,7 +638,7 @@ impl Look<'_> {
     /// Work the question out again with a program that hasn't seen the answer.
     fn twice(&self, text: &str, status: &mut dyn FnMut(&str)) -> Verdict {
         status("Checking the math\u{2026}");
-        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} A night goes past midnight, so add 24 hours to the morning. Print one thing only: the number the question asks for (the last one, if it asks for several). No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Write only the program, in one ```python block.");
+        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} A night goes past midnight, so add 24 hours to the morning. Print one thing only: the number the question asks for (the last one, if it asks for several). No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Call no tools: the program is run for you. Write only the program, in one ```python block.");
         let steps = ask("give every number in the question a variable with a clear name, then work step by step.");
         let first = match self.worked_out(&steps, 0.2) {
             Work::Failed if !self.stopped() => self.worked_out(&steps, 0.7),
@@ -828,13 +828,22 @@ impl Look<'_> {
         }
         // A tool call too garbled to read ends in an error: then without tools.
         let first = self.send(&body);
-        let (mut out, calls, cut) = match first {
+        let (mut out, mut calls, mut cut) = match first {
             None if body["tools"].is_array() && !self.stopped() => {
                 body["tools"] = json!([]);
                 self.send(&body)?
             }
             r => r?,
         };
+        // Asking for a tool instead of writing: told once that there is none
+        // to wait for. Sent on top of the rest, so nothing is read again.
+        let wrote = |c: &Value| ["code", "content", "expression"].iter().any(|k| c["function"]["arguments"][*k].is_string());
+        if out.trim().is_empty() && !calls.is_empty() && !calls.iter().any(wrote) && !self.stopped() {
+            let msgs = body["messages"].as_array_mut()?;
+            msgs.push(json!({ "role": "assistant", "content": "", "tool_calls": [calls[0]] }));
+            msgs.push(json!({ "role": "tool", "tool_name": calls[0]["function"]["name"], "content": "No tool is needed or there now. Write it yourself, as text, just as asked: it is run for you." }));
+            (out, calls, cut) = self.send(&body)?;
+        }
         if let Some(i) = out.rfind("</think>") {
             out = out[i + 8..].to_string();
         }
