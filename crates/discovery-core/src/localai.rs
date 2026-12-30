@@ -3868,7 +3868,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter()).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
     let did = ["added", "updated", "changed", "removed", "replaced"].iter().any(|w| t.trim_start().starts_with(w) || t.contains(&format!("done. {w}")) || t.contains(&format!("i've {w}")) || t.contains(&format!("i have {w}")));
-    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && made.iter().any(|f| t.contains(f.as_str())) {
+    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
@@ -5835,6 +5835,7 @@ mod tests {
         let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
