@@ -810,6 +810,21 @@ fn hands_off(latest: &Path, source: &Path, keep: &Keep) -> Vec<String> {
     v.iter().map(|p| format!("--filter=P /{p}{}", if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { "/***" } else { "" })).collect()
 }
 
+/// The largest file FAT32 can hold.
+pub const FAT_MOST: u64 = (4 << 30) - 1;
+
+/// What to say of the files that were too big for the drive, from rsync's log
+/// ("2026/12/30 03:59:27 [946] al/Videos/film.mkv is over max-size").
+fn over_words(log: &str) -> String {
+    let files: Vec<&str> = log.lines().filter_map(|l| l.strip_suffix(" is over max-size")?.split_once("] ").map(|x| x.1)).collect();
+    let why = "This drive is formatted as FAT32, which can't hold a file over 4 GB (exFAT can)";
+    match files.as_slice() {
+        [] => String::new(),
+        [one] => format!("{why}, so {} was not copied.", one.rsplit('/').next().unwrap_or(one)),
+        more => format!("{why}, so {} files were not copied.", more.len()),
+    }
+}
+
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
 pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String> {
     let full = said.contains("No space left on device");
@@ -964,6 +979,19 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
     let mut args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    // A file FAT32 can't hold ends rsync there and then, and everything after
+    // it was never copied, at any backup (5.164). They are passed over, and
+    // said. (rsync's list of them goes through a file: its own words can go
+    // straight to a terminal.)
+    let too_big = root.join(".too-big");
+    let _ = fs::remove_file(&too_big);
+    if fstype == "vfat" {
+        let mut log = std::ffi::OsString::from("--log-file=");
+        log.push(&too_big);
+        for a in [format!("--max-size={FAT_MOST}"), "--info=skip1".into(), "--log-file-format=".into(), log.to_string_lossy().into_owned()] {
+            args.insert(1, a);
+        }
+    }
     follow_name(&latest, source, keep);
     for f in hands_off(&latest, source, keep) {
         args.insert(1, f);
@@ -986,6 +1014,8 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             (code, said) = once()?;
         }
     }
+    let big = over_words(&util::read_opt(&too_big).unwrap_or_default());
+    let _ = fs::remove_file(&too_big);
     match rsync_result(code, &said) {
         // As above: the folder copied from went away, so this is not all of it.
         Ok(_) if unreadable(source) => crate::bail!("{SOURCE_GONE}"),
@@ -1003,6 +1033,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             if !said.trim().is_empty() {
                 util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
             }
+            let note = [big, note].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
             Ok((format!("{FOLDER}/{folder}/latest"), note))
         }
         Err(why) => crate::bail!("{why}"),
@@ -1759,6 +1790,26 @@ mod tests {
         let ro = "rsync: [receiver] mkstemp \"/run/media/guest/USB/Discovery backup/pc/latest/guest/.a.txt.Xy12Zw\" failed: Read-only file system (30)\nrsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.4.1]";
         assert!(rsync_result(23, ro).unwrap_err().contains("only be read"));
         assert_eq!(rsync_result(0, ro), Ok(String::new()), "a clean ending stays one");
+    }
+
+    #[test]
+    fn a_file_too_big_for_fat_does_not_end_the_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-fat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(src.join("al/Videos")).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        fs::File::create(src.join("al/Videos/a film.mkv")).unwrap().set_len(FAT_MOST + 1).unwrap();
+        fs::write(src.join("al/Videos/b.txt"), "after it").unwrap();
+        let (folder, note) = copy(&src, &drive, "vfat", &[], &[], 1_800_000_000, false).unwrap();
+        assert_eq!(fs::read_to_string(drive.join(&folder).join("al/Videos/b.txt")).unwrap(), "after it");
+        assert!(!drive.join(&folder).join("al/Videos/a film.mkv").exists());
+        assert!(note.contains("4 GB") && note.ends_with("so a film.mkv was not copied."), "{note}");
+        assert!(!drive.join(&folder).parent().unwrap().join(".too-big").exists());
+        // Without one there is nothing to say.
+        fs::remove_file(src.join("al/Videos/a film.mkv")).unwrap();
+        assert_eq!(copy(&src, &drive, "vfat", &[], &[], 1_800_000_600, false).unwrap().1, "");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
