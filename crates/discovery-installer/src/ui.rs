@@ -1503,14 +1503,16 @@ impl App {
             add = add.on_press(Msg::AddApps);
         }
         let note = if self.apps_busy { "Asking for your password\u{2026}".to_string() } else { self.apps_note.clone() };
-        let foot = row![
-            button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave),
-            horizontal_space(),
-            text(note).size(14).color(MUTED),
-            add
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
+        // The words get what the buttons leave, never the other way round; in
+        // a small window they stand above them.
+        let close = button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave);
+        let above = self.narrow && !note.is_empty();
+        let note = text(note).size(14).color(MUTED);
+        let foot: Element<'_, Msg> = if above {
+            column![note, row![close, horizontal_space(), add].spacing(16).align_y(Alignment::Center)].spacing(10).into()
+        } else {
+            row![close, container(note).width(Length::Fill).align_x(Alignment::End), add].spacing(16).align_y(Alignment::Center).into()
+        };
         // Two tabs: apps, and the use cases from the installer.
         let tab = |label: &'static str, step: Step| button(text(label).font(BOLD).size(14.5)).padding([8, 18]).style(style::pick(self.step == step)).on_press(Msg::Goto(step));
         let tabs = row![tab("Apps", Step::Apps), tab("Use cases", Step::Extras)].spacing(8);
