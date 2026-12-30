@@ -2628,7 +2628,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                 told_off.set(told_off.get() || t.contains("Settings"));
             }
             Event::Tool(n) if does_the_job(&n.name) => tried.set(true),
-            Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
+            Event::File(_) | Event::FileInstead(..) => said = true,
+            // Taken back whole, with nothing after it, is no answer.
+            Event::TakeBack(_) => said = made || !whole.trim().is_empty(),
             Event::CutShort => cut = true,
             _ => {}
         }
@@ -3214,6 +3216,14 @@ fn library_ready() -> bool {
     Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty()
 }
 
+/// Where a thinking mark begins that hasn't come whole yet, or the end: some
+/// models write it letter by letter ("</", "think", ">").
+fn half_a_mark(t: &str) -> usize {
+    let from = t.rfind('<').unwrap_or(t.len());
+    let end = &t[from..];
+    if ["<think>", "</think>"].iter().any(|m| m.len() > end.len() && m.starts_with(end)) { from } else { t.len() }
+}
+
 /// Asked not to think, a small model can still think out loud and only mark
 /// where that ended ("Four </think> Four"): what came before, and the answer.
 fn thought_aloud(text: &str, new: &str) -> Option<(String, String)> {
@@ -3305,6 +3315,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let halt = AtomicBool::new(false);
         let (mut thought, mut looked_at) = (String::new(), 0usize);
         let mut aloud = String::new();
+        // What may be the start of a mark: "</th".
+        let mut held = String::new();
         stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
@@ -3318,7 +3330,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 thought.push_str(t);
                 emit(Event::Thinking(t.to_string()));
             }
-            if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string) {
+            if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(|t| std::mem::take(&mut held) + t) {
+                held = t.split_off(half_a_mark(&t));
                 // Models that think in the open: <think>...</think> goes to the thinking box.
                 if t.contains("<think>") {
                     in_think = true;
@@ -3381,6 +3394,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 e
             }
         })?;
+        if !held.is_empty() {
+            if in_think {
+                emit(Event::Thinking(held));
+            } else {
+                text.push_str(&held);
+                emit(Event::Text(held));
+            }
+        }
         if let Some(e) = err {
             // A tool call too garbled for Ollama to read ends the answer
             // there: asked for once more.
@@ -3858,10 +3879,12 @@ fn ollama_words(e: &str, m: &Model) -> String {
         w
     } else if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
-    } else if ["memory", "oom", "unable to allocate", "runner process", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
+    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
+    } else if unreadable_call(e) {
+        format!("{} asked for a tool in a way that couldn't be read, twice. Press Try again, or pick another model.", m.label())
     } else {
         format!("Local AI said: {e}")
     }
@@ -4288,7 +4311,10 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
             })
         };
         let out = child.stdout.take();
-        if let Some(out) = out {
+        // A fault in here goes on its way only once curl, the watcher (which
+        // looks at `halt`) and the file with the question are gone.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(out) = out else { return };
             for line in BufReader::new(out).lines() {
                 match line {
                     Ok(l) => each(&l),
@@ -4298,6 +4324,14 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
                     break;
                 }
             }
+        }));
+        if let Err(fault) = read {
+            let _ = child.kill();
+            let _ = child.wait();
+            done.store(true, Ordering::Relaxed);
+            let _ = watcher.join();
+            let _ = fs::remove_file(&file);
+            std::panic::resume_unwind(fault);
         }
         let st = child.wait_with_output().map_err(|e| e.to_string());
         done.store(true, Ordering::Relaxed);
@@ -5488,7 +5522,7 @@ mod tests {
                 let _ = std::io::Read::read_exact(&mut r, &mut b);
                 keep.lock().unwrap().push(serde_json::from_slice(&b).unwrap_or(Value::Null));
                 let a = &answers[n.min(answers.len() - 1)];
-                let out = if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
+                let out = if let Some(parts) = a.as_array() { parts.iter().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + "{\"done\":true,\"done_reason\":\"stop\"}\n" } else if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
                 let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
             }
         });
@@ -5537,6 +5571,61 @@ mod tests {
         assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
         let (_, end, seen) = with_answers("words2", vec![over]);
         assert!(end.unwrap().contains("repeating itself") && seen.len() == 2);
+        // Thrown away, and nothing after it: that is said, not an empty answer.
+        let over = json!({ "content": "The answer is forty-two, as anybody can see from here. ".repeat(30) });
+        let (text, end, _) = with_answers("words3", vec![over, json!({ "content": "" })]);
+        assert!(text.is_empty() && end.unwrap().contains("without writing an answer"));
+    }
+
+    /// Something going wrong while an answer is read leaves nothing behind:
+    /// no program that goes on fetching it, and none of the question's words.
+    #[test]
+    fn a_fault_while_reading_an_answer_leaves_nothing_running() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (gone, tell) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\none\n");
+            let mut b = [0u8; 4096];
+            // Nothing more to read: the other end let go.
+            while let Ok(n) = std::io::Read::read(&mut c, &mut b) {
+                if n == 0 {
+                    let _ = gone.send(());
+                    return;
+                }
+            }
+        });
+        let mark = format!("word-{port}");
+        let r = std::panic::catch_unwind(|| {
+            let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+            stream_lines_until(&format!("http://127.0.0.1:{port}/"), &[], &json!({ "q": mark }), &stop, &halt, &mut |_| panic!("on purpose"))
+        });
+        assert!(r.is_err());
+        assert!(tell.recv_timeout(std::time::Duration::from_secs(4)).is_ok(), "it is still being fetched");
+        let left = fs::read_dir(util::runtime_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("discovery-localai-") && fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&mark))).count();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn thinking_marks_that_come_in_pieces_are_still_marks() {
+        for (parts, says) in [
+            (json!(["<", "think", ">", "Six sevens, ", "so 42.", "</", "think", ">", "\n\nYes, ", "both are 42."]), "Yes, both are 42."),
+            (json!(["Six sevens. ", "</thi", "nk>", "Yes."]), "Yes."),
+            (json!(["Yes: 41 ", "<", " 42 and 43 >", " 42, x</"]), "Yes: 41 < 42 and 43 > 42, x</"),
+        ] {
+            let (text, end, _) = with_answers("marks", vec![parts]);
+            assert_eq!((text.as_str(), end), (says, None));
+        }
+    }
+
+    #[test]
+    fn what_ollama_says_is_put_in_plain_words() {
+        let m = Model { name: "Small".into(), ..Default::default() };
+        let w = ollama_words("model runner has unexpectedly stopped, this may be due to resource limitations or an internal error, check ollama server logs for details", &m);
+        assert!(w.contains("needs more memory"), "{w}");
+        assert!(!ollama_words("error parsing tool call: raw='{\"expression\": 6*' err=unexpected end of JSON input", &m).contains("raw="));
     }
 
     #[test]
@@ -5544,7 +5633,7 @@ mod tests {
         let bad = json!({ "error": "error parsing tool call: raw='{\"expression\": 6*' err=unexpected end of JSON input" });
         let (text, end, _) = with_answers("bad", vec![bad.clone(), json!({ "content": "Yes." })]);
         assert_eq!((text.as_str(), end), ("Yes.", None));
-        assert!(with_answers("bad2", vec![bad]).1.unwrap().contains("parsing tool call"));
+        assert!(with_answers("bad2", vec![bad]).1.unwrap().contains("couldn't be read"));
         assert!(!unreadable_call("model runner has unexpectedly stopped"));
         // Not JSON: the model hears of it, and nothing is done.
         let (_, _, seen) = with_answers("text", vec![json!({ "content": "", "tool_calls": [{ "function": { "name": "calculate", "arguments": "6 times 7" } }] }), json!({ "content": "Yes." })]);
