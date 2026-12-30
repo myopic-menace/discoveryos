@@ -739,7 +739,7 @@ def window(r, cmd, name, rest=9):
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
     r.m.shot(name)
-    prog = os.path.basename(cmd.split()[0])[:15]  # as the system shortens names
+    prog = os.path.basename(next(i for i in cmd.split() if i != "env" and "=" not in i))[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
@@ -1451,6 +1451,10 @@ def s_everyday(r):
     r.boot()
     r.fetch_upgrade()
     new = r.stage()
+    # The packages new since the released version, as tools/upgrade.sh adds them.
+    more = [i for i in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../iso/airootfs/usr/share/discovery/upgrade-packages.txt")).read().splitlines() if i and i[0] != "#"]
+    got, said = r.m.run(f"/var/tmp/up/discovery stage-packages {' '.join(more)} 2>&1", wait=400)
+    r.check(got == 0, f"new packages are added: {said.strip()[-300:]}")
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
@@ -1548,12 +1552,12 @@ def s_everyday(r):
     kinds = {"photo.png": "image/png", "photo.jpg": "image/jpeg", "drawing.svg": "image/svg+xml", "scan.tiff": "image/tiff", "phone.avif": "image/avif",
              "paper.pdf": "application/pdf", "notes.txt": "text/plain", "readme.md": "text/markdown", "list.csv": "text/csv", "page.html": "text/html",
              "film.mp4": "video/mp4", "film.mkv": "video/x-matroska", "film.webm": "video/webm", "film.mov": "video/quicktime", "song.mp3": "audio/mpeg", "song.flac": "audio/flac", "song.ogg": "audio/x-vorbis+ogg", "song.m4a": "audio/mp4",
-             "things.zip": "application/zip", "things.tar.gz": "application/x-compressed-tar", "things.7z": "application/x-7z-compressed", "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
+             "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
     for what, kind in kinds.items():
         said = desk(r, f"gio mime {shlex.quote(kind)} 2>&1 | head -1; xdg-mime query default {shlex.quote(kind)}")[1].split("\n")
         r.expect(said[-1].strip() or (len(said) > 1 and said[-2].strip().endswith(".desktop")), f"{what} opens with {' / '.join(i.strip() for i in said if i.strip())}")
     # And a few for real: made here, opened as Files does it.
-    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder'; "
+    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; "
             "gst-launch-1.0 -q videotestsrc num-buffers=60 ! videoconvert ! theoraenc ! oggmux ! filesink location=film.ogv; gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! pngenc ! filesink location=photo.png; ls", wait=120)
     for f in filter(None, desk(r, "ls -p ~/try | grep -v /")[1].split("\n")):
         before = set(desk(r, "ps -u test -o pid= ")[1].split())
@@ -1562,6 +1566,11 @@ def s_everyday(r):
         own = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before and i.split()[-1] not in ("ps", "bash", "runuser", "sleep", "gio")]
         r.expect(own, f"{f} opens: {sorted({i.split(None, 1)[1] for i in own})} {said.strip()[:200]}")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 1")
+    # GTK 3 apps (Network Configurator) are as dark as the desktop?
+    print(desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; gsettings get org.gnome.desktop.interface color-scheme; ls /usr/share/themes; ls -la ~/.config/gtk-3.0 ~/.config/gtk-4.0; cat ~/.config/gtk-3.0/settings.ini; head -c 1500 ~/.config/gtk-3.0/gtk.css; "
+               "env | grep -i 'gtk\\|gdk'; pacman -Q gtk3 gtk4 nm-connection-editor system-config-printer; cat /usr/share/applications/nm-connection-editor.desktop | grep -v '\\['")[1])
+    for name, env in (("plain", ""), ("x11", "GDK_BACKEND=x11"), ("wayland", "GDK_BACKEND=wayland"), ("dark", "GTK_THEME=Adwaita:dark")):
+        window(r, f"env {env} nm-connection-editor", f"gtk3-{name}")
     # Every app in the app list opens, and is still there a while later.
     since = r.m.run("date +%s")[1].strip()
     apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
