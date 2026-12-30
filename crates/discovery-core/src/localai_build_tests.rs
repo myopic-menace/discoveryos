@@ -133,6 +133,15 @@ fn the_example_works_and_mistakes_are_found() {
     assert!(t.failed[0].1.contains("On the screen:"), "{t:?}");
 }
 
+/// Pages opened from a folder share what a browser keeps: two apps with the
+/// same words for things must not read each other's.
+#[test]
+fn two_apps_dont_share_what_they_keep() {
+    let page = |id: &str| page_of(Path::new("/nowhere"), &Project { id: id.into(), name: "A".into(), ..Default::default() }, &Files::new(), false).0;
+    assert!(page("app-1").contains("window.APP_ID = 'app-1'") && page("app-2'<").contains("window.APP_ID = 'app-2'"));
+    assert!(KIT_JS.contains("PRE = 'app:' + OWN") && KIT_JS.contains("indexedDB.open(OWN + 'files'"));
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.

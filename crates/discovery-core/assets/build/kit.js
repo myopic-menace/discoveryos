@@ -36,10 +36,12 @@
   const icon = name => { const s = D.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = D.createElementNS('http://www.w3.org/2000/svg', 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'icon'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', I[name] || I.grid); s.append(p); return s; };
 
   // ---- what is kept
-  const PRE = 'app:';
+  // Pages opened from a folder can share one store in a browser, so each app
+  // keeps its things under its own name.
+  const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
   const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
   const save = (key, value) => { try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
-  const db = () => new Promise((yes, no) => { const r = indexedDB.open('files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
+  const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const keepFile = async (file, info) => { const f = { id: id(), name: file.name || 'file', type: file.type || '', size: file.size || 0, added: Date.now(), ...(info || {}), blob: file }; await inDb('readwrite', s => s.put(f)); const { blob, ...rest } = f; return rest; };

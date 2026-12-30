@@ -2678,6 +2678,7 @@ impl App {
             Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
             Msg::OpenFile(f) => match discovery_core::localai_build::made_as(&self.home, Path::new(&f)) {
                 Some(id) => crate::run_app::start(&id),
+                None if discovery_core::localai_extras::is_kept_app(&self.home, Path::new(&f)) => crate::run_app::page(&f),
                 None => open(&f),
             },
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),

@@ -511,6 +511,10 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     if tests && p.kind == Kind::Android {
         s.push_str(crate::localai_apk::PRETEND);
     }
+    if !tests {
+        let id: String = p.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        s.push_str(&format!("<script>window.APP_ID = '{id}';</script>\n"));
+    }
     let mut lines = Lines::new();
     let mut script = |name: &str, text: &str| {
         s.push_str(&format!("<script data-file=\"{name}\">\n"));

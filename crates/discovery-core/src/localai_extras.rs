@@ -1010,11 +1010,16 @@ fn menu_entry(home: &Path, name: &str, slug: &str, kept: &Path) -> std::result::
     }
     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName={}\nComment=A small app made with Local AI\nExec=xdg-open \"{}\"\nIcon=applications-other\nTerminal=false\nCategories=Utility;\nX-Discovery-LocalAI=true\n",
+        "[Desktop Entry]\nType=Application\nName={}\nComment=A small app made with Local AI\nExec=local-ai --open-page \"{}\"\nIcon=applications-other\nTerminal=false\nCategories=Utility;\nX-Discovery-LocalAI=true\n",
         clean(name),
         clean(&kept.display().to_string()).replace('"', "")
     );
     crate::util::write_atomic(&entry, text.as_bytes(), 0o644).map_err(|e| e.to_string())
+}
+
+/// Is this file one of the small apps in the menu?
+pub fn is_kept_app(home: &Path, file: &Path) -> bool {
+    file.parent() == Some(&apps_dir(home)) && file.extension().is_some_and(|e| e == "html")
 }
 
 /// Is there an app of this name in the menu?
