@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,18 +80,42 @@ def wanted():
     return sorted(set(out))
 
 
+CENTRAL = "https://repo1.maven.org/maven2/"
+MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+silent = {}  # place: how many of its files got no answer at all
+lock = threading.Lock()
+
+
+def ask(url):
+    """The headers, or none. A place that says nothing is given a minute and a
+    half for a file: with four tries of two minutes each, one silent place
+    used up the whole check's 20 minutes, and nothing said which it was."""
+    return subprocess.run(["curl", "-sIL", "--retry", "3", "--retry-delay", "5", "--retry-all-errors", "--retry-max-time", "60", "--connect-timeout", "15", "--max-time", "30", url], capture_output=True, text=True).stdout
+
+
 def look(item):
     url, sha, size = item
-    r = subprocess.run(["curl", "-sIL", "--retry", "3", "--retry-delay", "5", "--retry-all-errors", "--connect-timeout", "30", "--max-time", "120", url], capture_output=True, text=True)
+    place = url.split("/")[2]
+    with lock:
+        if silent.get(place, 0) >= 2:
+            return f"{url} wasn't asked for: {place} doesn't answer"
+    said = ask(url)
+    # Maven's own place turns away whoever asks for much at once; Local AI
+    # then takes the same file from Google's copy (mirror() in localai_addons.rs).
+    if url.startswith(CENTRAL) and re.findall(r"^HTTP/\S+ (\d+)", said, re.M)[-1:] != ["200"]:
+        said = ask(MIRROR + url[len(CENTRAL):])
+    if not re.search(r"^HTTP/\S+ \d+", said, re.M):
+        with lock:
+            silent[place] = silent.get(place, 0) + 1
     h = {}
-    for line in r.stdout.splitlines():
+    for line in said.splitlines():
         k, _, v = line.partition(":")
         # The first of these is the file's own; the length is the last answer's.
         if k.lower() == "content-length":
             h["content-length"] = v.strip()
         else:
             h.setdefault(k.lower(), v.strip())
-    codes = re.findall(r"^HTTP/\S+ (\d+)", r.stdout, re.M)
+    codes = re.findall(r"^HTTP/\S+ (\d+)", said, re.M)
     if not codes or codes[-1] != "200":
         return f"{url} can't be fetched ({codes[-1] if codes else 'no answer'})"
     got = h.get("x-linked-size") or h.get("content-length")
