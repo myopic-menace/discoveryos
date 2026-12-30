@@ -1,5 +1,5 @@
 # Run inside the sealed box (localai_check.rs): runs a program and says how it went.
-import ast, builtins, json, sys, traceback
+import ast, builtins, json, re, sys, traceback
 
 job = json.load(sys.stdin)
 code, tests = job["code"], job.get("tests", [])
@@ -57,7 +57,7 @@ def line_of(e):
     return at[-1] if at else 0
 
 
-def words(e):
+def words_of(e):
     n = line_of(e)
     lines = code.splitlines()
     where = f" (line {n}: {lines[n - 1].strip()[:120]})" if 0 < n <= len(lines) else ""
@@ -77,7 +77,7 @@ def judge(e):
         return "cannot", "it is started with something after its name"
     if isinstance(e, (OSError, MemoryError)):
         return "cannot", "it uses files, the internet or more memory than it gets here"
-    return "wrong", words(e)
+    return "wrong", words_of(e)
 
 
 # Names people use from the standard library and forget to import.
@@ -117,13 +117,99 @@ if not star:
         if name not in bound and name in FORGOTTEN:
             end("wrong", f"NameError: name '{name}' is used on line {at} but never imported")
 
-g = {"__name__": "__main__", "__file__": "answer.py"}
+# What the answer says comes out: `print(f(2))  # 4`, or "`f(2)` returns `4`".
+off, seen = [], {}
+
+
+def literal(text):
+    """The value a few words begin with, if they are one: "[1, 2] for two"."""
+    t = text.strip().strip("`* ").rstrip(".")
+    ends = [len(t)] + [m.start() for m in re.finditer(r"[`,;(.\u2014]|\s", t)][::-1]
+    for i in ends:
+        # "19 - 5 - 6 = 8" doesn't say 19.
+        if re.match(r"\s*[-+*/%=<>]", t[i:].lstrip("`* ") and t[i:]):
+            continue
+        try:
+            return True, ast.literal_eval(t[:i].strip("`* ")), t[:i].strip("`* ")
+        except Exception:
+            continue
+    return False, None, ""
+
+
+def plain(v):
+    return [plain(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+
+def alike(got, said, words):
+    if isinstance(got, bool) != isinstance(said, bool) and isinstance(got, (bool, int)):
+        return False
+    if isinstance(got, (int, float)) and isinstance(said, (int, float)):
+        return abs(got - said) <= max(abs(got) * 0.01, 0.01) if isinstance(got, float) or isinstance(said, float) else got == said
+    try:
+        return bool(plain(got) == plain(said)) or str(got) == words
+    except Exception:
+        return True
+
+
+def saw(n, v):
+    # Only what a line printed once can be held against its one remark.
+    seen[n] = (n not in seen, v)
+    return v
+
+
+remarks = {}
+for n in ast.walk(tree):
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print" and len(n.args) == 1 and not n.keywords and isinstance(n.args[0], ast.Call) and n.lineno == n.end_lineno:
+        rest = code.splitlines()[n.lineno - 1].encode()[n.end_col_offset:].decode(errors="ignore").strip()
+        if rest.startswith("#"):
+            words = re.sub(r"^#\s*((output|outputs|prints|returns|result|expected|should be|gives)\b)?[\s:=>\u2192-]*(?=\S)", "", rest, flags=re.I) if not re.match(r"^#\s*-\d", rest) else rest[1:]
+            ok, said, words = literal(words)
+            if ok:
+                remarks[n.lineno] = (ast.unparse(n.args[0]), said, words)
+                n.args[0] = ast.copy_location(ast.Call(ast.Name("__saw__", ast.Load()), [ast.Constant(n.lineno), n.args[0]], []), n.args[0])
+if remarks:
+    program = compile(ast.fix_missing_locations(tree), "answer.py", "exec")
+
+g = {"__name__": "__main__", "__file__": "answer.py", "__saw__": saw}
 try:
     exec(program, g)
 except SystemExit:
     pass
 except BaseException as e:
     end(*judge(e))
+
+for n, (call, said, words) in remarks.items():
+    if seen.get(n, (False, 0))[0] and not alike(seen[n][1], said, words):
+        off.append({"call": call, "said": words[:200], "got": repr(seen[n][1])[:200]})
+
+made = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+GIVES = re.compile(r"^`?\s*(?:(?:should|would|will|must)\s+)?(?:returns?|gives?|outputs?|yields?|is|be|becomes|==?|=>|->|\u2192)\s*:?\s*(?:be\s+)?(?=[`\[({'\"\d-]|True|False|None)")
+for text in job.get("says", []):
+    for m in re.finditer(r"\b([A-Za-z_]\w*)\(", text):
+        if m[1] not in made:
+            continue
+        deep, last = 0, m.end() - 1
+        for last in range(m.end() - 1, min(len(text), m.end() + 300)):
+            deep += {"(": 1, ")": -1}.get(text[last], 0)
+            if deep == 0:
+                break
+        call, after = text[m.start():last + 1], text[last + 1:].split("\n")[0][:300]
+        gives = GIVES.match(after)
+        if deep or not gives:
+            continue
+        ok, said, words = literal(after[gives.end():])
+        try:
+            [ast.literal_eval(a) for a in ast.parse(call, mode="eval").body.args]
+        except Exception:
+            continue
+        if ok and not any(o["call"] == call for o in off):
+            try:
+                got = eval(call, g)
+            except BaseException as e:
+                off.append({"call": call, "said": words[:200], "got": words_of(e)})
+                continue
+            if not alike(got, said, words):
+                off.append({"call": call, "said": words[:200], "got": repr(got)[:200]})
 
 failed, passed = [], 0
 for t in tests:
@@ -147,5 +233,5 @@ for t in tests:
         failed.append({"test": t, "got": got})
     except BaseException as e:
         if judge(e)[0] == "wrong":
-            failed.append({"test": t, "got": words(e)[:200]})
-end("fine", passed=passed, failed=failed)
+            failed.append({"test": t, "got": words_of(e)[:200]})
+end("fine", passed=passed, failed=failed, off=off)

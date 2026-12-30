@@ -362,7 +362,9 @@ const NUMBER_WORDS: [&str; 22] = ["two", "three", "four", "five", "six", "seven"
 
 /// Does this question call for working something out?
 pub fn asks_math(q: &str) -> bool {
-    if q.len() > 3000 || q.contains("```") {
+    // "add(2, 3) == 5" is about code.
+    let calls = q.as_bytes().windows(2).any(|w| (w[0].is_ascii_lowercase() || w[0] == b'_') && w[1] == b'(');
+    if q.len() > 3000 || q.contains("```") || calls && !q.contains("sqrt(") {
         return false;
     }
     let low = q.to_lowercase();
@@ -392,14 +394,16 @@ struct Ran {
     /// Tests it didn't pass: the test, and what came out.
     failed: Vec<(String, String)>,
     passed: u64,
+    /// Calls that don't give what was said of them: the call, what was said, what it gives.
+    off: Vec<(String, String, String)>,
 }
 
-fn run_code(code: &str, tests: &[String], stop: &AtomicBool) -> Ran {
+fn run_code(code: &str, tests: &[String], says: &[String], stop: &AtomicBool) -> Ran {
     let cannot = |why: &str| Ran { state: "cannot".into(), why: why.into(), ..Default::default() };
     if !tools::sandbox_ready() {
         return cannot("running code needs bubblewrap and Python, which aren't on this computer");
     }
-    let r = match tools::run_unasked(IN_BOX, &json!({ "code": code, "tests": tests }).to_string(), stop) {
+    let r = match tools::run_unasked(IN_BOX, &json!({ "code": code, "tests": tests, "says": says }).to_string(), stop) {
         Ok(r) => r,
         Err(e) => return cannot(&e),
     };
@@ -417,6 +421,7 @@ fn run_code(code: &str, tests: &[String], stop: &AtomicBool) -> Ran {
         printed: s("printed"),
         failed: v["failed"].as_array().into_iter().flatten().map(|f| (f["test"].as_str().unwrap_or("").to_string(), f["got"].as_str().unwrap_or("").to_string())).collect(),
         passed: v["passed"].as_u64().unwrap_or(0),
+        off: v["off"].as_array().into_iter().flatten().map(|o| { let s = |k: &str| o[k].as_str().unwrap_or("").to_string(); (s("call"), s("said"), s("got")) }).collect(),
     }
 }
 
@@ -447,6 +452,16 @@ fn blocks(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// An answer without its fenced blocks.
+fn outside_code(text: &str) -> String {
+    let mut fenced = false;
+    text.lines().filter(|l| {
+        let mark = l.trim_start().starts_with("```");
+        fenced ^= mark;
+        !fenced && !mark
+    }).collect::<Vec<_>>().join("\n")
+}
+
 /// The Python in an answer that can stand on its own: the blocks as one
 /// program, or the one that goes wrong. None when there is none.
 fn python_in(text: &str) -> Vec<String> {
@@ -455,12 +470,12 @@ fn python_in(text: &str) -> Vec<String> {
 
 /// Run what an answer holds: as one program first, since later blocks often
 /// use what earlier ones made, then each by itself.
-fn run_all(parts: &[String], tests: &[String], stop: &AtomicBool) -> Ran {
-    let whole = run_code(&parts.join("\n"), tests, stop);
+fn run_all(parts: &[String], tests: &[String], says: &[String], stop: &AtomicBool) -> Ran {
+    let whole = run_code(&parts.join("\n"), tests, says, stop);
     if parts.len() < 2 || whole.state == "fine" && whole.failed.is_empty() {
         return whole;
     }
-    let each: Vec<Ran> = parts.iter().map(|p| run_code(p, tests, stop)).collect();
+    let each: Vec<Ran> = parts.iter().map(|p| run_code(p, tests, says, stop)).collect();
     // Two ways to write the same thing: each one is a program.
     if each.iter().all(|r| r.state == "fine" && r.failed.is_empty()) {
         return each.into_iter().max_by_key(|r| r.passed).unwrap_or_default();
@@ -483,7 +498,7 @@ fn other_code(text: &str) -> bool {
 pub fn file_problem(ext: &str, content: &str, stop: &AtomicBool) -> Option<String> {
     match ext {
         "py" if tools::sandbox_ready() => {
-            let r = run_code(content, &[], stop);
+            let r = run_code(content, &[], &[], stop);
             (r.state == "wrong").then(|| format!("{PROGRAM_ERROR} {}", r.why))
         }
         "sh" if tools::sandbox_ready() => {
@@ -550,6 +565,11 @@ fn takes_time(req: &Request) -> bool {
     req.chat.effort > 0 || cfg!(test) && std::env::var_os("CHECK_QUICK").is_some()
 }
 
+/// Asked to think hard, it also tries the code on cases of its own.
+fn own_tests(req: &Request) -> bool {
+    req.chat.effort == 2 || cfg!(test) && std::env::var_os("CHECK_TESTS").is_some()
+}
+
 fn question(req: &Request) -> Option<String> {
     req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone())
 }
@@ -557,6 +577,11 @@ fn question(req: &Request) -> Option<String> {
 impl Look<'_> {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Is this one to work out a second time, from the question's own words?
+    fn twice_too(&self, q: &str) -> bool {
+        asks_math(q) && worked_twice(self.req, self.code_on) && self.used.iter().all(|t| OWN_WORK.contains(&t.as_str()))
     }
 
     /// Look an answer over. `status` is told when it takes more than a moment.
@@ -569,14 +594,21 @@ impl Look<'_> {
         let parts = python_in(text);
         // Code the person sent and the answer quotes may be what's wrong.
         let parts: Vec<String> = parts.into_iter().filter(|p| !squeezed(&q).contains(&squeezed(p))).collect();
+        let mut ran = None;
         if !parts.is_empty() && self.code_on {
-            return self.code(text, &parts, status);
+            let v = self.code(&q, text, &parts, status);
+            ran = v.done;
+            // A program that works something out: that is looked at too.
+            if v.instead.is_some() || v.note.is_some() || !self.twice_too(&q) {
+                return v;
+            }
         }
         if self.code_on && other_code(text) {
             return Verdict { note: Some("*I haven't tried this code: only Python can be run here.*".into()), ..Default::default() };
         }
         let mut v = self.sums(&q, text, status);
-        if self.stopped() || v.note.is_some() || !worked_twice(self.req, self.code_on) || self.used.iter().any(|t| !OWN_WORK.contains(&t.as_str())) || !text.contains(|c: char| c.is_ascii_digit()) {
+        v.done = v.done.or(ran);
+        if self.stopped() || v.note.is_some() || !self.twice_too(&q) || !text.contains(|c: char| c.is_ascii_digit()) {
             return v;
         }
         let now = v.instead.clone().unwrap_or_else(|| text.to_string());
@@ -610,7 +642,7 @@ impl Look<'_> {
     /// Work the question out again with a program that hasn't seen the answer.
     fn twice(&self, text: &str, status: &mut dyn FnMut(&str)) -> Verdict {
         status("Checking the math\u{2026}");
-        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} Print each number the question asks for on its own line, the main one last, and nothing else. No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Write only the program, in one ```python block.");
+        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} Print one thing only: the number the question asks for (the last one, if it asks for several). No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Write only the program, in one ```python block.");
         let steps = ask("give every number in the question a variable with a clear name, then work step by step.");
         let first = match self.worked_out(&steps, 0.2) {
             Work::Failed if !self.stopped() => self.worked_out(&steps, 0.7),
@@ -621,11 +653,11 @@ impl Look<'_> {
         }
         let could_not = Verdict { note: Some("*I couldn't check the math in this answer.*".into()), ..Default::default() };
         let (code, first) = match first {
-            Work::Numbers(c, n) => (c, n),
+            Work::Number(c, n) => (c, n),
             Work::NotMath => return Verdict::default(),
             Work::Failed => return could_not,
         };
-        if agrees(text, &first) {
+        if agrees(text, first) {
             return Verdict { done: Some("Worked it out twice"), ..Default::default() };
         }
         // The program can be the one that is wrong: a second one decides.
@@ -633,20 +665,20 @@ impl Look<'_> {
         if self.stopped() {
             return Verdict::default();
         }
-        let differs = || Verdict { note: Some(format!("*Worked out a second way, this came to {}, so check it before you rely on it.*", first.iter().map(|n| tools::fmt_num((n * 1e4).round() / 1e4)).collect::<Vec<_>>().join(" and "))), ..Default::default() };
-        let Work::Numbers(_, second) = second else { return differs() };
-        if agrees(text, &second) {
+        let differs = || Verdict { note: Some(format!("*Worked out a second way, this came to {}, so check it before you rely on it.*", tools::fmt_num((first * 100.0).round() / 100.0))), ..Default::default() };
+        let Work::Number(_, second) = second else { return differs() };
+        if agrees(text, second) {
             return Verdict { done: Some("Worked it out twice"), ..Default::default() };
         }
-        if !close(first.last(), second.last()) {
+        if !close(first, second) {
             return differs();
         }
-        let result = first.iter().map(|n| tools::fmt_num((n * 1e6).round() / 1e6)).collect::<Vec<_>>().join(" and ");
+        let result = tools::fmt_num((first * 1e4).round() / 1e4);
         status("Going over the math again\u{2026}");
         let say = format!("{FROM}The person hasn't got your answer yet. Two programs written from the question alone both came to {result}, not to what you wrote. One of them:\n```python\n{}\n```\nRead the question again word by word and find which is right. If your answer was right after all, write only KEEP. If not: {AGAIN}", code.trim());
         match self.again(text, &say, self.req.chat.effort > 0) {
             Some(new) if new == "KEEP" => differs(),
-            Some(new) if agrees(&new, &first) && sums_off(&new).is_empty() => Verdict { instead: Some(new), done: Some("Worked it out twice"), note: None },
+            Some(new) if agrees(&new, first) && sums_off(&new).is_empty() => Verdict { instead: Some(new), done: Some("Worked it out twice"), note: None },
             _ if self.stopped() => Verdict::default(),
             _ => differs(),
         }
@@ -655,21 +687,27 @@ impl Look<'_> {
     fn worked_out(&self, ask: &str, heat: f64) -> Work {
         let Some(said) = self.say(vec![json!({ "role": "user", "content": ask })], false, heat, 700, Some("sum")) else { return Work::Failed };
         let code = program_in(&said);
-        let r = run_code(&code, &[], self.stop);
+        let r = run_code(&code, &[], &[], self.stop);
         if r.state != "fine" {
             return Work::Failed;
         }
         if r.printed.contains("NONE") {
             return Work::NotMath;
         }
-        let n: Vec<f64> = numbers(&r.printed).iter().map(|n| n.value).collect();
-        if n.is_empty() || n.len() > 12 { Work::NotMath } else { Work::Numbers(code, n) }
+        // Models print the numbers they were given too, whatever they are told:
+        // the last line holds the answer.
+        let last = r.printed.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+        match numbers(last).last() {
+            Some(n) => Work::Number(code, n.value),
+            None => Work::NotMath,
+        }
     }
 
     /// Run the code in the answer, and try it on a few cases.
-    fn code(&self, text: &str, parts: &[String], status: &mut dyn FnMut(&str)) -> Verdict {
+    fn code(&self, q: &str, text: &str, parts: &[String], status: &mut dyn FnMut(&str)) -> Verdict {
         status("Trying the code\u{2026}");
-        let ran = run_all(parts, &[], self.stop);
+        let said = |t: &str| vec![q.to_string(), outside_code(t)];
+        let ran = run_all(parts, &[], &said(text), self.stop);
         if self.stopped() {
             return Verdict::default();
         }
@@ -686,22 +724,33 @@ impl Look<'_> {
             };
         }
         let good = Verdict { done: Some("Ran the code"), ..Default::default() };
+        // What the question or the answer says comes out, against what does.
+        if let Some((call, was_said, got)) = ran.off.first().cloned() {
+            status("Putting the code right\u{2026}");
+            let list: Vec<String> = ran.off.iter().take(4).map(|(c, s, g)| format!("`{c}` is said to give {s}, but running it gives {g}.")).collect();
+            let ask = format!("{FROM}The person hasn't got your answer yet. The code in it was run: {} Go by what the person asked for to see which is right, the code or the words, and put the other right. {AGAIN}", list.join(" "));
+            return match self.again(text, &ask, false) {
+                Some(new) if holds(&run_all(&python_in(&new), &[], &said(&new), self.stop)) => Verdict { instead: Some(new), ..good },
+                _ if self.stopped() => Verdict::default(),
+                _ => Verdict { note: Some(format!("*When I ran it, `{call}` gave {got}, not {was_said}.*")), ..good },
+            };
+        }
         let makes = signatures(&parts.join("\n"));
-        if !takes_time(self.req) || self.req.model.online || makes.is_empty() || !self.used.iter().all(|t| OWN_WORK.contains(&t.as_str())) {
+        if !own_tests(self.req) || !takes_time(self.req) || self.req.model.online || makes.is_empty() || !self.used.iter().all(|t| OWN_WORK.contains(&t.as_str())) {
             return good;
         }
         // Cases written from the question alone, without the code in sight.
         let ask = format!("{FROM}Don't answer yet. Code for this will have:\n{}\nWrite up to 5 tests for what the person asked, one per line, each a single Python assert like `assert f(2) == 4`. First any example the question gives, then small cases whose right result is certain from its words. Write only the lines, in one ```python block.", makes.join("\n"));
         let Some(said) = self.say(vec![json!({ "role": "user", "content": ask })], false, 0.2, 500, Some("code")) else { return good };
         let tests: Vec<String> = program_in(&said).lines().map(str::trim).filter(|l| l.starts_with("assert ")).take(6).map(str::to_string).collect();
-        let tried = run_all(parts, &tests, self.stop);
+        let tried = run_all(parts, &tests, &[], self.stop);
         if self.stopped() || tried.state != "fine" || tried.failed.is_empty() {
             return good;
         }
         // A test can be the one that is wrong: another go at the code decides.
         let ask = format!("{FROM}Don't answer yet. Write only the code for this first, complete, with its imports, having:\n{}\nRead what the person asked for word by word. Write only the code, in one ```python block, without examples or prints.", makes.join("\n"));
         let Some(other) = self.say(vec![json!({ "role": "user", "content": ask })], false, 0.5, 1500, Some("code")).map(|t| program_in(&t)) else { return good };
-        let second = run_code(&other, &tests, self.stop);
+        let second = run_code(&other, &tests, &[], self.stop);
         // The tests both the other code and the question agree on.
         let sure: Vec<&(String, String)> = tried.failed.iter().filter(|f| second.state == "fine" && !second.failed.iter().any(|s| s.0 == f.0)).collect();
         if self.stopped() || second.passed == 0 || sure.is_empty() {
@@ -758,6 +807,20 @@ impl Look<'_> {
         (whole && !localai::repeating(&new)).then_some(new)
     }
 
+    /// What it wrote, the tools it called, and whether it was cut short.
+    fn send(&self, body: &Value) -> Option<(String, Vec<Value>, bool)> {
+        let (mut out, mut calls, mut cut, mut failed) = (String::new(), Vec::<Value>::new(), false, false);
+        localai::stream_lines(&format!("{}/api/chat", localai::OLLAMA), &[], body, self.stop, &mut |l| {
+            let Ok(v) = serde_json::from_str::<Value>(l) else { return };
+            out.push_str(v["message"]["content"].as_str().unwrap_or(""));
+            calls.extend(v["message"]["tool_calls"].as_array().cloned().unwrap_or_default());
+            cut |= v["done_reason"] == "length";
+            failed |= v["error"].is_string();
+        })
+        .ok()?;
+        (!failed).then_some((out, calls, cut))
+    }
+
     /// Ask the model on this computer something after the same chat. `call`:
     /// what is asked for ("code", "sum") may also come as a call to the tool
     /// that runs or saves it.
@@ -782,23 +845,23 @@ impl Look<'_> {
         if self.req.model.think {
             body["think"] = json!(think);
         }
-        let (mut out, mut calls, mut cut, mut failed) = (String::new(), Vec::<Value>::new(), false, false);
-        localai::stream_lines(&format!("{}/api/chat", localai::OLLAMA), &[], &body, self.stop, &mut |l| {
-            let Ok(v) = serde_json::from_str::<Value>(l) else { return };
-            out.push_str(v["message"]["content"].as_str().unwrap_or(""));
-            calls.extend(v["message"]["tool_calls"].as_array().cloned().unwrap_or_default());
-            cut |= v["done_reason"] == "length";
-            failed |= v["error"].is_string();
-        })
-        .ok()?;
-        if cfg!(test) && std::env::var_os("CHECK_TRACE").is_some() {
-            eprintln!("--- {}\n>>> {out}\n{calls:?} cut {cut} failed {failed}\n", msgs.last().map(|m| m["content"].as_str().unwrap_or("").to_string()).unwrap_or_default());
-        }
-        if cut || failed || self.stopped() {
-            return None;
-        }
+        // A tool call too garbled to read ends in an error: then without tools.
+        let first = self.send(&body);
+        let (mut out, calls, cut) = match first {
+            None if body["tools"].is_array() && !self.stopped() => {
+                body["tools"] = json!([]);
+                self.send(&body)?
+            }
+            r => r?,
+        };
         if let Some(i) = out.rfind("</think>") {
             out = out[i + 8..].to_string();
+        }
+        if cfg!(test) && std::env::var_os("CHECK_TRACE").is_some() {
+            eprintln!("--- {}\n>>> {out}\n{calls:?} cut {cut}\n", msgs_end(&body));
+        }
+        if cut || self.stopped() {
+            return None;
         }
         if out.trim().is_empty() && call.is_some() {
             let a = &calls.first()?["function"]["arguments"];
@@ -810,6 +873,10 @@ impl Look<'_> {
         }
         (!out.trim().is_empty()).then(|| out.trim().to_string())
     }
+}
+
+fn msgs_end(body: &Value) -> String {
+    body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or("").to_string()
 }
 
 enum Fixed {
@@ -835,20 +902,22 @@ fn swapped(text: &str, old: &str, new: &str) -> Option<String> {
 }
 
 enum Work {
-    Numbers(String, Vec<f64>),
+    Number(String, f64),
     NotMath,
     Failed,
 }
 
-fn close(a: Option<&f64>, b: Option<&f64>) -> bool {
-    matches!((a, b), (Some(a), Some(b)) if (a - b).abs() <= a.abs().max(b.abs()) * 1e-3 + 1e-9)
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= a.abs().max(b.abs()) * 1e-3 + 1e-9
 }
 
-/// Does the answer give what the program came to? The main number has to be
-/// among its results, the others anywhere in it.
-fn agrees(text: &str, worked: &[f64]) -> bool {
-    let (ends, all) = (finals(text), numbers(text));
-    worked.last().is_some_and(|n| ends.iter().any(|f| same(*f, *n))) && worked.iter().all(|n| all.iter().any(|f| same(*f, *n)))
+/// Is what the program came to among the answer's results?
+fn agrees(text: &str, worked: f64) -> bool {
+    finals(text).iter().any(|f| same(*f, worked))
+}
+
+fn holds(r: &Ran) -> bool {
+    r.state == "fine" && r.failed.is_empty() && r.off.is_empty()
 }
 
 fn works(text: &str, tests: &[String], stop: &AtomicBool) -> bool {
@@ -856,7 +925,7 @@ fn works(text: &str, tests: &[String], stop: &AtomicBool) -> bool {
     if parts.is_empty() {
         return false;
     }
-    let r = run_all(&parts, tests, stop);
+    let r = run_all(&parts, tests, &[], stop);
     r.state == "fine" && r.failed.is_empty()
 }
 
@@ -888,8 +957,12 @@ mod tests {
 
     /// Look over an answer with a stand-in model: the verdict and what it was asked.
     fn look(q: &str, answer: &str, says: &[&'static str]) -> (Verdict, Vec<String>) {
+        look_with(1, q, answer, says)
+    }
+
+    fn look_with(effort: u8, q: &str, answer: &str, says: &[&'static str]) -> (Verdict, Vec<String>) {
         SAYS.set(Some((says.to_vec(), Vec::new())));
-        let mut chat = localai::Chat::new("", "m", 1);
+        let mut chat = localai::Chat::new("", "m", effort);
         chat.msgs.push(localai::Msg::ask(q));
         let req = Request { home: std::path::PathBuf::from("/nonexistent"), chat, model: localai::Model { id: "m".into(), tools: true, ..Default::default() }, carry_on: false };
         let v = Look { req: &req, stop: &AtomicBool::new(false), prompt: Vec::new(), tools: Value::Null, code_on: true, used: Vec::new() }.over(answer, &mut |_| {});
@@ -953,11 +1026,11 @@ mod tests {
         let a = "Here you go:\n\n```python\ndef add(a, b):\n    return a - b\n```\n\nEnjoy.";
         let tests = "```python\nassert add(1, 2) == 3\nassert add(0, 0) == 0\n```";
         let right = "```python\ndef add(a, b):\n    return a + b\n```";
-        let (v, _) = look(q, a, &[tests, right, right]);
+        let (v, _) = look_with(2, q, a, &[tests, right, right]);
         assert_eq!(v.instead.as_deref(), Some("Here you go:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnjoy."));
         // A test nobody else agrees with is the one that is wrong.
         let good = a.replace("a - b", "a + b");
-        let (v, _) = look(q, &good, &["```python\nassert add(1, 2) == 4\nassert add(0, 0) == 0\n```", right]);
+        let (v, _) = look_with(2, q, &good, &["```python\nassert add(1, 2) == 4\nassert add(0, 0) == 0\n```", right]);
         assert_eq!((v.instead, v.note, v.done), (None, None, Some("Ran the code")));
         // It stops with an error: put right, or said.
         let bad = a.replace("    return a - b", "    return a - b)");
@@ -965,6 +1038,15 @@ mod tests {
         assert!(v.instead.unwrap().contains("a + b"));
         let (v, _) = look(q, &bad, &["```python\ndef add(a, b:\n```"]);
         assert!(v.instead.is_none() && v.note.unwrap().contains("SyntaxError"));
+        // What the person or the answer says comes out has to come out, at no cost when it does.
+        let (v, asked) = look("Write add, so that add(2, 3) == 5", &good, &[]);
+        assert_eq!((v.done, v.note, asked.len()), (Some("Ran the code"), None, 0));
+        let fixed = "Here you go:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnjoy.";
+        let (v, asked) = look("Write add, so that add(2, 3) == 5", a, &[fixed]);
+        assert!(v.instead.as_deref() == Some(fixed) && asked[0].contains("`add(2, 3)` is said to give 5, but running it gives -1."), "{asked:?}");
+        let claim = format!("{good}\n\n`add(1, 2)` returns `4`.");
+        let (v, _) = look(q, &claim, &["```python\ndef add(a, b):\n    return a + b\n```\n`add(1, 2)` returns `4`."]);
+        assert!(v.instead.is_none() && v.note.unwrap() == "*When I ran it, `add(1, 2)` gave 3, not 4.*");
         // Not to be tried here: said.
         let (v, _) = look(q, "```python\nimport not_here_at_all\nnot_here_at_all.go()\n```", &[]);
         assert_eq!(v.note.as_deref(), Some("*I couldn't try this code here: it needs not_here_at_all.*"));
@@ -1016,12 +1098,12 @@ mod tests {
 
     #[test]
     fn an_answer_is_held_against_what_the_program_came_to() {
-        assert!(agrees("3 \u{d7} 24 = 72, minus 17.\n\nThere are **55 eggs** left.", &[55.0]));
-        assert!(!agrees("3 \u{d7} 24 = 72, minus 17.\n\nThere are **54 eggs** left.", &[55.0]));
-        assert!(agrees("She earned **$5.95** and has **55** left.", &[5.95, 55.0]));
-        assert!(agrees("That is about **33.3%**.", &[33.333333]));
-        assert!(agrees("You'd have **$1,234.57**.", &[1234.5678]));
-        assert!(!agrees("You'd have **$1,234**.", &[1300.0]));
+        assert!(agrees("3 \u{d7} 24 = 72, minus 17.\n\nThere are **55 eggs** left.", 55.0));
+        assert!(!agrees("3 \u{d7} 24 = 72, minus 17.\n\nThere are **54 eggs** left.", 55.0));
+        assert!(agrees("She earned **$5.95** and has **55** left.", 55.0));
+        assert!(agrees("That is about **33.3%**.", 33.333333));
+        assert!(agrees("You'd have **$1,234.57**.", 1234.5678));
+        assert!(!agrees("You'd have **$1,234**.", 1300.0));
     }
 
     #[test]
@@ -1049,7 +1131,7 @@ mod tests {
 
     fn box_here() -> bool {
         // Where the box can't be made (some build machines) nothing is run.
-        tools::sandbox_ready() && run_code("x = 1", &[], &AtomicBool::new(false)).state == "fine"
+        tools::sandbox_ready() && run_code("x = 1", &[], &[], &AtomicBool::new(false)).state == "fine"
     }
 
     #[test]
@@ -1058,7 +1140,7 @@ mod tests {
             return;
         }
         let go = AtomicBool::new(false);
-        let run = |c: &str, t: &[&str]| run_code(c, &t.iter().map(|x| x.to_string()).collect::<Vec<_>>(), &go);
+        let run = |c: &str, t: &[&str]| run_code(c, &t.iter().map(|x| x.to_string()).collect::<Vec<_>>(), &[], &go);
         assert_eq!(run("print(6*7)", &[]).printed.trim(), "42");
         let r = run("def f(x):\n    return x + 1", &["assert f(1) == 2", "assert f(1) == 3", "assert g(1) == 1"]);
         assert_eq!((r.state.as_str(), r.passed, r.failed), ("fine", 1, vec![("assert f(1) == 3".to_string(), "2".to_string())]));
@@ -1077,15 +1159,15 @@ mod tests {
             return;
         }
         let go = AtomicBool::new(false);
-        let see = run_code("import os, socket\nprint(sorted(os.listdir('/')), os.listdir('/tmp'), sorted(os.environ))\nprint([i[1] for i in socket.if_nameindex()])", &[], &go).printed;
+        let see = run_code("import os, socket\nprint(sorted(os.listdir('/')), os.listdir('/tmp'), sorted(os.environ))\nprint([i[1] for i in socket.if_nameindex()])", &[], &[], &go).printed;
         assert!(!see.contains("home") && !see.contains("etc") && !see.contains("root") && see.contains("[]"), "{see}");
         assert!(!see.contains("eth") && !see.contains("wl") && !see.contains("en"), "{see}");
         for c in ["open('/usr/x', 'w')", "import subprocess\nsubprocess.run(['unshare', '-U', 'true'], check=True, capture_output=True)", "f = open('/tmp/big', 'wb')\nfor _ in range(200): f.write(b'0' * 1000000)", "x = bytearray(3 * 10**9)"] {
-            assert_ne!(run_code(c, &[], &go).state, "fine", "{c}");
+            assert_ne!(run_code(c, &[], &[], &go).state, "fine", "{c}");
         }
         // Endless code ends, and so does printing without end.
         let t = std::time::Instant::now();
-        assert_eq!(run_code("while True: print('x' * 1000)", &[], &go).state, "cannot");
+        assert_eq!(run_code("while True: print('x' * 1000)", &[], &[], &go).state, "cannot");
         assert!(t.elapsed().as_secs() < 20);
     }
 
@@ -1107,10 +1189,10 @@ mod tests {
                 }
             } else {
                 let tests: Vec<String> = v["tests"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect();
-                let r = run_code(v["code"].as_str().unwrap(), &tests, &AtomicBool::new(false));
-                if r.state != "fine" || !r.failed.is_empty() {
+                let r = run_code(v["code"].as_str().unwrap(), &tests, &[v["says"].as_str().unwrap_or("").to_string()], &AtomicBool::new(false));
+                if !holds(&r) {
                     bad += 1;
-                    println!("{} {} {:?}\n{}\n", r.state, r.why, r.failed, v["code"].as_str().unwrap());
+                    println!("{} {} {:?} {:?}\n{}\n", r.state, r.why, r.failed, r.off, v["code"].as_str().unwrap());
                 }
             }
         }
