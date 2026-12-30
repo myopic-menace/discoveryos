@@ -49,6 +49,13 @@ def wanted():
     pinned = set(re.findall(r'"([0-9a-f]{64})"', k)) - {s for _, s, _ in out}
     if pinned:
         sys.exit(f"  {len(pinned)} checksums in localai_kit.rs are not understood by tests/pinned-online.py")
+    # And its Android kit.
+    k = (SRC / "localai_kit_android.rs").read_text()
+    central = re.search(r'const CENTRAL: &str = "([^"]+)";', k).group(1)
+    kit = [(u if u.startswith("https://") else f"{central}/{u}", s, number(n)) for u, s, n in re.findall(r'"([^"\s]+/[^"\s]+)",\s*(?:"[^"\s]+",\s*)?"([0-9a-f]{64})",\s*([0-9_]+)', k)]
+    if set(re.findall(r'"([0-9a-f]{64})"', k)) - {s for _, s, _ in kit}:
+        sys.exit("  some checksums in localai_kit_android.rs are not understood by tests/pinned-online.py")
+    out += kit
     h = (SRC / "handy.rs").read_text()
     for r, body in re.findall(r'\n    repo: "([^"]+)",(.*?)\n\};', h, re.S):
         one = dict(re.findall(r'(\w+): "?([^",]+)"?,', body))

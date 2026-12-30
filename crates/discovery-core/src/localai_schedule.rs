@@ -49,6 +49,10 @@ pub struct When {
     pub date: String,
 }
 
+fn is_no(b: &bool) -> bool {
+    !b
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
     pub id: String,
@@ -62,6 +66,13 @@ pub struct Schedule {
     pub project: String,
     #[serde(default)]
     pub on: bool,
+    /// Tools it does without: what was off where it was set (from the phone,
+    /// commands), so a job is never a way around that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
+    /// Set in a chat that had read text somebody else wrote.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub outside: bool,
     /// Set, changed or switched on at this moment: only times after it count.
     #[serde(default)]
     pub since: i64,
@@ -378,6 +389,13 @@ fn change<T>(home: &Path, f: impl FnOnce(&mut Vec<Schedule>) -> Result<T, String
 /// Set a job, or change one (the same id, or without one the same name).
 /// Gives the job, and whether it was there before.
 pub fn save(home: &Path, id: &str, title: &str, task: &str, when: When, project: &str) -> Result<(Schedule, bool), String> {
+    save_from(home, id, title, task, when, project, &[], false)
+}
+
+/// The same for one set in a chat, which goes without the tools that are off
+/// there. `outside`: that chat had read text somebody else wrote.
+#[allow(clippy::too_many_arguments)]
+pub fn save_from(home: &Path, id: &str, title: &str, task: &str, when: When, project: &str, tools_off: &[String], outside: bool) -> Result<(Schedule, bool), String> {
     let task = task.trim();
     if task.is_empty() {
         return Err("Say what the job is.".into());
@@ -392,12 +410,13 @@ pub fn save(home: &Path, id: &str, title: &str, task: &str, when: When, project:
         let same = |s: &Schedule| if id.is_empty() { s.title.to_lowercase() == title.to_lowercase() } else { s.id == id };
         if let Some(s) = list.iter_mut().find(|s| same(s)) {
             (s.title, s.task, s.when, s.on, s.since) = (title.clone(), task.into(), when, true, now);
+            (s.tools_off, s.outside) = (tools_off.to_vec(), outside);
             return Ok((s.clone(), true));
         }
         if list.len() >= MOST {
             return Err(format!("There are {MOST} jobs already. Remove one first."));
         }
-        let s = Schedule { id: localai::new_id("s"), title: title.clone(), task: task.into(), when, project: project.into(), on: true, since: now, ..Default::default() };
+        let s = Schedule { id: localai::new_id("s"), title: title.clone(), task: task.into(), when, project: project.into(), on: true, since: now, tools_off: tools_off.to_vec(), outside, ..Default::default() };
         list.push(s.clone());
         Ok((s, false))
     })?;
@@ -572,13 +591,14 @@ pub fn run_now(home: &Path, id: &str) -> Result<(), String> {
 
 fn queue(home: &Path, s: &Schedule, slot: i64) -> Result<(), String> {
     let now = util::now_unix();
-    let mut j = extras::Job { id: localai::new_id("j"), task: s.task.clone(), made: now, title: s.title.clone(), schedule: s.id.clone(), slot, ..Default::default() };
+    let mut j = extras::Job { id: localai::new_id("j"), task: s.task.clone(), made: now, title: s.title.clone(), schedule: s.id.clone(), slot, tools_off: s.tools_off.clone(), outside: s.outside, ..Default::default() };
     j.chat = match localai::load_chat(home, &s.chat).filter(|_| !s.chat.is_empty()) {
         Some(c) => c.id,
         None => {
             // Deleted, or the first time. The question shows straight away.
             let mut c = Chat::new(&s.project, "", 2);
             c.title = s.title.clone();
+            c.outside = s.outside;
             c.msgs.push(question(&j, now));
             localai::save_chat(home, &c).map_err(|e| e.to_string())?;
             let id = c.id.clone();
@@ -682,7 +702,7 @@ pub fn note(j: &extras::Job, now: i64) -> String {
 
 /// What stands in the chat as asked.
 pub fn question(j: &extras::Job, now: i64) -> Msg {
-    Msg { at: now, ..Msg::ask(format!("{}\n\n{}", j.task, note(j, now))) }
+    Msg { at: now, not_theirs: j.outside, ..Msg::ask(format!("{}\n\n{}", j.task, note(j, now))) }
 }
 
 /// What the model reads of the job's chat: the last times it ran and what
@@ -913,7 +933,7 @@ mod tests {
         let c = localai::load_chat(&h, &all(&h).into_iter().find(|x| x.id == s.id).unwrap().chat).unwrap();
         c.msgs.iter().for_each(|m| println!("[{}] {}", if m.user { "asked" } else { m.by.as_str() }, m.text));
         assert_eq!((c.msgs.len(), all(&h).len()), (4, 2), "asked and answered twice, and it set no job of its own");
-        let t = |n: &str, w: &str| localai::ToolNote { name: n.into(), words: w.into() };
+        let t = |n: &str, w: &str| localai::ToolNote { name: n.into(), words: w.into(), ..Default::default() };
         let job = Chat {
             msgs: vec![
                 Msg::ask("Compare my last two phone bills and tell me what went up"),

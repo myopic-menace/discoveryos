@@ -20,7 +20,7 @@ public class Sign {
         try {
             if (a.length == 2 && a[0].equals("whose")) {
                 var r = new ApkVerifier.Builder(new File(a[1])).build().verify();
-                if (!r.isVerified()) throw new IllegalStateException("its signature isn't valid");
+                if (!r.isVerified()) throw new IllegalStateException(r.getSignerCertificates().isEmpty() ? "This app isn't signed." : "This app's signature isn't valid.");
                 System.out.println(sum(r.getSignerCertificates().get(0)));
             } else if (a.length == 3 && a[0].equals("cert")) System.out.println(sum(certs(open(a[1], secret()), a[2]).get(0)));
             else if (a.length == 4) sign(a);
