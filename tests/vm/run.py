@@ -1500,6 +1500,9 @@ def s_everyday(r):
     r.expect(full == "0", f"and nothing ran out of open files ({full})")
     dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
     r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
+    # What X11 apps are told about text size and pointer.
+    told = desk(r, "DISPLAY=:0 timeout 10 xrdb -query 2>&1; command -v cpp mcpp")[1]
+    r.expect("Xcursor" in told or "Xft" in told, f"X11 apps are told the pointer and text size: {told.strip()}")
     # An earlier copy of a file.
     desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
     does("home-snapshot", code=None)

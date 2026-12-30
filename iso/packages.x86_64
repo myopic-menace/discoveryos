@@ -42,6 +42,8 @@ vulkan-radeon
 vulkan-intel
 vulkan-icd-loader
 xorg-xwayland
+# COSMIC tells X11 apps (Steam) the text size and pointer with it (5.165)
+xorg-xrdb
 cosmic
 # pkexec, so Ground Control can ask for the password in COSMIC's own prompt
 polkit
