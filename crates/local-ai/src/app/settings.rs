@@ -375,6 +375,13 @@ impl App {
                         None => self.item("Needs a model that sees pictures", format!("{best} suits this computer: {why}"), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
                     };
                     rows.push(model_row);
+                    // A bigger model leads long jobs, where there is room for one.
+                    if let Some(l) = pc::lead_to_show(&self.home) {
+                        let name = self.models.iter().find(|m| m.id == l).map_or(l, |m| m.label());
+                        rows.push(switch("A bigger model leads long jobs", &format!("{name} splits the job into parts, goes over them on the way and checks at the end. Slower, and surer"), p.long_model != pc::NO_LEAD, Some(Msg::ComputerLead)));
+                    } else if pc::lead_fits() {
+                        rows.push(self.item("A bigger model for long jobs", "Muse Glimmer splits a long job into parts and checks that they are done. Without it, the model above does that. 17 GB", Some(btn("Get it", Some(Msg::Pull(pc::LEAD_TO_GET.to_string()))))));
+                    }
                     // The model has its own row above.
                     let lacking: Vec<String> = pc::missing(&self.home).into_iter().filter(|m| !m.starts_with("a model")).collect();
                     if !lacking.is_empty() {

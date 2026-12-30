@@ -660,7 +660,7 @@ impl App {
                 col = col.push(small(format!("Done so far: {}", s.done.join(" \u{00b7} "))));
             }
             col = col.push(small(if self.prefs.check_every_step { "Next:" } else { "Next, and it may not be possible to undo:" }));
-            col = col.push(ui::inset(body(pc::words(st))));
+            col = col.push(ui::inset(body(pc::words_to_ok(st))));
         }
         let free = !self.computer_running;
         col = col.push(small("Super + Escape stops it any time"));

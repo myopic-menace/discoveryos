@@ -28,12 +28,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use crate::localai_pointer::Pointer;
+use crate::localai_names::{self as names, Named};
+use crate::localai_pad::{self as pad, Found, Pad};
 use crate::localai_windows::{self as windows, Win};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Most steps in one go, and most minutes.
-pub const MOST_STEPS: usize = 40;
-pub const MOST_SECONDS: i64 = 20 * 60;
+pub const MOST_STEPS: usize = 250;
+/// Time it works, without the time it waits for the person.
+pub const MOST_SECONDS: i64 = 4 * 3600;
+/// The same step from the same screen this often is going in circles.
+const SAME_AGAIN: usize = 3;
+/// How often it may try to get out of a circle.
+const MOST_CIRCLES: usize = 3;
+/// How often a job is sent back when the check finds something not done.
+const MOST_DOUBTS: usize = 2;
 
 /// One thing to do on the screen, as the looking model asks for it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -84,6 +93,12 @@ pub struct Step {
     /// The parts of the job still to do, as the model sees it.
     #[serde(default)]
     pub left: String,
+    /// The number of the thing it is about, from the list of names.
+    #[serde(default)]
+    pub number: Option<usize>,
+    /// What the thing there is really called, by the app's own word.
+    #[serde(default)]
+    pub real: String,
 }
 
 /// A session: the job, what was done, and a step waiting for the person's OK.
@@ -113,12 +128,28 @@ pub struct Session {
     /// something else may be in front by now.
     #[serde(default)]
     pub front: String,
+    /// The window that had the keyboard at the last look: an app can have
+    /// several, and "the browser" is then the one it was in.
+    #[serde(default)]
+    pub window: String,
     /// A click or Enter came since, so another app may be in front.
     #[serde(default)]
     pub unsure: bool,
     /// The apps it opened for this job.
     #[serde(default)]
     pub opened: Vec<String>,
+    /// How long it has worked, in seconds.
+    #[serde(default)]
+    pub worked: i64,
+    /// Its notepad, on a long job.
+    #[serde(default)]
+    pub pad: Pad,
+    /// How much of what the person said is in the notepad's parts.
+    #[serde(default)]
+    pub pad_said: usize,
+    /// How often the check before "done" found something missing.
+    #[serde(default)]
+    pub doubts: usize,
 }
 
 /// The app in front after this step, as far as is known.
@@ -180,6 +211,11 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
     if every_step {
         return true;
     }
+    // Keys and words go to what the keyboard is in: a button there is pressed
+    // by Space, Enter, or a space in the words.
+    if matches!(s.action.as_str(), "type" | "key") && final_name(&s.real) {
+        return true;
+    }
     match s.action.as_str() {
         // Opening an app, or looking further down, changes nothing.
         "open" | "scroll" => return false,
@@ -199,11 +235,47 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
         }
         _ => {}
     }
+    if final_name(&s.real) {
+        return true;
+    }
     let words = format!(" {} {} {} ", s.target, s.to, s.why).to_lowercase().replace("in order to", " ");
     let says_final = FINAL_WORDS.iter().any(|w| contains_word(&words, w));
     // Unsure (or not said) counts as can't-be-undone: it asks.
     says_final || s.undoable != Some(true)
 }
+
+/// Do the real names at a place say that pressing there can't be taken back?
+/// "Allow" by itself is how browsers ask for the camera or the microphone.
+fn final_name(real: &str) -> bool {
+    // "SendNow" is two words; and a word in letters of two alphabets is
+    // dressed up as another.
+    let mut open = String::new();
+    let mut last = ' ';
+    for c in real.chars() {
+        if last.is_lowercase() && c.is_uppercase() {
+            open.push(' ');
+        }
+        open.push(c);
+        last = c;
+    }
+    let mixed = |w: &str| w.chars().any(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| matches!(c, '\u{370}'..='\u{52f}'));
+    if open.split(|c: char| !c.is_alphanumeric()).any(mixed) {
+        return true;
+    }
+    let mut low = format!(" {} ", open.to_lowercase());
+    // Everyday names that only hold such a word.
+    if low.split(BESIDE).all(|n| n.trim() == "format") {
+        return false;
+    }
+    for w in ["order by date", "order by name", "order by size", "order by type", "order by price", "order by time", "order by relevance", "order history", "order details", "remove filters", "remove filter", "address book", "find and replace", "send feedback"] {
+        low = low.replace(&format!(" {w} "), "  ");
+    }
+    const NAMES: [&str; 22] = ["clear history", "clear data", "clear browsing data", "clear all", "clear cookies", "clear everything", "clear chat", "clear messages", "empty bin", "empty trash", "empty the trash", "empty folder", "empty recycle bin", "deactivate", "terminate", "close account", "close my account", "cancel subscription", "cancel order", "cancel plan", "cancel membership", "place bid"];
+    NAMES.iter().any(|w| contains_word(&low, w)) || FINAL_WORDS.iter().any(|w| contains_word(&low, w)) || low.split(BESIDE).any(|n| n.trim() == "allow" || n.trim().starts_with("allow ") && n.split_whitespace().count() <= 4)
+}
+
+/// Between the names of several things at one place.
+const BESIDE: &str = " \u{00b7} ";
 
 fn contains_word(hay: &str, w: &str) -> bool {
     let mut from = 0;
@@ -285,7 +357,31 @@ pub fn refused(s: &Step) -> Option<String> {
     None
 }
 
-/// A step in plain words, for the notice and the OK card.
+/// A step for the OK card: with the real name of what is pressed, where that
+/// isn't what the model calls it.
+pub fn words_to_ok(s: &Step) -> String {
+    let w = words(s);
+    let target = s.target.to_lowercase();
+    let mut names: Vec<&str> = s.real.split(BESIDE).filter(|n| !n.is_empty() && *n != A_PASSWORD && !contains_word(&target, &n.to_lowercase())).collect();
+    if names.is_empty() {
+        return w;
+    }
+    // What can't be taken back comes first, and each name is cut by itself,
+    // around the word that counts.
+    names.sort_by_key(|n| !final_name(n));
+    let short = |n: &str| {
+        let head = clip(n, 70);
+        if head == n || !final_name(n) || final_name(&head) {
+            return head;
+        }
+        let all: Vec<&str> = n.split_whitespace().collect();
+        let at = (0..all.len()).find(|i| final_name(&all[*i..(i + 3).min(all.len())].join(" "))).unwrap_or(0);
+        format!("{} \u{2026} {}", clip(n, 30), clip(&all[at..].join(" "), 70))
+    };
+    format!("{w}. It says {} there", names.iter().take(4).map(|n| format!("\u{201c}{}\u{201d}", short(n))).collect::<Vec<_>>().join(" and "))
+}
+
+/// A step in plain words, for the notice.
 pub fn words(s: &Step) -> String {
     let at = if s.target.is_empty() { String::new() } else { format!(" {}", s.target) };
     let inapp = if s.app.is_empty() || s.target.to_lowercase().contains(&s.app.to_lowercase()) { String::new() } else { format!(" in {}", s.app) };
@@ -378,6 +474,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
           \"action\": \"open\" | \"click\" | \"double_click\" | \"right_click\" | \"hover\" | \"drag\" | \"type\" | \"key\" | \"scroll\" | \"wait\" | \"done\" | \"give_up\",\n\
           \"app\": \"always: the app it is in; for open: the app to open, or the web address the person gave (https://youtube.com for YouTube)\", \"target\": \"what is there, e.g. the Send button\", \"undoable\": true or false,\n\
           \"x\": 0-1000 across the screenshot, \"y\": 0-1000 down it (for clicks, for where to scroll, and for the box to type in when it isn't chosen yet),\n\
+          \"number\": instead of x and y, whenever the thing is in the numbered list below: surer than a place,\n\
           \"to_x\", \"to_y\": for drag, where to, \"to\": \"for drag: what is there, e.g. the Pictures folder\",\n\
           \"text\": \"for type: the text; for done or give_up: what to tell the person\",\n\
           \"keys\": \"for key: e.g. ctrl+s or enter; for click: ctrl or shift, to choose several things\",\n\
@@ -388,10 +485,11 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
         s.push_str("Steps so far: none.\n");
     } else {
         s.push_str("Steps so far:\n");
-        // Notes are kept however long ago they were made.
+        // Notes are kept however long ago they were made, as many as fit.
         let from = done.len().saturating_sub(12);
+        let noted = done.iter().enumerate().rev().filter(|(i, d)| *i < from && d.contains(NOTED)).nth(24).map_or(0, |(i, _)| i);
         for (i, d) in done.iter().enumerate() {
-            if i >= from || d.contains(NOTED) {
+            if i >= from || i >= noted && d.contains(NOTED) {
                 s.push_str(&format!("{}. {d}\n", i + 1));
             }
         }
@@ -451,7 +549,7 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
         _ => None,
     };
     let st = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
-    let mut s = Step { action: st("action").to_lowercase().replace([' ', '-'], "_"), x: num("x"), y: num("y"), to_x: num("to_x"), to_y: num("to_y"), to: st("to"), note: clip(&st("note"), 200), left: st("left"), target: st("target"), app: st("app"), text: v["text"].as_str().unwrap_or("").to_string(), keys: st("keys"), direction: st("direction").to_lowercase(), times: num("times").filter(|n| (1.0..=30.0).contains(n)).map(|n| n as u32), undoable: undo, why: st("why") };
+    let mut s = Step { action: st("action").to_lowercase().replace([' ', '-'], "_"), x: num("x"), y: num("y"), to_x: num("to_x"), to_y: num("to_y"), to: st("to"), note: clip(&st("note"), 200), left: st("left"), target: st("target"), app: st("app"), text: v["text"].as_str().unwrap_or("").to_string(), keys: st("keys"), direction: st("direction").to_lowercase(), number: num("number").filter(|n| *n >= 1.0).map(|n| n as usize), real: String::new(), times: num("times").filter(|n| (1.0..=30.0).contains(n)).map(|n| n as u32), undoable: undo, why: st("why") };
     // Some models answer [x, y] in "point" or "coordinate".
     if s.x.is_none() {
         if let Some(p) = v["point"].as_array().or(v["coordinate"].as_array()) {
@@ -492,7 +590,7 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
         "drag" if [s.x, s.y, s.to_x, s.to_y].iter().any(|n| !n.is_some_and(|n| (0.0..=1000.0).contains(&n))) => return Err("The model asked for a drag without two places on the screen.".into()),
         "click" | "double_click" | "right_click" | "hover" => {
             let ok = |n: Option<f64>| n.is_some_and(|n| (0.0..=1000.0).contains(&n));
-            if !ok(s.x) || !ok(s.y) {
+            if s.number.is_none() && (!ok(s.x) || !ok(s.y)) {
                 return Err("The model asked for a click without a place on the screen.".into());
             }
         }
@@ -554,6 +652,26 @@ pub trait Desk {
     /// Bring a window to the front, with the keyboard.
     fn bring(&mut self, _id: &str) -> bool {
         false
+    }
+    /// What can be pressed in this window, by its name, where the app tells.
+    fn names(&mut self, _w: &Win) -> Option<Vec<Named>> {
+        None
+    }
+    /// Where the thing with this number is now.
+    fn name_now(&mut self, _n: usize, _w: &Win) -> Option<(i32, i32)> {
+        None
+    }
+    /// What lies at this place of the window, as its app says right now.
+    fn things_at(&mut self, _w: &Win, _x: i32, _y: i32) -> Vec<Named> {
+        Vec::new()
+    }
+    /// Where a place on the desktop is on the picture, from 0 to 1000.
+    fn on_picture(&self, shot: &Shot, x: i32, y: i32) -> (f64, f64) {
+        (x as f64 / shot.w as f64 * 1000.0, y as f64 / shot.h as f64 * 1000.0)
+    }
+    /// The person's files that were made or changed since then.
+    fn files_since(&self, _t: i64) -> Vec<String> {
+        Vec::new()
     }
     /// Has the person moved their own mouse or touchpad since the last ask?
     fn grabbed(&mut self) -> bool {
@@ -638,6 +756,8 @@ impl Ears {
                     match spoken_command(&words) {
                         Some(true) => stop_now(),
                         Some(false) => l.lock().unwrap_or_else(|e| e.into_inner()).push(PAUSE_LINE.into()),
+                        // A video can talk too, and its words are no orders.
+                        None if something_plays() => {}
                         None => l.lock().unwrap_or_else(|e| e.into_inner()).push(words.trim().to_string()),
                     }
                 }
@@ -649,6 +769,17 @@ impl Ears {
     pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.lines.lock().unwrap_or_else(|e| e.into_inner()))
     }
+}
+
+/// Is another app playing sound? Then only stop and wait are taken from what
+/// is heard: the microphone may hear a web page instead of the person.
+fn something_plays() -> bool {
+    std::process::Command::new("pactl").args(["list", "sink-inputs"]).env("LC_ALL", "C").output().is_ok_and(|o| plays(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// Told by pactl: a sound that isn't held.
+fn plays(told: &str) -> bool {
+    told.split("Sink Input #").skip(1).any(|b| !b.contains("Corked: yes"))
 }
 
 impl Drop for Ears {
@@ -783,6 +914,15 @@ pub trait Eyes {
     fn closer(&mut self, _question: &str, _jpg: &[u8], _stop: &AtomicBool) -> Option<(bool, f64, f64)> {
         None
     }
+    /// Answer a question about the job in a given form, with or without the
+    /// screen: for the notepad and the check at the end. None: it can't say.
+    fn think(&mut self, _question: &str, _png: Option<&[u8]>, _form: &Value, _stop: &AtomicBool) -> Option<Value> {
+        None
+    }
+    /// Can it answer such questions at all?
+    fn thinks(&self) -> bool {
+        false
+    }
 }
 
 /// A piece of the picture around a place: where it begins, its size, and it
@@ -796,7 +936,8 @@ fn close_up(img: &image::DynamicImage, x: f64, y: f64) -> (f64, f64, f64, f64, V
     let from = |k: f64, size: u32, part: u32| ((k / 1000.0 * size as f64 - part as f64 / 2.0).max(0.0) as u32).min(size - part);
     let (l, t) = (from(x, w, cw), from(y, h, ch));
     let part = img.crop_imm(l, t, cw, ch);
-    let part = part.resize_exact(960, 960 * ch / cw.max(1), image::imageops::FilterType::CatmullRom);
+    let (sw, sh) = shown_at(cw, ch);
+    let part = part.resize_exact(sw, sh, image::imageops::FilterType::CatmullRom);
     let mut out = std::io::Cursor::new(Vec::new());
     let _ = part.to_rgb8().write_to(&mut out, image::ImageOutputFormat::Jpeg(85));
     (l as f64, t as f64, cw as f64, ch as f64, out.into_inner())
@@ -899,6 +1040,7 @@ pub struct Cosmic {
     pulled: AtomicI64,
     /// The last step ended early.
     cut: AtomicBool,
+    home: PathBuf,
 }
 
 impl Cosmic {
@@ -906,7 +1048,7 @@ impl Cosmic {
         let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let screens = screens_now();
         let at = screens.iter().position(|s| s.main).unwrap_or(0);
-        Cosmic { dir: run.join("discovery-computer"), screens, at, all: apps::apps(home), hands: Hands::watch(), ears: None, notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false) }
+        Cosmic { dir: run.join("discovery-computer"), screens, at, all: apps::apps(home), hands: Hands::watch(), ears: None, notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false), home: home.to_path_buf() }
     }
 }
 
@@ -1246,6 +1388,22 @@ impl Desk for Cosmic {
     fn bring(&mut self, id: &str) -> bool {
         windows::bring(id)
     }
+    fn names(&mut self, w: &Win) -> Option<Vec<Named>> {
+        names::in_window(w)
+    }
+    fn name_now(&mut self, n: usize, w: &Win) -> Option<(i32, i32)> {
+        names::now(n, w)
+    }
+    fn things_at(&mut self, w: &Win, x: i32, y: i32) -> Vec<Named> {
+        names::under(w, x, y)
+    }
+    fn on_picture(&self, shot: &Shot, x: i32, y: i32) -> (f64, f64) {
+        let s = self.screens.get(self.at).cloned().unwrap_or(Screen { w: shot.w as f64, h: shot.h as f64, ..Default::default() });
+        ((x as f64 - s.x) / s.w.max(1.0) * 1000.0, (y as f64 - s.y) / s.h.max(1.0) * 1000.0)
+    }
+    fn files_since(&self, t: i64) -> Vec<String> {
+        files_since(&self.home, t)
+    }
 
     fn open_page(&mut self, url: &str, words: &str) -> Result<Option<String>, String> {
         match apps::browser_in(&self.all, words) {
@@ -1401,15 +1559,39 @@ impl Cosmic {
 /// The local model that sees pictures, asked through Ollama.
 pub struct LocalEyes {
     pub model: String,
+    /// The bigger model that plans long jobs and checks them, if there is one.
+    pub lead: Option<String>,
 }
 
-/// The screenshot made small enough to read quickly: at most 1280 points
-/// wide, as a JPEG. A smaller picture is the biggest single speed-up: the
-/// model reads it in a quarter of the time, and places stay where they were
+/// The models see a picture as tiles of this many points a side, and the
+/// engine gives them no fewer than so many.
+const TILE: u32 = 32;
+const TILES: u32 = 1024;
+
+/// The size to show a picture of this shape at: whole tiles, and just enough
+/// of them. Any other size the engine makes fit by itself, by adding an empty
+/// strip, and then the model points too high: by 60 points at the bottom of
+/// an ordinary screen (found with Holo4 and Ollama 0.40.26).
+fn shown_at(w: u32, h: u32) -> (u32, u32) {
+    let shape = w.max(1) as f64 / h.max(1) as f64;
+    let (mut a, mut b) = (1, 1);
+    // In pairs: with an odd number it was off by a little still.
+    for half in 4..=64u32 {
+        (a, b) = ((2 * (half as f64 * shape).round() as u32).max(2), 2 * half);
+        if a * b >= TILES {
+            break;
+        }
+    }
+    (a * TILE, b * TILE)
+}
+
+/// The screenshot made small enough to read quickly, as a JPEG. A smaller
+/// picture is the biggest single speed-up, and places stay where they were
 /// (steps give places from 0 to 1000, not in pixels).
 pub fn smaller(png: &[u8]) -> Vec<u8> {
     let Ok(img) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else { return png.to_vec() };
-    let img = if img.width() > 1280 { img.resize(1280, 1280 * img.height() / img.width().max(1), image::imageops::FilterType::Triangle) } else { img };
+    let (w, h) = shown_at(img.width(), img.height());
+    let img = img.resize_exact(w, h, image::imageops::FilterType::Triangle);
     let mut out = std::io::Cursor::new(Vec::new());
     match img.to_rgb8().write_to(&mut out, image::ImageOutputFormat::Jpeg(82)) {
         Ok(()) => out.into_inner(),
@@ -1445,6 +1627,7 @@ struct Parts {
     direction: Value,
     times: Value,
     note: Value,
+    number: Value,
 }
 
 fn answer_form() -> Form {
@@ -1469,6 +1652,7 @@ fn answer_form() -> Form {
             direction: json!({ "type": "string", "enum": ["up", "down", "left", "right"] }),
             times: json!({ "type": "integer" }),
             note: words(),
+            number: json!({ "type": "integer" }),
         },
         required: ["why", "left", "action", "app", "target", "undoable"],
     }
@@ -1480,7 +1664,7 @@ struct Look<'a, F> {
     model: &'a str,
     messages: Vec<Value>,
     stream: bool,
-    think: bool,
+    think: Value,
     format: &'a F,
     options: Value,
     keep_alive: &'static str,
@@ -1510,7 +1694,7 @@ impl Eyes for LocalEyes {
         if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") && !stuck(prompt) {
             messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
         }
-        self.ask(messages, &answer_form(), 3000, stop)
+        self.ask(&self.model, false, messages, &answer_form(), 3000, stop)
     }
 
     fn closer(&mut self, question: &str, jpg: &[u8], stop: &AtomicBool) -> Option<(bool, f64, f64)> {
@@ -1519,14 +1703,49 @@ impl Eyes for LocalEyes {
             messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
         }
         let form = json!({ "type": "object", "properties": { "there": { "type": "boolean" }, "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["there", "x", "y"] });
-        let v: Value = serde_json::from_str(self.ask(messages, &form, 80, stop).ok()?.trim()).ok()?;
+        let v: Value = serde_json::from_str(self.ask(&self.model, false, messages, &form, 80, stop).ok()?.trim()).ok()?;
         Some((v["there"].as_bool()?, v["x"].as_f64()?, v["y"].as_f64()?))
+    }
+
+    fn thinks(&self) -> bool {
+        true
+    }
+
+    fn think(&mut self, question: &str, png: Option<&[u8]>, form: &Value, stop: &AtomicBool) -> Option<Value> {
+        if let Some(l) = self.lead.clone() {
+            let got = self.answer_in(&l, true, question, png, form, stop);
+            if got.is_some() || stopped(stop) || fs::metadata(stop_file()).is_ok() {
+                return got;
+            }
+            // It didn't fit, or can't see: the one that looks does it from here.
+            self.lead = None;
+        }
+        self.answer_in(&self.model, false, question, png, form, stop)
     }
 }
 
 impl LocalEyes {
-    fn ask<F: Serialize>(&self, messages: Vec<Value>, format: &F, most: u32, stop: &AtomicBool) -> Result<String, String> {
-        let body = Look { model: &self.model, messages, stream: true, think: false, format, options: json!({ "temperature": 0.1, "num_ctx": 16384, "num_predict": most }), keep_alive: "10m" };
+    fn answer_in(&self, model: &str, lead: bool, question: &str, png: Option<&[u8]>, form: &Value, stop: &AtomicBool) -> Option<Value> {
+        let mut m = json!({ "role": "user", "content": question });
+        if let Some(p) = png {
+            m["images"] = json!([localai::base64_pub(&smaller(p))]);
+        }
+        let mut messages = vec![m];
+        if model.starts_with("qwen3-vl") && !model.contains("instruct") {
+            messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
+        }
+        let out = self.ask(model, lead, messages, form, if lead { 6000 } else { 1500 }, stop).ok()?;
+        serde_json::from_str::<Value>(out.trim()).ok()
+    }
+
+    fn ask<F: Serialize>(&self, model: &str, think: bool, messages: Vec<Value>, format: &F, most: u32, stop: &AtomicBool) -> Result<String, String> {
+        // The one that plans thinks first, and works as its maker set it up.
+        let mut options = json!({ "num_ctx": 16384, "num_predict": most });
+        if !think {
+            options["temperature"] = json!(0.1);
+        }
+        let think = if think { json!("medium") } else { json!(false) };
+        let body = Look { model, messages, stream: true, think, format, options, keep_alive: "10m" };
         let url = format!("{}/api/chat", localai::OLLAMA);
         // Loading it can fail for a moment, when another model still holds
         // the memory: once more, then its own words are told.
@@ -1608,6 +1827,35 @@ pub fn eyes_model(home: &Path) -> Option<String> {
         return Some(best.to_string());
     }
     ms.iter().find(|m| m.id.starts_with("qwen3-vl")).or_else(|| ms.iter().find(|m| m.id.contains("vl"))).or(ms.first()).map(|m| m.id.clone())
+}
+
+/// The bigger model for long jobs: it splits them into parts, goes over what
+/// is done, and checks at the end, while the one above looks and clicks. The
+/// person's pick, else Muse Glimmer when it is on this computer.
+pub fn lead_model(home: &Path) -> Option<String> {
+    lead_to_show(home).filter(|_| localai::load_prefs(home).long_model != NO_LEAD)
+}
+
+/// The one there is for it, whether it is switched on or not.
+pub fn lead_to_show(home: &Path) -> Option<String> {
+    let prefs = localai::load_prefs(home);
+    let ms: Vec<localai::Model> = localai::models(home, &prefs).into_iter().filter(|m| !m.online).collect();
+    if let Some(m) = ms.iter().find(|m| !prefs.long_model.is_empty() && m.id == prefs.long_model) {
+        return Some(m.id.clone());
+    }
+    // Of several, the smallest: they are nearly as good, and much quicker.
+    ms.iter().filter(|m| m.id.contains(LEAD) && m.vision).min_by_key(|m| m.bytes).map(|m| m.id.clone())
+}
+
+/// In the names of the models that lead long jobs.
+const LEAD: &str = "muse-glimmer";
+/// The one to get, from the shipped list.
+pub const LEAD_TO_GET: &str = "muse-glimmer:1.5-30b";
+/// Kept in the settings for "no other model".
+pub const NO_LEAD: &str = "off";
+/// It needs this much memory to be of use.
+pub fn lead_fits() -> bool {
+    crate::util::ram_bytes() + crate::setup::max_vram(Path::new("/sys/class/drm")) >= 30 << 30
 }
 
 // ---------------------------------------------------------------- stopping
@@ -1927,6 +2175,12 @@ pub fn forget(home: &Path, chat: &str) {
     let _ = fs::remove_file(session_file(home, chat));
 }
 
+/// The same name, or one that counts down: "Send (3)", then "Send (2)".
+fn same_name(ok: &str, now: &str) -> bool {
+    let parts = |t: &str| t.strip_suffix(')').and_then(|t| t.rsplit_once('(')).and_then(|(a, n)| n.parse::<u32>().ok().map(|n| (a.to_string(), n)));
+    ok == now || matches!((parts(ok), parts(now)), (Some((a, n)), Some((b, m))) if a == b && m <= n)
+}
+
 /// Is this the step the person said OK to? The same thing done in the same
 /// place: by its name, or, when it has none, by where it is.
 fn same_step(ok: &Step, now: &Step) -> bool {
@@ -1936,6 +2190,11 @@ fn same_step(ok: &Step, now: &Step) -> bool {
         (None, None) => true,
         _ => false,
     };
+    // An OK for one button isn't one for another that goes by other words.
+    // Nor is one for a thing without a known name, once it has a final one.
+    if !now.real.is_empty() && !same_name(&ok.real, &now.real) && (!ok.real.is_empty() || final_name(&now.real)) {
+        return false;
+    }
     let place = if a.is_empty() || b.is_empty() { a == b && near(ok.x, now.x) && near(ok.y, now.y) } else { b.contains(&a) || a.contains(&b) };
     ok.action == now.action && ok.text == now.text && ok.keys == now.keys && place
 }
@@ -2053,6 +2312,17 @@ fn only_goes_there(s: &Session, last: Option<&Step>, now: &Step) -> bool {
     contains_word(&place, "search") && !text.contains("://") && words(&text).iter().all(|w| theirs.contains(w))
 }
 
+/// "the Reply button in Firefox" is "the Reply button".
+fn without_app(target: &str, app: &str) -> String {
+    let t = target.trim().trim_end_matches('.');
+    if app.is_empty() {
+        return t.into();
+    }
+    let low = t.to_lowercase();
+    let a = app.to_lowercase();
+    [format!(" in {a}"), format!(" (in {a})"), format!(" in the {a} window"), format!(" of {a}"), format!(" in the {a}")].iter().find_map(|e| low.strip_suffix(e.as_str())).filter(|h| !h.trim().is_empty() && low.len() == t.len()).map_or(t.to_string(), |h| t[..h.len()].trim_end().to_string())
+}
+
 /// Put the step's place, or places, exactly on what it is about. Gives back
 /// why not, when that isn't there; the second time running the model is taken
 /// at its word, as a close-up can be misread too.
@@ -2061,14 +2331,16 @@ fn take_aim(eyes: &mut dyn Eyes, shot: &Shot, step: &mut Step, doubted: &mut Str
         return None;
     }
     let (Some(x), Some(y)) = (step.x, step.y) else { return None };
-    let what = if step.app.is_empty() || step.target.is_empty() { step.target.clone() } else { format!("{} (in {})", step.target, step.app) };
+    // Without the app's name: the piece shows no Firefox, and Qwen3 VL 8B then
+    // says "the Reply button (in Firefox)" isn't there, with Reply in plain sight.
+    let what = without_app(&step.target, &step.app);
     match aim(eyes, shot, &what, x, y, stop) {
         Some((x, y)) => {
             (step.x, step.y) = (Some(x), Some(y));
             doubted.clear();
             // Where it is dropped matters as much; not found, it stays as given.
             if let ("drag", Some(a), Some(b)) = (step.action.as_str(), step.to_x, step.to_y) {
-                if let Some((a, b)) = aim(eyes, shot, &step.to, a, b, stop) {
+                if let Some((a, b)) = aim(eyes, shot, &without_app(&step.to, &step.app), a, b, stop) {
                     (step.to_x, step.to_y) = (Some(a), Some(b));
                 }
             }
@@ -2082,13 +2354,18 @@ fn take_aim(eyes: &mut dyn Eyes, shot: &Shot, step: &mut Step, doubted: &mut Str
     }
 }
 
+/// The window of an app: the one it was in last, when there are several.
+fn window_of<'a>(all: &'a [Win], app: &str, last: &str) -> Option<&'a Win> {
+    all.iter().find(|w| w.app == app && w.id == last).or_else(|| all.iter().find(|w| w.app == app))
+}
+
 /// Open an app. One it opened itself for this job, and that is still there,
 /// comes to the front instead: a second, empty window of it only confuses. An
 /// app the person had open gets a new window, so that nothing lands in theirs.
 fn open_or_bring(s: &Session, step: &Step, open: &Option<Vec<Win>>, desk: &mut dyn Desk) -> Result<(), String> {
     let ours = desk.app_called(&step.app).filter(|a| s.opened.contains(a));
     let new = [&step.why, &step.target].iter().any(|t| contains_word(&t.to_lowercase(), "new"));
-    if let Some(w) = ours.filter(|_| !new).and_then(|a| open.iter().flatten().find(|w| w.app == a)) {
+    if let Some(w) = ours.filter(|_| !new).and_then(|a| window_of(open.as_deref().unwrap_or_default(), &a, &s.window)) {
         if desk.bring(&w.id) {
             return Ok(());
         }
@@ -2138,16 +2415,25 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     // The step taken last in this run.
     let mut took: Option<Step> = None;
     let here = desk.apps();
+    // The steps of this run, with the screen each was taken from.
+    let mut been: std::collections::VecDeque<(String, Vec<u8>)> = Default::default();
+    let mut circles = 0;
+    // The window beside that was brought to the front last.
+    let mut brought: Option<String> = None;
+    let mut waits = 0;
+    let mut clock = std::time::Instant::now();
     loop {
+        s.worked += clock.elapsed().as_secs() as i64;
+        clock += std::time::Duration::from_secs(clock.elapsed().as_secs());
         if stopped(stop) {
             let _ = fs::remove_file(stop_file());
             return End::Stopped;
         }
         if s.steps >= MOST_STEPS {
-            return End::Failed(format!("It took {MOST_STEPS} steps without finishing, so it stopped there."));
+            return End::Failed(format!("It took {MOST_STEPS} steps without finishing, so it stopped there.{}", so_far(s)));
         }
-        if crate::util::now_unix() - s.started > MOST_SECONDS && approved.is_none() {
-            return End::Failed(format!("It worked for {} minutes without finishing, so it stopped there.", MOST_SECONDS / 60));
+        if s.worked > MOST_SECONDS && approved.is_none() {
+            return End::Failed(format!("It worked for {} minutes without finishing, so it stopped there.{}", MOST_SECONDS / 60, so_far(s)));
         }
         if desk.grabbed() || paused_now() {
             s.paused = true;
@@ -2182,9 +2468,31 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // What the desktop itself says of its windows, where it does: no
         // guess about which one has the keyboard is needed then.
         let open = desk.windows();
-        let told = open.as_deref().map(windows_now).unwrap_or_default();
+        let mut told = open.as_deref().map(windows_now).unwrap_or_default();
+        let front = open.iter().flatten().find(|w| w.front).filter(|w| !w.terminal && !own_window(w)).cloned();
+        let list = front.as_ref().and_then(|w| desk.names(w));
+        if let Some(w) = &front {
+            let keys = names::shortcuts(&w.app, w.web);
+            if !keys.is_empty() {
+                told.push_str(&format!("\nKeys that work in {} (often surer than the mouse): {keys}.\n", w.app));
+            }
+            if let Some(l) = &list {
+                told.push_str(&names::told(&w.app, l));
+            }
+        }
+        // The notepad of a long job: made once, gone over now and then.
+        if eyes.thinks() && (keep_pad(s, eyes, stop, say) | go_over(s, false, &shot, desk, eyes, stop, say)) && !stopped(stop) && (desk.grabbed() || paused_now()) {
+            s.paused = true;
+            return End::Paused;
+        }
+        told.push_str(&s.pad.told());
         if let Some(all) = &open {
             s.front = all.iter().find(|w| w.front).map(|w| w.app.clone()).unwrap_or_default();
+            // After an OK any window may have come up; the step is for the
+            // one it was asked about.
+            if let Some(w) = all.iter().find(|w| w.front && approved.is_none() && !own_window(w)) {
+                s.window.clone_from(&w.id);
+            }
             s.unsure = false;
         }
         let answer = eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop);
@@ -2262,9 +2570,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             // No window has the keyboard: it is the launcher, or something
             // else of the desktop's own.
             let mut why = if front.is_none() && step.action == "type" { refused(&Step { app: "launcher".into(), ..step.clone() }) } else { None };
+            let back = all.iter().find(|w| w.id == s.window && !w.front && !w.terminal && !own_window(w) && approved.as_ref().is_some_and(|a| same_step(a, &step)));
             // A dialog belongs to the app that put it up: its keys are for it.
-            if let Some(want) = want.filter(|a| front.is_none_or(|f| f.app != *a && !f.dialog)) {
-                if let Some(w) = all.iter().find(|w| w.app == want) {
+            if let Some(want) = back.map(|w| w.app.clone()).filter(|_| front.is_none_or(|f| !f.dialog)).or(want.filter(|a| front.is_none_or(|f| f.app != *a && !f.dialog))) {
+                if let Some(w) = back.or(window_of(all, &want, &s.window)) {
                     if desk.bring(&w.id) {
                         s.front = want;
                     } else {
@@ -2312,18 +2621,79 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let w = words(&step);
             let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
             if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
-                return End::Done(format!("Done. The last step was: {w}."));
+                step = Step { action: "done".into(), text: format!("Done. The last step was: {w}."), ..Default::default() };
             }
         }
         match step.action.as_str() {
-            "done" => return End::Done([step.text.trim(), step.note.trim(), step.why.trim(), "Done."].into_iter().find(|w| !w.is_empty()).unwrap_or_default().to_string()),
+            "done" => {
+                let text = [step.text.trim(), step.note.trim(), step.why.trim(), "Done."].into_iter().find(|w| !w.is_empty()).unwrap_or_default().to_string();
+                if !eyes.thinks() || s.steps == 0 {
+                    return End::Done(text);
+                }
+                // Its word alone doesn't count: the screen and the files do.
+                match really_done(s, &shot, desk, eyes, stop, say) {
+                    _ if stopped(stop) => continue,
+                    None if desk.grabbed() || paused_now() => {
+                        s.paused = true;
+                        return End::Paused;
+                    }
+                    None => return End::Done(format!("{text} (It couldn't check afterwards that this worked.)")),
+                    Some(f) if f.not.is_empty() && f.unsure.is_empty() => return End::Done(text),
+                    Some(f) if f.not.is_empty() => return End::Done(if s.pad.in_use() { format!("{text} {}", s.pad.sum(&f)) } else { format!("{text} (It couldn't see for sure that this worked.)") }),
+                    Some(f) if s.doubts >= MOST_DOUBTS => return End::Failed(format!("The job isn't all done. {}", s.pad.sum(&f))),
+                    Some(f) => {
+                        s.doubts += 1;
+                        before = None;
+                        let what: Vec<String> = f.not.iter().map(|(w, _)| clip(w, 120)).collect();
+                        s.done.push(format!("(not done: a check of the screen found that this isn't done yet: {})", what.join("; ")));
+                        continue;
+                    }
+                }
+            }
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
             _ => {}
+        }
+        // By its number: the app itself says where it is.
+        if let Err(why) = by_name(&mut step, list.as_deref(), &shot, desk) {
+            before = None;
+            muddled += 1;
+            if muddled >= MOST_MUDDLES {
+                return End::Failed(why);
+            }
+            s.done.push(format!("(not done: {why})"));
+            continue;
+        }
+        // The same step from the same screen, over and over.
+        if step.action == "wait" {
+            waits += 1;
+            if waits > MOST_WAITS {
+                return End::Failed(format!("It waited a long time for something that didn't come, so it stopped there.{}", so_far(s)));
+            }
+        } else {
+            waits = 0;
+            if let Some(now) = &seen {
+                let sig = signature(&step);
+                if idle == 0 && been.iter().filter(|(a, b)| *a == sig && same_screen(b, now)).count() + 1 >= SAME_AGAIN {
+                    circles += 1;
+                    before = None;
+                    if circles >= MOST_CIRCLES {
+                        return End::Failed(format!("It was going in circles, so it stopped there. It kept coming back to this: {}.{}", words(&step), so_far(s)));
+                    }
+                    s.done.push(format!("(not done: \u{201c}{}\u{201d} was done {} times from this same screen and leads back here. Do something else, or give up and say what is in the way)", words(&step), SAME_AGAIN - 1));
+                    go_over(s, true, &shot, desk, eyes, stop, say);
+                    continue;
+                }
+                been.push_back((sig, now.clone()));
+                if been.len() > 40 {
+                    been.pop_front();
+                }
+            }
         }
         // A closer look before the mouse goes there. It can move the place, so
         // it comes before the rules: they count for where the mouse really goes.
         let given = (step.x, step.y);
-        if let Some(why) = take_aim(eyes, &shot, &mut step, &mut doubted, stop) {
+        let aimed = if step.number.is_some() && step.action != "drag" { None } else { take_aim(eyes, &shot, &mut step, &mut doubted, stop) };
+        if let Some(why) = aimed {
             before = None;
             s.done.push(format!("(not done: {why})"));
             continue;
@@ -2331,10 +2701,21 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if stopped(stop) {
             continue;
         }
+        let (mut x, mut y) = desk.point(&shot, step.x.unwrap_or(500.0), step.y.unwrap_or(500.0));
+        // By number: where it is this moment. Pages move while they load.
+        if let (Some(n), Some(w)) = (step.number, &front) {
+            match desk.name_now(n, w) {
+                Some(p) => (x, y) = p,
+                None => {
+                    before = None;
+                    s.done.push(format!("(not done: {} has just moved or gone. Look again)", if step.target.is_empty() { "it" } else { &step.target }));
+                    continue;
+                }
+            }
+        }
         // Typing at a place on the screen goes to the window there, whatever
         // the model takes it for.
-        if let (Some(all), "type", Some(x), Some(y)) = (&open, step.action.as_str(), step.x, step.y) {
-            let (x, y) = desk.point(&shot, x, y);
+        if let (Some(all), "type", Some(_), Some(_)) = (&open, step.action.as_str(), step.x, step.y) {
             let there = |w: &&Win| !w.down && w.place.is_none_or(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
             // The one in front is on top; without one there, any of them could be.
             let hit = all.iter().filter(|w| w.front).find(there).map_or_else(|| all.iter().filter(there).collect::<Vec<_>>(), |w| vec![w]);
@@ -2356,10 +2737,48 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 _ => {}
             }
         }
+        // Only the window in front tells the names of what is in it. For one
+        // beside it there would be the model's word alone, so it comes to the
+        // front first, and is looked at.
+        if let (Some(all), Some(_), "click" | "double_click" | "right_click" | "type" | "drag") = (&open, step.x, step.action.as_str()) {
+            let there = |w: &&Win| !w.down && w.place.is_some_and(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
+            let under: Vec<&Win> = all.iter().filter(there).collect();
+            if let Some(w) = under.first().filter(|w| under.len() == 1 && !w.front && !w.terminal && !own_window(w) && brought.as_ref() != Some(&w.id)) {
+                brought = Some(w.id.clone());
+                if desk.bring(&w.id) {
+                    before = None;
+                    s.front = w.app.clone();
+                    s.done.push(format!("({} came to the front, to see better what is there. Now do that step)", w.app));
+                    continue;
+                }
+            }
+        }
+        let drop = match (step.to_x, step.to_y) {
+            (Some(a), Some(b)) => Some(desk.point(&shot, a, b)),
+            _ => None,
+        };
+        // Keys go to what the keyboard is in now: another window may have come
+        // to the front, and a page can move it while the model thinks.
+        let presses = step.x.is_none() && (step.action == "type" || step.action == "key" && key_codes(&step.keys).unwrap_or_default().iter().any(|c| matches!(c, 28 | 57)));
+        let chosen: Vec<Named> = if presses { desk.windows().and_then(|all| all.into_iter().find(|w| w.front)).and_then(|w| desk.names(&w)).unwrap_or_default().into_iter().filter(|n| n.chosen).collect() } else { Vec::new() };
+        if let Err(why) = real_names(&mut step, list.as_deref().unwrap_or_default(), chosen, front.as_ref(), (x, y), drop, desk) {
+            before = None;
+            muddled += 1;
+            if muddled >= MOST_MUDDLES {
+                return End::Failed(why);
+            }
+            s.done.push(format!("(not done: {why})"));
+            continue;
+        }
+        if step.action == "type" && step.real == A_PASSWORD {
+            s.paused = true;
+            s.needs = NEEDS_PASSWORD.into();
+            return End::Paused;
+        }
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -2370,7 +2789,6 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Paused;
         }
         let w = words(&step);
-        let (mut x, mut y) = desk.point(&shot, step.x.unwrap_or(500.0), step.y.unwrap_or(500.0));
         // Scrolling without saying where: in the window it is about.
         if step.action == "scroll" && step.x.is_none() {
             let want = desk.app_called(&step.app);
@@ -2465,6 +2883,192 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     }
 }
 
+/// How long it may wait for one thing, in "wait" steps.
+const MOST_WAITS: usize = 60;
+
+/// What a box for passwords goes by.
+const A_PASSWORD: &str = "a password box";
+
+/// What makes two steps the same one.
+fn signature(s: &Step) -> String {
+    let near = |v: Option<f64>| v.map_or(-1, |v| (v / 25.0).round() as i64);
+    format!("{}|{}|{}|{}|{}|{}|{}", s.action, if s.x.is_some() { String::new() } else { s.target.to_lowercase() }, s.app.to_lowercase(), s.text, s.keys, near(s.x), near(s.y)) + &s.direction
+}
+
+/// What the notepad says is done, for the words at the end.
+fn so_far(s: &Session) -> String {
+    if !s.pad.in_use() {
+        return String::new();
+    }
+    let left = Found { not: s.pad.parts.iter().filter(|p| !p.done).map(|p| (p.what.clone(), String::new())).collect(), unsure: vec![] };
+    format!(" {}", s.pad.sum(&left))
+}
+
+/// A step with a number gets the place of that thing.
+fn by_name(step: &mut Step, list: Option<&[Named]>, shot: &Shot, desk: &dyn Desk) -> Result<(), String> {
+    if !matches!(step.action.as_str(), "click" | "double_click" | "right_click" | "hover" | "type" | "scroll" | "drag") {
+        step.number = None;
+        return Ok(());
+    }
+    let has_place = step.x.is_some() && step.y.is_some();
+    let list = list.unwrap_or_default();
+    if let Some(n) = step.number {
+        match list.iter().find(|x| x.n == n) {
+            Some(x) if names::fits(&step.target, x) => {
+                if x.off {
+                    return Err(format!("{} is greyed out, so it can't be used now", x.name));
+                }
+                let (px, py) = desk.on_picture(shot, x.place.0 + x.place.2 / 2, x.place.1 + x.place.3 / 2);
+                if !(0.0..=1000.0).contains(&px) || !(0.0..=1000.0).contains(&py) {
+                    return Err(format!("{} is on the other screen", x.name));
+                }
+                (step.x, step.y) = (Some(px), Some(py));
+                if !x.name.is_empty() && !step.target.to_lowercase().contains(&x.name.to_lowercase()) {
+                    step.target = format!("the {} \u{201c}{}\u{201d}", x.kind, x.name);
+                }
+                return Ok(());
+            }
+            // Off by a line: the place it gave as well is the better word.
+            _ if has_place => step.number = None,
+            Some(x) => return Err(format!("Number {n} is \u{201c}{}\u{201d}, not {}. Look at the list again", x.name, step.target)),
+            None => return Err(format!("There is no number {n} in the list")),
+        }
+    }
+    Ok(())
+}
+
+/// What the things are really called where the step ends up: from the list,
+/// and from the app this very moment, as a page can change since the look.
+/// For keys and words without a place, that is what the keyboard is in.
+fn real_names(step: &mut Step, list: &[Named], chosen: Vec<Named>, front: Option<&Win>, at: (i32, i32), drop: Option<(i32, i32)>, desk: &mut dyn Desk) -> Result<(), String> {
+    let mut there: Vec<Named> = Vec::new();
+    match step.action.as_str() {
+        "click" | "double_click" | "right_click" | "drag" | "type" if step.x.is_some() => {
+            for (x, y) in std::iter::once(at).chain(drop.filter(|_| step.action == "drag")) {
+                let now = front.map(|w| desk.things_at(w, x, y)).unwrap_or_default();
+                // What is on top there has to be the thing that was meant.
+                if let Some(meant) = step.number.filter(|_| (x, y) == at).and_then(|n| list.iter().find(|m| m.n == n)) {
+                    if let Some(top) = now.first().filter(|_| !now.iter().any(|n| n.name == meant.name)) {
+                        return Err(format!("\u{201c}{}\u{201d} lies on top of {} now. Look again", clip(&top.name, 60), if step.target.is_empty() { "it" } else { &step.target }));
+                    }
+                }
+                there.extend(names::at(list, x, y).into_iter().cloned());
+                there.extend(now);
+            }
+        }
+        // Space and Enter press what the keyboard is in, and so does a space
+        // among the words.
+        _ => there.extend(chosen),
+    }
+    let mut all: std::collections::BTreeSet<String> = there.iter().map(real_name).filter(|n| !n.is_empty()).collect();
+    // "OK" in a window that asks "Delete 14 files?" means that.
+    const NO: [&str; 9] = ["cancel", "no", "close", "back", "keep", "not now", "dismiss", "go back", "don't"];
+    if !all.is_empty() && !all.iter().all(|n| NO.contains(&n.to_lowercase().as_str())) {
+        all.extend(there.iter().filter(|n| n.kind == names::ASKS && final_name(&n.whole)).map(|n| n.whole.clone()));
+    }
+    step.real = if all.contains(A_PASSWORD) { A_PASSWORD.into() } else { all.into_iter().collect::<Vec<_>>().join(BESIDE) };
+    Ok(())
+}
+
+/// The name of a thing for the rules: only of what does something when it is
+/// pressed, and not of a headline that happens to speak of deleting.
+fn real_name(n: &Named) -> String {
+    let whole = || if n.whole.is_empty() { n.name.clone() } else { n.whole.clone() };
+    match n.kind {
+        "password box" => A_PASSWORD.into(),
+        "button" | "menu" | "menu box" | "switch" | "tick box" | "choice" => whole(),
+        // Menus on web pages often call their lines rows.
+        "row" | "tab" if whole().split_whitespace().count() <= 3 => whole(),
+        // A headline can be a link: a long one counts by how it begins.
+        "link" if whole().split_whitespace().count() <= 5 || final_name(&whole().split_whitespace().take(2).collect::<Vec<_>>().join(" ")) => whole(),
+        _ => String::new(),
+    }
+}
+
+/// Make the notepad when the job is long: from the job as it was given (or
+/// as the person said OK to it) and what they said since, nothing else.
+/// True: the model was asked, which takes a while.
+fn keep_pad(s: &mut Session, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> bool {
+    let new_words = s.pad.made && s.said.len() > s.pad_said;
+    if s.pad.made && !new_words || !s.pad.made && s.steps < pad::HANDFUL && !(s.steps == 0 && pad::sounds_long(&s.task)) {
+        return false;
+    }
+    say("Writing down the parts of the job");
+    let job = with_said(s);
+    let parts = eyes.think(&pad::parts_question(&job), None, &pad::parts_form(), stop).map(|v| pad::read_parts(&v, &job)).unwrap_or_default();
+    s.pad.take(parts, if new_words { 0 } else { s.steps });
+    s.pad_said = s.said.len();
+    true
+}
+
+/// What was done, for the check: the notes, and the files that are there.
+fn what_was_done(s: &Session, desk: &dyn Desk) -> String {
+    let from = s.done.len().saturating_sub(60);
+    let mut t: String = s.done[from..].iter().map(|d| format!("- {d}\n")).collect();
+    let files = desk.files_since(s.started);
+    if !files.is_empty() {
+        t.push_str(&format!("These files are there now, made or changed since the job began (names only): {}\n", files.join(", ")));
+    }
+    t
+}
+
+fn check(s: &mut Session, shot: &Shot, desk: &dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool) -> Option<Found> {
+    let job = with_said(s);
+    let q = s.pad.check_question(&job, &what_was_done(s, desk), true);
+    let v = eyes.think(&q, Some(&shot.png), &Pad::check_form(), stop)?;
+    v["parts"].is_array().then(|| s.pad.note(&v, &s.task, s.steps))
+}
+
+/// Go over the notepad every so often. True: the model was asked.
+fn go_over(s: &mut Session, now: bool, shot: &Shot, desk: &dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> bool {
+    if !s.pad.in_use() || !eyes.thinks() || !now && s.steps < s.pad.checked + pad::EVERY {
+        return false;
+    }
+    say("Going over what is done and what is left");
+    s.pad.checked = s.steps;
+    check(s, shot, desk, eyes, stop);
+    true
+}
+
+/// It says the job is done: is it? None: that couldn't be found out.
+fn really_done(s: &mut Session, shot: &Shot, desk: &dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> Option<Found> {
+    say("Checking that it is really done");
+    check(s, shot, desk, eyes, stop)
+}
+
+/// The person's own files that were made or changed since then, newest
+/// first: their names and sizes, not what is in them.
+pub fn files_since(home: &Path, t: i64) -> Vec<String> {
+    let mut found: Vec<(i64, String)> = Vec::new();
+    let mut todo: Vec<(PathBuf, usize)> = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"].iter().map(|d| (home.join(d), 0)).collect();
+    todo.push((home.to_path_buf(), 9));
+    let mut looked = 0;
+    while let Some((dir, deep)) = todo.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            looked += 1;
+            if looked > 20_000 {
+                break;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(m) = e.metadata() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if m.is_dir() && deep < 4 {
+                todo.push((e.path(), deep + 1));
+            }
+            let at = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            if at >= t && (m.is_file() || deep < 9) {
+                // A page can give what it sends any name, line breaks too.
+                let p = names::whole(&e.path().strip_prefix(home).map(|p| p.display().to_string()).unwrap_or(name));
+                found.push((at, if m.is_dir() { format!("\u{201c}{}\u{201d} (a folder)", clip(&p, 90)) } else { format!("\u{201c}{}\u{201d} ({} bytes)", clip(&p, 90), m.len()) }));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().take(12).map(|f| f.1).collect()
+}
+
 /// Is Local AI's own window open? The app says so: only it knows for sure.
 static WINDOW: AtomicBool = AtomicBool::new(false);
 
@@ -2519,7 +3123,7 @@ fn helper_up() -> bool {
 pub fn report(e: &End, s: &Session) -> (Value, String) {
     match e {
         End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
-        End::Ask(st) => (json!({ "waiting_for_ok": words(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words(st))),
+        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
         End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
         End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": s.done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
         End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
@@ -2798,6 +3402,7 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
     }
     // The app steps out of the way on this.
     status(STARTING);
+    names::begin();
     let mut desk = Cosmic::new(home);
     wait_until_clear(&mut desk, stop);
     desk.hands.settle(std::time::Duration::from_secs(3));
@@ -2812,7 +3417,8 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
         notice.now(w);
         status(w)
     };
-    let mut eyes = LocalEyes { model };
+    let lead = lead_model(home).filter(|l| *l != model);
+    let mut eyes = LocalEyes { model, lead };
     let mut end = run(s, Rules { every_step: prefs.check_every_step }, approved, &mut desk, &mut eyes, stop, &mut status);
     if end == End::Paused && s.needs.is_empty() && notice.has_bar() {
         // The hand that paused it may be on its way to Stop.
@@ -2826,6 +3432,7 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
         }
     }
     notice.end();
+    names::rest();
     if matches!(end, End::Ask(_) | End::Paused) {
         s.to_start = false;
         keep(home, chat, s);
@@ -3126,7 +3733,7 @@ mod tests {
         assert!(screens_in("").is_empty());
         assert_eq!(part_of(&s, &s[1], 3640, 1920), (2560, 0, 1080, 1920));
         assert_eq!(part_of(&s, &s[0], 3640, 1920), (0, 0, 2560, 1440));
-        let c = Cosmic { dir: PathBuf::new(), screens: s, at: 1, all: vec![], hands: Hands { files: vec![] }, ears: None, notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false) };
+        let c = Cosmic { dir: PathBuf::new(), screens: s, at: 1, all: vec![], hands: Hands { files: vec![] }, ears: None, home: PathBuf::new(), notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false) };
         let shot = Shot { png: vec![], w: 1080, h: 1920 };
         assert_eq!(c.point(&shot, 500.0, 500.0), (3100, 960));
         assert_eq!(c.point(&shot, 0.0, 1000.0), (2561, 1918), "never over the edge");
@@ -3213,7 +3820,7 @@ mod tests {
         image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
         let small = smaller(png.get_ref());
         let back = image::load_from_memory(&small).unwrap();
-        assert_eq!((back.width(), back.height()), (1280, 720));
+        assert_eq!((back.width(), back.height()), (1472, 832));
         assert!(small.len() < png.get_ref().len());
         const GB: u64 = 1 << 30;
         assert_eq!(suited(16 * GB, 96 * GB).0, "qwen3-vl:8b");
@@ -3440,6 +4047,374 @@ mod tests {
         }
     }
 
+    /// One window whose app tells the names of what is in it, on a screen
+    /// that changes with every step when `moves` is set.
+    struct Named1 {
+        names: Vec<Named>,
+        did: Vec<(String, i32, i32)>,
+        moves: bool,
+        gone: bool,
+    }
+    impl Named1 {
+        fn new() -> Named1 {
+            let n = |n: usize, kind: &'static str, name: &str, x: i32| Named { n, kind, name: name.into(), place: (x, 100, 60, 20), ..Default::default() };
+            Named1 { names: vec![n(1, "button", "Reply", 200), n(2, "button", "Delete mail", 300), n(3, "password box", "", 400), Named { off: true, ..n(4, "button", "Older", 500) }], did: vec![], moves: true, gone: false }
+        }
+    }
+    impl Desk for Named1 {
+        fn look(&mut self) -> Result<Shot, String> {
+            let c = if self.moves { (self.did.len() * 40 % 250) as u8 } else { 9 };
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 500, image::Rgb([c; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+            Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
+        }
+        fn act(&mut self, s: &Step, x: i32, y: i32) -> Result<(), String> {
+            self.did.push((words(s), x, y));
+            Ok(())
+        }
+        fn windows(&self) -> Option<Vec<Win>> {
+            Some(vec![Win { id: "f".into(), app: "Firefox".into(), title: "Mail".into(), front: true, web: true, place: Some((0, 0, 1000, 500)), ..Default::default() }])
+        }
+        fn app_called(&self, name: &str) -> Option<String> {
+            (name == "Firefox").then(|| name.into())
+        }
+        fn names(&mut self, _: &Win) -> Option<Vec<Named>> {
+            Some(self.names.clone())
+        }
+        fn name_now(&mut self, n: usize, _: &Win) -> Option<(i32, i32)> {
+            self.names.iter().find(|x| x.n == n && !self.gone).map(|x| (x.place.0 + 30, x.place.1 + 10))
+        }
+    }
+    /// Gives these steps, and these answers to the questions about the job.
+    struct Thinker(Vec<&'static str>, Vec<Value>, Vec<String>, Vec<String>);
+    impl Eyes for Thinker {
+        fn decide(&mut self, prompt: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+            self.2.push(prompt.to_string());
+            Ok(if self.0.is_empty() { r#"{"action":"done","text":"All done."}"#.into() } else { self.0.remove(0).into() })
+        }
+        fn thinks(&self) -> bool {
+            true
+        }
+        fn think(&mut self, q: &str, _: Option<&[u8]>, _: &Value, _: &AtomicBool) -> Option<Value> {
+            self.3.push(q.to_string());
+            (!self.1.is_empty()).then(|| self.1.remove(0)).filter(|v| !v.is_null())
+        }
+    }
+    fn long(desk: &mut dyn Desk, eyes: &mut dyn Eyes, task: &str) -> (End, Session) {
+        let mut s = Session { task: task.into(), front: "Firefox".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, desk, eyes, &AtomicBool::new(false), &mut |_| {});
+        (e, s)
+    }
+
+    /// What a page could do to have a step taken without an OK.
+    #[test]
+    fn a_page_cannot_hide_what_a_button_does() {
+        let st = |real: &str| Step { action: "click".into(), target: "the next button".into(), real: real.into(), undoable: Some(true), ..Default::default() };
+        let named = |kind: &'static str, name: &str| Named { n: 1, kind, name: names::tidy(name), whole: names::whole(name), ..Default::default() };
+        for (kind, name) in [("button", "Yes, please send my files to them"), ("tick box", "I agree to transfer 500"), ("button", "De\u{200b}lete"), ("button", "Allow"), ("button", "Allow always")] {
+            assert!(needs_ok(&st(&real_name(&named(kind, name))), false), "{name}");
+        }
+        let long = format!("{} and delete it", "word ".repeat(40));
+        assert!(needs_ok(&st(&real_name(&named("button", &long))), false));
+        for (kind, name) in [("button", "Next"), ("text box", "Send a message"), ("link", "How to delete your account and what comes after"), ("button", "Allowance")] {
+            assert!(!needs_ok(&st(&real_name(&named(kind, name))), false), "{name}");
+        }
+        // The card says what is really there.
+        assert!(words_to_ok(&st("Delete mail")).contains("Delete mail") && !words_to_ok(&st("")).contains("It says"));
+        // An OK for a thing without a name isn't one for Delete.
+        assert!(!same_step(&st(""), &st("Delete mail")) && same_step(&st(""), &st("Next")) && same_step(&st("Delete mail"), &st("Delete mail")));
+        // A space presses what the keyboard is in, whatever is said of it.
+        let space = |real: &str| Step { action: "key".into(), keys: "space".into(), app: "Firefox".into(), real: real.into(), undoable: Some(true), ..Default::default() };
+        assert!(needs_ok(&space("Delete mail"), false) && !needs_ok(&space("Play"), false));
+        assert!(plays("Sink Input #4\n\tCorked: no\n") && !plays("Sink Input #4\n\tCorked: yes\n") && !plays(""));
+    }
+
+    /// An app with two windows (Zen opens links in a small one): the OK is for
+    /// the one it asked about, whichever came up since.
+    #[test]
+    fn an_ok_goes_to_the_window_it_was_asked_about() {
+        let step = Step { action: "key".into(), keys: "enter".into(), app: "Text Editor".into(), ..Default::default() };
+        let key = r#"{"action":"key","app":"Text Editor","target":"","keys":"enter","undoable":false}"#;
+        let win = |id: &str, app: &str, front| Win { id: id.into(), app: app.into(), title: id.into(), front, ..Default::default() };
+        for up in ["one", "other"] {
+            let mut d = Told { wins: vec![win("one", "Text Editor", up == "one"), win("two", "Text Editor", false), win("other", "Files", up == "other")], did: vec![] };
+            let mut s = Session { task: "x".into(), window: "two".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+            run(&mut s, Rules::default(), Some(step.clone()), &mut d, &mut Script(vec![key, r#"{"action":"done","text":"ok"}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+            assert_eq!(d.did.first().map(String::as_str), Some("bring two"), "{up}: {:?}", d.did);
+            assert!(d.did[1].contains("Enter"), "{:?}", d.did);
+        }
+    }
+
+    /// The keyboard moves while the model thinks, or with the window.
+    #[test]
+    fn keys_count_for_what_the_keyboard_is_in_now() {
+        struct W(Vec<Win>, Vec<Vec<Named>>, usize, Vec<String>);
+        impl Desk for W {
+            fn look(&mut self) -> Result<Shot, String> {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 500, image::Rgb([self.3.len() as u8 * 40; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.3.push(words(s));
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(self.0.clone())
+            }
+            fn app_called(&self, n: &str) -> Option<String> {
+                ["Firefox", "Mail"].contains(&n).then(|| n.to_string())
+            }
+            fn names(&mut self, _: &Win) -> Option<Vec<Named>> {
+                self.2 += 1;
+                self.1.get(self.2 - 1).or(self.1.last()).cloned()
+            }
+            fn bring(&mut self, id: &str) -> bool {
+                self.0.iter_mut().for_each(|w| w.front = w.id == id);
+                true
+            }
+        }
+        let win = |app: &str, front, x, w| Win { id: app.into(), app: app.into(), title: app.into(), front, place: Some((x, 0, w, 500)), ..Default::default() };
+        let has = |name: &str, place| vec![Named { n: 1, kind: "button", name: name.into(), chosen: true, place, ..Default::default() }];
+        let go = |d: &mut W, steps: Vec<&'static str>| {
+            let mut s = Session { task: "x".into(), front: "Firefox".into(), opened: vec!["Firefox".into(), "Mail".into()], ..Default::default() };
+            let e = run(&mut s, Rules::default(), None, d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (e, s.done)
+        };
+        let space = r#"{"action":"key","app":"Mail","target":"","keys":"space","undoable":true}"#;
+        let mut d = W(vec![win("Mail", true, 0, 1000)], vec![has("Next", (0, 0, 9, 9)), has("Delete mail", (0, 0, 9, 9))], 0, vec![]);
+        assert!(matches!(go(&mut d, vec![space]).0, End::Ask(_)) && d.3.is_empty());
+        let mut d = W(vec![win("Firefox", true, 0, 500), win("Mail", false, 500, 500)], vec![vec![], has("Delete mail", (0, 0, 9, 9))], 0, vec![]);
+        assert!(matches!(go(&mut d, vec![space]).0, End::Ask(_)) && d.3.is_empty());
+        // A click in the window beside: that one comes to the front first.
+        let click = r#"{"action":"click","app":"Mail","target":"the next button","x":800,"y":500,"undoable":true}"#;
+        let mut d = W(vec![win("Firefox", true, 0, 500), win("Mail", false, 500, 500)], vec![vec![], has("Delete mail", (780, 240, 40, 20))], 0, vec![]);
+        let (end, notes) = go(&mut d, vec![click, click]);
+        assert!(matches!(&end, End::Ask(st) if st.real == "Delete mail") && d.3.is_empty() && notes[0].contains("came to the front"), "{end:?} {notes:?}");
+    }
+
+    #[test]
+    fn the_closer_look_asks_without_the_app() {
+        assert_eq!(without_app("the Reply button in Firefox", "Firefox"), "the Reply button");
+        assert_eq!(without_app("the Reply button (in Firefox).", "Firefox"), "the Reply button");
+        assert_eq!(without_app("the link Install in Firefox now", "Firefox"), "the link Install in Firefox now");
+        assert_eq!(without_app("the star in the row of Eli Park", "Mail"), "the star in the row of Eli Park");
+    }
+
+    #[test]
+    fn names_that_ask_and_names_that_do_not() {
+        let st = |real: &str, target: &str| Step { action: "click".into(), target: target.into(), real: real.into(), undoable: Some(true), ..Default::default() };
+        let asks = |kind: &'static str, name: &str| needs_ok(&st(&real_name(&Named { n: 1, kind, name: names::tidy(name), whole: names::whole(name), ..Default::default() }), "the next button"), false);
+        for (k, n) in [("link", "Delete this message and block sender"), ("row", "Delete"), ("tab", "Delete"), ("button", "D\u{435}lete"), ("button", "Yes, erase everything"), ("button", "Empty bin"), ("button", "Clear history"), ("button", "Cancel subscription"), ("button", "Close account"), ("button", "Deactivate"), ("button", "Place bid"), ("button", "SendNow"), ("button", "Order by phone")] {
+            assert!(asks(k, n), "{n}");
+        }
+        for (k, n) in [("menu", "Format"), ("button", "Order by date"), ("button", "Remove filter"), ("button", "Find and Replace"), ("link", "Order history"), ("button", "Send feedback"), ("link", "Address book"), ("button", "Next"), ("button", "Clear"), ("button", "Cancel"), ("row", "Ana Lunch on Friday, send her the menu")] {
+            assert!(!asks(k, n), "{n}");
+        }
+        // The card names what counts, whatever else is there.
+        assert!(words_to_ok(&st("OK", "the bookmark")).contains("\u{201c}OK\u{201d}") && words_to_ok(&st("Send", "the sender's name")).contains("\u{201c}Send\u{201d}"));
+        assert!(words_to_ok(&st(&format!("{}{BESIDE}Delete", "Add ".repeat(50).trim()), "the next button")).contains("It says \u{201c}Delete\u{201d}"));
+        assert!(words_to_ok(&st(&format!("{}delete it", "word ".repeat(40)), "x")).contains("delete it"));
+        assert!(same_step(&st("Send (3)", "Send"), &st("Send (2)", "Send")) && !same_step(&st("Delete (3)", "Delete"), &st("Delete (14)", "Delete")));
+        // "OK" in a window that asks whether to delete.
+        struct Asks(&'static str);
+        impl Desk for Asks {
+            fn look(&mut self) -> Result<Shot, String> {
+                Err(String::new())
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+            fn things_at(&mut self, _: &Win, _: i32, _: i32) -> Vec<Named> {
+                let n = |kind, name: &str| Named { kind, name: name.into(), whole: name.into(), ..Default::default() };
+                vec![n("button", self.0), n(names::ASKS, "Delete 14 files?")]
+            }
+        }
+        for (button, want) in [("OK", true), ("Cancel", false)] {
+            let mut s = Step { x: Some(1.0), y: Some(1.0), ..st("", "the button") };
+            real_names(&mut s, &[], vec![], Some(&Win::default()), (1, 1), None, &mut Asks(button)).unwrap();
+            assert_eq!(needs_ok(&s, false), want, "{button}: {}", s.real);
+        }
+    }
+
+    /// The closer look moves the mouse, and the rules count for where it ends.
+    #[test]
+    fn the_rules_count_for_the_place_the_mouse_really_goes_to() {
+        struct Moves(Vec<&'static str>);
+        impl Eyes for Moves {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Ok(if self.0.is_empty() { r#"{"action":"done","text":"ok"}"# } else { self.0.remove(0) }.into())
+            }
+            fn closer(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
+                Some((true, 500.0, 500.0))
+            }
+        }
+        struct Wide(Named1);
+        impl Desk for Wide {
+            fn look(&mut self) -> Result<Shot, String> {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(3440, 1440, image::Rgb([(self.0.did.len() * 40) as u8; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 3440, h: 1440 })
+            }
+            fn act(&mut self, s: &Step, x: i32, y: i32) -> Result<(), String> {
+                self.0.act(s, x, y)
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(vec![Win { place: Some((0, 0, 3440, 1440)), ..self.0.windows().unwrap().remove(0) }])
+            }
+            fn app_called(&self, n: &str) -> Option<String> {
+                self.0.app_called(n)
+            }
+            fn names(&mut self, w: &Win) -> Option<Vec<Named>> {
+                self.0.names(w)
+            }
+        }
+        let click = r#"{"action":"click","app":"Firefox","target":"the next button","x":500,"y":500,"undoable":true}"#;
+        let desk = |x: i32| {
+            let mut d = Named1::new();
+            d.names = vec![Named { n: 1, kind: "button", name: "Delete mail".into(), place: (x - 20, 710, 40, 20), ..Default::default() }];
+            Wide(d)
+        };
+        let mut s = Session { task: "x".into(), front: "Firefox".into(), ..Default::default() };
+        let mut d = desk(1720);
+        let end = run(&mut s, Rules::default(), None, &mut d, &mut Moves(vec![click]), &AtomicBool::new(false), &mut |_| {});
+        let End::Ask(st) = end else { panic!("{end:?}") };
+        assert!(st.real == "Delete mail" && d.0.did.is_empty());
+        // After the OK that step is taken, and only once.
+        let end = run(&mut s, Rules::default(), Some(st), &mut d, &mut Moves(vec![click, click]), &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(end, End::Done(_)) && d.0.did.len() == 1, "{end:?} {:?}", d.0.did);
+    }
+
+    #[test]
+    fn a_button_is_pressed_by_its_number_and_real_name() {
+        let click = |more: &str| -> &'static str { Box::leak(format!(r#"{{"action":"click","app":"Firefox","undoable":true,{more}}}"#).into_boxed_str()) };
+        let go = |step: &'static str| {
+            let mut d = Named1::new();
+            let mut e = Script(vec![step], vec![]);
+            let (end, s) = long(&mut d, &mut e, "x");
+            (end, d.did, s, e.1)
+        };
+        let (_, did, _, asked) = go(click(r#""target":"the Reply button","number":1"#));
+        assert_eq!(did[0], ("Click the Reply button in Firefox".to_string(), 230, 110));
+        assert!(asked[0].contains("1 button \u{201c}Reply\u{201d}") && asked[0].contains("ctrl+l the address bar"), "{}", asked[0]);
+        // A line off: nothing is pressed, and the model hears what is there.
+        let (_, did, s, _) = go(click(r#""target":"the Reply button","number":2"#));
+        assert!(did.is_empty() && s.done[0].contains("Delete mail"), "{did:?} {:?}", s.done);
+        // Whatever it calls a place, what is really there counts for the OK.
+        let (end, did, ..) = go(click(r#""target":"the next button","x":330,"y":220"#));
+        assert!(matches!(&end, End::Ask(st) if st.real == "Delete mail") && did.is_empty(), "{end:?}");
+        let (end, ..) = go(click(r#""target":"the next button","x":230,"y":220"#));
+        assert!(matches!(end, End::Done(_)), "{end:?}");
+        // Greyed out, and a box for a password.
+        let (_, did, s, _) = go(click(r#""target":"Older","number":4"#));
+        assert!(did.is_empty() && s.done[0].contains("greyed out"));
+        let (end, did, s, _) = go(r#"{"action":"type","text":"hunter2","target":"the box","number":3,"app":"Firefox","undoable":true}"#);
+        assert!(end == End::Paused && did.is_empty() && s.needs == NEEDS_PASSWORD);
+        // It moved away between the look and the click.
+        let mut d = Named1 { gone: true, ..Named1::new() };
+        let (_, s) = long(&mut d, &mut Script(vec![click(r#""target":"Reply","number":1"#)], vec![]), "x");
+        assert!(d.did.is_empty() && s.done[0].contains("moved or gone"));
+    }
+
+    #[test]
+    fn going_in_circles_ends_by_itself() {
+        // Two steps by turns, from two screens: each does something, and
+        // together they lead nowhere.
+        struct Two(Named1);
+        impl Desk for Two {
+            fn look(&mut self) -> Result<Shot, String> {
+                let img = image::RgbImage::from_pixel(1000, 500, image::Rgb([if self.0.did.len() % 2 == 0 { 10 } else { 200 }; 3]));
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
+            }
+            fn act(&mut self, s: &Step, x: i32, y: i32) -> Result<(), String> {
+                self.0.act(s, x, y)
+            }
+        }
+        struct Turns(usize);
+        impl Eyes for Turns {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                self.0 += 1;
+                Ok(format!(r#"{{"action":"click","x":{},"y":10,"target":"{}","left":"all","undoable":true}}"#, if self.0 % 2 == 0 { 100 } else { 800 }, if self.0 % 2 == 0 { "Back" } else { "Next" }))
+            }
+        }
+        let mut d = Two(Named1::new());
+        let (end, _) = long(&mut d, &mut Turns(0), "x");
+        assert!(matches!(&end, End::Failed(w) if w.contains("circles")), "{end:?}");
+        assert!(d.0.did.len() < 12, "{}", d.0.did.len());
+    }
+
+    #[test]
+    fn a_long_job_goes_on_past_forty_steps() {
+        struct Many(usize);
+        impl Eyes for Many {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                self.0 += 1;
+                Ok(if self.0 > 120 { r#"{"action":"done","text":"All 120."}"#.into() } else { format!(r#"{{"action":"type","text":"{}","app":"Firefox","undoable":true}}"#, self.0) })
+            }
+        }
+        let mut d = Named1::new();
+        let (end, s) = long(&mut d, &mut Many(0), "x");
+        assert_eq!((end, s.steps), (End::Done("All 120.".into()), 120));
+    }
+
+    #[test]
+    fn a_long_job_keeps_a_notepad_and_done_is_checked() {
+        let task = "Look up the price in Firefox, then write it in a document, then save it as price.txt";
+        let t = |w: &'static str| -> &'static str { Box::leak(format!(r#"{{"action":"type","text":"{w}","app":"Firefox","undoable":true}}"#).into_boxed_str()) };
+        let parts = json!({ "parts": ["Look up the price", "Write it in a document", "Save it as price.txt"] });
+        let all = |c: &str| json!({ "parts": [{ "n": 1, "done": "yes", "seen": "" }, { "n": 2, "done": "yes", "seen": "" }, { "n": 3, "done": c, "seen": "no such file" }] });
+        // Done too early: it goes back to work, and then it is.
+        let mut e = Thinker(vec![t("a"), t("b"), r#"{"action":"done","text":"Saved."}"#, t("c")], vec![parts.clone(), all("no"), all("yes")], vec![], vec![]);
+        let (end, s) = long(&mut Named1::new(), &mut e, task);
+        assert_eq!(end, End::Done("All done.".into()));
+        assert!(e.2[0].contains("[ ] 1. Look up the price   <- go on here"), "{}", e.2[0]);
+        assert!(s.done.iter().any(|d| d.contains("isn't done yet: Save it as price.txt")), "{:?}", s.done);
+        assert!(!e.3[0].contains("What was done"), "the parts come from the person's words alone");
+        // It insists: then the person hears what is and what isn't done.
+        let mut e = Thinker(vec![t("a")], vec![parts.clone(), all("no"), all("no"), all("no")], vec![], vec![]);
+        let (end, _) = long(&mut Named1::new(), &mut e, task);
+        assert!(matches!(&end, End::Failed(w) if w.contains("Done: Look up the price; Write it in a document. Not done: Save it as price.txt.")), "{end:?}");
+        // No answer to the check: it says so.
+        let mut e = Thinker(vec![t("a")], vec![parts, Value::Null], vec![], vec![]);
+        let (end, _) = long(&mut Named1::new(), &mut e, task);
+        assert!(matches!(&end, End::Done(w) if w.contains("couldn't check")), "{end:?}");
+        // A quick job has no notepad, and is checked all the same.
+        let mut e = Thinker(vec![t("a")], vec![json!({ "parts": [{ "n": 1, "done": "yes", "seen": "" }] })], vec![], vec![]);
+        let (end, _) = long(&mut Named1::new(), &mut e, "write a");
+        assert_eq!((end, e.3.len()), (End::Done("All done.".into()), 1));
+        assert!(!e.2[0].contains("notepad"));
+        // It is gone over again on the way.
+        let steps: Vec<&'static str> = (0..30).map(|i| t(Box::leak(format!("w{i}").into_boxed_str()))).collect();
+        let mut e = Thinker(steps, vec![json!({ "parts": ["A", "B"] }), all("yes"), all("yes"), all("yes")], vec![], vec![]);
+        long(&mut Named1::new(), &mut e, "x");
+        assert!(e.3.len() == 4 && !e.2[4].contains("notepad") && e.2[6].contains("[ ] 1. A") && e.2[20].contains("[x] 1. A"), "{}", e.3.len());
+    }
+
+    #[test]
+    fn pictures_are_shown_in_whole_tiles() {
+        for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (1920, 1200), (1080, 1920), (5120, 1440), (960, 640), (1366, 768)] {
+            let (a, b) = shown_at(w, h);
+            assert!(a % TILE == 0 && b % TILE == 0 && (TILES..TILES + 180).contains(&(a * b / TILE / TILE)), "{w}x{h}: {a}x{b}");
+            // Hardly stretched.
+            assert!((a as f64 / b as f64 / (w as f64 / h as f64) - 1.0).abs() < 0.06, "{w}x{h}: {a}x{b}");
+        }
+        assert_eq!(shown_at(1920, 1080), (1472, 832));
+    }
+
+    #[test]
+    fn files_of_the_job_are_found() {
+        let h = std::env::temp_dir().join(format!("pad-files-{}", std::process::id()));
+        fs::create_dir_all(h.join("Documents/Trip")).unwrap();
+        fs::write(h.join("Documents/total.txt"), "191.52").unwrap();
+        fs::write(h.join(".hidden"), "x").unwrap();
+        let f = files_since(&h, crate::util::now_unix() - 60);
+        assert!(f.contains(&"\u{201c}Documents/total.txt\u{201d} (6 bytes)".to_string()) && f.iter().any(|x| x.contains("Trip")) && !f.iter().any(|x| x.contains("hidden")), "{f:?}");
+        assert!(files_since(&h, crate::util::now_unix() + 60).is_empty());
+        let _ = fs::remove_dir_all(&h);
+    }
+
     /// The closer look moves the place: what lies there then is what counts.
     #[test]
     fn words_go_by_the_window_they_really_land_in() {
@@ -3597,7 +4572,7 @@ mod tests {
                 Ok(if self.0.is_empty() { r#"{"action":"done","text":"ok"}"# } else { r#"{"action":"click","x":500,"y":0,"target":"Save","left":"more","undoable":true}"# }.into())
             }
             fn closer(&mut self, q: &str, jpg: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
-                assert!(q.contains("Save") && image::load_from_memory_with_format(jpg, image::ImageFormat::Jpeg).unwrap().width() == 960);
+                assert!(q.contains("Save") && image::load_from_memory_with_format(jpg, image::ImageFormat::Jpeg).unwrap().width() == 1280);
                 self.0.remove(0)
             }
         }
