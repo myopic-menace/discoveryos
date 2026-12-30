@@ -86,6 +86,8 @@ pub mod localai_actions;
 pub mod localai_skills;
 pub mod localai_movies;
 pub mod localai_obsidian;
+pub mod localai_book;
+mod localai_book_flow;
 pub mod localai_computer;
 pub mod lists;
 pub mod pkg;
