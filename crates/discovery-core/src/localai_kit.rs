@@ -26,8 +26,8 @@ use std::time::Duration;
 pub const KEY: &str = "rust";
 /// The version of our part, in data/rust-kit/VERSION.
 const KIT: &str = "1";
-const OURS_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-const OURS_BYTES: u64 = 51_660_702;
+const OURS_SHA256: &str = "d6fe0d5c75fb10dad678624d61d609acdef240df3f01fe484ecdfdcb1d0f5075";
+const OURS_BYTES: u64 = 51_655_957;
 /// What all of it takes on the drive once it is ready.
 const TAKES: u64 = 3_700_000_000;
 
