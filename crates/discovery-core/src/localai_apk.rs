@@ -4,7 +4,7 @@
 //! key made on this computer the first time. The same key signs every app
 //! made here, so a newer version installs over the older one and keeps what
 //! was entered. The app works offline and can use the phone through
-//! window.Phone (tools/android-shell/phone.js). The ready-made app can do
+//! window.Phone (assets/android/phone.js). The ready-made app can do
 //! everything; what a page doesn't use is taken out of its manifest, so an
 //! app asks only for its own, and only when it's needed.
 
@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 const SHELL: &[u8] = include_bytes!("../assets/android-shell.apk");
 
 /// What makes window.Phone in the app, and the made-up phone behind it while a page is tried in a browser.
-const PHONE: &str = include_str!("../../../tools/android-shell/phone.js");
+const PHONE: &str = include_str!("../assets/android/phone.js");
 
 macro_rules! base {
     () => {
@@ -166,7 +166,7 @@ fn app_id(file: &Path) -> String {
 /// made-up photos, books, songs, steps and apps. Phone.pretend is for tests:
 /// `.shown` is the widget as last filled in, `.press(id)` presses a button on
 /// it, `.refuse(true)` says no to every permission, `.calls` is what was asked.
-pub const PRETEND: &str = concat!("<script>", include_str!("../../../tools/android-shell/pretend.js"), include_str!("../../../tools/android-shell/phone.js"), "</script>");
+pub const PRETEND: &str = concat!("<script>", include_str!("../assets/android/pretend.js"), include_str!("../assets/android/phone.js"), "</script>");
 
 /// Everything window.Phone has. `true`: it answers later, so it is awaited.
 const NAMES: &[(&str, bool)] = &[

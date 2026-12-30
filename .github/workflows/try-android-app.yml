@@ -10,7 +10,7 @@ on:
       - '.github/workflows/try-android-app.yml'
       - 'crates/discovery-core/assets/android-shell.apk'
       - 'crates/discovery-core/src/localai_apk.rs'
-      - 'tools/android-shell/*.js'
+      - 'crates/discovery-core/assets/android/*'
       - 'tools/android-shell/try.*'
 
 permissions:
