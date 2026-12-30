@@ -37,6 +37,11 @@ struct Ear {
     /// Where each thing of the last list is, by its number, with its name.
     last: Vec<(At, String)>,
     window: Option<At>,
+    /// The part of it that is the window on the screen: where it begins, and
+    /// its size.
+    shown: (i32, i32, i32, i32),
+    /// It has only just begun to listen: apps need a moment.
+    new: bool,
 }
 
 struct Reader(Mutex<Option<Ear>>);
@@ -55,7 +60,7 @@ fn listen() -> zbus::Result<Ear> {
     for what in ["window:activate", "object:state-changed:focused", "document:load-complete"] {
         let _ = bus.call_method(Some(REGISTRY), "/org/a11y/atspi/registry", Some(REGISTRY), "RegisterEvent", &(what, Vec::<String>::new(), ""));
     }
-    Ok(Ear { bus, last: Vec::new(), window: None })
+    Ok(Ear { bus, last: Vec::new(), window: None, shown: (0, 0, 0, 0), new: true })
 }
 
 impl Ear {
@@ -98,7 +103,7 @@ impl Ear {
     fn under(&self, x: f64, y: f64) -> Option<(Vec<Named>, (i32, i32))> {
         const PLACE: &str = "org.a11y.atspi.Component";
         let window = self.window.clone()?;
-        let (l, t, wide, high) = self.place(&window)?;
+        let (l, t, wide, high) = self.shown;
         let (px, py) = (l + (x * wide as f64) as i32, t + (y * high as f64) as i32);
         let began = Instant::now();
         let mut at = window.clone();
@@ -132,11 +137,13 @@ impl Ear {
         Some((out, (wide, high)))
     }
 
-    fn list(&mut self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
+    fn list(&mut self, title: &str, shown: (i32, i32)) -> Option<(Vec<Named>, (i32, i32))> {
         self.last.clear();
         self.window = None;
         let window = self.window(title)?;
-        let (l, t, wide, high) = self.place(&window)?;
+        let mut whole_window = self.place(&window)?;
+        let near = |p: (i32, i32, i32, i32)| (p.2 - shown.0).abs() <= 2 && (p.3 - shown.1).abs() <= 2;
+        let mut found = near(whole_window) || whole_window.2 <= shown.0 || whole_window.3 <= shown.1;
         let (mut out, mut last) = (Vec::new(), Vec::new());
         let (began, mut seen) = (Instant::now(), HashSet::new());
         let mut todo = vec![window.clone()];
@@ -154,7 +161,14 @@ impl Ear {
                 continue;
             }
             let role: u32 = self.ask(&at, THING, "GetRole", &()).unwrap_or(0);
-            if let (Some(kind), Some((x, y, w, h))) = (kind_of(role), self.place(&at)) {
+            let kind = kind_of(role);
+            // Bigger than it shows: the shadow is counted in. The part inside
+            // of just the right size is the window.
+            let place = if kind.is_some() || !found { self.place(&at) } else { None };
+            if let Some(p) = place.filter(|p| !found && near(*p)) {
+                (whole_window, found) = (p, true);
+            }
+            if let (Some(kind), Some((x, y, w, h))) = (kind, place) {
                 let all = self.name(&at).unwrap_or_default();
                 let name = tidy(&all);
                 let is = |b: u32| state >> b & 1 == 1;
@@ -164,14 +178,20 @@ impl Ear {
                     "tab" | "row" => Some(is(SELECTED)),
                     _ => None,
                 };
-                out.push(Named { n: out.len() + 1, kind, name: name.clone(), whole: whole(&all), chosen: is(FOCUSED), on, off: !is(SENSITIVE), place: (x - l, y - t, w, h) });
+                out.push(Named { n: out.len() + 1, kind, name: name.clone(), whole: whole(&all), chosen: is(FOCUSED), on, off: !is(SENSITIVE), place: (x, y, w, h) });
                 last.push((at.clone(), name));
             }
             // The first is to be next, so that the list goes down the page.
             todo.extend(self.inside(&at).into_iter().rev());
         }
+        let (l, t, wide, high) = whole_window;
+        for n in &mut out {
+            n.place.0 -= l;
+            n.place.1 -= t;
+        }
         self.last = last;
         self.window = Some(window);
+        self.shown = whole_window;
         Some((out, (wide, high)))
     }
 }
@@ -182,18 +202,23 @@ fn plain(t: &str) -> String {
 }
 
 impl Names for Reader {
-    fn read(&self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
+    fn begin(&self) {
         let mut hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let new = hold.is_none();
-        if new {
+        if hold.is_none() {
             *hold = listen().ok();
         }
+    }
+
+    fn read(&self, title: &str, shown: (i32, i32)) -> Option<(Vec<Named>, (i32, i32))> {
+        self.begin();
+        let mut hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let ear = hold.as_mut()?;
-        let got = ear.list(title);
+        let new = std::mem::take(&mut ear.new);
+        let got = ear.list(title, shown);
         if new && got.as_ref().is_none_or(|g| g.0.is_empty()) {
             // Apps take a moment to begin telling.
             std::thread::sleep(Duration::from_millis(900));
-            return ear.list(title);
+            return ear.list(title, shown);
         }
         got
     }
@@ -205,7 +230,7 @@ impl Names for Reader {
         if ear.state(at) >> SHOWING & 1 == 0 || tidy(&ear.name(at)?) != *name {
             return None;
         }
-        let (l, t, w, h) = ear.place(ear.window.as_ref()?)?;
+        let (l, t, w, h) = ear.shown;
         let p = ear.place(at)?;
         Some(((p.0 - l, p.1 - t, p.2, p.3), (w, h)))
     }

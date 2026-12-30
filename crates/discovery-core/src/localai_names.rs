@@ -38,7 +38,12 @@ pub struct Named {
 pub trait Names: Send + Sync {
     /// The things to press in the window with the keyboard, as they stand
     /// there from top to bottom, and how big the app says its window is.
-    fn read(&self, title: &str) -> Option<(Vec<Named>, (i32, i32))>;
+    /// `shown` is how big the window is on the desktop: Chromium counts its
+    /// shadow in, and then the part of that size inside it is the window.
+    fn read(&self, title: &str, shown: (i32, i32)) -> Option<(Vec<Named>, (i32, i32))>;
+    /// A job begins: listen from now on. A browser looks only once, as it
+    /// starts, whether anybody does.
+    fn begin(&self) {}
     /// Where the thing with this number is now. None: it is gone, or it is
     /// called something else by now. With the size of its window.
     fn again(&self, n: usize) -> Option<((i32, i32, i32, i32), (i32, i32))>;
@@ -57,6 +62,18 @@ static HERE: OnceLock<Box<dyn Names>> = OnceLock::new();
 /// The app says who tells of the names.
 pub fn told_by(n: Box<dyn Names>) {
     let _ = HERE.set(n);
+}
+
+/// A job begins.
+pub fn begin() {
+    if let Some(n) = HERE.get() {
+        n.begin();
+    }
+}
+
+/// Is there something here that reads names?
+pub fn can() -> bool {
+    HERE.get().is_some()
 }
 
 pub fn rest() {
@@ -126,8 +143,9 @@ pub fn in_window(w: &Win) -> Option<Vec<Named>> {
     if w.terminal || w.down {
         return None;
     }
-    let (list, size) = HERE.get()?.read(&w.title)?;
-    placed(list, size, w.place?)
+    let at = w.place?;
+    let (list, size) = HERE.get()?.read(&w.title, (at.2, at.3))?;
+    placed(list, size, at)
 }
 
 /// From places in a window to places on the desktop. An app can count its

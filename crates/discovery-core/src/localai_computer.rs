@@ -3387,6 +3387,7 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
     }
     // The app steps out of the way on this.
     status(STARTING);
+    names::begin();
     let mut desk = Cosmic::new(home);
     wait_until_clear(&mut desk, stop);
     desk.hands.settle(std::time::Duration::from_secs(3));
