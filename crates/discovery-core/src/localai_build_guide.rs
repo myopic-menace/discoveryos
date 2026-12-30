@@ -106,6 +106,16 @@ pub(crate) fn lay(home: &Path, p: &Project, f: &Files, to: &Path) -> Result<(), 
         let bad = |e: std::io::Error| format!("The app's ready files couldn't be put in: {e}");
         fs::create_dir_all(at.parent().unwrap_or(to)).map_err(bad)?;
         fs::copy(dir(home, p).join("files").join(n), &at).map_err(bad)?;
+        // Colors of the look that the app has written for itself as well:
+        // Android builds nothing then, and the look is the one to hold.
+        if let Some(place) = super::values_of(n) {
+            let has = super::values(&fs::read_to_string(&at).map_err(bad)?);
+            for (o, t) in f.iter().filter(|(o, _)| super::values_of(o) == Some(place)) {
+                if let Some(t) = super::without_values(t, &has) {
+                    util::write_atomic(&to.join(o), t.as_bytes(), 0o600).map_err(|e| e.0)?;
+                }
+            }
+        }
     }
     Ok(())
 }

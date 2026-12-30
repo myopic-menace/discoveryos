@@ -969,22 +969,37 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
 /// A color or words that an Android app has in two files of `res/values`:
 /// Android builds nothing then. What was written just now holds.
 fn said_twice(f: &mut Files, w: &Written) {
-    // `<color name="ink">…</color>` on a line of its own.
-    let what = |l: &str| -> Option<String> {
-        let l = l.trim();
-        let kind = l.strip_prefix('<')?.split_whitespace().next()?;
-        (l.ends_with(&format!("</{kind}>")) && kind != "item").then(|| format!("{kind} {}", l.split("name=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("")))
-    };
-    let of = |n: &str| n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0.to_string());
-    let new: Vec<String> = w.whole.iter().map(|x| x.0.clone()).chain(w.edits.iter().map(|x| x.0.clone())).filter(|n| of(n).is_some() && f.contains_key(n)).collect();
+    let new: Vec<String> = w.whole.iter().map(|x| x.0.clone()).chain(w.edits.iter().map(|x| x.0.clone())).filter(|n| values_of(n).is_some() && f.contains_key(n)).collect();
     for n in &new {
-        let has: Vec<String> = f[n].lines().filter_map(what).collect();
-        for (_, t) in f.iter_mut().filter(|(o, _)| !new.contains(o) && of(o) == of(n)) {
-            if t.lines().any(|l| what(l).is_some_and(|x| has.contains(&x))) {
-                *t = t.lines().filter(|l| what(l).is_none_or(|x| !has.contains(&x))).map(|l| format!("{l}\n")).collect();
+        let has = values(&f[n]);
+        for (_, t) in f.iter_mut().filter(|(o, _)| !new.contains(o) && values_of(o) == values_of(n)) {
+            if let Some(x) = without_values(t, &has) {
+                *t = x;
             }
         }
     }
+}
+
+/// Which `res/values` folder a file is in: "" or "-night" and the like.
+fn values_of(n: &str) -> Option<&str> {
+    n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0)
+}
+
+/// `<color name="ink">\u{2026}</color>` on a line of its own, as "color ink".
+fn value(l: &str) -> Option<String> {
+    let l = l.trim();
+    let kind = l.strip_prefix('<')?.split_whitespace().next()?;
+    (l.ends_with(&format!("</{kind}>")) && kind != "item").then(|| format!("{kind} {}", l.split("name=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("")))
+}
+
+fn values(t: &str) -> Vec<String> {
+    t.lines().filter_map(value).collect()
+}
+
+/// The text without these, or None when it has none of them.
+fn without_values(t: &str, has: &[String]) -> Option<String> {
+    let there = |l: &str| value(l).is_some_and(|x| has.contains(&x));
+    t.lines().any(there).then(|| t.lines().filter(|l| !there(l)).map(|l| format!("{l}\n")).collect())
 }
 
 /// The only other file of code that has these lines, word for word.

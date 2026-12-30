@@ -560,3 +560,19 @@ fn a_color_written_anew_takes_the_old_ones_place() {
     let (out, wrong) = put_in(Kind::Native, &f, &w, "", &|_| None);
     assert!(wrong.is_empty() && out["res/values/styles.xml"] == old.replace("    <color name=\"ink\">#111</color>\n", "") && out["res/values-night/styles.xml"] == old, "{out:?}");
 }
+
+#[test]
+fn the_look_of_the_guide_holds_over_colors_of_the_app() {
+    let home = std::env::temp_dir().join(format!("forge-look-{}", std::process::id()));
+    let p = Project { id: "app-look".into(), kind: Kind::Native, guided: true, ready: vec!["res/values/styles.xml".into()], ..Default::default() };
+    let ready = folder(&home, &p.id).join("ready/files/res/values");
+    fs::create_dir_all(&ready).unwrap();
+    fs::write(ready.join("styles.xml"), "<resources>\n    <color name=\"ink\">#111</color>\n</resources>\n").unwrap();
+    let f: Files = [("res/values/colors.xml".to_string(), "<resources>\n    <color name=\"ink\">#333</color>\n    <color name=\"yarn\">#444</color>\n</resources>\n".to_string())].into_iter().collect();
+    let to = home.join("app");
+    write_folder(&to, &f).unwrap();
+    guide::lay(&home, &p, &f, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("res/values/colors.xml")).unwrap(), "<resources>\n    <color name=\"yarn\">#444</color>\n</resources>\n");
+    assert!(to.join("res/values/styles.xml").exists());
+    let _ = fs::remove_dir_all(&home);
+}
