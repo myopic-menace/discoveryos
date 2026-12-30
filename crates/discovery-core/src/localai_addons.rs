@@ -661,6 +661,12 @@ fn part_name(p: &Part) -> String {
     p.url.rsplit('/').next().unwrap_or("part").to_string()
 }
 
+/// The same file from another official place. Maven Central turns people away
+/// for some minutes after many files; Google keeps a copy of all of it.
+fn mirror(url: &str) -> Option<String> {
+    url.strip_prefix("https://repo1.maven.org/maven2/").map(|p| format!("https://maven-central.storage-download.googleapis.com/maven2/{p}"))
+}
+
 /// Fetch, check and unpack an add-on. `progress(done, total)` in bytes.
 /// A download that was cut short carries on from where it stopped next time.
 pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
@@ -717,11 +723,11 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             // All of it may be here already, when it was unpacking that broke
             // off. Asking for "the rest" of a whole file is an error to some.
             let whole = fs::metadata(&file).is_ok_and(|m| m.len() == p.bytes);
-            let code = if whole {
-                0
-            } else {
-                util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?
-            };
+            let mut get = |url: &str| util::download_carrying_on(&file, 5, true, || fetch(url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0);
+            let mut code = if whole { 0 } else { get(&p.url)? };
+            if let Some(other) = mirror(&p.url).filter(|_| code != 0 && code != 23 && !stop.load(Ordering::Relaxed)) {
+                code = get(&other)?;
+            }
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }

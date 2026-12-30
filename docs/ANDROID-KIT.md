@@ -1,8 +1,8 @@
 # The offline Android kit
 
 Forge, the part of Local AI that builds apps, can make native Android apps
-without internet once its Android kit is on the computer (its card in Settings,
-or `discovery ai kit android get`). Nothing of it is fetched until the person
+without internet once its Android kit is on the computer (its card in Forge's
+settings, or `discovery ai kit android get`). Nothing of it is fetched until the person
 presses Get, which shows the size and Google's terms first. Remove takes all
 of it away. It is about 756 MB to download and takes about 1 GB. A download
 that breaks off carries on.
@@ -21,7 +21,7 @@ with a `build.sh` that uses `dx.jar` is made the old way, with the same tool.
 | Android 16's classes and what their documentation is read from | dl.google.com | Android SDK License Agreement | `platform/` |
 | aapt2, r8, apksig, androidx.test monitor | dl.google.com | Apache 2.0, r8 BSD | `aapt2/`, `r8.jar`, `apksig.jar`, `look/` |
 | dx | the LineageOS prebuilts on GitHub | Apache 2.0 | `dx.jar` |
-| Robolectric with Android's own code, JUnit, org.json | repo1.maven.org | MIT, Apache 2.0, EPL 1.0, public domain and others, in each file | `look/`, `android-all/`, `json.jar` |
+| Robolectric with Android's own code, JUnit, org.json | repo1.maven.org, or Google's official copy of it when that is too busy | MIT, Apache 2.0, EPL 1.0, public domain and others, in each file | `look/`, `android-all/`, `json.jar` |
 | The build program, starter app and guide | this repository, `data/android-kit` | as DiscoveryOS | `bin/`, `tool/`, `starter/`, `HOWTO.md` |
 
 Google's SDK may not be passed on, so DiscoveryOS never does: every file comes
