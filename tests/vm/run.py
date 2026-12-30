@@ -1589,15 +1589,24 @@ def s_everyday(r):
         said = does(f"icons {name}", person=True)
         r.expect("pkill" not in said, "without a complaint")
         time.sleep(3)
+    # How many files COSMIC's settings program has open, what they are, and how many it may.
+    held = "p=$(pgrep -u test -f cosmic-settings-daemon | head -1); ls /proc/$p/fd | wc -l; ls -l /proc/$p/fd | sed 's/.*-> //; s/[0-9]\\{2,\\}/N/g' | sort | uniq -c | sort -rn | head -4; grep 'open files' /proc/$p/limits"
+    print(r.m.run(held)[1])
     for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
         does(f"look {name}", person=True)
         time.sleep(2)
+        print(r.m.run(held)[1])
         r.m.shot(f"look-{name}")
     time.sleep(8)
     after = desk(r, parts)[1]
     r.expect(after == before, "the panel and all its parts are back" + ("" if after == before else f": {before} then {after}"))
+    full = r.m.run("journalctl -b --no-pager -o cat | grep -ci 'too many open files'")[1].strip()
+    r.expect(full == "0", f"and nothing ran out of open files ({full})")
     dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
     r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
+    # What X11 apps are told about text size and pointer.
+    told = desk(r, "DISPLAY=:0 timeout 10 xrdb -query 2>&1; command -v cpp mcpp")[1]
+    r.expect("Xcursor" in told or "Xft" in told, f"X11 apps are told the pointer and text size: {told.strip()}")
     # An earlier copy of a file.
     desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
     does("home-snapshot", code=None)
@@ -1635,6 +1644,24 @@ def s_everyday(r):
     window(r, "ground-control --page updates", "offline-updates")
     r.m.qmp("set_link", name="net0", up=True)
     time.sleep(12)
+    # What a double-click on everyday files opens.
+    kinds = {"photo.png": "image/png", "photo.jpg": "image/jpeg", "drawing.svg": "image/svg+xml", "scan.tiff": "image/tiff", "phone.avif": "image/avif",
+             "paper.pdf": "application/pdf", "notes.txt": "text/plain", "readme.md": "text/markdown", "list.csv": "text/csv", "page.html": "text/html",
+             "film.mp4": "video/mp4", "film.mkv": "video/x-matroska", "film.webm": "video/webm", "film.mov": "video/quicktime", "song.mp3": "audio/mpeg", "song.flac": "audio/flac", "song.ogg": "audio/x-vorbis+ogg", "song.m4a": "audio/mp4",
+             "things.zip": "application/zip", "things.tar.gz": "application/x-compressed-tar", "things.7z": "application/x-7z-compressed", "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
+    for what, kind in kinds.items():
+        said = desk(r, f"gio mime {shlex.quote(kind)} 2>&1 | head -1; xdg-mime query default {shlex.quote(kind)}")[1].split("\n")
+        r.expect(said[-1].strip() or (len(said) > 1 and said[-2].strip().endswith(".desktop")), f"{what} opens with {' / '.join(i.strip() for i in said if i.strip())}")
+    # And a few for real: made here, opened as Files does it.
+    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder'; "
+            "gst-launch-1.0 -q videotestsrc num-buffers=60 ! videoconvert ! theoraenc ! oggmux ! filesink location=film.ogv; gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! pngenc ! filesink location=photo.png; ls", wait=120)
+    for f in filter(None, desk(r, "ls -p ~/try | grep -v /")[1].split("\n")):
+        before = set(desk(r, "ps -u test -o pid= ")[1].split())
+        said = desk(r, f"(setsid gio open ~/try/{shlex.quote(f)} > /tmp/open.log 2>&1 &); sleep 10; cat /tmp/open.log")[1]
+        r.m.shot("open-" + re.sub(r"[^A-Za-z0-9]", "-", f)[:24])
+        own = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before and i.split()[-1] not in ("ps", "bash", "runuser", "sleep", "gio")]
+        r.expect(own, f"{f} opens: {sorted({i.split(None, 1)[1] for i in own})} {said.strip()[:200]}")
+        desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 1")
     # Every app in the app list opens, and is still there a while later.
     since = r.m.run("date +%s")[1].strip()
     apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
@@ -1662,6 +1689,9 @@ def s_everyday(r):
         own = [i for i in now if i.split()[-1] not in ("ps", "bash", "runuser", "sleep")]
         r.expect(own, f"{title} opens")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 2")
+        # The Screenshot tool belongs to the desktop itself: Esc closes it.
+        if "Screenshot" in title:
+            r.m.key("esc")
     print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
     # What the logs hold after all of that.
     print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
