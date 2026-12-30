@@ -266,7 +266,11 @@ impl Boxes {
     }
 
     fn text(&self, at: &At) -> Option<String> {
-        let t: String = self.ear.ask(at, "org.a11y.atspi.Text", "GetText", &(0i32, MOST_READ)).or_else(|| self.ear.ask(at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)))?;
+        // Browsers give nothing at all when asked for more than there is.
+        const TEXT: &str = "org.a11y.atspi.Text";
+        let long: Option<OwnedValue> = self.ear.ask(at, "org.freedesktop.DBus.Properties", "Get", &(TEXT, "CharacterCount"));
+        let long = long.and_then(|v| i32::try_from(v).ok()).map_or(-1, |n| n.min(MOST_READ));
+        let t: String = self.ear.ask(at, TEXT, "GetText", &(0i32, long))?;
         Some(t.chars().filter(|c| *c != '\u{fffc}').take(MOST_READ as usize).collect())
     }
 

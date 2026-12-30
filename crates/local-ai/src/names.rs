@@ -11,8 +11,13 @@ use std::time::{Duration, Instant};
 use zbus::blocking::{connection::Builder, Connection};
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue};
 
+<<<<<<< HEAD
 pub(crate) const THING: &str = "org.a11y.atspi.Accessible";
 pub(crate) const REGISTRY: &str = "org.a11y.atspi.Registry";
+=======
+const THING: &str = "org.a11y.atspi.Accessible";
+const REGISTRY: &str = "org.a11y.atspi.Registry";
+>>>>>>> origin/main
 
 /// A long page has thousands of parts. After this long, or this many, what
 /// was found so far has to do.
@@ -30,10 +35,17 @@ const FOCUSED: u32 = 12;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 
+<<<<<<< HEAD
 pub(crate) type At = (String, OwnedObjectPath);
 
 pub(crate) struct Ear {
     pub(crate) bus: Connection,
+=======
+type At = (String, OwnedObjectPath);
+
+struct Ear {
+    bus: Connection,
+>>>>>>> origin/main
     /// Where each thing of the last list is, by its number, with its name.
     last: Vec<(At, String)>,
     window: Option<At>,
@@ -51,7 +63,11 @@ pub fn ready() {
     localai_names::told_by(Box::new(Reader(Mutex::new(None))));
 }
 
+<<<<<<< HEAD
 pub(crate) fn listen() -> zbus::Result<Ear> {
+=======
+fn listen() -> zbus::Result<Ear> {
+>>>>>>> origin/main
     let session = Connection::session()?;
     let addr: String = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())?.body().deserialize()?;
     let bus = Builder::address(addr.as_str())?.method_timeout(Duration::from_millis(700)).build()?;
@@ -64,17 +80,28 @@ pub(crate) fn listen() -> zbus::Result<Ear> {
 }
 
 impl Ear {
+<<<<<<< HEAD
     pub(crate) fn ask<B: serde::Serialize + DynamicType, T: serde::de::DeserializeOwned + zbus::zvariant::Type>(&self, at: &At, iface: &str, method: &str, body: &B) -> Option<T> {
         self.bus.call_method(Some(at.0.as_str()), at.1.as_str(), Some(iface), method, body).ok()?.body().deserialize::<T>().ok()
     }
     pub(crate) fn name(&self, at: &At) -> Option<String> {
+=======
+    fn ask<B: serde::Serialize + DynamicType, T: serde::de::DeserializeOwned + zbus::zvariant::Type>(&self, at: &At, iface: &str, method: &str, body: &B) -> Option<T> {
+        self.bus.call_method(Some(at.0.as_str()), at.1.as_str(), Some(iface), method, body).ok()?.body().deserialize::<T>().ok()
+    }
+    fn name(&self, at: &At) -> Option<String> {
+>>>>>>> origin/main
         let v: OwnedValue = self.ask(at, "org.freedesktop.DBus.Properties", "Get", &(THING, "Name"))?;
         String::try_from(v).ok()
     }
     fn inside(&self, at: &At) -> Vec<At> {
         self.ask(at, THING, "GetChildren", &()).unwrap_or_default()
     }
+<<<<<<< HEAD
     pub(crate) fn state(&self, at: &At) -> u64 {
+=======
+    fn state(&self, at: &At) -> u64 {
+>>>>>>> origin/main
         let s: Vec<u32> = self.ask(at, THING, "GetState", &()).unwrap_or_default();
         s.first().copied().unwrap_or(0) as u64 | (s.get(1).copied().unwrap_or(0) as u64) << 32
     }
@@ -98,6 +125,7 @@ impl Ear {
         None
     }
 
+<<<<<<< HEAD
     /// The part of this window that shows on the screen: a shadow can be
     /// counted in, and then it is the part inside of just that size.
     fn fitting(&self, window: &At, size: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
@@ -122,6 +150,8 @@ impl Ear {
         Some(whole)
     }
 
+=======
+>>>>>>> origin/main
     /// The things at a place, the innermost first: down to the last one that
     /// says it lies there, and up again through what holds it.
     fn under(&self, x: f64, y: f64) -> Option<(Vec<Named>, (i32, i32))> {
@@ -264,6 +294,7 @@ impl Names for Reader {
         hold.as_ref().and_then(|e| e.under(x, y))
     }
 
+<<<<<<< HEAD
     fn follow(&self, title: &str, size: (i32, i32)) {
         // Finding the window takes a moment; what is asked meanwhile needn't
         // wait for it, so it is looked for on an ear of its own.
@@ -283,6 +314,8 @@ impl Names for Reader {
         }
     }
 
+=======
+>>>>>>> origin/main
     fn rest(&self) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

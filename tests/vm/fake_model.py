@@ -58,7 +58,10 @@ class Model:
         self.steps = []      # the steps asked for
         self.numbers = []    # the box's number, from the names Firefox gives
         self.asked = []      # what it was asked besides steps: the parts, the check
+<<<<<<< HEAD
         self.said = []       # every question's words
+=======
+>>>>>>> origin/main
         self.job = 1
         self.wait = 0        # seconds to think over each step
         self.keep = None     # folder for the pictures it was sent
@@ -108,6 +111,7 @@ class Model:
         say = lambda t: {"role": "assistant", "content": t}  # noqa: E731
         msgs = d.get("messages") or [{}]
         said = "\n".join(m.get("content") or "" for m in msgs)
+<<<<<<< HEAD
         self.said.append(said)
         # What was shown once: only its name and what changes are asked for.
         if "did a job on their computer once" in said:
@@ -117,16 +121,25 @@ class Model:
             return say(json.dumps({"pressed": "something in the ring"}))
         if "Two pictures of a person" in said:
             return say(json.dumps({"wrote": "", "where": "", "other": "", "secret": False}))
+=======
+>>>>>>> origin/main
         # The notepad of a long job, and the check before it calls it done.
         if "Split it into its parts" in said:
             self.asked.append("parts")
             return say(json.dumps({"parts": ["click each square", "type the words"]}))
         if "Check the work on a job" in said:
             self.asked.append("check")
+<<<<<<< HEAD
             typed = any("typed" in t for t in self.told) or self.job == "show"
             seen = [len([t for t in self.told if t.get("hit")]) >= len(SPOTS), typed]
             n = len(re.findall(r"^\d+\. ", said.split("Its parts:")[-1].split("What was done")[0], re.M))
             return say(json.dumps({"parts": [{"n": i + 1, "seen": "the page told", "done": "yes" if (seen[i] if n == 2 else all(seen)) or self.job == "show" else "no"} for i in range(n)]}))
+=======
+            typed = any("typed" in t for t in self.told)
+            seen = [len([t for t in self.told if t.get("hit")]) >= len(SPOTS), typed]
+            n = len(re.findall(r"^\d+\. ", said.split("Its parts:")[-1].split("What was done")[0], re.M))
+            return say(json.dumps({"parts": [{"n": i + 1, "seen": "the page told", "done": "yes" if (seen[i] if n == 2 else all(seen)) else "no"} for i in range(n)]}))
+>>>>>>> origin/main
         pictures = [i for m in msgs for i in m.get("images", [])]
         if pictures:
             time.sleep(self.wait)

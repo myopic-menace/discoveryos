@@ -1400,7 +1400,7 @@ def s_show(r):
     r.expect("ask me to type my password myself" in asked, "a repeat will stop for the password")
     r.expect("swordfish" not in said, "the password was told to no model")
     r.expect(r.m.run(f"ls {ai}/skills")[0] != 0 or "statement" not in r.m.run(f"ls {ai}/skills")[1], "nothing is kept before Save")
-    r.m.press(*find("steps", ACCENT, (0.55, 0.4, 1, 1)))
+    r.m.press(*find("steps", ACCENT, (0.79, 0.78, 0.88, 0.88)))
     time.sleep(3)
     r.m.shot("saved")
     kept = r.m.run(f"cat {ai}/skills/*/SKILL.md; cat {ai}/shown.json")[1]

@@ -211,6 +211,8 @@ pub trait Desk {
 
 /// A box somebody may be writing in.
 struct Writing {
+    /// When they came to it.
+    since: u64,
     f: Focus,
     /// What it said at first, and what it said last with something in it.
     first: String,
@@ -242,6 +244,8 @@ pub struct Watcher {
 /// that doesn't tell).
 const SETTLED: u64 = 700;
 const NOW_AND_THEN: u64 = 2500;
+/// A window that was in front for less was only passed by.
+const PASSING: u64 = 3000;
 
 impl Watcher {
     fn put(&mut self, at: u64, did: Did) {
@@ -329,7 +333,8 @@ impl Watcher {
         }
         // The words written so far were there before this press.
         self.read_box(desk);
-        if self.writing.as_ref().is_some_and(|w| w.f.secret || written(&w.first, &w.last).trim() != "") {
+        // (A box this very press led to comes after it.)
+        if self.writing.as_ref().is_some_and(|w| w.since < p.at && (w.f.secret || written(&w.first, &w.last).trim() != "")) {
             self.left_box(now);
         }
         let inside = |w: &Win, x: i32, y: i32| w.place.is_none_or(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
@@ -381,7 +386,7 @@ impl Watcher {
                 if t.trim().is_empty() && !written(&w.first, &w.last).trim().is_empty() {
                     let app = w.app.clone();
                     self.left_box(now);
-                    self.writing = f.map(|f| Writing { f, first: String::new(), last: String::new(), app });
+                    self.writing = f.map(|f| Writing { since: now, f, first: String::new(), last: String::new(), app });
                 }
             }
             return;
@@ -393,7 +398,7 @@ impl Watcher {
             }
             let app = self.front.as_ref().map(|w| w.app.clone()).unwrap_or_default();
             let t = f.text.clone().unwrap_or_default();
-            self.writing = Some(Writing { f, first: t.clone(), last: t, app });
+            self.writing = Some(Writing { since: now, f, first: t.clone(), last: t, app });
         }
     }
 
@@ -435,6 +440,10 @@ impl Watcher {
         self.left_box(now);
         if !self.blind() {
             self.pictures(now, desk);
+        }
+        // Only on the way to Done.
+        if self.acts.last().is_some_and(|a| matches!(a.did, Did::Terminal { .. }) && now < a.at + PASSING) {
+            self.acts.pop();
         }
     }
 
@@ -832,6 +841,7 @@ pub fn look_closer(acts: &mut Vec<Act>, eyes: &mut dyn Asked, stop: &AtomicBool,
             i += 1;
         }
     }
+    passed_by(acts);
     let changed = |a: &Act| matches!((&a.after, &a.later), (Some(x), Some(y)) if !look::same_tiny(&x.tiny, &y.tiny));
     // Written words the box itself told needn't be read off the screen, nor
     // what happened around a password.
@@ -897,6 +907,49 @@ pub fn look_closer(acts: &mut Vec<Act>, eyes: &mut dyn Asked, stop: &AtomicBool,
 }
 
 /// Goes before something that changed on the screen without a press.
+/// Where the keyboard follows the mouse, every window on its way comes to the
+/// front: only those where something was done count, and new ones.
+fn passed_by(acts: &mut Vec<Act>) {
+    // Nor is a password asked for again when they come back to its box.
+    let mut asked = false;
+    acts.retain(|a| match a.did {
+        Did::Secret { .. } => !std::mem::replace(&mut asked, true),
+        Did::Press { .. } | Did::Wrote { .. } => {
+            asked = false;
+            true
+        }
+        _ => true,
+    });
+    let mut here: Option<(String, String)> = None;
+    let mut out: Vec<Act> = Vec::new();
+    let mut all = std::mem::take(acts).into_iter().peekable();
+    while let Some(a) = all.next() {
+        // Something was written there, going by the pictures.
+        let used = matches!((&a.after, &a.later), (Some(x), Some(y)) if !look::same_tiny(&x.tiny, &y.tiny));
+        let next = all.peek();
+        let leads_on = next.is_none_or(|n| matches!(n.did, Did::Window { .. } | Did::Terminal { .. }));
+        match &a.did {
+            Did::Window { app, title, new } => {
+                let to = Some((app.clone(), title.clone()));
+                if !new && !used && (leads_on || here == to) {
+                    continue;
+                }
+                here = to;
+            }
+            Did::Terminal { .. } => {
+                if next.is_some_and(|n| matches!(n.did, Did::Window { .. }) && n.at < a.at + PASSING) {
+                    continue;
+                }
+                here = None;
+            }
+            Did::Page { app, title } => here = Some((app.clone(), title.clone())),
+            _ => {}
+        }
+        out.push(a);
+    }
+    *acts = out;
+}
+
 const CHANGED: &str = "\u{0}";
 
 /// A model's words, on one line and without anything secret.
@@ -949,6 +1002,9 @@ pub fn told(acts: &[Act]) -> Vec<String> {
             }
             Did::Secret { .. } => "Stop there and ask me to type my password myself".to_string(),
         };
+        if matches!(a.did, Did::Secret { .. }) && out.last() == Some(&line) {
+            continue;
+        }
         // The same press many times over is told once, with how often.
         match out.last_mut() {
             Some(l) if l.strip_suffix(" times").and_then(|l| l.rsplit_once(", ")).is_some_and(|(l, n)| l == line && n.parse::<usize>().is_ok()) => {
@@ -1443,6 +1499,24 @@ mod tests {
         let mut t = Tells([json!({ "wrote": "swordfish", "where": "the box", "other": "", "secret": true })].into(), vec![]);
         look_closer(&mut acts, &mut t, &AtomicBool::new(false), &mut |_, _| {});
         assert!(!format!("{acts:?}").contains("swordfish"));
+    }
+
+    #[test]
+    fn windows_the_mouse_only_passed_do_not_count() {
+        let act = |at, did| Act { at, did, after: None, later: None };
+        let w = |app: &str, title: &str, new| Did::Window { app: app.into(), title: title.into(), new };
+        let press = |what: &str| Did::Press { button: Button::Left, what: what.into(), to: String::new(), app: "Zen".into(), near: vec![] };
+        let secret = || Did::Secret { app: "Zen".into() };
+        let page = Did::Page { app: "Zen".into(), title: "Statements".into() };
+        let mut acts = vec![
+            act(0, w("Files", "Home", false)), act(100, w("Zen", "Blank", true)), act(2000, page),
+            act(3000, w("Zen", "Welcome", false)), act(3200, w("Zen", "Statements", false)), act(4000, press("Month")),
+            act(5000, Did::Terminal { app: "Terminal".into() }), act(5300, w("Zen", "Statements", false)), act(6000, press("Your word")), act(7000, secret()),
+            act(8000, w("Zen", "Welcome", false)), act(8100, secret()), act(8200, w("Zen", "Statements", false)), act(9000, press("Get it")),
+            act(9500, Did::Terminal { app: "Terminal".into() }), act(20000, w("Files", "Home", false)),
+        ];
+        passed_by(&mut acts);
+        assert_eq!(told(&acts), ["Open Zen (its window says \u{201c}Blank\u{201d})", "In Zen the page \u{201c}Statements\u{201d} comes up", "Click Month", "Click Your word", "Stop there and ask me to type my password myself", "Click Get it", "Stop there and tell me to do the part in Terminal myself"]);
     }
 
     #[test]
