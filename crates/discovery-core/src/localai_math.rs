@@ -33,7 +33,7 @@ pub fn plain(md: &str) -> String {
 /// The same for a voice, which skips signs it has no word for.
 pub fn spoken(md: &str) -> String {
     let mut t = plain(md);
-    for (a, b) in [("\u{d7}", " times "), ("\u{f7}", " divided by "), ("\u{2248}", " about "), ("\u{2264}", " at most "), ("\u{2265}", " at least "), ("\u{2260}", " is not "), ("\u{b1}", " plus or minus "), ("\u{221a}", " the square root of "), ("\u{b2}", " squared "), ("\u{b3}", " cubed "), ("\\$", "$"), ("\\*", ""), ("\\_", " "), ("\\[", ""), ("\\]", "")] {
+    for (a, b) in [("\u{d7}", " times "), ("\u{f7}", " divided by "), ("\u{2248}", " about "), ("\u{2264}", " at most "), ("\u{2265}", " at least "), ("\u{2260}", " is not "), ("\u{b1}", " plus or minus "), ("\u{221a}", " the square root of "), ("\u{b2}", " squared "), ("\u{b3}", " cubed "), ("\\$", "$"), ("\\*", ""), ("\\_", " "), ("\\[", ""), ("\\]", ""), ("\\|", " ")] {
         if t.contains(a) {
             for p in ['.', ',', ')', '?', '!', ':', ';'] {
                 t = t.replace(&format!("{a}{p}"), &format!("{}{p}", b.trim_end()));
