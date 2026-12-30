@@ -281,6 +281,9 @@ pub fn now() -> Option<Now> {
 }
 
 fn set_now(n: Option<&Now>) {
+    if cfg!(test) {
+        return;
+    }
     let f = now_file();
     let Some(n) = n else {
         let _ = fs::remove_file(f);
@@ -505,9 +508,9 @@ fn best(home: &Path, kinds: &'static [Kind], p: &Path) -> Option<&'static Kind> 
 }
 
 fn no_job(kinds: &[Kind], p: &Path) -> String {
-    let what = if p.is_dir() { "Nothing in this folder".to_string() } else { p.extension().map(|e| format!("A .{} file", e.to_string_lossy().to_lowercase())).unwrap_or_else(|| "This file".into()) };
+    let what = if p.is_dir() { "What is in this folder".to_string() } else { p.extension().map(|e| format!("A .{} file", e.to_string_lossy().to_lowercase())).unwrap_or_else(|| "This file".into()) };
     let names: Vec<&str> = kinds.iter().map(|k| k.name).collect();
-    format!("{what} fits a job that is on. The folder does: {}.", names.join(", "))
+    format!("{what} fits no job that is on. The folder does: {}.", names.join(", "))
 }
 
 /// Do one thing that was put in, with what it makes in `out`.
@@ -643,6 +646,7 @@ fn run_kinds(home: &Path, kinds: &'static [Kind]) -> usize {
     let Ok(_one) = util::Lock::take(&if cfg!(test) { home.join("drop-run.lock") } else { lock_file() }) else { return 0 };
     // Left from one that was cut off. No original is ever in here.
     let _ = fs::remove_dir_all(dir.join(WORKING));
+    let _ = fs::remove_dir_all(desks(home));
     // What was taken out again while it waited isn't waiting any more.
     let _ = change(home, |b| {
         b.list.retain(|e| e.state != State::Waiting || dir.join(&e.name).exists());
@@ -679,7 +683,9 @@ fn run_kinds(home: &Path, kinds: &'static [Kind]) -> usize {
             continue;
         };
         seen.remove(&item);
-        match one(home, kinds, &item) {
+        let end = one(home, kinds, &item);
+        set_now(None);
+        match end {
             End::Done => n += 1,
             End::Later => {
                 later.insert(item.clone(), ino(&item));
@@ -687,7 +693,6 @@ fn run_kinds(home: &Path, kinds: &'static [Kind]) -> usize {
             End::Gone => {}
         }
     }
-    set_now(None);
     let _ = fs::remove_dir(dir.join(WORKING));
     n
 }
@@ -754,9 +759,7 @@ fn one(home: &Path, kinds: &'static [Kind], item: &Path) -> End {
         if w != last {
             last = w.to_string();
             now.words = last.clone();
-            if !cfg!(test) {
-                set_now(Some(&now));
-            }
+            set_now(Some(&now));
         }
     };
     say("Starting");
@@ -810,7 +813,7 @@ fn one(home: &Path, kinds: &'static [Kind], item: &Path) -> End {
 pub const NOTES: Kind = Kind {
     id: "notes",
     name: "Recordings into notes",
-    about: "A meeting, a lecture or a voice memo: what was said, what was decided and what is to be done, and every word",
+    about: "Meetings, lectures, voice memos: what was said and decided, what to do, and every word",
     fits: |p| match crate::localai_sound::is_sound(p) && !p.is_dir() {
         true if is_video(p) => 40,
         true => 80,
@@ -842,12 +845,18 @@ pub fn model(home: &Path) -> Result<Model, Fail> {
     m.map(|m| Model { tools: false, ..m }).ok_or_else(|| Fail::Later("There is no model on this computer to do it with. Get one in Settings \u{203a} Models; the file is done after that.".into()))
 }
 
+/// Room for a job's own half-finished things; emptied at the start of a round.
+fn desks(home: &Path) -> PathBuf {
+    localai::data_dir(home).join("drop-work")
+}
+
 fn notes(w: &mut Work) -> Result<Made, Fail> {
     // Hearing writes beside the file it reads: beside a link of our own, not
     // in the person's folder.
-    let desk = localai::data_dir(w.home).join(localai::new_id("drop-"));
+    let desk = desks(w.home).join(localai::new_id("d"));
     let r = notes_at(w, &desk);
     let _ = fs::remove_dir_all(&desk);
+    let _ = fs::remove_dir(desks(w.home));
     r
 }
 
