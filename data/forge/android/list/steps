@@ -1,0 +1,2 @@
+press Add a recipe; fill Name = Pancakes; fill Minutes = 20; press Save; press Add a recipe; press Save; see Give it a name; fill Name = Boiled egg; fill Minutes = 5; press Save; see 2 recipes; fill Search = pan; see 1 recipe; not Boiled egg
+press Add a recipe; fill Name = Tea; fill Minutes = 4; press Save; press Tea; press Delete; see 0 recipes; see Tea deleted; press Undo; see 1 recipe; press Order; press Quickest first; see 4 min

@@ -1,0 +1,2 @@
+fill Name = Pancakes; fill Minutes = 20; press Add; fill Name = Boiled egg; fill Minutes = 5; press Add; see 2 of 2; fill 3 = pan; see 1 of 2; see 20 min; not Boiled egg
+fill Name = Tea; fill Minutes = 4; press Add; press (icon 4); see No recipes yet.; see Tea deleted; press Undo; see 1 of 1
