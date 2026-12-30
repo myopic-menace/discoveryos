@@ -530,16 +530,66 @@ fn header<'a>(hs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     hs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
-/// A header's parameter, such as charset or boundary.
+/// A header's parameter, such as charset or boundary. A long one may come in
+/// numbered pieces (name*0="..."; name*1="..."), with letters written as %3D.
 fn param(v: &str, name: &str) -> Option<String> {
-    for part in v.split(';').skip(1) {
-        if let Some((k, x)) = part.split_once('=') {
-            if k.trim().eq_ignore_ascii_case(name) {
-                return Some(x.trim().trim_matches('"').to_string());
-            }
+    let mut parts = vec![String::new()];
+    let mut quoted = false;
+    for c in v.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => parts.push(String::new()),
+            c => parts.last_mut().expect("never empty").push(c),
         }
     }
-    None
+    let mut pieces: Vec<(u32, String)> = Vec::new();
+    for part in parts.iter().skip(1) {
+        let Some((k, x)) = part.split_once('=') else { continue };
+        let (k, x) = (k.trim().to_ascii_lowercase(), x.trim());
+        if k == name {
+            return Some(x.to_string());
+        }
+        let Some(rest) = k.strip_prefix(name).and_then(|r| r.strip_prefix('*')) else { continue };
+        let number = rest.trim_end_matches('*');
+        let Ok(n) = (if number.is_empty() { Ok(0) } else { number.parse::<u32>() }) else { continue };
+        if !rest.is_empty() && !rest.ends_with('*') {
+            pieces.push((n, x.to_string()));
+            continue;
+        }
+        // The first piece starts with its letters' name and a language: us-ascii''
+        let x = if n == 0 { x.splitn(3, '\'').nth(2).unwrap_or(x) } else { x };
+        pieces.push((n, String::from_utf8_lossy(&qp_decode(x.replace('%', "=").as_bytes(), false)).into_owned()));
+    }
+    pieces.sort_by_key(|p| p.0);
+    (!pieces.is_empty()).then(|| pieces.into_iter().map(|p| p.1).collect())
+}
+
+/// The parts of a message between its separating lines. The last one may have
+/// no line after it: only the start of a long message is fetched.
+fn parts_of<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
+    let marker = format!("--{boundary}");
+    let mut parts = Vec::new();
+    let mut from: Option<usize> = None;
+    let mut at = 0;
+    for line in body.split_inclusive(|c| *c == b'\n') {
+        let start = at;
+        at += line.len();
+        // Another separator can begin with the same letters, so the whole line counts.
+        let Some(after) = line.strip_prefix(marker.as_bytes()) else { continue };
+        let after = after.trim_ascii();
+        if !after.is_empty() && after != b"--" {
+            continue;
+        }
+        if let Some(f) = from.take() {
+            parts.push(&body[f..start]);
+        }
+        if !after.is_empty() {
+            return parts;
+        }
+        from = Some(at);
+    }
+    parts.extend(from.map(|f| &body[f..]));
+    parts
 }
 
 pub fn base64_decode(s: &[u8]) -> Vec<u8> {
@@ -641,25 +691,11 @@ fn part_text(hs: &[(String, String)], body: &[u8], depth: u8) -> Option<(String,
     let kind = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if kind.starts_with("multipart/") && depth < 6 {
         let b = param(ct, "boundary")?;
-        let marker = format!("--{b}");
-        let text = body;
-        let mut parts: Vec<&[u8]> = Vec::new();
-        let mut idx: Vec<usize> = Vec::new();
-        let mut i = 0;
-        while let Some(p) = text[i..].windows(marker.len()).position(|w| w == marker.as_bytes()) {
-            idx.push(i + p);
-            i += p + marker.len();
-        }
-        for w in idx.windows(2) {
-            let mut s = w[0] + marker.len();
-            while s < w[1] && (text[s] == b'\r' || text[s] == b'\n') {
-                s += 1;
-            }
-            parts.push(&text[s..w[1]]);
-        }
         let mut html: Option<(String, bool)> = None;
-        for p in parts {
-            let (h, b) = headers_of(p);
+        for p in parts_of(body, &b) {
+            // A part may have no headers of its own: then it starts with an empty line.
+            let bare = p.strip_prefix(b"\r\n").or_else(|| p.strip_prefix(b"\n"));
+            let (h, b) = bare.map(|b| (Vec::new(), b)).unwrap_or_else(|| headers_of(p));
             if header(&h, "content-disposition").is_some_and(|d| d.to_ascii_lowercase().starts_with("attachment")) {
                 continue;
             }
@@ -751,7 +787,11 @@ pub fn message(acc: &Account, d: &Draft) -> String {
     m.push_str(&format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n", person(&name_of(&d.to), &one_line(&address_of(&d.to))), encode_header(&one_line(&d.subject))));
     m.push_str(&format!("Message-ID: <{}@{}>\r\n", localai::new_id("m"), domain));
     if !d.in_reply_to.is_empty() {
-        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", one_line(&d.in_reply_to), one_line(&format!("{} {}", d.references, d.in_reply_to))));
+        // One to a line: a long conversation has many, and some servers
+        // refuse a message with a line over 998 letters.
+        let earlier = one_line(&format!("{} {}", d.references, d.in_reply_to));
+        let earlier: Vec<&str> = earlier.split_whitespace().collect();
+        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", one_line(&d.in_reply_to), earlier.join("\r\n ")));
     }
     m.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n");
     // Mail lines may be 998 letters at most, and some servers still turn
@@ -1075,7 +1115,7 @@ struct Rule {
     week_start: u32,
 }
 
-fn rule(s: &str, clock: &mut Clock) -> Rule {
+fn rule(s: &str, clock: &mut Clock, zone: &Zone) -> Rule {
     let mut r = Rule { interval: 1, ..Default::default() };
     for part in s.split(';') {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -1083,8 +1123,8 @@ fn rule(s: &str, clock: &mut Clock) -> Rule {
             "FREQ" => r.freq = v.to_string(),
             "INTERVAL" => r.interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => r.count = v.parse().ok(),
-            // A bare date means to the end of that day.
-            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, day)| clock.unix(d, if day { 86399 } else { s }, &z)),
+            // A bare date means to the end of that day, where the event is.
+            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, day)| if day { clock.unix(d, 86399, zone) } else { clock.unix(d, s, &z) }),
             "BYMONTHDAY" => r.bymonthday = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYSETPOS" => r.bysetpos = v.split(',').filter_map(|x| x.parse().ok()).filter(|x| *x != 0).collect(),
@@ -1267,7 +1307,7 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
             push(sday, clock.unix(sday, ssec, &zone), &mut out);
             continue;
         }
-        let r = rule(&rr.2, &mut clock);
+        let r = rule(&rr.2, &mut clock, &zone);
         let mut skip: Vec<i64> = Vec::new();
         for x in e.iter().filter(|p| p.0 == "EXDATE") {
             for v in x.2.split(',') {
@@ -1807,6 +1847,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reply_in_a_long_conversation_has_no_line_too_long() {
+        let ids: Vec<String> = (0..40).map(|i| format!("<{i:040}@mail.example.org>")).collect();
+        let d = Draft { to: "a@example.org".into(), subject: "Re: x".into(), body: "hi".into(), in_reply_to: ids[39].clone(), references: ids[..39].join(" ") };
+        let m = message(&Account { address: "b@example.org".into(), ..Default::default() }, &d);
+        assert!(m.lines().all(|l| l.len() < 998), "{m}");
+        assert_eq!(parse_mail(m.as_bytes()).references, ids.join(" "));
+    }
+    #[test]
+    fn mail_of_every_shape_has_its_text() {
+        let text = |kind: &str, body: &str| parse_mail(format!("From: a@example.org\r\nContent-Type: multipart/{kind}\r\n\r\n{body}").as_bytes()).text;
+        // No headers of its own, though its first line looks like one.
+        assert_eq!(text("mixed; boundary=b1", "--b1\r\n\r\nNote: hello\r\nmore\r\n--b1--\r\n"), "Note: hello\nmore");
+        // Only the start of a long message was fetched.
+        assert_eq!(text("alternative; boundary=b1", "--b1\r\nContent-Type: text/plain\r\n\r\nhello, a very long"), "hello, a very long");
+        // The separator inside a line is only text.
+        assert_eq!(text("mixed; boundary=b1", "--b1\r\n\r\nhello --b1 there\r\nmore\r\n--b1--\r\n"), "hello --b1 there\nmore");
+        // One separator that begins like the other.
+        let inner = "--b\r\nContent-Type: multipart/alternative; boundary=b-1\r\n\r\n--b-1\r\nContent-Type: text/html\r\n\r\n<p>page</p>\r\n--b-1\r\n\r\nplain\r\n--b-1--\r\n--b--\r\n";
+        assert_eq!(text("mixed; boundary=b", inner), "plain");
+        // A long separator, written in pieces.
+        for b in ["boundary*0=\"b\"; boundary*1=\"1\"", "boundary*1*=%31; boundary*0*=us-ascii''b", "boundary*=us-ascii''b%31"] {
+            assert_eq!(text(&format!("mixed; {b}"), "--b1\r\n\r\nhello\r\n--b1--\r\n"), "hello", "{b}");
+        }
+        // A ; inside quotes belongs to the value.
+        assert_eq!(param("text/plain; name=\"a;charset=x\"; charset=\"utf-8\"", "charset").as_deref(), Some("utf-8"));
+    }
+    #[test]
     fn mail_text_is_read_from_any_kind_of_message() {
         let raw = b"From: =?UTF-8?B?QW5hIFNpbHZh?= <ana@example.com>\r\nSubject: =?utf-8?Q?Caf=C3=A9_on?=\r\n =?utf-8?Q?_Saturday?=\r\nMessage-ID: <x1@example.com>\r\nContent-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nAre we still on for caf=C3=A9 at 10?=\r\n See you.\r\n> old quoted line\r\n--b1\r\nContent-Type: text/html\r\n\r\n<p>html</p>\r\n--b1--\r\n";
         let m = parse_mail(raw);
@@ -1972,6 +2039,11 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO", "20261207"), [7, 20, 21]);
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO", "20261207"), [7, 13, 21, 27]);
         assert_eq!(on("FREQ=DAILY;UNTIL=20261203", "20261201"), [1, 2, 3]);
+        // The last day is the event's own, not this computer's.
+        for (zone, at) in [("Pacific/Kiritimati", "003000"), ("Pacific/Kiritimati", "233000"), ("Pacific/Pago_Pago", "003000"), ("Pacific/Pago_Pago", "233000")] {
+            let ics = format!("BEGIN:VEVENT\nDTSTART;TZID={zone}:20261210T{at}\nRRULE:FREQ=DAILY;UNTIL=20261212\nSUMMARY:x\nEND:VEVENT");
+            assert_eq!(events_in(&ics, from, from + 31 * 86400).len(), 3, "{zone} {at}");
+        }
         for z in ["\"(UTC-05:00) Eastern Time (US & Canada)\"", "Eastern Standard Time", "/freeassociation.sourceforge.net/America/New_York", "America/New_York"] {
             let ics = format!("BEGIN:VEVENT\nDTSTART;TZID={z}:20261222T100000\nDTEND;TZID={z}:20261222T110000\nSUMMARY:x\nEND:VEVENT");
             let ev = events_in(&ics, from, from + 31 * 86400);

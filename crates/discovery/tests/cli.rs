@@ -163,3 +163,25 @@ fn deck_steam_and_sign_in_share_the_config_directory() {
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn asking_what_a_command_does_never_does_it() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_discovery")).args(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    for cmd in ["windows", "reset", "secureboot", "secure-boot", "cleanup", "pin", "unpin", "back", "rollback", "undo", "recovery", "upgrade", "update", "backup"] {
+        for ask in ["--help", "-h"] {
+            let (code, said) = run(&[cmd, ask]);
+            assert!(code == Some(0) && said.contains("  discovery "), "discovery {cmd} {ask}: {code:?} {said}");
+        }
+    }
+    for args in [&["firmware", "update", "--help"][..], &["backup", "now", "--help"], &["space", "free", "-h"], &["android", "reset", "--help"], &["update", "--cancel", "--help"]] {
+        let (code, said) = run(args);
+        assert!(code == Some(0) && said.contains("  discovery "), "discovery {args:?}: {code:?} {said}");
+    }
+    for cmd in ["windows", "reset", "secureboot", "cleanup"] {
+        let (code, said) = run(&[cmd, "--now"]);
+        assert!(code == Some(1) && said.contains("nothing was done"), "discovery {cmd} --now: {code:?} {said}");
+    }
+}

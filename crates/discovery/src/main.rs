@@ -73,10 +73,45 @@ fn output_failure(said: &str) -> Option<(i32, Option<&str>)> {
     Some(if said.contains("(os error 32)") || said.contains("(os error 5)") { (141, None) } else { (1, Some(why)) })
 }
 
+/// These say more about themselves than their lines in 'discovery help'.
+const HELPS_ITSELF: [&str; 6] = ["boxes", "firmware", "ask", "report", "hardware", "drives"];
+
+/// What 'discovery help' says about one command.
+fn help_about(cmd: &str) -> Option<String> {
+    let cmd = match cmd {
+        "rollback" => "back",
+        "secure-boot" => "secureboot",
+        "battery" => "power",
+        "setup" => "apps",
+        "microphone" => "mic",
+        "changelog" => "about",
+        c => c,
+    };
+    let of = |l: &&str| {
+        let mut w = l.split_whitespace().skip_while(|w| *w == "sudo");
+        w.next() == Some("discovery") && w.next() == Some(cmd)
+    };
+    let lines: String = HELP.lines().filter(of).map(|l| format!("{l}\n")).collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
 fn run(args: &[String]) -> Result<u8> {
     let l = Layout::from_env();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("status");
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    // Asking what a command does must never do it: 'discovery windows --help'
+    // restarted the computer (5.164).
+    if let (Some("--help" | "-h"), Some(lines)) = (rest.last().map(|a| a.as_str()), help_about(cmd)) {
+        // A question and a dev box's command may hold any words.
+        let own = if rest.len() == 1 { HELPS_ITSELF.contains(&cmd) } else { matches!(cmd, "ask" | "boxes") };
+        if !own {
+            print!("{lines}");
+            return Ok(0);
+        }
+    }
+    if let (Some(extra), "windows" | "reset" | "secureboot" | "secure-boot" | "cleanup") = (rest.first().filter(|r| !(cmd == "cleanup" && *r == "--after-boot")), cmd) {
+        bail!("'{extra}' means nothing to 'discovery {cmd}', so nothing was done. Try: discovery {cmd} --help");
+    }
     match cmd {
         "status" => status(&l),
         "update" => as_root(args, || update(&l, rest)),
@@ -2361,6 +2396,9 @@ fn pin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
     let booted = deploy::booted_id()?;
     let label = rest.join(" ");
+    if label.starts_with('-') {
+        bail!("a name can't start with '-', so nothing was done. Try: discovery pin NAME");
+    }
     deploy::pin(l, &booted, "manual", label.trim())?;
     println!("The version running now ({}) is kept until you unpin it.", deploy::id_when(&booted));
     println!("'discovery' lists it; 'discovery unpin' releases it.");
