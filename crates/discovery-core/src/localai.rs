@@ -3170,16 +3170,22 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     if model.online || !chat.msgs.last().is_some_and(|m| m.user) || stop.load(Ordering::Relaxed) {
         return;
     }
+    // Only serialize speculative work. A real question never waits on this lock.
+    static PRELOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+    if stop.load(Ordering::Relaxed) { return; }
     let url = format!("{OLLAMA}/api/chat");
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
-        let _ = stream_lines(&url, &[], &json!({ "model": model.id, "messages": [], "options": run_options(&model.id) }), &AtomicBool::new(false), &mut quiet);
+        let _ = stream_lines(&url, &[], &json!({ "model": model.id, "messages": [], "options": run_options(&model.id) }), stop, &mut quiet);
     }
+    if stop.load(Ordering::Relaxed) { return; }
     let mut prefs = load_prefs(home);
     chat.tools_off.iter().for_each(|g| prefs.set_tool(g, false));
     let project = load_project(home, &chat.project);
     let cache = ExtractionCache::default();
     let system = system_prompt_cached(home, chat, model, &prefs, project.as_ref(), &cache, stop);
+    if stop.load(Ordering::Relaxed) { return; }
     let ctx = Ctx { home, chat_id: &chat.id, chat, stop, prefs: &prefs, project: project.as_ref(), private: chat.temporary, trail: Default::default(), cache: &cache };
     let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(home, chat)) } else { Vec::new() };
     let req = Request { home: home.to_path_buf(), chat: chat.clone(), model: model.clone(), carry_on: false };
@@ -3206,6 +3212,17 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
         body["think"] = t;
     }
     let _ = stream_lines(&url, &[], &body, stop, &mut quiet);
+}
+
+#[test]
+fn cancelled_preload_never_touches_the_home_or_stream() {
+    let home = std::env::temp_dir().join(new_id("cancel-warm"));
+    let mut chat = Chat::new("", "test", 1);
+    chat.msgs.push(Msg::ask("hello"));
+    let stop = Arc::new(AtomicBool::new(true));
+    warm(&home, &chat, &Model::default(), &stop);
+    assert!(!home.exists());
+    assert_eq!(stream_lines("unused", &[], &json!({}), &stop, &mut |_| panic!()), Ok(0));
 }
 
 /// What a question calls for, for telling whether `warm` read the right
