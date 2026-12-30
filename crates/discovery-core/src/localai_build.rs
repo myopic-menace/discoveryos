@@ -678,6 +678,8 @@ struct Written {
     tests: Option<String>,
     /// Whole files of tests by their name: this piece's, or an earlier one's.
     older: Vec<(String, String)>,
+    /// Files the app doesn't need any more.
+    gone: Vec<String>,
 }
 
 /// Read "### FILE: name", "### EDIT: name" and "### TESTS" with the fenced
@@ -690,6 +692,7 @@ fn read_answer(text: &str, web: bool) -> Written {
         Tests,
     }
     let text = &marked(text);
+    let gone = std::cell::RefCell::new(Vec::new());
     let head = |l: &str| -> Option<What> {
         let t = l.trim();
         if !t.starts_with('#') && !t.starts_with("**") {
@@ -703,6 +706,13 @@ fn read_answer(text: &str, web: bool) -> Written {
         };
         if up == "TESTS" || up.starts_with("TESTS ") || up.starts_with("TESTS:") {
             return Some(What::Tests);
+        }
+        if let Some(r) = ["DELETE FILE", "DELETE", "REMOVE FILE", "REMOVE"].iter().find_map(|w| up.strip_prefix(w)).filter(|r| r.starts_with([':', ' '])) {
+            let n = name(&t[t.len() - r.len()..]);
+            if n.contains('.') {
+                gone.borrow_mut().push(n);
+            }
+            return None;
         }
         for (w, edit) in [("EDIT", true), ("CHANGE", true), ("FILE", false), ("NEW FILE", false)] {
             if let Some(r) = up.strip_prefix(w).filter(|r| r.starts_with([':', ' '])).map(|r| &t[t.len() - r.len()..]) {
@@ -763,6 +773,7 @@ fn read_answer(text: &str, web: bool) -> Written {
         }
     }
     // Cut off inside a file: half a file is worse than none.
+    out.gone = gone.take();
     out
 }
 
@@ -955,6 +966,42 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
     (hit > 0 || lines.iter().any(|l| l.starts_with("function ") || l.starts_with("async function "))).then(|| t.join("\n") + "\n")
 }
 
+/// A color or words that an Android app has in two files of `res/values`:
+/// Android builds nothing then. What was written just now holds.
+fn said_twice(f: &mut Files, w: &Written) {
+    let new: Vec<String> = w.whole.iter().map(|x| x.0.clone()).chain(w.edits.iter().map(|x| x.0.clone())).filter(|n| values_of(n).is_some() && f.contains_key(n)).collect();
+    for n in &new {
+        let has = values(&f[n]);
+        for (_, t) in f.iter_mut().filter(|(o, _)| !new.contains(o) && values_of(o) == values_of(n)) {
+            if let Some(x) = without_values(t, &has) {
+                *t = x;
+            }
+        }
+    }
+}
+
+/// Which `res/values` folder a file is in: "" or "-night" and the like.
+fn values_of(n: &str) -> Option<&str> {
+    n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0)
+}
+
+/// `<color name="ink">\u{2026}</color>` on a line of its own, as "color ink".
+fn value(l: &str) -> Option<String> {
+    let l = l.trim();
+    let kind = l.strip_prefix('<')?.split_whitespace().next()?;
+    (l.ends_with(&format!("</{kind}>")) && kind != "item").then(|| format!("{kind} {}", l.split("name=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("")))
+}
+
+fn values(t: &str) -> Vec<String> {
+    t.lines().filter_map(value).collect()
+}
+
+/// The text without these, or None when it has none of them.
+fn without_values(t: &str, has: &[String]) -> Option<String> {
+    let there = |l: &str| value(l).is_some_and(|x| has.contains(&x));
+    t.lines().any(there).then(|| t.lines().filter(|l| !there(l)).map(|l| format!("{l}\n")).collect())
+}
+
 /// The only other file of code that has these lines, word for word.
 fn in_another(f: &Files, not: &str, find: &str) -> Option<String> {
     let mut at = f.iter().filter(|(n, t)| *n != not && !is_test(n) && find.trim().len() > 12 && t.matches(find.trim_end()).count() == 1).map(|x| x.0.clone());
@@ -989,7 +1036,18 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             out.insert(name.clone(), body.clone());
         }
     }
+    for name in w.gone.iter().filter(|_| matches!(kind, Kind::Native | Kind::Cosmic)) {
+        const STAYS: [&str; 6] = ["Cargo.toml", "src/main.rs", "src/app.rs", "AndroidManifest.xml", "src/forge/app/MainActivity.java", "src/forge/app/Ui.java"];
+        if STAYS.contains(&name.as_str()) {
+            wrong.push(format!("{name} can't be deleted, the app starts from it."));
+        } else if fits(kind, name).is_ok() {
+            out.remove(name);
+        }
+    }
     for (name, hunks) in &w.edits {
+        if w.gone.contains(name) && !out.contains_key(name) {
+            continue;
+        }
         if kind == Kind::Own {
             if let Err(what) = fits(kind, name) {
                 wrong.push(format!("{name} can't be changed: only {what}."));
@@ -1063,6 +1121,9 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             None => {}
         }
     }
+    if kind == Kind::Native {
+        said_twice(&mut out, w);
+    }
     (out, wrong)
 }
 
@@ -1104,6 +1165,21 @@ fn show(p: &Project, f: &Files, about: &[String], room: usize) -> String {
 /// Letters a model may think before it writes: about 6,000 words of it. One
 /// that goes round in circles isn't left at it for a quarter of an hour.
 const MOST_THOUGHT: usize = 32_000;
+/// The same over a plan: it is settled long before, and what follows weighs
+/// three pieces against four.
+const MOST_PLANNED: usize = 12_000;
+
+/// The question again after all thought and no answer, with what was thought
+/// last: a plan worked out for minutes isn't thrown away.
+fn settled(msgs: &[Value], thought: &str) -> Vec<Value> {
+    let mut m = msgs.to_vec();
+    let n = thought.chars().count();
+    let last: String = thought.chars().skip(n.saturating_sub(6000)).collect();
+    if let Some(x) = m.last_mut().filter(|_| !last.trim().is_empty()) {
+        x["content"] = json!(format!("{}\n\nYour own notes on this so far (their end):\n{}\n\nDon't weigh it again. Give the answer now, as they have it.", x["content"].as_str().unwrap_or(""), last.trim()));
+    }
+    m
+}
 
 /// How much the model keeps in mind while it builds. A big app needs more of
 /// it than a chat does, and with plenty of memory in the computer there's
@@ -1120,7 +1196,8 @@ fn room_of(m: &Model) -> usize {
 
 /// One answer of a model on this computer to a whole conversation. `tick`
 /// hears how much is written so far, and whether it's still thinking.
-fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, notes: &mut String, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+    let most = if format.is_some() { MOST_PLANNED } else { MOST_THOUGHT };
     let mut options = localai::run_options(&model.id);
     options["temperature"] = json!(if think { 0.6 } else { 0.4 });
     options["num_predict"] = json!(if think { 20_000 } else { 10_000 });
@@ -1135,20 +1212,20 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         body["format"] = f.clone();
     }
     let (mut out, mut err, mut cut) = (String::new(), None::<String>, false);
-    let (mut thought, mut looked) = (0usize, 0usize);
+    let mut looked = 0usize;
     let halt = AtomicBool::new(false);
     localai::stream_lines_until(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &halt, &mut |l| {
         let Ok(v) = serde_json::from_str::<Value>(l) else { return };
         if let Some(e) = v["error"].as_str() {
             err = Some(e.to_string());
         }
-        thought += v["message"]["thinking"].as_str().unwrap_or("").len();
+        notes.push_str(v["message"]["thinking"].as_str().unwrap_or(""));
         out.push_str(v["message"]["content"].as_str().unwrap_or(""));
         cut |= v["done_reason"] == "length";
-        if out.len() + thought >= looked + 240 {
-            looked = out.len() + thought;
+        if out.len() + notes.len() >= looked + 240 {
+            looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && thought > MOST_THOUGHT) {
+            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1281,10 +1358,11 @@ impl Work<'_> {
                 emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
         };
-        let (text, cut) = talk(&m, msgs, think, format, stop, &mut tick)?;
+        let mut notes = String::new();
+        let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
-            return talk(&m, msgs, false, format, stop, &mut tick);
+            return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
         }
         Ok((text, cut))
     }
@@ -1395,7 +1473,7 @@ impl Work<'_> {
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let file = like(p.kind).0;
         let before = tests_before(p, i, base);
-        let whole = if p.kind.web() { "A function that changes in many places: only the new one, whole, in a code block of its own without those marks; it takes the old one's place.\n" } else { "" };
+        let whole = if p.kind.web() { "A function that changes in many places: only the new one, whole, in a code block of its own without those marks; it takes the old one's place.\n" } else if p.kind != Kind::Own { "A file the app doesn't need, like one of the example it started from: only the line `### DELETE: its name`, and nothing may use it any more.\n" } else { "" };
         let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}{before}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };

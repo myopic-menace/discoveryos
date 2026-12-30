@@ -531,3 +531,48 @@ fn a_whole_block_between_lines_that_say_the_rest_stays() {
     assert_eq!(swap_parts(file, "impl Extras for App {\n    // ... existing code ...\n    fn place(&self) -> usize { 2 }\n}\n"), None);
     assert_eq!(swap_parts("function a() {\n  one();\n}\n", "function a() {\n  // ... rest unchanged\n  two();\n}\n"), None);
 }
+
+#[test]
+fn notes_of_a_cut_thought_go_along() {
+    let q = [msg("system", "s"), msg("user", "Plan it.")];
+    let m = settled(&q, &format!("{}three pieces", "x".repeat(9000)));
+    let t = m[1]["content"].as_str().unwrap();
+    assert!(m.len() == 2 && t.starts_with("Plan it.") && t.contains("three pieces") && t.len() < 6300, "{}", t.len());
+    assert_eq!(settled(&q, ""), q);
+}
+
+#[test]
+fn what_the_app_does_not_need_can_go() {
+    let f: Files = [("src/forge/app/MainActivity.java", "class MainActivity {}"), ("src/forge/app/Note.java", "class Note {}"), ("tests-01.txt", "test: a")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let w = read_answer("Not needed:\n### DELETE: src/forge/app/Note.java\n### DELETE: tests-01.txt\n### DELETE: `src/forge/app/MainActivity.java`\n\n### FILE: src/forge/app/Row.java\n```java\nclass Row {}\n```\n", false);
+    assert_eq!(w.gone.len(), 3);
+    let (out, wrong) = put_in(Kind::Native, &f, &w, "tests-01.txt", &|_| None);
+    assert!(out.keys().eq(["src/forge/app/MainActivity.java", "src/forge/app/Row.java", "tests-01.txt"]) && wrong.len() == 1, "{out:?} {wrong:?}");
+    // Not from one of the person's own apps.
+    assert_eq!(put_in(Kind::Own, &f, &w, "", &|_| None).0.len(), 4);
+}
+
+#[test]
+fn a_color_written_anew_takes_the_old_ones_place() {
+    let old = "<resources>\n    <color name=\"ink\">#111</color>\n    <color name=\"card\">#222</color>\n    <style name=\"App\">\n        <item name=\"ink\">x</item>\n    </style>\n</resources>\n";
+    let f: Files = [("res/values/styles.xml".to_string(), old.to_string()), ("res/values-night/styles.xml".to_string(), old.to_string())].into_iter().collect();
+    let w = read_answer("### FILE: res/values/colors.xml\n```xml\n<resources>\n    <color name=\"ink\">#333</color>\n    <string name=\"card\">Card</string>\n</resources>\n```\n", false);
+    let (out, wrong) = put_in(Kind::Native, &f, &w, "", &|_| None);
+    assert!(wrong.is_empty() && out["res/values/styles.xml"] == old.replace("    <color name=\"ink\">#111</color>\n", "") && out["res/values-night/styles.xml"] == old, "{out:?}");
+}
+
+#[test]
+fn the_look_of_the_guide_holds_over_colors_of_the_app() {
+    let home = std::env::temp_dir().join(format!("forge-look-{}", std::process::id()));
+    let p = Project { id: "app-look".into(), kind: Kind::Native, guided: true, ready: vec!["res/values/styles.xml".into()], ..Default::default() };
+    let ready = folder(&home, &p.id).join("ready/files/res/values");
+    fs::create_dir_all(&ready).unwrap();
+    fs::write(ready.join("styles.xml"), "<resources>\n    <color name=\"ink\">#111</color>\n</resources>\n").unwrap();
+    let f: Files = [("res/values/colors.xml".to_string(), "<resources>\n    <color name=\"ink\">#333</color>\n    <color name=\"yarn\">#444</color>\n</resources>\n".to_string())].into_iter().collect();
+    let to = home.join("app");
+    write_folder(&to, &f).unwrap();
+    guide::lay(&home, &p, &f, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("res/values/colors.xml")).unwrap(), "<resources>\n    <color name=\"yarn\">#444</color>\n</resources>\n");
+    assert!(to.join("res/values/styles.xml").exists());
+    let _ = fs::remove_dir_all(&home);
+}
