@@ -524,7 +524,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("shared_folders", "files", "List the person's shared folders and which you may change.", obj(json!({}), &[]));
         add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
         add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
-        add("read_file", "files", "Read a text file or a PDF's text.", obj(json!({ "path": s("Full path") }), &["path"]));
+        add("read_file", "files", "Read a text file or a PDF's text: from the beginning, on from a character, or the parts about some words.", obj(json!({ "path": s("Full path"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["path"]));
     }
     // Doing things (5.131): every change waits for the person's one OK.
     {
@@ -576,6 +576,9 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
+    if ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image)) {
+        add("read_document", "project", "Read more of a document attached in this chat: the parts about some words, or on from a character.", obj(json!({ "name": s("The document's name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
+    }
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
@@ -616,7 +619,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     if let Some(pr) = ctx.project {
         if !localai::project_files(ctx.home, &pr.id).is_empty() {
-            add("read_project_file", "project", "Read one of this project's files in full.", obj(json!({ "name": s("File name") }), &["name"]));
+            add("read_project_file", "project", "Read one of this project's files: from the beginning, on from a character, or the parts about some words.", obj(json!({ "name": s("File name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
         }
     }
     // One tool of each name: online models refuse the whole question otherwise (5.147).
@@ -662,6 +665,34 @@ pub fn sandbox_ready() -> bool {
 
 /// Run one tool. Unknown names and bad arguments come back as an error the model can read.
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
+    let out = run_one(ctx, name, args);
+    let why = out.result["error"].as_str().unwrap_or("");
+    let looked = match out.words.as_str() {
+        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set"),
+        "Couldn't open the page" => why.contains("Is the computer online?"),
+        _ => false,
+    };
+    if looked && offline() { without_internet() } else { out }
+}
+
+/// Is there no internet at all? Asked only after something couldn't be reached.
+fn offline() -> bool {
+    use std::net::ToSocketAddrs;
+    let way = |f: &str, to: usize, all: &str| std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| { let p: Vec<&str> = l.split_whitespace().collect(); p.get(to) == Some(&all) && p.last() != Some(&"lo") }));
+    if !way("/proc/net/route", 1, "00000000") && !way("/proc/net/ipv6_route", 1, "00") {
+        return true;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(["wikipedia.org:443", "kernel.org:443"].iter().any(|h| h.to_socket_addrs().is_ok())); });
+    !rx.recv_timeout(std::time::Duration::from_secs(4)).unwrap_or(false)
+}
+
+/// Said by the tool itself: small models blamed the page or the town instead.
+fn without_internet() -> Outcome {
+    Outcome { result: json!({ "error": "This computer has no internet connection right now, so nothing could be looked up. Trying again won't help.", "say_first": "There's no internet connection right now, so I couldn't look that up.", "then": "If it helps, answer from what you know and say that it may be out of date." }), words: "No internet connection".into(), file: None }
+}
+
+fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let args = &tidy_args(args);
     let a = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
@@ -700,7 +731,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let g = crate::ai::Guard::new(&ai, ctx.home);
             // A PDF is read as its text.
             if name == "read_file" && a("path").to_lowercase().ends_with(".pdf") {
-                return read_pdf(ctx, &g, &a("path"));
+                return read_pdf(ctx, &g, &a("path"), args);
             }
             let path = match name {
                 "shared_folders" => "/folders",
@@ -709,7 +740,12 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 "read_file" => "/read",
                 _ => "/write",
             };
-            let (_, v) = crate::ai::handle(&g, ctx.home, path, args);
+            let (_, mut v) = crate::ai::handle(&g, ctx.home, path, args);
+            if let Some(t) = v["text"].as_str().filter(|t| name == "read_file" && (t.len() > crate::localai_read::at_once() || args["from_character"].is_u64() || !a("words").is_empty())).map(str::to_string) {
+                let (path, cut) = (v["path"].clone(), v["cut_short"].clone());
+                v = read_on("", &t, args).result;
+                (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
+            }
             let short = |p: String| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
             let words = match name {
                 "shared_folders" => "Looked at your shared folders".to_string(),
@@ -797,15 +833,23 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 Err(e) => err(&e.0, "Couldn't save the note"),
             }
         }
+        "read_document" => {
+            let want = a("name");
+            let mut all: Vec<&localai::Attachment> = ctx.chat.msgs.iter().rev().flat_map(|m| m.attachments.iter()).filter(|x| !x.image).collect();
+            all.dedup_by_key(|x| &x.path);
+            let pick = all.iter().find(|x| x.name.eq_ignore_ascii_case(&want)).or_else(|| all.iter().find(|x| !want.is_empty() && x.name.to_lowercase().contains(&want.to_lowercase()))).or_else(|| (want.is_empty() || all.len() == 1).then(|| all.first()).flatten());
+            let Some(x) = pick else { return err(&format!("There's no attached document by that name. Attached: {}.", all.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")), "Couldn't find the document") };
+            match ctx.cache.managed(ctx.home, &localai::attachments_dir(ctx.home, ctx.chat_id), Path::new(&x.path), ctx.stop) {
+                Ok(t) => read_on(&x.name, &t, args),
+                Err(e) => err(e.words(), &format!("Couldn't read {}", x.name)),
+            }
+        }
         "read_project_file" => {
             let Some(pr) = ctx.project else { return err("This chat isn't in a project.", "No project") };
             let want = a("name");
             match localai::project_files(ctx.home, &pr.id).into_iter().find(|p| p.file_name().map(|n| n.to_string_lossy() == want).unwrap_or(false)) {
                 Some(p) => match ctx.cache.managed(ctx.home, p.parent().unwrap_or(&p), &p, ctx.stop) {
-                    Ok(t) => {
-                        let (text, more) = crate::library::clip(&t, 60_000);
-                        Outcome { result: json!({ "name": want, "text": text, "cut_short": more }), words: format!("Read {want}"), file: None }
-                    }
+                    Ok(t) => read_on(&want, &t, args),
                     Err(e) => err(e.words(), &format!("Couldn't read {want}")),
                 },
                 None => err("No project file by that name.", "Couldn't find the project file"),
@@ -1143,12 +1187,24 @@ impl IfEmpty for String {
     }
 }
 
-fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
+/// Part of a document as a tool's answer.
+fn read_on(name: &str, text: &str, args: &Value) -> Outcome {
+    let about = args["words"].as_str().unwrap_or("").trim();
+    let from = args["from_character"].as_u64().unwrap_or(0) as usize;
+    let mut result = crate::localai_read::part(text, about, from, crate::localai_read::at_once());
+    if !name.is_empty() {
+        result["name"] = json!(name);
+    }
+    Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
+}
+
+fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
     match g.existing(asked, ctx.home) {
         Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
             Ok(t) => {
-                let (text, more) = crate::library::clip(&t, 100_000);
-                Outcome { result: json!({ "path": p.display().to_string(), "content": text, "cut_short": more }), words: format!("Read {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), file: None }
+                let mut o = read_on(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &t, args);
+                o.result["path"] = json!(p.display().to_string());
+                o
             }
             Err(e) => Outcome { result: json!({ "error": e.words() }), words: "Couldn't read the PDF".into(), file: None },
         },
