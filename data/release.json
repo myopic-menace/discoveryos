@@ -1,6 +1,21 @@
 {
-  "version": "5.164",
+  "version": "5.165",
   "history": [
+    {
+      "version": "5.165",
+      "date": "2026-12-30",
+      "changes": [
+        "Formulas in Local AI's answers read as normal math, such as x², √2 and 3 × 4, instead of codes and dollar signs. That goes for the chat, your phone, documents and the voice",
+        "Local AI finds a file you name without its folder, takes a whole row out of a table when you ask, and \"every Friday at 5\" is a day of the week again",
+        "The unlock screen takes letters typed with an accent key, such as á and ê",
+        "Backups to FAT32 drives carry on past files over 4 GB, and the computer stays awake until Back up now is done",
+        "Undoing settings or going back keeps today's passwords and the accounts made since. Shortening the wait for a USB key works while an update is waiting",
+        "A driver change no longer fails when the startup partition is nearly full, and an update that finds a damaged download fetches it again by itself",
+        "Administrator prompts on the desktop take a finger too, where a reader is set up",
+        "The installer erases drives that were once part of a RAID, finds a backup drive plugged in late, and keeps the first letter of names like Łukasz",
+        "Changing the look many times in one evening keeps reaching every app, and older apps get your text size and pointer"
+      ]
+    },
     {
       "version": "5.164",
       "date": "2026-12-30",

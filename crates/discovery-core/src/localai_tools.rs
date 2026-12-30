@@ -1184,6 +1184,9 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     if let Some(same) = crate::localai_actions::just_as_well(ctx.home, p, &so_far, &g) {
         return Err(format!("More than one file fits what the person said: {}. Nothing was laid out. Ask the person which one they mean, naming these files, and don't pick one yourself.", same.join(", ")));
     }
+    if p.steps.iter().all(|s| s.action == "make_folder") && asked.split(|c: char| !c.is_alphanumeric()).any(|w| ["move", "sort"].contains(&w)) && first("only the folder".into()) {
+        return Err("This would only make the folder, and the person asked for files to go into it. Nothing was laid out. See which files there are with list_folder, then call propose_plan with everything in one plan: the folder, and a move step for every file.".into());
+    }
     if let Some(left) = crate::localai_actions::left_out(ctx.home, p, &asked, &g).filter(|_| first("left out".into())) {
         return Err(format!("The person asked for all of them, and these are in the same folder but not in the plan: {left}. Nothing was laid out yet. Call propose_plan again with a move step for every file they meant."));
     }
@@ -1217,11 +1220,15 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.as_str()).unwrap_or("");
     let when = (|| {
         let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
-        let month_day = args["day_of_month"].as_i64().unwrap_or(0);
+        let mut month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
             return Err("day_of_month goes from 1 to 31.".to_string());
         }
         let mut days = plan::read_days(&text("days"));
+        // "Every Friday at 5" came as the 5th of the month.
+        if days.is_empty() && month_day > 0 && asked.to_lowercase().contains("every") && !asked.to_lowercase().contains("month") && !plan::read_days(asked).is_empty() {
+            month_day = 0;
+        }
         if days.is_empty() && month_day == 0 && plan::read_date(&text("date"), util::now_unix()).is_err() && asked.to_lowercase().contains("every") {
             days = plan::read_days(asked);
         }
@@ -1534,10 +1541,12 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
     if p.i != p.t.len() {
         return Err("I couldn't read the whole sum.".into());
     }
-    if !v.is_finite() {
-        return Err("That sum has no finite answer (dividing by zero?).".into());
-    }
-    Ok(v)
+    finite(v)
+}
+
+/// Asked of every part, not only of the whole: min(8/0, 86) came out as 86.
+fn finite(v: f64) -> std::result::Result<f64, String> {
+    if v.is_finite() { Ok(v) } else { Err("That sum has no finite answer (dividing by zero?).".into()) }
 }
 
 /// 1,234.5 is one number; max(1,7) keeps its commas. Inside a function's
@@ -1648,7 +1657,7 @@ impl Parser {
             } else if self.op('-') {
                 v -= self.product()?;
             } else {
-                return Ok(v);
+                return finite(v);
             }
         }
     }
@@ -1730,7 +1739,7 @@ impl Parser {
                     return Err("A bracket isn't closed.".into());
                 }
                 let x = args[0];
-                Ok(match (n.as_str(), args.len()) {
+                finite(match (n.as_str(), args.len()) {
                     ("sqrt", 1) => x.sqrt(),
                     ("sin", 1) => x.sin(),
                     ("cos", 1) => x.cos(),
@@ -2875,6 +2884,9 @@ mod tests {
         assert_eq!(fmt_num(calc("round(2.345, 2)").unwrap()), "2.35");
         assert_eq!(fmt_num(calc("1.5e3 / 3").unwrap()), "500");
         assert!(calc("1/0").is_err());
+        for lost in ["max(8/0, 86)", "min(8/0, 86)", "max(0/0, 1)", "(1/0)^0", "5/(1/0)", "sqrt(-1)^0", "1^ln(0)", "max(sqrt(-1), 3)", "atan(1/0)"] {
+            assert!(calc(lost).is_err(), "{lost}");
+        }
         assert!(calc("2 +").is_err());
         assert!(calc("(1").is_err());
         assert!(calc("rm -rf").is_err());
@@ -2997,6 +3009,8 @@ mod tests {
         asked.chat = &c;
         let o = run(&asked, "schedule_job", &json!({ "title": "Payday", "task": "Remind me", "every_other_week": true }));
         assert!(o.words.ends_with("every other Friday at 5:00 PM"), "{} {}", o.words, o.result);
+        let o = run(&asked, "schedule_job", &json!({ "title": "Payday", "task": "Remind me", "time": "17:00", "day_of_month": 5 }));
+        assert!(o.words.contains("Friday at 5:00 PM"), "{}", o.words);
         assert!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Payday" })).words.starts_with("Removed"));
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Weekly review", "task": "Write my weekly review", "time": "18:00", "days": "friday" }));
         assert!(o.words.starts_with("Changed") && crate::localai_schedule::all(&home).len() == 1);

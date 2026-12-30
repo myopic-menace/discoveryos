@@ -805,7 +805,7 @@ fn untouched(rel: &Path, to: &To, rules: &[String]) -> bool {
 
 fn gone(p: &Pick, from: &Path) -> bool {
     // A test's drive is a folder, never one of this computer's drives.
-    if !cfg!(test) && Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { !backup::present(&p.uuid) } else { fs::read_dir(from).is_err() }
+    if !cfg!(test) && Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { backup::pulled_out(&p.uuid, &p.luks_uuid) } else { fs::read_dir(from).is_err() }
 }
 
 /// Write down that `key` is tried now, with `need` bytes of it still to come;
@@ -916,6 +916,10 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
                 job.tries = job.tries.saturating_sub(1);
                 save(l, &job)?;
                 return Ok(End::Later);
+            }
+            // (Its name can stay listed for a moment after it was pulled out.)
+            if code == 23 && !cfg!(test) && !gone(&job.pick, &from) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
             if code != 0 && gone(&job.pick, &from) {
                 return Ok(End::Unplugged);

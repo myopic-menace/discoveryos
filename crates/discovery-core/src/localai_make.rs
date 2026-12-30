@@ -389,7 +389,9 @@ fn total_put_right(before: &str, after: &str) -> Option<String> {
         if old.to_uppercase().starts_with("=SUM(") {
             let (from, to) = old.split_once(':')?;
             let col: String = to.chars().take_while(|x| x.is_ascii_alphabetic() || *x == '$').collect();
-            *cell = format!("{from}:{col}{last})");
+            // "*1.08" behind it stays.
+            let rest = to[col.len()..].trim_start_matches(|x: char| x.is_ascii_digit() || x == '$');
+            *cell = format!("{from}:{col}{last}{rest}");
         } else if old.parse::<f64>().is_ok() {
             let sum: f64 = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>()?.iter().sum();
             let places = old.split_once('.').map_or(0, |(_, d)| d.len()).max(if (sum - sum.round()).abs() > 0.001 { 2 } else { 0 });
@@ -405,6 +407,10 @@ fn a_total_goes_with_its_rows() {
     let old = "Item,Amount\nRent,1340\nPower,86\nPhone,25\nTotal,=SUM(B2:B4)\n";
     let new = old.replace("Phone,25\n", "Phone,25\nInternet,45\n");
     assert_eq!(total_put_right(old, &new).unwrap(), new.replace("B4", "B5"));
+    // What stands behind the sum stays.
+    let two = "Item,Amount,With tax\nRent,10,10\nPower,20,20\nPhone,30,30\nTotal,=SUM(B2:B4),=SUM(C2:C4)*1.08\n";
+    let t = total_put_right(two, &two.replace("Phone,30,30\n", "Phone,30,30\nInternet,40,40\n"));
+    assert_eq!(t.unwrap().lines().last(), Some("Total,=SUM(B2:B5),=SUM(C2:C5)*1.08"));
     let sums = |t: &str| t.replace("=SUM(B2:B4)", "1451");
     assert_eq!(total_put_right(&sums(old), &sums(&new)).unwrap(), new.replace("=SUM(B2:B4)", "1496"));
     assert!(total_put_right(old, old).is_none() && total_put_right("a,b\nx,1\n", &sums(&new)).is_none());
@@ -452,8 +458,14 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     if changes.is_empty() {
         return Err("Say what to change: a list of find and replace.".into());
     }
+    let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
     for (n, (f, r)) in changes.iter().enumerate() {
-        text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed.", n + 1, changes.len()))?;
+        // "pine stool,26.50" taken out means the row it starts.
+        if let Some(t) = Some(&text).filter(|_| sheet && r.trim().is_empty()).and_then(|t| without_row(t, f)) {
+            text = t;
+            continue;
+        }
+        text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed{}.", n + 1, changes.len(), if changes.len() > 1 { ", by the other changes neither: send all of them again" } else { "" }))?;
     }
     let before = fs::read_to_string(&src).unwrap_or_default();
     if matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx") {
@@ -462,11 +474,10 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
             text = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
         }
         if let Some(row) = broken_row(&before, &text) {
-            return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed."));
+            return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed: send all the changes again."));
         }
     }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
-    let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
     if let Some(t) = total_put_right(&before, &text).filter(|_| sheet) {
         text = t;
     }
@@ -491,6 +502,16 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     write(ctx, &to, &text, None).map(with)
 }
 
+/// A table without the one row that starts with these cells.
+fn without_row(text: &str, start: &str) -> Option<String> {
+    let start = start.trim().trim_end_matches(',');
+    let fits = |l: &str| l.trim().strip_prefix(start).is_some_and(|r| r.is_empty() || r.starts_with(','));
+    if start.is_empty() || start.contains('\n') || text.lines().skip(1).filter(|l| fits(l)).count() != 1 {
+        return None;
+    }
+    Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
+}
+
 /// A row that a change left half of: in a table where every row had the same
 /// number of cells, one that hasn't any more, or lost its first cell.
 fn broken_row(before: &str, after: &str) -> Option<String> {
@@ -504,6 +525,8 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn half_a_row_is_noticed() {
+    assert_eq!(without_row("item,price\npine stool,26.50\npine bench,33\n", "pine stool,").as_deref(), Some("item,price\npine bench,33\n"));
+    assert!(without_row("item,price\npine,2\npine,3\n", "pine").is_none() && without_row("item,price\npine stool,2\n", "pine").is_none());
     let t = "item,price,stock\nstool,26.50,11\nshelf,12.50,1\n";
     assert_eq!(broken_row(t, "item,price,stock\n,11\nshelf,12.50,1\n").as_deref(), Some(",11"));
     assert!(broken_row(t, "item,price,stock\n\nshelf,89.00,1\n").is_none() && broken_row("a,b\n,2\n", "a,b\n,3\n").is_none());
@@ -611,7 +634,7 @@ fn nearest(text: &str, find: &str) -> Option<String> {
 fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<String> {
     let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 3).map(str::to_string).collect::<Vec<_>>();
     let said = words(asked);
-    let gone = changes.iter().flat_map(|(f, r)| { let r = words(r); words(f).into_iter().filter(move |w| !r.contains(w)) }).find(|w| said.contains(w) && words(text).contains(w))?;
+    let gone = changes.iter().filter(|c| !c.1.trim().is_empty()).flat_map(|(f, r)| { let r = words(r); words(f).into_iter().filter(move |w| !r.contains(w)) }).find(|w| said.contains(w) && words(text).contains(w))?;
     let at: Vec<String> = text.lines().filter(|l| words(l).contains(&gone)).take(6).map(|l| format!("\u{201c}{}\u{201d}", crate::library::clip(l.trim(), 200).0)).collect();
     Some(format!(" \u{201c}{gone}\u{201d} is still in: {}. If the person meant those as well, change them too, before you answer.", at.join("; ")))
 }

@@ -828,6 +828,21 @@ fn hands_off(latest: &Path, source: &Path, keep: &Keep) -> Vec<String> {
         .collect()
 }
 
+/// The largest file FAT32 can hold.
+pub const FAT_MOST: u64 = (4 << 30) - 1;
+
+/// What to say of the files that were too big for the drive, from rsync's log
+/// ("2026/12/30 03:59:27 [946] al/Videos/film.mkv is over max-size").
+fn over_words(log: &str) -> String {
+    let files: Vec<&str> = log.lines().filter_map(|l| l.strip_suffix(" is over max-size")?.split_once("] ").map(|x| x.1)).collect();
+    let why = "This drive is formatted as FAT32, which can't hold a file over 4 GB (exFAT can)";
+    match files.as_slice() {
+        [] => String::new(),
+        [one] => format!("{why}, so {} was not copied.", one.rsplit('/').next().unwrap_or(one)),
+        more => format!("{why}, so {} files were not copied.", more.len()),
+    }
+}
+
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
 pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String> {
     let full = said.contains("No space left on device");
@@ -982,6 +997,19 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
     let mut args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    // A file FAT32 can't hold ends rsync there and then, and everything after
+    // it was never copied, at any backup (5.164). They are passed over, and
+    // said. (rsync's list of them goes through a file: its own words can go
+    // straight to a terminal.)
+    let too_big = root.join(".too-big");
+    let _ = fs::remove_file(&too_big);
+    if fstype == "vfat" {
+        let mut log = std::ffi::OsString::from("--log-file=");
+        log.push(&too_big);
+        for a in [format!("--max-size={FAT_MOST}"), "--info=skip1".into(), "--log-file-format=".into(), log.to_string_lossy().into_owned()] {
+            args.insert(1, a);
+        }
+    }
     follow_name(&latest, source, keep);
     for f in hands_off(&latest, source, keep) {
         args.insert(1, f);
@@ -1004,6 +1032,8 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             (code, said) = once()?;
         }
     }
+    let big = over_words(&util::read_opt(&too_big).unwrap_or_default());
+    let _ = fs::remove_file(&too_big);
     match rsync_result(code, &said) {
         // As above: the folder copied from went away, so this is not all of it.
         Ok(_) if unreadable(source) => crate::bail!("{SOURCE_GONE}"),
@@ -1021,6 +1051,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             if !said.trim().is_empty() {
                 util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
             }
+            let note = [big, note].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
             Ok((format!("{FOLDER}/{folder}/latest"), note))
         }
         Err(why) => crate::bail!("{why}"),
@@ -1450,7 +1481,7 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
         Ok(x) if on_drive => x,
         Ok(_) => crate::bail!("{NOT_FINISHED}"),
         // The usual reason for a copy that stops: the drive was pulled out.
-        Err(_) if !present(&cfg.uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
+        Err(_) if pulled_out(&cfg.uuid, &cfg.luks_uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
         Err(e) => return Err(e),
     };
     Ok(Outcome { folder, note, unplug_ok })
@@ -1473,7 +1504,22 @@ pub fn due(cfg: &Config, now: i64) -> bool {
 }
 
 pub fn present(uuid: &str) -> bool {
-    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && Path::new("/dev/disk/by-uuid").join(uuid).exists()
+    present_in(Path::new("/dev/disk/by-uuid"), uuid)
+}
+
+fn present_in(by_uuid: &Path, uuid: &str) -> bool {
+    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && by_uuid.join(uuid).exists()
+}
+
+/// Was a drive that is being used pulled out? What is behind an opened lock
+/// stays listed until the lock is closed, so there the lock itself is asked
+/// for: it goes with the drive.
+pub fn pulled_out(uuid: &str, luks_uuid: &str) -> bool {
+    pulled_out_in(Path::new("/dev/disk/by-uuid"), uuid, luks_uuid)
+}
+
+fn pulled_out_in(by_uuid: &Path, uuid: &str, luks_uuid: &str) -> bool {
+    !present_in(by_uuid, uuid) || (!luks_uuid.is_empty() && !present_in(by_uuid, luks_uuid))
 }
 
 /// A word that is different each time this drive is plugged in: its device
@@ -1539,6 +1585,22 @@ mod tests {
         assert!(dated(&d).is_empty());
         assert_eq!(unfinished(&d), [format!("{b}.part")]);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_locked_drive_that_was_pulled_out_is_gone() {
+        let d = std::env::temp_dir().join(format!("discovery-pulled-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        for u in ["inner-1", "lock-1"] {
+            fs::write(d.join(u), "").unwrap();
+        }
+        assert!(!pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(!pulled_out_in(&d, "inner-1", ""));
+        // Its opened lock is still listed after the drive went.
+        fs::remove_file(d.join("lock-1")).unwrap();
+        assert!(pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(pulled_out_in(&d, "other", ""));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1796,6 +1858,26 @@ mod tests {
         let ro = "rsync: [receiver] mkstemp \"/run/media/guest/USB/Discovery backup/pc/latest/guest/.a.txt.Xy12Zw\" failed: Read-only file system (30)\nrsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.4.1]";
         assert!(rsync_result(23, ro).unwrap_err().contains("only be read"));
         assert_eq!(rsync_result(0, ro), Ok(String::new()), "a clean ending stays one");
+    }
+
+    #[test]
+    fn a_file_too_big_for_fat_does_not_end_the_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-fat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(src.join("al/Videos")).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        fs::File::create(src.join("al/Videos/a film.mkv")).unwrap().set_len(FAT_MOST + 1).unwrap();
+        fs::write(src.join("al/Videos/b.txt"), "after it").unwrap();
+        let (folder, note) = copy(&src, &drive, "vfat", &[], &[], 1_800_000_000, false).unwrap();
+        assert_eq!(fs::read_to_string(drive.join(&folder).join("al/Videos/b.txt")).unwrap(), "after it");
+        assert!(!drive.join(&folder).join("al/Videos/a film.mkv").exists());
+        assert!(note.contains("4 GB") && note.ends_with("so a film.mkv was not copied."), "{note}");
+        assert!(!drive.join(&folder).parent().unwrap().join(".too-big").exists());
+        // Without one there is nothing to say.
+        fs::remove_file(src.join("al/Videos/a film.mkv")).unwrap();
+        assert_eq!(copy(&src, &drive, "vfat", &[], &[], 1_800_000_600, false).unwrap().1, "");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
