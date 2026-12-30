@@ -345,7 +345,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
 /// The report of a plan that was carried out, as the chat shows it.
 pub fn report(results: &[(String, bool, String)]) -> String {
     let done = results.iter().filter(|r| r.1).count();
-    let mut s = if done == results.len() { format!("Done: all {} step{}.\n", done, if done == 1 { "" } else { "s" }) } else { format!("Done {done} of {} steps.\n", results.len()) };
+    let mut s = if done == results.len() { if done == 1 { "Done.\n".into() } else { format!("Done: all {done} steps.\n") } } else if results.len() == 1 { "That didn't work.\n".into() } else { format!("Done {done} of {} steps.\n", results.len()) };
     for (w, ok, why) in results {
         s.push_str(&if *ok { format!("\n- \u{2713} {w}") } else { format!("\n- \u{2717} {w}: {why}") });
     }

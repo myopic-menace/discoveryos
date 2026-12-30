@@ -1966,7 +1966,7 @@ impl App {
 
     fn tell(&self, title: &str, body: &str) {
         if !cfg!(test) {
-            let _ = extras::notify_soon(title, body);
+            extras::notify_soon(title, body);
         }
     }
 
