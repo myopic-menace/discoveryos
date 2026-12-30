@@ -234,8 +234,9 @@ pub fn fits(target: &str, n: &Named) -> bool {
     let (said, is) = (words(target), words(&n.name));
     let weighty: Vec<&String> = said.iter().filter(|w| !PLAIN.contains(&w.as_str())).collect();
     if weighty.is_empty() || is.is_empty() {
-        // "the search box": right when it is one, or has no name to go by.
-        return said.iter().any(|w| is.contains(w)) || is.is_empty() || said.is_empty();
+        // "the search box", "the box": right when it is one, or has no name to
+        // go by.
+        return said.iter().any(|w| is.contains(w) || n.kind.split(' ').any(|k| k == w)) || is.is_empty() || said.is_empty();
     }
     weighty.iter().any(|w| is.contains(w))
 }
@@ -296,6 +297,8 @@ mod tests {
         assert!(fits("Delete button", &del));
         assert!(fits("the search box", &n(1, "text box", "Search with Google", (0, 0, 9, 9))));
         assert!(fits("the box for the name", &n(1, "text box", "", (0, 0, 9, 9))));
+        assert!(fits("the box", &n(1, "text box", "Test words", (0, 0, 9, 9))));
+        assert!(fits("the button", &del) && !fits("the link", &del));
     }
 
     #[test]

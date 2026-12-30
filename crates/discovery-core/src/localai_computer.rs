@@ -128,6 +128,10 @@ pub struct Session {
     /// something else may be in front by now.
     #[serde(default)]
     pub front: String,
+    /// The window that had the keyboard at the last look: an app can have
+    /// several, and "the browser" is then the one it was in.
+    #[serde(default)]
+    pub window: String,
     /// A click or Enter came since, so another app may be in front.
     #[serde(default)]
     pub unsure: bool,
@@ -2350,13 +2354,18 @@ fn take_aim(eyes: &mut dyn Eyes, shot: &Shot, step: &mut Step, doubted: &mut Str
     }
 }
 
+/// The window of an app: the one it was in last, when there are several.
+fn window_of<'a>(all: &'a [Win], app: &str, last: &str) -> Option<&'a Win> {
+    all.iter().find(|w| w.app == app && w.id == last).or_else(|| all.iter().find(|w| w.app == app))
+}
+
 /// Open an app. One it opened itself for this job, and that is still there,
 /// comes to the front instead: a second, empty window of it only confuses. An
 /// app the person had open gets a new window, so that nothing lands in theirs.
 fn open_or_bring(s: &Session, step: &Step, open: &Option<Vec<Win>>, desk: &mut dyn Desk) -> Result<(), String> {
     let ours = desk.app_called(&step.app).filter(|a| s.opened.contains(a));
     let new = [&step.why, &step.target].iter().any(|t| contains_word(&t.to_lowercase(), "new"));
-    if let Some(w) = ours.filter(|_| !new).and_then(|a| open.iter().flatten().find(|w| w.app == a)) {
+    if let Some(w) = ours.filter(|_| !new).and_then(|a| window_of(open.as_deref().unwrap_or_default(), &a, &s.window)) {
         if desk.bring(&w.id) {
             return Ok(());
         }
@@ -2479,6 +2488,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         told.push_str(&s.pad.told());
         if let Some(all) = &open {
             s.front = all.iter().find(|w| w.front).map(|w| w.app.clone()).unwrap_or_default();
+            // After an OK any window may have come up; the step is for the
+            // one it was asked about.
+            if let Some(w) = all.iter().find(|w| w.front && approved.is_none() && !own_window(w)) {
+                s.window.clone_from(&w.id);
+            }
             s.unsure = false;
         }
         let answer = eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop);
@@ -2556,9 +2570,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             // No window has the keyboard: it is the launcher, or something
             // else of the desktop's own.
             let mut why = if front.is_none() && step.action == "type" { refused(&Step { app: "launcher".into(), ..step.clone() }) } else { None };
+            let back = all.iter().find(|w| w.id == s.window && !w.front && !w.terminal && !own_window(w) && approved.as_ref().is_some_and(|a| same_step(a, &step)));
             // A dialog belongs to the app that put it up: its keys are for it.
-            if let Some(want) = want.filter(|a| front.is_none_or(|f| f.app != *a && !f.dialog)) {
-                if let Some(w) = all.iter().find(|w| w.app == want) {
+            if let Some(want) = back.map(|w| w.app.clone()).filter(|_| front.is_none_or(|f| !f.dialog)).or(want.filter(|a| front.is_none_or(|f| f.app != *a && !f.dialog))) {
+                if let Some(w) = back.or(window_of(all, &want, &s.window)) {
                     if desk.bring(&w.id) {
                         s.front = want;
                     } else {
@@ -4112,6 +4127,22 @@ mod tests {
         let space = |real: &str| Step { action: "key".into(), keys: "space".into(), app: "Firefox".into(), real: real.into(), undoable: Some(true), ..Default::default() };
         assert!(needs_ok(&space("Delete mail"), false) && !needs_ok(&space("Play"), false));
         assert!(plays("Sink Input #4\n\tCorked: no\n") && !plays("Sink Input #4\n\tCorked: yes\n") && !plays(""));
+    }
+
+    /// An app with two windows (Zen opens links in a small one): the OK is for
+    /// the one it asked about, whichever came up since.
+    #[test]
+    fn an_ok_goes_to_the_window_it_was_asked_about() {
+        let step = Step { action: "key".into(), keys: "enter".into(), app: "Text Editor".into(), ..Default::default() };
+        let key = r#"{"action":"key","app":"Text Editor","target":"","keys":"enter","undoable":false}"#;
+        let win = |id: &str, app: &str, front| Win { id: id.into(), app: app.into(), title: id.into(), front, ..Default::default() };
+        for up in ["one", "other"] {
+            let mut d = Told { wins: vec![win("one", "Text Editor", up == "one"), win("two", "Text Editor", false), win("other", "Files", up == "other")], did: vec![] };
+            let mut s = Session { task: "x".into(), window: "two".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+            run(&mut s, Rules::default(), Some(step.clone()), &mut d, &mut Script(vec![key, r#"{"action":"done","text":"ok"}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+            assert_eq!(d.did.first().map(String::as_str), Some("bring two"), "{up}: {:?}", d.did);
+            assert!(d.did[1].contains("Enter"), "{:?}", d.did);
+        }
     }
 
     /// The keyboard moves while the model thinks, or with the window.
