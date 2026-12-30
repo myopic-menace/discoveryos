@@ -1537,9 +1537,119 @@ def s_show(r):
     r.expect(any("June 2026" in str(t.get("got")) for t in model.told), "it did it again, with the new month")
 
 
+# Written by the desktop's programs however well they are.
+NOISE = re.compile(r"libEGL|MESA|dri2|Vulkan|vulkan|zink|GLES|llvmpipe|bluetooth|bluez|upower|UPower|ModemManager|iio-sensor", re.I)
+
+
+def s_everyday(r):
+    """At the real desktop, as a person uses it: every switch both ways, files, a backup, printing, the microphone, and every app in the app list."""
+    r.m.others = [("stick", 4)]
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+
+    def does(cmd, note="", person=False, code=0, wait=300, says=None):
+        """One discovery command; everything it says goes in the log."""
+        full = f"discovery {cmd} < /dev/null 2>&1"
+        got, said = desk(r, full, wait) if person else r.m.run(full, wait=wait)
+        print(f"$ {'' if person else 'sudo '}discovery {cmd}  [{got}]\n{said.rstrip()}")
+        good = (code is None or got == code) and "panicked" not in said and (says is None or says in said)
+        r.expect(good, f"{note or cmd}" + ("" if good else f": [{got}] {said.strip()[-300:]}"))
+        return said
+
+    # Looking, as the person.
+    for cmd in ("", "apps", "backup", "power", "permissions", "drives", "library", "mouse", "about", "keyring", "deck-steam", "scheduler", "power-saver", "sign-in-once",
+                "read-only", "apparmor", "hotspot-updates", "weekly-updates", "unlock-screen", "version", "added --list", "boxes", "dictate status", "android", "windows --list", "mic", "ai", "fix", "report"):
+        does(cmd, person=True, code=None)
+    # Every switch, and back to how it was.
+    for cmd in ("sign-in-once", "hotspot-updates", "weekly-updates", "scheduler", "read-only", "apparmor", "power-saver"):
+        for word in ("off", "on", "off", "on"):
+            does(f"{cmd} {word}")
+    does("hotspot-updates off")
+    for name in ("horizon", "koi", "orbit"):
+        does(f"unlock-screen {name}", wait=600)
+    for name in ("nebula", "cosmic", "starlight"):
+        does(f"icons {name}", person=True)
+    for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
+        does(f"look {name}", person=True)
+        time.sleep(2)
+        r.m.shot(f"look-{name}")
+    # An earlier copy of a file.
+    desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
+    does("home-snapshot", code=None)
+    desk(r, "echo two > ~/Documents/plan.txt")
+    does("history /home/test/Documents/plan.txt", says="plan.txt", code=None)
+    r.m.run("systemctl start discovery-home-snapshot.service")
+    print(r.m.run("echo 1 | discovery restore /home/test/Documents/plan.txt; ls -la /home/test/Documents; head /home/test/Documents/*")[1])
+    # A backup drive, chosen, used, and stopped.
+    r.m.ok("printf 'label: gpt\\n,,L\\n' | sfdisk -q /dev/disk/by-id/virtio-stick && udevadm settle && mkfs.ext4 -q -L Stick /dev/disk/by-id/virtio-stick-part1 && udevadm settle && sleep 3")
+    print(r.m.run("lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS")[1])
+    does("backup choose Stick", code=None)
+    print(r.m.run("bash -c 'discovery --window backup choose < <(echo 0; echo true; sleep 60) 2>&1'", wait=200)[1])
+    does("backup now", code=None, wait=400)
+    does("backup", code=None)
+    r.m.run("mkdir -p /tmp/look; mount -o ro /dev/disk/by-label/Stick /tmp/look && find /tmp/look -maxdepth 6 | head -40; umount /tmp/look")
+    does("backup off", code=None)
+    # A printer: one that writes to a file, and a page printed as the person.
+    print(r.m.run("systemctl is-active cups.socket cups.service cups-browsed.service avahi-daemon; lpstat -r; lpinfo -m 2>/dev/null | head -5; "
+                  "echo 'FileDevice Yes' >> /etc/cups/cups-files.conf; systemctl restart cups; lpadmin -p Test -E -v file:/tmp/printed -m raw; lpstat -p")[1])
+    print(desk(r, "lpadmin -d Test 2>&1; echo hello | lp -d Test 2>&1; sleep 3; lpstat -o; lpstat -d")[1])
+    # Sound: a microphone and speakers there would be on any computer.
+    desk(r, "pactl load-module module-null-sink sink_name=out; pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=mymic channel_map=mono; sleep 1")
+    print(desk(r, "wpctl status | head -60; pactl info")[1])
+    for cmd in ("mic", "mic use 1", "mic fix", "mic test"):
+        does(cmd, person=True, code=None)
+    # Networks: a hotspot, and none at all.
+    print(r.m.run("nmcli -t dev; nmcli -t con show --active; c=$(nmcli -t -f NAME con show --active | head -1); nmcli con mod \"$c\" connection.metered yes; nmcli con up \"$c\"; discovery background-ok; echo background-ok: $?; "
+                  "nmcli con mod \"$c\" connection.metered unknown; nmcli con up \"$c\"; discovery background-ok; echo background-ok: $?")[1])
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(8)
+    for cmd in ("upgrade --check", "library update", "firmware update"):
+        does(cmd, code=None, note=f"{cmd} without a network", wait=200)
+    window(r, "ground-control --page updates", "offline-updates")
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(12)
+    # Every app in the app list opens, and is still there a while later.
+    since = r.m.run("date +%s")[1].strip()
+    apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
+    seen = set()
+    for path in filter(None, map(str.strip, apps)):
+        name = os.path.basename(path)
+        if name in seen:
+            continue
+        seen.add(name)
+        text = r.m.run(f"sed -n '/^\\[Desktop Entry\\]/,/^\\[Desktop Action/p' {shlex.quote(path)}")[1]
+        if re.search(r"^(NoDisplay|Hidden)=true", text, re.M) or "Type=Application" not in text:
+            continue
+        only = re.search(r"^OnlyShowIn=(.*)", text, re.M)
+        if only and "COSMIC" not in only[1]:
+            continue
+        unit = "try-" + re.sub(r"[^A-Za-z0-9]", "-", name)[:40]
+        title = (re.search(r"^Name=(.*)", text, re.M) or ["", name])[1]
+        before = set(desk(r, "ps -u test -o pid= ")[1].split())
+        desk(r, f"systemd-run --user --quiet --collect --unit={unit} gio launch {shlex.quote(path)}; true")
+        time.sleep(12)
+        r.m.shot("app-" + re.sub(r"[^A-Za-z0-9]", "", title)[:20])
+        now = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before]
+        log = desk(r, f"journalctl --user -b --no-pager -o cat -u {unit} | tail -15")[1].strip()
+        print(f"-- {title} ({name}): {sorted({i.split(None, 1)[1] for i in now if len(i.split()) > 1})}\n{log}")
+        desk(r, f"systemctl --user stop {unit}; " + "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in now) + "sleep 2")
+    print(r.m.run(f"coredumpctl list --no-pager --since @{since} 2>&1 | tail -20")[1])
+    # What the logs hold after all of that.
+    print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print("\n== the person's log\n" + "\n".join(i for i in desk(r, "journalctl --user -b -p warning --no-pager -o short-monotonic | cut -c1-260 | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print(desk(r, "systemctl --user --failed --no-pager; systemctl --failed --no-pager; tail -40 /var/log/discovery/discovery.log")[1])
+    r.healthy("after an everyday round")
+
+
 SCENARIOS = {
     "show": s_show,
-    "minimize": s_minimize,
+    "minimize": s_minimize, "everyday": s_everyday,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,

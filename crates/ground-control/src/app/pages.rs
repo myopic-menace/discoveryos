@@ -120,7 +120,13 @@ impl App {
         };
         let side = if self.narrow() { s.space_s } else { s.space_l };
         let pane = container(pane.max_width(PAGE_W)).padding([s.space_xs, side, s.space_l, side]).center_x(Length::Fill);
-        scrollable(pane).id(PAGE_SCROLL.clone()).width(Length::Fill).height(Length::Fill).into()
+        let pane = scrollable(pane).id(PAGE_SCROLL.clone()).width(Length::Fill).height(Length::Fill);
+        // How it goes, or went, stays in sight under the page. At its top it
+        // was out of sight for a switch further down, and pushed every row
+        // down as it came: the next press landed on the wrong one.
+        let own = self.job.as_ref().is_some_and(|j| j.page == self.page) || matches!(self.page, Page::Home | Page::Updates);
+        let line = if own { None } else { self.status_line(self.page) };
+        column![pane].push_maybe(line.map(|l| container(container(l).max_width(PAGE_W)).padding([s.space_xs, side]).center_x(Length::Fill))).into()
     }
 
     /// Asked on top of the page, for the one thing that throws work away.
@@ -446,7 +452,7 @@ impl App {
         let free = self.free();
         let s = &self.settings;
         let set = |which: Switch, can: bool| (free && can).then_some(move |v| Msg::Set(which, v));
-        let mut page = page("Settings", "Sign-in and protection. Each switch asks for your password and can be turned back.").push_maybe(self.status_line(Page::Settings));
+        let mut page = page("Settings", "Sign-in and protection. Each switch asks for your password and can be turned back.");
 
         let mut sign_in = vec![switch(
             "Type the password once",
@@ -743,10 +749,10 @@ impl App {
             (
                 "Android is running",
                 "It stops by itself when no Android app has been open for a while, if that switch is on.",
-                buttons(vec![plain("Open Android", Some(Msg::AndroidUser("open", None))), plain("Stop", Some(Msg::AndroidUser("stop", None)))]),
+                buttons(vec![plain("Open Android", free.then_some(Msg::AndroidUser("open", None))), plain("Stop", free.then_some(Msg::AndroidUser("stop", None)))]),
             )
         } else {
-            ("Android is stopped", "It starts when you open an Android app, or here.", plain("Start", Some(Msg::AndroidUser("start", None))))
+            ("Android is stopped", "It starts when you open an Android app, or here.", plain("Start", free.then_some(Msg::AndroidUser("start", None))))
         };
         let set = |title: &'static str, about: String, on: bool, word: &'static str, yes: &'static str, no: &'static str| {
             switch(title, about, on, free.then_some(move |v: bool| Msg::AndroidRun(["android", word, if v { yes } else { no }].map(String::from).to_vec())))
@@ -805,7 +811,6 @@ impl App {
         }
 
         page("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here.")
-            .push_maybe(self.status_line(Page::Android))
             .push(section("", vec![self.item(state, about, Some(acts))]))
             .push(section("How it works", switches))
             .push(section("In your app list", apps))
@@ -820,7 +825,7 @@ impl App {
     fn personal_page(&self) -> Col<'_> {
         let free = self.free();
         let s = &self.settings;
-        let mut page = page("Personalization", "How DiscoveryOS looks, from the first screen you see.").push_maybe(self.status_line(Page::Personal));
+        let mut page = page("Personalization", "How DiscoveryOS looks, from the first screen you see.");
 
         // Duskfall has one palette and no theme picker (5.120). The row says
         // which look the desktop has, and puts Duskfall back on a desktop
@@ -943,7 +948,6 @@ impl App {
             };
             card(row![mark(tone, 32), label(title, about)].spacing(room()).align_y(Alignment::Center))
         });
-        page = page.push_maybe(self.status_line(Page::Tools));
         let tool = |i: usize| {
             let (verb, name, about, _) = TOOL_LIST[i];
             self.item(name, about, Some(plain(verb, free.then_some(Msg::Tool(i)))))
@@ -1007,7 +1011,7 @@ impl App {
             };
             let mut b = Vec::new();
             if matches!(found, Some((_, _, true))) {
-                b.push(quiet("Remove", Some(Msg::BoxRemove(name.to_string()))));
+                b.push(quiet("Remove", self.free().then(|| Msg::BoxRemove(name.to_string()))));
             }
             b.push(plain("Open terminal", Some(Msg::BoxOpen(cmd))));
             rows.push(self.item(box_title(name), about, Some(buttons(b))));
@@ -1220,7 +1224,7 @@ impl App {
         } else {
             helpers.push(self.item("Claude", "Smarter answers, about 1\u{a2} a question. Needs a key from the Claude Console.", Some(plain("Add key", Some(Msg::KeyOpen(true))))));
         }
-        page = page.push(section("", helpers)).push_maybe(self.status_line(Page::Ai));
+        page = page.push(section("", helpers));
         if c.ready() {
             page = page.push(self.chat_card());
         }
@@ -1306,7 +1310,7 @@ impl App {
     // ---------------------------------------------------------------- apps, backup, help, guide
 
     fn apps_page(&self) -> Col<'_> {
-        let page = page("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.").push_maybe(self.status_line(Page::Apps)).push(section(
+        let page = page("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.").push(section(
             "",
             vec![
                 self.item(
@@ -1370,7 +1374,6 @@ impl App {
             ("File history is off", "Earlier copies of your files are not being kept right now.", Tone::Warn, "Off")
         };
         page("Back up your files", "What is kept for you, and what to add.")
-            .push_maybe(self.status_line(Page::Backup))
             .push(section(
                 "On this drive",
                 vec![
