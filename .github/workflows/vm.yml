@@ -94,7 +94,7 @@ jobs:
           # Small copies in the log too, for where artifacts can't be downloaded.
           for f in shots/*.png; do
             [ -f "$f" ] || continue
-            convert "$f" -resize 640x -quality 60 /tmp/s.jpg || continue
+            convert "$f" -resize 900x -quality 60 /tmp/s.jpg || continue
             echo "BEGIN-JPG $(basename "$f")"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG
           done
       - uses: actions/upload-artifact@v4

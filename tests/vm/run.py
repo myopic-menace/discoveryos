@@ -1458,18 +1458,33 @@ def s_everyday(r):
                 "read-only", "apparmor", "hotspot-updates", "weekly-updates", "unlock-screen", "version", "added --list", "boxes", "dictate status", "android", "windows --list", "mic", "ai", "fix", "report"):
         does(cmd, person=True, code=None)
     # Every switch, and back to how it was.
-    for cmd in ("sign-in-once", "hotspot-updates", "weekly-updates", "scheduler", "read-only", "apparmor", "power-saver"):
+    for word in ("off", "on", "off", "on"):
+        said = r.m.run(f"SUDO_USER=test discovery sign-in-once {word} < /dev/null 2>&1")
+        r.expect(said[0] == 0, f"sign-in-once {word}: {said[1].strip()}")
+    for cmd in ("hotspot-updates", "weekly-updates", "scheduler", "read-only", "apparmor", "power-saver"):
         for word in ("off", "on", "off", "on"):
             does(f"{cmd} {word}")
     does("hotspot-updates off")
     for name in ("horizon", "koi", "orbit"):
         does(f"unlock-screen {name}", wait=600)
+    # The USB stick's Firefox is gone, and so is its place in the panel.
+    pinned = desk(r, "cat ~/.config/cosmic/com.system76.CosmicAppList/v1/favorites")[1]
+    r.expect("firefox" not in pinned or r.m.run("test -e /usr/share/applications/firefox.desktop")[0] == 0, f"nothing is pinned that isn't there: {pinned.split()}")
+    parts = "ps -u test -o comm= | grep -E '^cosmic-(panel|app|launcher)' | sort | uniq -c"
+    before = desk(r, parts)[1]
     for name in ("nebula", "cosmic", "starlight"):
-        does(f"icons {name}", person=True)
+        said = does(f"icons {name}", person=True)
+        r.expect("pkill" not in said, "without a complaint")
+        time.sleep(3)
     for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
         does(f"look {name}", person=True)
         time.sleep(2)
         r.m.shot(f"look-{name}")
+    time.sleep(8)
+    after = desk(r, parts)[1]
+    r.expect(after == before, "the panel and all its parts are back" + ("" if after == before else f": {before} then {after}"))
+    dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
+    r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
     # An earlier copy of a file.
     desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
     does("home-snapshot", code=None)
@@ -1492,7 +1507,9 @@ def s_everyday(r):
     print(desk(r, "lpadmin -d Test 2>&1; echo hello | lp -d Test 2>&1; sleep 3; lpstat -o; lpstat -d")[1])
     # Sound: a microphone and speakers there would be on any computer.
     desk(r, "pactl load-module module-null-sink sink_name=out; pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=mymic channel_map=mono; sleep 1")
-    print(desk(r, "wpctl status | head -60; pactl info")[1])
+    print(desk(r, "wpctl status | head -40")[1])
+    first = desk(r, "for p in $(pgrep -u test -x pipewire); do ps -L -p $p -o cls=,rtprio=,comm=; done")[1]
+    r.expect(re.search(r"^\s*(RR|FF)\s", first, re.M), f"the sound server goes first when the computer is busy: {first.split()}")
     for cmd in ("mic", "mic use 1", "mic fix", "mic test"):
         does(cmd, person=True, code=None)
     # Networks: a hotspot, and none at all.
@@ -1523,17 +1540,19 @@ def s_everyday(r):
         unit = "try-" + re.sub(r"[^A-Za-z0-9]", "-", name)[:40]
         title = (re.search(r"^Name=(.*)", text, re.M) or ["", name])[1]
         before = set(desk(r, "ps -u test -o pid= ")[1].split())
-        desk(r, f"systemd-run --user --quiet --collect --unit={unit} gio launch {shlex.quote(path)}; true")
+        desk(r, f"(setsid gio launch {shlex.quote(path)} > /tmp/{unit}.log 2>&1 &)")
         time.sleep(12)
         r.m.shot("app-" + re.sub(r"[^A-Za-z0-9]", "", title)[:20])
         now = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before]
-        log = desk(r, f"journalctl --user -b --no-pager -o cat -u {unit} | tail -15")[1].strip()
+        log = desk(r, f"tail -n 8 /tmp/{unit}.log | cut -c1-200")[1].strip()
         print(f"-- {title} ({name}): {sorted({i.split(None, 1)[1] for i in now if len(i.split()) > 1})}\n{log}")
-        desk(r, f"systemctl --user stop {unit}; " + "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in now) + "sleep 2")
-    print(r.m.run(f"coredumpctl list --no-pager --since @{since} 2>&1 | tail -20")[1])
+        own = [i for i in now if i.split()[-1] not in ("ps", "bash", "runuser", "sleep")]
+        r.expect(own, f"{title} opens")
+        desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 2")
+    print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
     # What the logs hold after all of that.
-    print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
-    print("\n== the person's log\n" + "\n".join(i for i in desk(r, "journalctl --user -b -p warning --no-pager -o short-monotonic | cut -c1-260 | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print("\n== the person's log\n" + "\n".join(i for i in desk(r, "journalctl --user -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | tail -150")[1].splitlines() if not NOISE.search(i)))
     print(desk(r, "systemctl --user --failed --no-pager; systemctl --failed --no-pager; tail -40 /var/log/discovery/discovery.log")[1])
     r.healthy("after an everyday round")
 
