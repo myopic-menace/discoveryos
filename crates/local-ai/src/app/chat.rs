@@ -53,15 +53,16 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(container(small("Your chats will be here.")).padding([6, 12]));
         }
-        // A row that moved away from under the pointer never says it was left.
-        let list = mouse_area(list).on_exit(Msg::HoverChat(None));
         // In a low window there is no room for the chats by themselves: then
         // everything above Settings scrolls as one.
+        // What scrolls no longer knows of the pointer once that is outside, so
+        // a row can't say that it was left: this around it does.
+        fn left(l: Element<'_, Msg>) -> Element<'_, Msg> { mouse_area(l).on_exit(Msg::HoverChat(None)).into() }
         let low = self.window_height < 560.0 + ui::px(20.0) * 2.0 * self.projects.len().min(5) as f32;
         let chats: Element<Msg> = if low {
-            scrollable(column![top, heading("Projects"), p, heading("Chats"), list].spacing(4)).spacing(4).height(Length::Fill).into()
+            left(scrollable(column![top, heading("Projects"), p, heading("Chats"), list].spacing(4)).spacing(4).height(Length::Fill).into())
         } else {
-            column![top, heading("Projects"), p, heading("Chats"), scrollable(list).spacing(4).height(Length::Fill)].spacing(4).height(Length::Fill).into()
+            column![top, heading("Projects"), p, heading("Chats"), left(scrollable(list).spacing(4).height(Length::Fill).into())].spacing(4).height(Length::Fill).into()
         };
         column![chats, ui::rule(), ui::nav_item(side_row("emblem-system-symbolic", "Settings"), false, Msg::Sheet(Sheet::Settings))].spacing(4).into()
     }
@@ -204,7 +205,10 @@ impl App {
     /// A button that opens one of the menus under it.
     fn menu_button<'a>(&'a self, p: Popup, face: impl Into<Element<'a, Msg>>, width: f32) -> Element<'a, Msg> {
         let open = self.popup == p && self.sheet == Sheet::None;
-        let b = cosmic::widget::button::custom(face).class(theme::Button::Text).selected(open).padding([6, 12]).on_press(Msg::Popup(p));
+        // The window's bar gives it 32: bigger words take from the rim, or
+        // they would stand lower than what is beside them.
+        let rim = (16.0 - ui::px(20.0) / 2.0).clamp(0.0, 6.0);
+        let b = cosmic::widget::button::custom(face).class(theme::Button::Text).selected(open).padding([rim, 12.0]).on_press(Msg::Popup(p));
         let mut pop = popover(b).position(popover::Position::Bottom).on_close(Msg::Popup(Popup::None));
         if open {
             // Never higher or wider than the window has room for.
