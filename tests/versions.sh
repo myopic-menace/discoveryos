@@ -251,7 +251,7 @@ touch "$R6/usr/bin/htop"; echo "colors" > "$R6/etc/htoprc"       # what the pack
 echo "renamed-later" > "$R6/etc/hostname"                         # what the person did afterwards
 check "the change is listed by its command" '"$BIN" undo --list | grep -q "pacman -S htop"'
 cp "$R6/etc/fstab" "$T/fstab" 2>/dev/null || : > "$T/fstab"
-echo 'UUID=12-34  /mnt/My\040Files  ext4  defaults,nofail  0 2  # discovery-drive' >> "$R6/etc/fstab"; mkdir -p "$R6/mnt/My Files"
+printf '%s\n' 'UUID=12-34  /mnt/My\040Files  ext4  defaults,nofail  0 2  # discovery-drive' >> "$R6/etc/fstab"; mkdir -p "$R6/mnt/My Files"
 sleep 1; "$BIN" undo > "$T/out12b" 2>&1 || { cat "$T/out12b"; fail "undo ran"; }
 VU=$(staged); U="$T/top/@sys/$VU"
 check "the undone version lacks what was installed" '[ -n "$VU" ] && [ ! -e "$U/usr/bin/htop" ] && [ ! -e "$U/etc/htoprc" ]'
