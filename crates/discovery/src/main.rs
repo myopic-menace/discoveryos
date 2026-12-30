@@ -3686,6 +3686,8 @@ fn notify(l: &Layout) -> Result<u8> {
         discovery_core::localai_extras::wake_timers(&home);
         // The jobs at set times keep their timer, also when their settings came from a backup.
         let _ = discovery_core::localai_schedule::set_timer(&home);
+        // What waits in the drop folder is tried again (5.161).
+        discovery_core::localai_drop::kick(&home);
     }
     // The rest of the files is on a drive that isn't plugged in: said once a
     // day for two weeks, then only the health check says it (5.153).
@@ -7708,6 +7710,31 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             for s in list {
                 println!("{}: {}\n  {}", s.title, s.when.words(), plan::state(&s, util::now_unix()));
+            }
+            Ok(0)
+        }
+        // The drop folder (5.161): what is in it, on, off, or do it (its service runs this).
+        "drop" => {
+            use discovery_core::localai_drop as drop;
+            match rest.get(1).map(|s| s.as_str()) {
+                Some("run") => {
+                    let n = drop::run(&home);
+                    println!("{n} from the drop folder done.");
+                }
+                Some(w @ ("on" | "off")) => {
+                    drop::switch(&home, w == "on").map_err(discovery_core::util::Error)?;
+                    println!("{}", if w == "on" { format!("Put a file into {} and it is done by itself.", drop::folder(&home).display()) } else { "The drop folder is off. What is in it stays.".into() });
+                }
+                Some(w) => bail!("discovery ai drop: {w} isn't something it does. Use on, off or nothing."),
+                None => {
+                    println!("The drop folder ({}) is {}.", drop::folder(&home).display(), if drop::is_on(&home) { "on" } else { "off. Switch it on with: discovery ai drop on" });
+                    if let Some(n) = drop::now() {
+                        println!("Working on {}: {}", n.name, n.words);
+                    }
+                    for e in drop::entries(&home) {
+                        println!("{}: {}\n  {}", e.name, e.words, e.place.display());
+                    }
+                }
             }
             Ok(0)
         }
