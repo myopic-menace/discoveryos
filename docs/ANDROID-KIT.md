@@ -42,6 +42,7 @@ picture), `try` (a list of such tests in one go) and `docs`. Nothing is ever
 written into the project; building runs nothing of it.
 
 A web page inside an app isn't drawn by `look` and `try`.
+When an app asks for a permission they answer yes, if its manifest lists it.
 
 ## Signing, and updating an app that is on a phone
 
