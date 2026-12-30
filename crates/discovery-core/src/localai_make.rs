@@ -627,6 +627,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         return Err("Say what to change: a list of find and replace.".into());
     }
     let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     // The table was put into commas when it was saved; the model still has
     // it as it typed it.
     let plain = sheet && !text.contains('|') && !text.contains("  ");
@@ -636,6 +637,11 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         // "pine stool,26.50" taken out means the row it starts.
         if let Some(t) = Some(&text).filter(|_| sheet && r.trim().is_empty()).and_then(|t| without_row(t, f)) {
             text = t;
+            continue;
+        }
+        // "Change garlic to onions", and the line is there twice: both.
+        if text.matches(f.as_str()).count() > 1 && everywhere(&asked, &text, &[(f.clone(), r.clone())]) {
+            text = text.replace(f.as_str(), r);
             continue;
         }
         text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed{}.", n + 1, changes.len(), if changes.len() > 1 { ", by the other changes neither: send all of them again" } else { "" }))?;
@@ -650,7 +656,6 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
             return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed: send all the changes again."));
         }
     }
-    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     if let Some(t) = total_put_right(&before, &text).filter(|_| sheet) {
         text = t;
     }
@@ -758,6 +763,12 @@ fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
             let pad = if put.starts_with([' ', '\t']) { "" } else { pad.as_str() };
             Ok(format!("{}{pad}{put}{}", &text[..start], &text[end..]))
         }
+        // The first line is there, and others follow it than the model thinks.
+        [] if want.len() > 1 && at.iter().any(|(_, l)| l.trim() == want[0]) => {
+            let from = at.iter().position(|(_, l)| l.trim() == want[0]).unwrap_or(0);
+            let now: String = at[from..].iter().take(want.len().clamp(3, 12)).map(|(_, l)| *l).collect();
+            Err(format!("these {} lines don't follow each other in the file. From \u{201c}{}\u{201d} on it reads:\n{}\nPut in find only lines that stand together there; one line is enough.", want.len(), short(find), now.trim_end()))
+        }
         [] => Err(format!("\u{201c}{}\u{201d} isn't in the file. {}", short(find), match nearest(text, find) {
             Some(l) => format!("The line most like it is: \u{201c}{l}\u{201d}. Copy that exactly, stars and all."),
             None => "Copy the lines exactly as they are, or look them up with look_in_file.".into(),
@@ -841,6 +852,11 @@ fn changes_find_their_place() {
     assert!(replace_one(t, "Garlic: planted in the autumn months", "x").unwrap_err().contains("**Garlic**: planted in autumn"));
     let c = [("Garlic: planted".to_string(), "Onions: planted".to_string())];
     assert!(still_there("Onions: planted\nWe like garlic's smell.", &c, "Change garlic to onions").unwrap().contains("We like garlic's smell"));
+    let e = replace_one("- a one\n- b two\n- c three\n", "- a one\n- c three", "x").unwrap_err();
+    assert!(e.contains("don't follow each other") && e.contains("- a one\n- b two\n- c three"), "{e}");
+    let one = [("- Garlic: in May".to_string(), "- Onions: in May".to_string())];
+    let twice = "- Garlic: in May\n- Kale\n- Garlic: in May\n";
+    assert!(everywhere("Change garlic to onions", twice, &one) && !everywhere("Change the first garlic to onions", twice, &one));
     let still = "Onions: planted\nWe like garlic's smell.";
     assert!(everywhere("Change garlic to onions and leave the rest.", still, &c) && !everywhere("Change garlic to onions on slide 2 only.", still, &c) && !everywhere("Make the garlic part shorter", still, &c));
     assert_eq!(still_in(&["\u{201c}garlic\u{201d} is still in: \u{201c}We like garlic\u{201d}. Change those too.".into()]).as_deref(), Some("garlic"));
