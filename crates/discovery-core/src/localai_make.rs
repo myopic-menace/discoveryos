@@ -80,10 +80,54 @@ fn kind_of(file: &str) -> Option<Kind> {
     })
 }
 
+/// "**Slide 2: When we meet**" and what is on it, as a deck: `# When we
+/// meet` with --- before it. The offer to save it at the end goes.
+fn spoken_slides(text: &str) -> Option<String> {
+    let title = |l: &str| -> Option<String> {
+        let l = l.trim().trim_matches(|c| c == '#' || c == '*' || c == ' ');
+        let rest = l.get(..6).filter(|s| s.eq_ignore_ascii_case("slide ")).map(|_| &l[6..])?;
+        let n = rest.chars().take_while(char::is_ascii_digit).count();
+        let t = rest.get(n..)?.trim_start_matches([':', '.', '-', '\u{2013}', '\u{2014}', ' ', '*']).trim();
+        (n > 0 && !t.is_empty()).then(|| t.to_string())
+    };
+    if text.lines().filter(|l| title(l).is_some()).count() < 3 || text.lines().any(|l| l.trim_start().starts_with("# ")) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut any = false;
+    for l in text.trim().lines().filter(|l| l.trim() != "---") {
+        if let Some(t) = title(l) {
+            out.push_str(&if any { format!("\n---\n\n# {t}\n") } else { format!("# {t}\n") });
+            any = true;
+        } else {
+            out.push_str(l.trim_end());
+            out.push('\n');
+        }
+    }
+    let out = out.trim_end();
+    Some(match out.rsplit_once("\n\n") {
+        Some((a, last)) if last.ends_with('?') && !last.contains('\n') => a.trim_end().to_string(),
+        _ => out.to_string(),
+    })
+}
+
+#[test]
+fn slides_told_in_words_become_a_deck() {
+    let chat = Chat { msgs: vec![localai::Msg::ask("Make a three-slide deck about our book club.")], ..Default::default() };
+    let told = "Here it is:\n\n**Slide 1: Welcome**  \n- Led by Priya  \n\n**Slide 2: When we meet**\n- First Tuesday\n\n### Slide 3 - The book\n- Middlemarch\n\nWould you like me to save this as a `.pptx` file?";
+    let (before, name, body, after) = written_out(&chat, told).unwrap();
+    assert_eq!((before.as_str(), name.as_str(), after.as_str()), ("Here it is:", "welcome.pptx", ""));
+    let d = slides::read(&body);
+    assert!(d.slides.len() == 3 && body.contains("# The book\n- Middlemarch") && !body.contains("Would you"), "{body}");
+    assert!(spoken_slides("Slide 2 is too full.").is_none());
+}
+
 /// A file written into the answer instead of saved, as small models do: what
 /// came before it, its name, the file itself, and what came after.
 pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, String)> {
     let k = asked_for(&chat.msgs.iter().rev().find(|m| m.user)?.text)?;
+    let spoken = Some(text).filter(|_| k == Kind::Slides).and_then(spoken_slides);
+    let text = spoken.as_deref().unwrap_or(text);
     let low = text.to_ascii_lowercase();
     let (from, to) = match k {
         Kind::Infographic if !low.contains("<html") => {
