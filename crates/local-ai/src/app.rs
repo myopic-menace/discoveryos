@@ -1718,7 +1718,9 @@ impl App {
             self.model().is_some_and(|m| !m.online || !self.prefs.offline)
         };
         if !available {
-            self.notice = Some(if self.prefs.offline || self.auto() {
+            self.notice = Some(if self.loaded && self.models.is_empty() && self.place.missing.is_none() {
+                "There's no model on this computer yet. Get one in Settings \u{203a} Models; what you typed stays here.".into()
+            } else if self.prefs.offline || self.auto() {
                 "Choose a model on this computer in Settings › Models before sending.".into()
             } else {
                 "Choose an available model at the top of this chat or open Settings › Models.".into()
