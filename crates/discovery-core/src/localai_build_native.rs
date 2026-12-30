@@ -176,7 +176,7 @@ fn try_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<
 
 /// Only the Android kit can turn the clock on. A timer that forgot the day's
 /// time at the second start passed every test there was without it.
-const WAIT: &str = "wait: time passes at once, like \"wait 5 minutes\" or \"wait 1 day\". Whatever counts time or belongs to a day (a timer, today's total, a streak) gets a test with it that does it twice and sees the sum: start, wait 5 minutes, stop, start, wait 2 minutes, stop, see 7; and one for the next day.";
+const WAIT: &str = "wait: time passes at once, like \"wait 5 minutes\" or \"wait 1 day\". Whatever counts time or belongs to a day (a timer, today's total, a streak) gets a test with it that does it twice and sees the sum: start, wait 5 minutes, stop, start, wait 2 minutes, stop, see 7; and one for the next day.\nhome screen: leaves the app, and from then on it's the app's widget that is seen and pressed: \"home screen\", \"see Row 1 of 3\", \"press Count a row\" (a picture goes by its contentDescription). \"key Back\" is the app again. Test a widget that way, never in the app.";
 
 pub(crate) fn steps() -> String {
     format!("{} {WAIT}", STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back"))
@@ -607,7 +607,7 @@ fn read_steps(text: &str) -> (Vec<(String, Vec<Step>)>, Vec<String>) {
             Step::See(rest(3))
         } else if low.starts_with("gone ") || low.starts_with("gone:") {
             Step::Gone(rest(4))
-        } else if ["press ", "fill ", "key ", "at ", "wait "].iter().any(|w| low.starts_with(w)) {
+        } else if ["press ", "fill ", "key ", "at ", "wait "].iter().any(|w| low.starts_with(w)) || low == "home screen" {
             Step::Do(l.to_string())
         } else {
             odd.push(l.chars().take(80).collect());
@@ -859,8 +859,8 @@ mod tests {
     #[test]
     fn time_can_pass_in_a_test_on_a_phone() {
         assert!(steps().contains("wait 5 minutes") && !STEPS.contains("wait:"));
-        let (t, odd) = read_steps("test: timer\npress Start\nwait 5 minutes\nsee 0:05\n");
-        assert!(odd.is_empty() && matches!(&t[0].1[1], Step::Do(w) if w == "wait 5 minutes"));
+        let (t, odd) = read_steps("test: timer\npress Start\nwait 5 minutes\nsee 0:05\nhome screen\nsee 5\n");
+        assert!(odd.is_empty() && t[0].1.len() == 5 && matches!(&t[0].1[1], Step::Do(w) if w == "wait 5 minutes"));
     }
 
     #[test]
