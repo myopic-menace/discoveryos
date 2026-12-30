@@ -436,3 +436,19 @@ fn what_is_broken_is_said_again_after_an_answer_that_did_not_fit() {
     goes_on(true, &mut said, &mut still);
     assert!(goes_on(false, &mut said, &mut still).starts_with("Nothing of your answer") && said.is_empty());
 }
+
+/// Its questions and its plan wait for an answer, so it isn't there where
+/// nobody is: a job set for a time, one done overnight.
+#[test]
+fn nothing_is_built_where_nobody_can_answer() {
+    let (stop, prefs) = (std::sync::atomic::AtomicBool::new(false), crate::localai::Prefs::default());
+    let home = std::env::temp_dir().join(format!("forge-nobody-{}", std::process::id()));
+    let mut chat = crate::localai::Chat { msgs: vec![crate::localai::Msg::ask("Make me an app for my plants")], ..Default::default() };
+    let on = |chat: &crate::localai::Chat| {
+        let ctx = Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &Default::default() };
+        (offered(&ctx), tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words)
+    };
+    assert!(on(&chat).0);
+    chat.tools_off = vec!["computer".into(), "later".into()];
+    assert_eq!(on(&chat), (false, "Apps are built at the computer".into()));
+}

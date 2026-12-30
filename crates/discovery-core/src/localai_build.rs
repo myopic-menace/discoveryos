@@ -1698,6 +1698,10 @@ fn pending(home: &Path, chat: &str) -> Option<Project> {
 /// Is the builder worth offering here? Where an app comes up, where one was
 /// built before in this chat, or where one it made is named.
 pub fn offered(ctx: &Ctx) -> bool {
+    // On a schedule or overnight its questions would wait for nobody.
+    if crate::localai::no_screen(ctx.chat) {
+        return false;
+    }
     let made = projects(ctx.home);
     crate::localai_tools::own_words(ctx.chat).any(|t| {
         let low = format!(" {} ", t.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
@@ -1734,7 +1738,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         return no("Apps are built in an ordinary chat, where they are kept. Tell the person to ask there.", "Not in a private chat");
     }
     // Nobody is there to see it, or somebody else's words set it off.
-    if ctx.chat.phone || !ctx.chat.parent.is_empty() || ctx.chat.outside {
+    if ctx.chat.phone || !ctx.chat.parent.is_empty() || ctx.chat.outside || crate::localai::no_screen(ctx.chat) {
         return no("Apps are only built in a chat at the computer. Tell the person to ask there.", "Apps are built at the computer");
     }
     if !page::available() {
