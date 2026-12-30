@@ -1,6 +1,16 @@
 {
-  "version": "5.165",
+  "version": "5.166",
   "history": [
+    {
+      "version": "5.166",
+      "date": "2026-12-30",
+      "changes": [
+        "When Local AI made several changes to a file in one answer, only the last one was in the new file. Now all of them are. The file from before was always kept",
+        "Local AI makes the change to a sheet or document that it says it made, and \"change garlic to onions\" also works when the same line is there twice",
+        "After switching the look and back again, title bars and borders no longer keep the colors in between until you sign in again",
+        "A power cut while moving Local AI's models no longer stops you from moving its voices later, and AppArmor stays off after one when you turned it off"
+      ]
+    },
     {
       "version": "5.165",
       "date": "2026-12-30",
