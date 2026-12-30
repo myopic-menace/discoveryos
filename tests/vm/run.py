@@ -1387,8 +1387,10 @@ def s_show(r):
     r.expect(until(lambda: any(t.get("got") == "may 2026" and t.get("secret") == "swordfish9" for t in model.told), 15), f"the page has it all: {model.told}")
     time.sleep(5)
     # Done, on the bar.
-    r.m.press(*find("done", ACCENT, (0.3, 0, 0.8, 0.14)))
+    r.m.press(*find("done", ACCENT, (0.67, 0.01, 0.73, 0.1)))
     r.check(until(lambda: any("did a job on their computer once" in q for q in model.said), 90), "it writes the steps down")
+    # Alone on the screen, its window has room for the whole form.
+    r.m.run("pkill -u test -f '[z]en|[f]irefox'")
     time.sleep(6)
     said = "\n".join(model.said)
     asked = next(q for q in model.said if "did a job on their computer once" in q)
