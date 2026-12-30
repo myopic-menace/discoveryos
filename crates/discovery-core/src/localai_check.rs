@@ -358,7 +358,7 @@ fn same(a: Shown, b: f64) -> bool {
     near(a.value) || a.percent && near(a.value / 100.0)
 }
 
-const NUMBER_WORDS: [&str; 22] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "half", "twice", "double", "triple", "quarter", "dozen", "third"];
+const NUMBER_WORDS: [&str; 26] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "sixteen", "twenty", "thirty", "forty", "fifty", "half", "twice", "double", "triple", "thrice", "quarter", "dozen", "third", "fourth", "fifth"];
 
 /// Does this question call for working something out?
 pub fn asks_math(q: &str) -> bool {
@@ -368,13 +368,19 @@ pub fn asks_math(q: &str) -> bool {
         return false;
     }
     let low = q.to_lowercase();
-    let t = format!(" {} ", low.replace(['.', ',', '?', '!', '\n', ':', ';', '(', ')'], " "));
+    let t = format!(" {} ", low.replace(['.', ',', '?', '!', '\n', ':', ';', '(', ')', '-'], " "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
-    if has(&[" code", "python", "javascript", "function that", "script", " program ", "regex", " sql", " essay", " poem", " story about", "recipe", "translate"]) {
+    if has(&["python", "javascript", "function that", "regex", " sql", "translate", " write a ", " write me ", " write an "]) {
         return false;
     }
     let digits = numbers(q).len();
     let said = t.split_whitespace().filter(|w| NUMBER_WORDS.contains(&w.trim_end_matches('s'))).count();
+    // Words about something to write, unless they stand in a sum to work out:
+    // "his recipe takes 6 lemons and he makes 4 gallons, how many lemons".
+    let counted = digits + said >= 3 && q.contains('?') && has(&["how many", "how much", "how long", "how far"]);
+    if !counted && has(&[" code", "script", " program ", " essay", " poem", " story about", "recipe"]) {
+        return false;
+    }
     let written = low.contains(|c: char| "+*/=^\u{d7}\u{f7}%".contains(c)) && digits >= 2;
     let asks = has(&["how many", "how much", "how long", "how far", "how fast", "how old", "how tall", "calculate", "work out", "what is the", "what's the", "what will", "what was", "total", "percent", "average", "on average", "remain", " left", "altogether", "interest", "probability", "odds ", "chance", "area", "volume", "perimeter", "solve", "find ", "cost", " sum ", "ratio", "per hour", "per month", "divided", " times ", "multiplied", " plus ", " minus ", "square root", "monthly payment", "split"]);
     digits + said >= 2 && (written || asks) || digits >= 1 && has(&["square root", "factorial", "cube root", "squared", "prime factor"])
@@ -1118,10 +1124,10 @@ mod tests {
 
     #[test]
     fn only_questions_to_work_out_are_worked_out_twice() {
-        for q in ["A shop sells 3 boxes of 24 eggs. How many eggs?", "What's 17% of 240?", "If I save $50 a month at 4% for ten years, how much will I have?", "12*37", "What is the square root of 2025?", "Split a bill of $84 between three people"] {
+        for q in ["A shop sells 3 boxes of 24 eggs. How many eggs?", "What's 17% of 240?", "If I save $50 a month at 4% for ten years, how much will I have?", "12*37", "What is the square root of 2025?", "Split a bill of $84 between three people", "His recipe for a gallon takes 6 lemons. He makes 4 gallons and 1 more, how many lemons does he need?"] {
             assert!(asks_math(q), "{q}");
         }
-        for q in ["How are you?", "How many people live in Denver?", "What happened in 1969 and 1972?", "Write a Python function that adds 2 and 3", "Write a story about 3 bears and 7 dwarves", "Tell me about World War 2", "Plan a trip for two"] {
+        for q in ["How are you?", "How many people live in Denver?", "What happened in 1969 and 1972?", "Write a Python function that adds 2 and 3", "Write a story about 3 bears and 7 dwarves", "Tell me about World War 2", "A recipe for 4 people with 2 onions", "Write a script that counts how many of 3, 5 and 7 are odd?", "Plan a trip for two"] {
             assert!(!asks_math(q), "{q}");
         }
     }
@@ -1211,7 +1217,12 @@ mod tests {
         for l in std::fs::read_to_string(std::env::var("CHECK_RIGHT").unwrap()).unwrap().lines() {
             let v: Value = serde_json::from_str(l).unwrap();
             n += 1;
-            if let Some(t) = v["text"].as_str() {
+            if let Some(q) = v["q"].as_str() {
+                if !asks_math(q) {
+                    bad += 1;
+                    println!("{q}\n");
+                }
+            } else if let Some(t) = v["text"].as_str() {
                 let o = off(t);
                 if !o.is_empty() {
                     bad += 1;
