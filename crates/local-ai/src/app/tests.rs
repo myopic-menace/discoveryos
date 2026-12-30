@@ -1634,3 +1634,30 @@ fn a_new_chat_is_seen_when_it_is_asked_for() {
     assert!(a.renaming.is_none() && !stop.load(Ordering::Relaxed));
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+/// A fault nobody thought of, in the middle of an answer: the window hears
+/// that it ended, keeps what came, and can be asked again. (It used to close.)
+#[test]
+fn an_answer_that_trips_leaves_the_window_usable() {
+    let mut a = app("trips");
+    a.chat.msgs = vec![Turn::ask("What is a comet?"), Turn::default()];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+    let images = a.images.clone();
+    std::thread::spawn(move || answer_or_say(&tx, |tell| {
+        let _in_use = images;
+        tell(Event::Text("A ball of".into()));
+        panic!("a test");
+    })).join().expect("the fault stays inside");
+    while let Ok(e) = rx.try_recv() {
+        let _ = a.step(Msg::Engine(e));
+    }
+    assert!(a.busy.is_none() && !a.answering());
+    let last = a.chat.msgs.last().unwrap();
+    assert!(last.text == "A ball of" && last.error.contains("Try again") && !last.stopped, "{last:?}");
+    assert!(a.can_retry());
+    // It is on the drive as well, and the window draws it.
+    assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.last().unwrap().text, "A ball of");
+    let _ = a.messages_view();
+    let _ = std::fs::remove_dir_all(&a.home);
+}

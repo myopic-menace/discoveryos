@@ -566,11 +566,18 @@ fn manifest(b: &[u8], id: &str, name: &str, code: u32, needs: &[&str]) -> Option
 fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
     let d = localai::data_dir(home).join("android-key");
     let (k, c) = (d.join("key.pem"), d.join("cert.der"));
-    if k.is_file() && c.is_file() {
-        return Ok((k, c));
-    }
     if !util::have("openssl") {
         return Err("Signing the app needs openssl, which isn't on this computer.".into());
+    }
+    let reads = |args: &[&str], f: &Path| Command::new("openssl").args(args).arg(f).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if k.is_file() && c.is_file() {
+        if reads(&["pkey", "-noout", "-in"], &k) && reads(&["x509", "-inform", "DER", "-noout", "-in"], &c) {
+            return Ok((k, c));
+        }
+        // Damaged: nothing could be signed with it ever again.
+        for f in [&k, &c] {
+            fs::rename(f, f.with_file_name(format!("{}.damaged", f.file_name().unwrap_or_default().to_string_lossy()))).map_err(|e| e.to_string())?;
+        }
     }
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(&d).and_then(|_| fs::set_permissions(&d, fs::Permissions::from_mode(0o700))).map_err(|e| e.to_string())?;
@@ -581,6 +588,9 @@ fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
         return Err("The key that signs apps couldn't be made.".into());
     }
     let _ = fs::set_permissions(&kn, fs::Permissions::from_mode(0o600));
+    // On the drive before they get their names, for a power cut right after.
+    let safe = |f: &Path| fs::File::open(f).and_then(|f| f.sync_all());
+    safe(&kn).and_then(|_| safe(&cn)).map_err(|e| e.to_string())?;
     fs::rename(&cn, &c).and_then(|_| fs::rename(&kn, &k)).map_err(|e| e.to_string())?;
     Ok((k, c))
 }
@@ -692,6 +702,29 @@ mod tests {
         assert!(a.icon.ends_with("</svg>"), "{}", a.icon);
         assert_eq!(app_id(Path::new("/x/plant-care-v3.apk")), app_id(Path::new("plant-care.html")));
         assert_eq!(about("<p>hi", Path::new("tip-calculator.apk")).name, "Tip Calculator");
+    }
+
+    /// A key a power cut left empty would stop every app from then on.
+    #[test]
+    fn a_damaged_key_is_put_aside_for_a_new_one() {
+        if !util::have("openssl") {
+            eprintln!("skipped: no openssl here");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("discovery-apk-key-{}", std::process::id()));
+        let f = d.join("a.apk");
+        make(&d, &f, PAGE).unwrap();
+        let keys = localai::data_dir(&d).join("android-key");
+        let first = fs::read(keys.join("cert.der")).unwrap();
+        make(&d, &f, PAGE).unwrap();
+        assert_eq!(fs::read(keys.join("cert.der")).unwrap(), first, "a good key stays");
+        for n in ["key.pem", "cert.der"] {
+            fs::write(keys.join(n), "").unwrap();
+            make(&d, &f, PAGE).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(keys.join(format!("{n}.damaged")).exists());
+            assert!(fs::metadata(keys.join(n)).unwrap().len() > 0, "{n}");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Whole when it's made: the sums, the signature and the manifest are

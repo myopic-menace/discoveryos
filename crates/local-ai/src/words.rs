@@ -29,7 +29,7 @@ static WORKING: Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>> = Mutex::new(N
 /// The window was closed in the middle of an answer: the question, with the
 /// highlighted words in it, is a file until its program ends. Neither stays.
 fn end_work() {
-    let Some((stop, ended)) = WORKING.lock().ok().and_then(|mut w| w.take()) else { return };
+    let Some((stop, ended)) = discovery_core::util::held(&WORKING).take() else { return };
     stop.store(true, Ordering::Relaxed);
     let began = std::time::Instant::now();
     while !ended.load(Ordering::Relaxed) && began.elapsed().as_millis() < 1000 {
@@ -133,13 +133,11 @@ impl Words {
         self.answers.push(Answer { job, text: String::new(), done: false });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let ended = Arc::new(AtomicBool::new(false));
-        if let Ok(mut w) = WORKING.lock() {
-            *w = Some((stop.clone(), ended.clone()));
-        }
+        *discovery_core::util::held(&WORKING) = Some((stop.clone(), ended.clone()));
         std::thread::spawn(move || {
-            let r = w::work(&m, &j, &words, &stop, &mut |t| {
+            let r = discovery_core::util::caught(|| w::work(&m, &j, &words, &stop, &mut |t| {
                 let _ = tx.unbounded_send(Msg::Bit(n, t.to_string()));
-            });
+            })).unwrap_or_else(|| Err("Something went wrong with that. Try again.".into()));
             ended.store(true, Ordering::Relaxed);
             let _ = tx.unbounded_send(Msg::Done(n, r));
         });

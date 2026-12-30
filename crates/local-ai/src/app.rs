@@ -42,6 +42,7 @@ use discovery_core::localai_words as words;
 use discovery_core::localai_phone as phone;
 use discovery_core::localai_panel as panel;
 use discovery_core::localai_voice::{self as voice, Heard};
+use discovery_core::util::{caught, held};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -217,7 +218,7 @@ impl Speaker {
                 if s1.load(Ordering::Relaxed) {
                     break;
                 }
-                match voice::say_to_file(&home, &t, &voice_key, speed) {
+                match caught(|| voice::say_to_file(&home, &t, &voice_key, speed)).unwrap_or_else(|| Err(TRIPPED.into())) {
                     Ok(w) => {
                         if wav_tx.send(w).is_err() {
                             break;
@@ -241,7 +242,7 @@ impl Speaker {
                     let _ = std::fs::remove_file(&w);
                     continue;
                 }
-                let r = voice::play(&w, &s2, &pa2);
+                let r = caught(|| voice::play(&w, &s2, &pa2)).unwrap_or_else(|| Err(TRIPPED.into()));
                 sentence_done(&p2, &sp2, &s2);
                 if let Err(e) = r {
                     let _ = done_tx.unbounded_send(Some(e));
@@ -1209,7 +1210,7 @@ impl App {
             std::thread::spawn(voice::tidy_echo_cancel);
         }
         // The offline library's small server, so it is ready by the first question.
-        let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        discovery_core::util::let_go(std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()));
         // The meaning search over the shared folders catches up on changed
         // files now and then (5.122), in a quiet process of its own.
         if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
@@ -1834,9 +1835,7 @@ impl App {
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
         std::thread::spawn(move || {
-            ai::run_with_images(&req, &stop, images, &mut |e| {
-                let _ = tx.unbounded_send(e);
-            });
+            answer_or_say(&tx, |tell| ai::run_with_images(&req, &stop, images, tell));
         });
         Task::batch([Task::run(rx, Msg::Engine), speech])
     }
@@ -1919,9 +1918,12 @@ impl App {
         self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
-            voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
+            let heard = caught(|| voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
                 let _ = tx.unbounded_send(h);
-            });
+            }));
+            if heard.is_none() {
+                let _ = tx.unbounded_send(Heard::Failed(TRIPPED.into()));
+            }
         });
         Task::run(rx, Msg::Heard)
     }
@@ -2801,6 +2803,7 @@ impl App {
             // program on this computer.
             Msg::Link(u) if link_opens(u.as_str()) => open(u.as_str()),
             Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
+            Msg::OpenFile(f) if !Path::new(&f).exists() => self.notice = Some("That file isn't there any more. It may have been moved or deleted.".into()),
             Msg::OpenFile(f) => open(&f),
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| match r {
                 Ok(to) => Msg::FileSaved(f.clone(), to),
@@ -2948,7 +2951,7 @@ impl App {
                 }
             }
             Msg::McpHelper(pkg) => {
-                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", pkg]).spawn();
+                discovery_core::util::let_go(std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", pkg]));
                 self.notice = Some(format!("Enter your password to add {pkg}; then press Add again."));
             }
             Msg::McpName(t) => self.mcp.name = t,
@@ -3009,7 +3012,7 @@ impl App {
                 let dst = dir.join(p.file_name().unwrap_or_default());
                 // One already in that folder stays as it is: copied onto itself it would be emptied.
                 let there = p.canonicalize().is_ok_and(|a| dst.canonicalize().is_ok_and(|b| a == b));
-                let copied = if there { Ok(0) } else { std::fs::copy(&p, &dst) };
+                let copied = if there { Ok(()) } else { discovery_core::util::copy_over(&p, &dst) };
                 if let Err(e) = copied {
                     self.notice = Some(format!("The tool couldn't be added ({e})."));
                 } else {
@@ -3139,9 +3142,9 @@ impl App {
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
-                    let r = ai::pull(&id, &stop, &mut |c, t| {
+                    let r = caught(|| ai::pull(&id, &stop, &mut |c, t| {
                         let _ = tx2.unbounded_send(PullEvent::Progress(c, t));
-                    });
+                    })).unwrap_or_else(|| Err(TRIPPED.into()));
                     let _ = tx.unbounded_send(PullEvent::Done(r.err()));
                 });
                 return Task::run(rx, Msg::Pulled);
@@ -3562,9 +3565,9 @@ impl App {
                     self.computer_running = true;
                     let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                     std::thread::spawn(move || {
-                        let words = pc::answer(&h, &id, true, &AtomicBool::new(false), &mut |w| {
+                        let words = caught(|| pc::answer(&h, &id, true, &AtomicBool::new(false), &mut |w| {
                             let _ = tx.unbounded_send(Msg::ComputerSays(w.to_string()));
-                        });
+                        })).unwrap_or_else(|| TRIPPED.into());
                         let _ = tx.unbounded_send(Msg::ComputerDone(id, words));
                     });
                     return Task::run(rx, |m| m);
@@ -3834,9 +3837,9 @@ impl App {
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
-                    let r = addons::install(&h, &a, &stop, &mut |d, t| {
+                    let r = caught(|| addons::install(&h, &a, &stop, &mut |d, t| {
                         let _ = tx2.unbounded_send(AddonEvent::Progress(d, t));
-                    });
+                    })).unwrap_or_else(|| Err(TRIPPED.into()));
                     let _ = tx.unbounded_send(AddonEvent::Done(r.err()));
                 });
                 return Task::run(rx, Msg::AddonEvent);
@@ -4022,12 +4025,12 @@ impl App {
                 }
             }
             Msg::GetBridge => {
-                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", "bridge"]).spawn();
+                discovery_core::util::let_go(std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", "bridge"]));
                 self.mail.error = Some("Enter your computer's password to add Proton Mail Bridge. Then press Open Bridge and sign in there with your Proton account.".into());
             }
             Msg::OpenBridge => {
                 let prog = ["protonmail-bridge", "proton-mail-bridge", "protonmail-bridge-core"].into_iter().find(|p| discovery_core::util::have(p)).unwrap_or("protonmail-bridge");
-                let _ = std::process::Command::new(prog).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                discovery_core::util::let_go(std::process::Command::new(prog).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()));
             }
             Msg::MailForget => {
                 if let Err(e) = td::forget_mail(&self.home) {
@@ -4641,7 +4644,7 @@ impl App {
                 return self.look_at_index();
             }
             Msg::IndexScans => {
-                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "scans"]).spawn();
+                discovery_core::util::let_go(std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "scans"]));
                 self.notice = Some("Enter your password to add the reader for scans; it is read at the next update.".into());
             }
             Msg::BookOn(name, on) => {
@@ -4763,7 +4766,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 let name = src.file_name().map(|n| n.to_os_string()).unwrap_or_default();
                 let to = discovery_core::localai_tools::unique(&dir.join(name));
-                match std::fs::copy(&src, &to) {
+                match discovery_core::util::copy_over(&src, &to) {
                     Ok(_) => {
                         self.saved.insert(f, to.display().to_string());
                     }
@@ -4835,9 +4838,9 @@ impl App {
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
-                    let r = addons::install(&h, &a, &stop, &mut |d, t| {
+                    let r = caught(|| addons::install(&h, &a, &stop, &mut |d, t| {
                         let _ = tx2.unbounded_send(AddonEvent::Progress(d, t));
-                    });
+                    })).unwrap_or_else(|| Err(TRIPPED.into()));
                     let _ = tx.unbounded_send(AddonEvent::Done(r.err()));
                 });
                 return Task::run(rx, Msg::AddonEvent);
@@ -5386,7 +5389,7 @@ fn link_opens(url: &str) -> bool {
 }
 
 fn open(target: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    discovery_core::util::let_go(std::process::Command::new("xdg-open").arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()));
 }
 
 /// The question box's keys: Return sends (or carries on a list), Shift + Return
@@ -5465,7 +5468,7 @@ async fn save_copy(src: PathBuf) -> Result<Option<String>, String> {
     if f.path().canonicalize().is_ok_and(|to| src.canonicalize().is_ok_and(|s| s == to)) {
         return Ok(Some(f.path().display().to_string()));
     }
-    std::fs::copy(&src, f.path()).map_err(|e| format!("The file couldn't be saved there ({e})."))?;
+    discovery_core::util::copy_over(&src, f.path()).map_err(|e| format!("The file couldn't be saved there ({e})."))?;
     Ok(Some(f.path().display().to_string()))
 }
 
@@ -5572,6 +5575,21 @@ const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Msg::ShowNewText once REDRAW_EVERY has passed, so the last words before
 /// a pause are not left undrawn until the next ones come.
+/// What is said when a piece of work met something nobody thought of.
+const TRIPPED: &str = "Something went wrong inside Local AI, so that stopped. Nothing else was touched; please try again.";
+
+/// The answer's worker: whatever happens in it, the window hears that it ended.
+fn answer_or_say(tx: &iced::futures::channel::mpsc::UnboundedSender<Event>, work: impl FnOnce(&mut dyn FnMut(Event))) {
+    let done = caught(|| {
+        work(&mut |e| {
+            let _ = tx.unbounded_send(e);
+        })
+    });
+    if done.is_none() {
+        let _ = tx.unbounded_send(Event::Done(Some("Something went wrong inside Local AI while it was answering. Press Try again, or ask in another way.".into())));
+    }
+}
+
 /// A message for itself, in so many milliseconds.
 fn later(ms: u64, msg: Msg) -> Task<Msg> {
     let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
