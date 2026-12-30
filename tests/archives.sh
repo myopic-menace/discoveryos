@@ -1,5 +1,5 @@
 #!/bin/bash
-# A double-click on a zip or tar file: unpacked beside it, never over anything.
+# A zip or tar file opened from an app: unpacked beside it, never over anything.
 set -eu
 cd "$(dirname "$0")/.."
 bin=$PWD/iso/airootfs/usr/lib/discovery/bin/open-archive

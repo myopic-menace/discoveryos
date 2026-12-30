@@ -1678,8 +1678,13 @@ def s_everyday(r):
     r.m.key("ret")
     time.sleep(8)
     r.m.shot("files-zip-opened")
-    held = desk(r, "ls -A ~/zips; tail -5 /tmp/files.log; pkill -u test -x cosmic-files")[1]
-    r.expect("things\n" in held, f"a zip opened in Files is unpacked: {held.split()}")
+    # It asks where to extract to (see the picture); the opener for other apps stays out of its way.
+    r.expect(desk(r, "ls -A ~/zips")[1].strip() == "things.zip" and desk(r, "pgrep -u test -x cosmic-files")[0] == 0, "Files asks before it unpacks")
+    desk(r, "pkill -u test -x cosmic-files; sleep 1; rm -rf ~/zips/*; cp ~/try/things.zip ~/zips/; (setsid gio open ~/zips/things.zip > /tmp/open.log 2>&1 &)")
+    time.sleep(20)
+    r.m.shot("zip-from-an-app")
+    r.expect(desk(r, "ls ~/zips/things; pgrep -u test -x cosmic-files")[0] == 0, "opened from an app, its folder is shown")
+    desk(r, "pkill -u test -x cosmic-files")
     # GTK 3 apps (Network Configurator) take the desktop's colours, dark and light.
     theme = desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; ls -d /usr/share/themes/adw-gtk3")[1].split()
     r.expect(theme == ["'adw-gtk3'", "/usr/share/themes/adw-gtk3"], f"GTK 3 apps use the theme that takes COSMIC's colours: {theme}")

@@ -1,6 +1,8 @@
 #!/bin/bash
-# Opens a zip, tar, 7z or similar file with a double-click (5.165; nothing did
-# before): it is unpacked into a folder beside it, and Files shows that folder.
+# Opens a zip, tar, 7z or similar file for every app that isn't Files, such as
+# a browser's "open" on a finished download (5.165; nothing did before): it is
+# unpacked into a folder beside it, and Files shows that folder. Files itself
+# asks where to extract to.
 # Never over something that is there: a second time makes "name 2".
 set -u
 note() { notify-send -a "DiscoveryOS" "$1" "$2" 2>/dev/null || echo "$1: $2"; }
