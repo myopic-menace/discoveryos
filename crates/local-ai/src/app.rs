@@ -7,6 +7,7 @@
 
 mod chat;
 mod keys;
+mod lesson;
 mod marks;
 mod models;
 mod place;
@@ -344,6 +345,8 @@ const SHORTCUTS: [(&str, &str); 12] = [
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// Something pressed on the lesson card, or lesson mode switched.
+    Lesson(lesson::Do),
     Sure(Box<Sure>),
     SureYes,
     /// Tab was pressed: what it went to should be in sight.
@@ -823,6 +826,11 @@ pub struct App {
     /// Notes whose to-dos went on the Today list: (chat, message).
     todos_added: HashSet<(String, usize)>,
     busy: Option<Arc<AtomicBool>>,
+    /// The lesson card: the word being typed, whether the sentence it comes
+    /// from shows, and whether the list shows instead of the open lesson.
+    lesson_typed: String,
+    lesson_where: bool,
+    lesson_list: bool,
     /// Ticks spent waiting for Local AI's models to show up after opening.
     model_looks: u32,
     scanning: bool,
@@ -1024,6 +1032,9 @@ impl App {
             recording_trouble: None,
             todos_added: HashSet::new(),
             busy: None,
+            lesson_typed: String::new(),
+            lesson_where: false,
+            lesson_list: false,
             model_looks: 0,
             scanning: false,
             scan_again: false,
@@ -1531,6 +1542,7 @@ impl App {
         self.in_project = None;
         self.editing = None;
         self.think_open.clear();
+        self.fresh_step();
         self.reparse();
         self.sheet = Sheet::None;
         self.close_side();
@@ -1581,6 +1593,7 @@ impl App {
                 }
             }
             Event::CutShort => m.cut = true,
+            Event::Lesson(l) => there.chat.lesson = Some(l),
             Event::Status(w) if w == pc::STARTING => {
                 // It is about to work on the screen: its own chat has to be there.
                 if screen_taken {
@@ -1783,7 +1796,7 @@ impl App {
     /// answer starts at once (5.143). Again only when the words so far call
     /// for another model or other tools, or after a few quiet minutes.
     fn get_ready(&mut self, typed: &str, spoken: bool) {
-        if self.answering() || self.computer_running || self.chat.research {
+        if self.answering() || self.computer_running || self.chat.research || self.chat.learning || self.chat.lesson.is_some() {
             return;
         }
         // Auto can't tell a quick question from a hard one by its first words,
@@ -2149,7 +2162,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2367,7 +2380,8 @@ impl App {
                 if self.unsent.remove(&unsent_key(&self.chat)).is_some() {
                     self.write_unsent();
                 }
-                self.chat.msgs.push(Turn { attachments, ..Turn::ask(q) });
+                let learn = self.learn_of(&q, !attachments.is_empty());
+                self.chat.msgs.push(Turn { attachments, learn, ..Turn::ask(q) });
                 self.in_project = None;
                 let t = self.ask(false);
                 return Task::batch([t, to("chat", 1.0)]);
@@ -2396,10 +2410,11 @@ impl App {
                 if self.checkpoint_dirty && !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
                     self.keep_unfinished();
                 }
-                if matches!(&e, Event::Text(_) | Event::TakeBack(_) | Event::Thinking(_) | Event::File(_) | Event::FileInstead(..) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
+                if matches!(&e, Event::Text(_) | Event::TakeBack(_) | Event::Thinking(_) | Event::File(_) | Event::FileInstead(..) | Event::Source(_) | Event::Tool(_) | Event::Summary(..) | Event::Lesson(_)) {
                     self.checkpoint_dirty = true;
                 }
                 match e {
+                    Event::Lesson(l) => self.take_lesson(l),
                     Event::Text(t) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
                             m.text.push_str(&t);
@@ -2490,7 +2505,7 @@ impl App {
                             }
                         }
                         // Nothing is written down yet: a card asks first.
-                        self.chat.skill_offer = sk::worth_saving(&self.chat, &self.prefs);
+                        self.chat.skill_offer = self.chat.lesson.is_none() && sk::worth_saving(&self.chat, &self.prefs);
                         if self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id) {
                             // More was done since: what was written is out of date.
                             self.skill_draft = None;
@@ -3563,8 +3578,10 @@ impl App {
                 self.plan = None;
                 self.notice = Some("Nothing was done. Ask again any time.".into());
             }
+            Msg::Lesson(d) => return self.lesson(d),
             Msg::Research => {
                 self.chat.research = !self.chat.research;
+                self.chat.learning = false;
                 if !self.chat.msgs.is_empty() && !self.chat.temporary {
                     let _ = ai::save_chat(&self.home, &self.chat);
                 }

@@ -1361,3 +1361,65 @@ fn models_can_be_moved_and_picked_up_again() {
     whole(&a);
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+/// Lesson mode from the first word to the last step.
+#[test]
+fn a_lesson_is_asked_for_taken_and_kept() {
+    use super::lesson::Do;
+    use discovery_core::localai_lesson::{Kind, Learn, Lesson, Step, Stop};
+    let mut a = app("lesson");
+    let words = |a: &mut App, t: &str| a.draft = text_editor::Content::with_text(t);
+    // Switched on, the next question is a subject; once.
+    let _ = a.update(Msg::Research);
+    let _ = a.update(Msg::Lesson(Do::Mode));
+    assert!(a.chat.learning && !a.chat.research);
+    words(&mut a, "chemistry");
+    let _ = a.update(Msg::Send);
+    assert_eq!(a.chat.msgs[0].learn, Learn::Topic);
+    assert!(!a.chat.learning && a.making_lesson());
+    let stop = |t: &str| Stop { title: t.into(), question: "Why?".into(), page: t.into(), ..Default::default() };
+    let _ = a.update(Msg::Engine(Event::Lesson(Box::new(Lesson { topic: "Chemistry".into(), stops: vec![stop("Atom"), stop("Water")], ..Default::default() }))));
+    // Nothing on the card can be pressed while it is being made.
+    let _ = a.update(Msg::Lesson(Do::Open(0)));
+    assert_eq!(a.chat.msgs.len(), 2);
+    let _ = a.update(Msg::Engine(Event::Text("Here are 2 short lessons.".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(!a.chat.skill_offer && a.lesson_card().is_some());
+    let _ = a.update(Msg::Lesson(Do::Open(1)));
+    assert_eq!((a.chat.msgs[2].learn, a.chat.msgs[2].text.as_str()), (Learn::Open(1), "Lesson 2: Water"));
+    let mut l = a.chat.lesson.clone().unwrap();
+    let step = |kind, answer: &str| Step { kind, text: "It is ____ then".into(), quote: "q".into(), options: if kind == Kind::Choice { vec!["wet".into(), "dry".into()] } else { vec![] }, answer: answer.into(), ..Default::default() };
+    (l.open, l.steps, l.turns) = (Some(1), vec![step(Kind::Say, ""), step(Kind::Choice, "wet"), step(Kind::Fill, "liquid")], vec![0, 1, 2]);
+    let _ = a.update(Msg::Engine(Event::Lesson(l)));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    let press = |a: &mut App, d: Do| { let _ = a.update(Msg::Lesson(d)); };
+    press(&mut a, Do::On);
+    press(&mut a, Do::On); // not before it is answered
+    press(&mut a, Do::Pick(1));
+    press(&mut a, Do::Pick(0)); // the first answer counts
+    assert_eq!(a.chat.lesson.as_ref().unwrap().given.as_ref().map(|g| g.right), Some(false));
+    press(&mut a, Do::On);
+    press(&mut a, Do::Type("Liquid ".into()));
+    press(&mut a, Do::Check);
+    press(&mut a, Do::On);
+    // The missed one comes back. Closed and opened again, it is still there.
+    let id = a.chat.id.clone();
+    let saved = ai::load_chat(&a.home, &id).unwrap();
+    assert_eq!(saved.lesson.as_ref().unwrap().missed, [1]);
+    press(&mut a, Do::Pick(0));
+    press(&mut a, Do::On);
+    let saved = ai::load_chat(&a.home, &id).unwrap().lesson.unwrap();
+    assert!(saved.finished() && saved.stops[1].done && !saved.stops[0].done);
+    assert_eq!((saved.score(), saved.next()), ((1, 2), Some(0)));
+    // A lesson that is there opens again without a model.
+    let n = a.chat.msgs.len();
+    press(&mut a, Do::Open(1));
+    assert_eq!((a.chat.msgs.len(), a.chat.lesson.as_ref().unwrap().at), (n, 0));
+    // Asked for in words, in a chat of its own; other questions stay ordinary.
+    let _ = a.update(Msg::NewChat);
+    assert!(a.chat.lesson.is_none());
+    assert_eq!(a.learn_of("Teach me about volcanoes", false), Learn::Maybe);
+    assert_eq!(a.learn_of("Teach me about volcanoes", true), Learn::No);
+    assert_eq!(a.learn_of("Why do volcanoes erupt?", false), Learn::No);
+    let _ = std::fs::remove_dir_all(&a.home);
+}

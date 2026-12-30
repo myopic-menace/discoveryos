@@ -1985,7 +1985,7 @@ fn pct(s: &str) -> String {
     o
 }
 
-fn unpct(s: &str) -> String {
+pub(crate) fn unpct(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

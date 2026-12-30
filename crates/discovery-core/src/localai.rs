@@ -10,6 +10,7 @@
 //!   made/CHAT/               files the model made (Save as a file)
 //!   memory.json, prefs.json
 
+use crate::localai_lesson::{Learn, Lesson};
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -138,6 +139,9 @@ pub struct Msg {
     /// for anything.
     #[serde(default, skip_serializing_if = "is_false")]
     pub not_theirs: bool,
+    /// It asks for a lesson (5.161).
+    #[serde(default, skip_serializing_if = "Learn::is_no")]
+    pub learn: Learn,
 }
 
 impl Msg {
@@ -200,6 +204,12 @@ pub struct Chat {
     /// Research mode (5.130): plan, search and read before answering with a report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub research: bool,
+    /// Lesson mode (5.161): the next thing asked is a subject to learn about,
+    /// and the lessons this chat has.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub learning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson: Option<Box<Lesson>>,
     /// The last job here was a hard one: a card offers to write down how it
     /// was done, as a skill (5.151).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -656,7 +666,7 @@ pub fn remember(home: &Path, text: &str) -> Result<()> {
         return Ok(());
     }
     // Every chat begins by reading them all, so they can't go on for ever.
-    // None is dropped unasked (5.159).
+    // None is dropped unasked (5.161).
     if m.len() >= NOTES_MOST {
         return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
     }
@@ -1434,7 +1444,7 @@ fn named_size(tag: &str) -> Option<String> {
 /// "qwen4:35b-a3b-q4_K_M" -> ("Qwen4", "35B-A3B"). The name it was given
 /// counts before the number Ollama counted (`param_size`), which has
 /// everything in the file in it: Qwen4 35B-A3B comes with a look-up table and
-/// was shown as "Qwen4 56.4B" (5.159).
+/// was shown as "Qwen4 56.4B" (5.161).
 pub fn friendly(id: &str, param_size: &str) -> (String, String) {
     let (base, tag) = id.split_once(':').unwrap_or((id, ""));
     let base = base.rsplit('/').next().unwrap_or(base);
@@ -1985,6 +1995,8 @@ pub enum Event {
     Source(Source),
     /// The model ran out of room for this answer: offer Continue.
     CutShort,
+    /// Lessons on a subject, or one of them made (5.161).
+    Lesson(Box<Lesson>),
     /// The start of the chat was summed up to make room: (summary, messages it covers).
     Summary(String, usize),
     /// A few words on long work (drawing a picture), shown until the next text.
@@ -2346,6 +2358,37 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             return answer(&again, stop, prefs, images, emit);
         }
     }
+    // Lesson mode: lessons made from the offline library, or a question asked
+    // during one, which gets the page the lesson came from.
+    if !req.carry_on && !req.chat.spoken && !req.chat.phone {
+        let asked = req.chat.msgs.iter().rev().find(|m| m.user);
+        let learn = asked.map(|m| m.learn).unwrap_or_default();
+        if let Some(m) = asked.filter(|_| learn != Learn::No) {
+            match crate::localai_lesson::make(&req.home, &prefs, &req.model, learn, &m.text, req.chat.lesson.as_deref(), stop, emit) {
+                crate::localai_lesson::Came::Done => return emit(Event::Done(None)),
+                crate::localai_lesson::Came::Failed(why) => return emit(Event::Done((!stop.load(Ordering::Relaxed)).then_some(why))),
+                crate::localai_lesson::Came::Ordinary => {}
+            }
+        } else if let (Some(m), Some(l)) = (asked, req.chat.lesson.as_deref().filter(|l| l.open.is_some())) {
+            let mut chat = req.chat.clone();
+            let words = crate::localai_lesson::with_page(l, &m.text, (room_for(&req.model) * 4 / 5).clamp(2_000, 9_000));
+            chat.lesson = None;
+            // The page's words now stand where the person's do: nothing in
+            // them may be taken for a wish of theirs.
+            chat.outside = true;
+            if let Some(m) = chat.msgs.iter_mut().rev().find(|m| m.user) {
+                m.text = words;
+                m.not_theirs = true;
+            }
+            for (g, _, _) in tools::GROUPS {
+                if g != "library" && g != "calc" && !chat.tools_off.iter().any(|x| x == g) {
+                    chat.tools_off.push(g.to_string());
+                }
+            }
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            return answer(&again, stop, prefs, images, emit);
+        }
+    }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
@@ -2623,7 +2666,7 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-        let Ok(s) = quick_answer(req, &ask, stop) else { break };
+        let Ok(s) = quick_answer(req, &ask, None, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
             break;
@@ -2638,7 +2681,14 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
 /// One answer from a model, without tools or a chat (the check-in's mail sorting).
 pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
     let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
-    quick_answer(&req, ask, stop)
+    quick_answer(&req, ask, None, stop)
+}
+
+/// The same for an answer in JSON that keeps to what it was given. A model on
+/// this computer is held to `shape`, a JSON schema; others are only asked.
+pub fn exact_answer(home: &Path, model: &Model, ask: &str, shape: &Value, stop: &AtomicBool) -> std::result::Result<String, String> {
+    let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
+    quick_answer(&req, ask, Some(shape), stop)
 }
 
 /// Claude's address (a stand-in one in tests, which the release build runs without debug_assertions).
@@ -2662,7 +2712,7 @@ fn count_claude(req: &Request, used_in: u64, used_out: u64) {
 }
 
 /// One answer, not streamed and without tools (for the summary).
-fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
+fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBool) -> std::result::Result<String, String> {
     let mut out = String::new();
     if req.model.id.starts_with(crate::localai_online::PREFIX) {
         // ChatGPT, DeepSeek and the rest: their own address and key, never Claude's.
@@ -2689,7 +2739,7 @@ fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Res
     } else if req.model.online {
         let key = crate::claude::key(&req.home).ok_or("no key")?;
         let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
-        let body = json!({ "model": req.model.id, "max_tokens": 1500, "messages": [{ "role": "user", "content": ask }], "stream": true });
+        let body = json!({ "model": req.model.id, "max_tokens": if shape.is_some() { 5000 } else { 1500 }, "messages": [{ "role": "user", "content": ask }], "stream": true });
         let (mut used_in, mut used_out) = (0u64, 0u64);
         stream_lines(&claude_api(), &headers, &body, stop, &mut |l| {
             if let Some(v) = l.strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok()) {
@@ -2703,6 +2753,10 @@ fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Res
         let mut body = json!({ "model": req.model.id, "messages": [{ "role": "user", "content": ask }], "stream": true, "options": run_options(&req.model.id) });
         if req.model.think {
             body["think"] = json!(false);
+        }
+        if let Some(s) = shape {
+            careful(&mut body["options"]);
+            body["format"] = s.clone();
         }
         stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
             if let Ok(v) = serde_json::from_str::<Value>(l) {
