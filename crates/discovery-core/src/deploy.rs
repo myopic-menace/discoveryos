@@ -1495,6 +1495,16 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     if booted == id || live.iter().any(|e| image_whole(&e.file, &new_root)) {
         // Both names, when the cut fell in the middle of the renaming.
         let _ = fs::remove_file(&staged);
+        // The computer may have started the version before it once more (after
+        // a "go back" that was still in force). What was changed there comes
+        // along as well; the record of the earlier settings is there until
+        // the update has run.
+        let base = l.etc_base(&id);
+        if booted != id && base.is_dir() {
+            let rep = etcmerge::merge_etc(&base, &l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
+            util::log(&format!("settings carried over to {id}: {}", rep.summary()));
+            util::run_ok(&["sync", "-f", util::path_str(&new_root)])?;
+        }
         let mut st = State::read(l)?;
         st.staged = None;
         // The rest of the switch that was cut short (see the end of this

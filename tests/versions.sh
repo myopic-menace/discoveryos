@@ -200,6 +200,15 @@ check "a version that is gone from the drive is no longer in the record" '! grep
 check "nor are the settings that were kept for it" '[ ! -e "$T/state/etc-base/20200101.000000" ]'
 check "and every version that is there still is" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ] && grep -q "\"$V2\"" "$T/state/state.json" && grep -q "\"$V3\"" "$T/state/state.json" && grep -q "\"$V6\"" "$T/state/state.json"'
 
+echo "8b. Power lost right after the switch, and the old version started once more"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update before the cut switch"
+X=$(staged); "$BIN" finalize
+python3 -c "import json;p='$T/state/state.json';s=json.load(open(p));s['staged']='$X';s['chosen']='$V6';json.dump(s,open(p,'w'))"
+echo "after-the-cut" > "$T/top/@sys/$V6/etc/hostname"
+check "a setting changed there still comes along" '"$BIN" finalize && [ -z "$(staged)" ] && [ "$(field chosen)" = None ] && [ "$(cat $T/top/@sys/$X/etc/hostname)" = after-the-cut ]'
+rm -f "$E/discovery-$X+3.efi"; "$BIN" cleanup > /dev/null
+check "and that version is gone again" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ]'
+
 echo "9. Startup image rebuilt in place"
 head -c 9700000 /dev/urandom > "$T/rebuilt.efi"
 DISCOVERY_UKI="$T/rebuilt.efi" "$BIN" publish-startup-image > /dev/null
