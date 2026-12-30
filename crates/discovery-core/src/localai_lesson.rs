@@ -391,7 +391,7 @@ impl Shelf for Kiwix {
 
 /// Words that say something about a subject, without their endings.
 fn telling(s: &str) -> Vec<String> {
-    const SMALL: [&str; 34] = ["the", "and", "for", "are", "was", "how", "why", "what", "when", "who", "does", "did", "about", "with", "from", "into", "its", "basics", "basic", "introduction", "beginners", "beginner", "work", "works", "simple", "short", "some", "history", "science", "theory", "kinds", "types", "all", "way"];
+    const SMALL: [&str; 40] = ["form", "happen", "make", "made", "start", "mean", "the", "and", "for", "are", "was", "how", "why", "what", "when", "who", "does", "did", "about", "with", "from", "into", "its", "basics", "basic", "introduction", "beginners", "beginner", "work", "works", "simple", "short", "some", "history", "science", "theory", "kinds", "types", "all", "way"];
     let all: Vec<String> = s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2).map(stem).collect();
     let few: Vec<String> = all.iter().filter(|w| !SMALL.iter().any(|x| stem(x) == **w)).cloned().collect();
     if few.is_empty() { all } else { few }
@@ -533,11 +533,16 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
     let hits = shelf.found(topic);
     // "Volcanoes" is on the page "Volcano".
     let one = topic.rsplit_once(' ').map_or_else(|| stem(topic), |(a, b)| format!("{a} {}", stem(b)));
+    // “How volcanoes work” is there too, under the words that tell.
+    let told = telling(topic);
+    let asks = ["how ", "why ", "what ", "who ", "where ", "when "].iter().any(|w| topic.to_lowercase().starts_with(w));
+    let core: Vec<&str> = topic.split(|c: char| !c.is_alphanumeric()).filter(|w| asks && told.contains(&stem(w))).collect();
+    let (core, core_one) = (core.join(" "), core.split_last().map(|(z, a)| [a, &[stem(z).as_str()]].concat().join(" ")).unwrap_or_default());
     // “World war 2” is on the page “World War II”.
     let roman = topic.rsplit_once(' ').and_then(|(a, n)| Some(format!("{a} {}", ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"].get(n.parse::<usize>().ok()?.checked_sub(1)?)?))).unwrap_or_default();
     // And names have their capitals: “French Revolution”.
     let each = |s: &str| s.split(' ').map(capital).collect::<Vec<_>>().join(" ");
-    let main = [topic.to_string(), one, roman.clone(), each(topic), each(&roman)].iter().filter(|t| !t.is_empty()).find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
+    let main = [topic.to_string(), one, roman.clone(), each(topic), each(&roman), core_one.clone(), core.clone(), each(&core_one), each(&core)].iter().filter(|t| !t.is_empty()).find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).or_else(|| told.iter().take(4).find_map(|w| shelf.named(w).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
     say(format!("Looked in the offline library: {}", main.title));
     let mut titles = vec![main.title.clone()];
     titles.extend(shelf.linked(&main));
@@ -1239,6 +1244,18 @@ mod tests {
         let l = l.unwrap();
         assert_eq!((l.steps.len(), l.turns.len(), l.open), (6, 6, Some(0)));
         assert!(text.contains("8089/content/w/Atom"), "{text}");
+    }
+
+    #[test]
+    fn a_question_leads_to_the_page_on_its_subject() {
+        let page: &'static str = Box::leak("A volcano is a rupture in the crust. Volcanoes erupt. ".repeat(9).into_boxed_str());
+        let shelf = Books(vec![("Volcanoes of South America", "Volcanoes. Volcanoes erupt."), ("Volcano", page), ("Atom", ATOM)]);
+        for t in ["How volcanoes work", "How do volcanoes form?", "Why do volcanoes erupt?", "volcanoes"] {
+            let mut m = model(atoms(), good(), &[]);
+            let mut said = Vec::new();
+            let _ = plan(t, &shelf, &mut m, &mut |s| said.push(s));
+            assert_eq!(said, ["Looked in the offline library: Volcano"], "{t}");
+        }
     }
 
     #[test]
