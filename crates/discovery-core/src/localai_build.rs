@@ -581,7 +581,19 @@ impl std::fmt::Debug for Tried {
     }
 }
 
+/// Which test it is: "Test “name”", without what went wrong in it.
+fn which(words: &str) -> &str {
+    words.split_once('\u{201d}').map_or(words, |x| x.0)
+}
+
 impl Tried {
+    /// Tests that failed before this piece was begun aren't its doing: a
+    /// piece that went in with one check wrong would have made every piece
+    /// after it fail as well, and be left out for it.
+    fn without(mut self, known: &[(String, String)]) -> Tried {
+        self.failed.retain(|(f, w)| !known.iter().any(|k| k.0 == *f && k.1 == which(w)));
+        self
+    }
     fn fine(&self) -> bool {
         self.broken.is_empty() && self.failed.is_empty()
     }
@@ -1346,6 +1358,12 @@ impl Work<'_> {
         let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
+        let known: Vec<(String, String)> = if p.kind != Kind::Own && p.pieces.iter().any(|x| x.state == State::Shaky) {
+            self.say(format!("{}\u{2026}", doing("trying out what is there")));
+            try_out(self.home, p, base, self.stop)?.failed.iter().map(|(f, w)| (f.clone(), which(w).to_string())).collect()
+        } else {
+            Vec::new()
+        };
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
@@ -1397,11 +1415,11 @@ impl Work<'_> {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
-                    let mut t = try_out(self.home, p, &now, self.stop)?;
+                    let mut t = try_out(self.home, p, &now, self.stop)?.without(&known);
                     if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
                         if let Some(f) = native::put_right(self.home, p, &now, self.stop)? {
                             now = f;
-                            t = try_out(self.home, p, &now, self.stop)?;
+                            t = try_out(self.home, p, &now, self.stop)?.without(&known);
                         }
                     }
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
