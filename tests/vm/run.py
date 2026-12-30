@@ -733,7 +733,7 @@ def window(r, cmd, name, rest=9):
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
     r.m.shot(name)
-    prog = cmd.split()[0][:15]  # as the system shortens names
+    prog = os.path.basename(cmd.split()[0])[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
@@ -834,7 +834,8 @@ def pulled_out(r, mine, names, move, answers):
         r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
         text = r.m.run("for n in $(seq 60); do systemctl is-active -q ollama && break; sleep 1; done; sleep 2; findmnt -no SOURCE,LABEL /mnt/Big; systemctl is-active ollama; systemctl is-active -q ollama || journalctl -b -n 15 --no-pager -o cat -u ollama -u mnt-Big.mount -u discovery-models-drive -u discovery-models.path")[1]
         r.expect("active" in text.split(), f"plugged in again: {text.strip()}")
-        r.expect(names() == mine, "and every model is back")
+        now = names()
+        r.expect(now == mine, "and every model is back" + ("" if now == mine else f": {now}"))
 
     # In an answer, with another program looking at a file there (as Files does),
     # and with another name on the drive when it comes back.
@@ -861,7 +862,9 @@ def pulled_out(r, mine, names, move, answers):
     if "is ready" not in after:
         print(r.m.run("ls -la '/mnt/Big/AI Models/Ollama/blobs' | grep partial; journalctl -b -n 60 --no-pager -o cat -u ollama")[1])
     r.expect("qwen2.5:3b" in names(), "the new model is there")
-    r.m.ok("ollama rm qwen2.5:3b")
+    # On the disk before the drive is pulled again, or the removal can be lost and
+    # the model is back: ext4 writes such things only every few seconds.
+    r.m.ok("ollama rm qwen2.5:3b && sync")
     r.check(names() == mine_now, "with all the others")
     # In a move away from it, and then in one to it.
     r.m.ok("install -d -o test -g test /home/test/Other")
@@ -1121,6 +1124,10 @@ def s_computer(r):
     r.expect("--panel" in r.m.run("pgrep -a local-ai")[1], "and the panel runs it")
     chats = r.m.run(f"cat {ai}/chats/*.json")[1]
     r.expect("All six squares" in chats, "the chat says how it ended")
+    # Firefox gives the names of its buttons and boxes, and a long job has a
+    # notepad and is looked over before it is called done.
+    r.expect(bool(model.numbers), "the box was pressed by its name, not its place")
+    r.expect("parts" in model.asked and model.asked[-1] == "check", f"the job was split into parts, and checked at the end: {model.asked}")
     # Taking the mouse makes it step back.
     model.job, model.wait = 2, 2
     n = len(model.steps)
@@ -1315,8 +1322,115 @@ def s_minimize(r):
         r.say(f"known fault in COSMIC {version}, without a graphics card only: {log}")
 
 
+def s_rust_kit(r):
+    """The offline Rust kit: a broken-off download carries on, then with the internet cut the starter app is built, opened, changed and opened again."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    out = desk(r, "discovery ai kit rust")[1]
+    r.check("not here" in out, f"nothing is fetched by itself: {out.strip()}")
+    # Broken off on the way, then asked for again.
+    desk(r, "timeout 12 discovery ai kit rust get > kit1.log 2>&1")
+    begun = desk(r, "du -sm ~/.local/share/discovery/local-ai-addons 2>/dev/null; tail -2 kit1.log; discovery ai kit rust")[1]
+    r.say(f"broken off: {begun.strip()}")
+    code = desk(r, "time discovery ai kit rust get > kit2.log 2>&1", wait=2400)
+    r.check(code[0] == 0, "it carries on, and is made ready" + ("" if code[0] == 0 else ": " + desk(r, "tail -5 kit2.log")[1]))
+    print(code[1], desk(r, "cat kit2.log; discovery ai kit rust; free -m")[1])
+    # From here on there is no internet.
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(3)
+    r.check(desk(r, "curl -sS -m 8 https://static.rust-lang.org -o /dev/null")[0] != 0, "the internet is cut")
+    env = ('K=$(readlink -f "$(discovery ai kit rust | sed -nE \'s/.*ready, in (.*) \\(about.*/\\1/p\')"); export PATH=$K/app/bin:$K/rust/bin:/usr/bin CARGO_HOME=$K/app/cargo CARGO_NET_OFFLINE=true; ')
+    r.check(desk(r, "command -v cc cargo rustc")[0] != 0, "the computer itself has no compiler")
+    start = desk(r, env + "du -sm $K; cp -r $K/app/starter first && cp -a $K/warm first/target && cd first && time cargo build 2>&1 | tail -30; test -x target/debug/starter", wait=1500)
+    m = re.search(r"real\s+(\d+)m", start[1])
+    r.expect(m and int(m[1]) < 2, "its crates came compiled, so only the app itself was built")
+    r.check(start[0] == 0, "the starter app is built" + ("" if start[0] == 0 else "\n" + start[1]))
+    print(start[1])
+    window(r, "first/target/debug/starter", "kit-starter")
+    # Changed: another name, another list of choices, and a crate from the kit it didn't use.
+    change = ("cd first && sed -i 's/TITLE: &str = \"Starter\"/TITLE: \\&str = \"Seed swap\"/; s/\"Everyday\", \"Treat\", \"Gift\"/\"Flowers\", \"Herbs\", \"Beans\"/' src/app.rs && grep -q 'Seed swap' src/app.rs && grep -q Beans src/app.rs && "
+              "sed -i 's/^\\[dependencies\\]/[dependencies]\\nregex = \"1\"/' Cargo.toml && printf '\\n#[test]\\nfn it_finds() { assert!(regex::Regex::new(\"b.d\").unwrap().is_match(\"bed\")); }\\n' >> src/app.rs && ")
+    out = desk(r, env + change + "time cargo build 2>&1 | tail -30; test ${PIPESTATUS[0]} = 0 && cargo test 2>&1 | tail -30 && cargo clippy --version && cargo fmt --version", wait=1500)
+    r.check(out[0] == 0 and "it_finds ... ok" in out[1], "a changed app, with another crate, is built and its test passes" + "\n" + out[1])
+    window(r, "first/target/debug/starter", "kit-changed")
+    r.expect(desk(r, env + "test -f $K/rust/share/doc/rust/html/book/index.html -a -f $K/app/LICENSES.md")[0] == 0, "the Rust book and the licences are in it")
+    desk(r, "discovery ai kit rust remove")
+    r.check("not here" in desk(r, "discovery ai kit rust")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
+    r.check(desk(r, "test -x first/target/debug/starter")[0] == 0, "the app made with it stays")
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(10)
+    r.healthy("at the desktop")
+
+
+# An app of real size, with its own tests, at a version that stays the same.
+BIG_APP = "https://codeload.github.com/myopic-menace/lumen/tar.gz/bd702cb"
+
+
+def s_android_kit(r):
+    """The offline Android kit: a broken-off download carries on, then with the internet cut the starter app is built, opened, changed, signed, and a big app is built and tested."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    out = desk(r, "discovery ai kit android")[1]
+    r.check("not here" in out, f"nothing is fetched by itself: {out.strip()}")
+    said = desk(r, "echo n | discovery ai kit android get")
+    r.check(said[0] != 0 and "Software Development Kit License Agreement" in said[1] and "not here" in desk(r, "discovery ai kit android")[1], "Google's terms are shown, and without a yes nothing is fetched")
+    desk(r, "echo y | timeout 9 discovery ai kit android get > kit1.log 2>&1")
+    r.say("broken off: " + desk(r, "tail -1 kit1.log; discovery ai kit android")[1].strip())
+    code = desk(r, "time (echo y | discovery ai kit android get > kit2.log 2>&1)", wait=2400)
+    r.check(code[0] == 0, "it carries on, and is made ready" + ("" if code[0] == 0 else ": " + desk(r, "tail -c 2500 kit2.log")[1]))
+    print(code[1], desk(r, "tail -4 kit2.log; discovery ai kit android; free -m")[1])
+    got = desk(r, f"mkdir big && curl -fsSL --retry 3 {BIG_APP} | tar -xz -C big --strip-components=1")
+    r.check(got[0] == 0, "a big app's source is here" + got[1])
+    # From here on there is no internet.
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(3)
+    r.check(desk(r, "curl -sS -m 8 https://dl.google.com -o /dev/null")[0] != 0, "the internet is cut")
+    env = "K=$(readlink -f \"$(discovery ai kit android | sed -nE 's/.*ready, in (.*) \\(about.*/\\1/p')\"); PATH=$K/bin:/usr/bin; "
+    r.check(desk(r, "command -v java javac node")[0] != 0, "the computer itself has no Java")
+    out = desk(r, env + "du -sm $K; cp -r $K/starter first && time android build first out1 && android test first out1 && android look first one.png --out out1 -- 'press New note' 'fill Title = Milk' 'press Save'", wait=600)
+    r.check(out[0] == 0 and "id=my.starter" in out[1] and "\nMilk" in out[1].replace("\r", ""), "the starter app is built, tested and used" + "\n" + out[1])
+    steps = "test: kept\\npress New note\\nfill Title = Milk\\npress Save\\nopen again\\nsee Milk\\ntest: empty\\nsee Nothing here yet\\ntest: wrong\\nsee Bananas\\n"
+    out = desk(r, env + f"printf '{steps}' > steps.txt && time android try first steps.txt pics --out out1", wait=600)
+    r.check(out[0] == 0 and "PASS kept" in out[1] and "PASS empty" in out[1] and "FAIL wrong" in out[1], "a list of tests is run on it" + "\n" + out[1])
+    change = ("sed -i 's/^id=.*/id=seeds.swap/; s/^name=.*/name=Seed swap/; s/^code=.*/code=2/' first/app.properties && "
+              "sed -i 's/\"Notes\"/\"Seed swap\"/; s/n.heading(), 18/n.heading().toUpperCase(), 18/' first/src/forge/app/MainActivity.java && ")
+    out = desk(r, env + change + "android build first out2 && android look first two.png --out out2 --dark -- 'press New note' 'fill Title = Beans' 'press Save'", wait=600)
+    r.check(out[0] == 0 and "id=seeds.swap" in out[1] and "Seed swap" in out[1] and "BEANS" in out[1], "a changed app is built and shows the change" + "\n" + out[1])
+    bad = desk(r, env + "cp -r first broken && sed -i 's/Seed swap\", 32/Seed swap\", many/' broken/src/forge/app/MainActivity.java && android build broken out3")
+    r.check(bad[0] != 0 and "MainActivity.java:" in bad[1], f"a mistake is named with its place: {bad[1].strip()[:300]}")
+    # Signed with a key made for this, as an update has to be.
+    out = desk(r, env + "$K/jdk/bin/keytool -genkeypair -keystore t.p12 -storetype PKCS12 -storepass only-a-test -alias app -keyalg RSA -keysize 2048 -validity 100 -dname CN=test 2>/dev/null; "
+                  "a=$(echo only-a-test | sign cert t.p12 app) && echo only-a-test | sign t.p12 app out2/app.apk signed.apk && test \"$a\" = \"$(sign whose signed.apk)\" && ! sign whose out2/app.apk")
+    r.check(out[0] == 0 and "isn't signed" in out[1], "it is signed with the key it is given, and unsigned until then" + "\n" + out[1])
+    out = desk(r, env + "time android build big out4 && time android build big out5 --try && time android test big out4", wait=900)
+    r.check(out[0] == 0 and ".try" in out[1] and "(try)" in out[1], "a big app is built, a try copy too, and its tests pass" + "\n" + out[1][-2500:])
+    for name in ("one", "two"):
+        r.expect(desk(r, f"test $(stat -c %s {name}.png) -gt 8000")[0] == 0, f"the picture {name}.png is there")
+    desk(r, "discovery ai kit android remove")
+    r.check("not here" in desk(r, "discovery ai kit android")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
+    r.check(desk(r, "test -s signed.apk")[0] == 0, "the app made with it stays")
+    # The health check fetches the program it runs.
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(10)
+    r.healthy("at the desktop")
+
+
 SCENARIOS = {
     "minimize": s_minimize,
+    "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,
     "windows": s_windows,

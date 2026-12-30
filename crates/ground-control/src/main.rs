@@ -19,6 +19,7 @@ mod ui;
 use std::path::Path;
 
 fn main() {
+    discovery_core::util::end_at_a_fault(false);
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Nothing to look after yet on the live USB: the installer runs there.
     if Path::new("/run/archiso").is_dir() {

@@ -329,6 +329,59 @@ pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     Ok(st.code().unwrap_or(-1))
 }
 
+/// Start a program that then goes its own way (opening a link, a notice). It
+/// is waited for on the side: without that, each one stays in the list of
+/// processes until this program ends, and a window can be open for weeks.
+pub fn let_go(c: &mut Command) -> Option<u32> {
+    let mut child = c.spawn().ok()?;
+    let id = child.id();
+    std::thread::spawn(move || child.wait());
+    Some(id)
+}
+
+/// Do work that may trip over something nobody thought of. None when it did:
+/// that piece of work is lost, and the program carries on.
+pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
+/// A lock, whatever happened to whoever held it last: work that tripped with
+/// it in hand must not keep everyone after it out.
+pub fn held<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The same for work the main thread waits for: done on a thread of its own,
+/// since a fault on the main one ends the program (`end_at_a_fault`).
+pub fn caught_apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|s| s.spawn(work).join().ok())
+}
+
+/// End the program at a fault, with the record the crash catcher reads:
+/// wherever it happens, or (`main_only`) only on the main thread, where the
+/// window is. Work on other threads is then lost alone.
+pub fn end_at_a_fault(main_only: bool) {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        usual(info);
+        if !main_only || std::thread::current().name() == Some("main") {
+            std::process::abort();
+        }
+    }));
+}
+
+/// Copy a file over another so that a copy that fails (the drive is full, it
+/// was pulled out) leaves what was there, and no half of the new one.
+pub fn copy_over(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dst.with_file_name(format!(".copying-{}-{seq}.part", std::process::id()));
+    let r = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, dst));
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
 pub fn have(program: &str) -> bool {
     if program.contains('/') {
         return Path::new(program).exists();
@@ -1081,6 +1134,48 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_let_go_leaves_nothing_behind() {
+        let id = let_go(&mut Command::new("true")).unwrap();
+        let there = Path::new("/proc").join(id.to_string());
+        for _ in 0..100 {
+            if !there.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("it is still in the list: {}", fs::read_to_string(there.join("stat")).unwrap_or_default());
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_the_old_file() {
+        let d = std::env::temp_dir().join(format!("discovery-copy-over-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let to = d.join("report.pdf");
+        fs::write(&to, "the old one").unwrap();
+        // It opens, and can't be read: as from a drive that is failing.
+        assert!(copy_over(Path::new("/proc/self/mem"), &to).is_err());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "the old one");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no half copy stays");
+        fs::write(d.join("new"), "the new one").unwrap();
+        copy_over(&d.join("new"), &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "the new one");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Local AI's window and the phone's service go on when one answer trips.
+    /// That needs a build that lets a fault be caught.
+    #[test]
+    fn a_fault_in_one_piece_of_work_can_be_caught() {
+        let all = include_str!("../../../Cargo.toml");
+        assert!(!all.lines().any(|l| l.split('#').next().unwrap_or("").replace(' ', "") == "panic=\"abort\""), "every fault ends the whole program");
+        assert_eq!(caught(|| 1), Some(1));
+        assert_eq!(caught(|| -> u8 { panic!("a test") }), None);
+        assert_eq!(caught_apart(|| 1), Some(1));
+        assert_eq!(caught_apart(|| -> u8 { panic!("a test") }), None);
+    }
 
     #[test]
     fn the_log_starts_afresh_once_it_is_big() {

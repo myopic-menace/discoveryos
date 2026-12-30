@@ -1,6 +1,38 @@
 {
-  "version": "5.160",
+  "version": "5.162",
   "history": [
+    {
+      "version": "5.162",
+      "date": "2026-12-30",
+      "changes": [
+        "Fix my computer: tell Local AI what is wrong, such as \"there's no sound\" or \"my printer won't print\". It looks for the cause by itself, a fix waits for your OK, and afterwards it looks again and says whether that helped",
+        "Tidy movies, under + in Local AI: a folder of movies gets names like \"Heat (1995).mkv\", and the subtitles go along. It can also add subtitles, from OpenSubtitles with your own free key or written from the sound on this computer. Unsure names wait for you, and Undo takes everything back",
+        "Turn a PDF into an EPUB with its own cover: ask in a chat, or put it into the drop folder. The PDF is kept as it is",
+        "Android apps that Local AI makes can have a home screen widget, the camera and photos, books, music with the screen off, location, steps, Health Connect to read, and backup and restore. Each app only asks for what it uses",
+        "If something goes wrong inside Local AI, that one thing stops with a sentence and the window stays open, where it used to close",
+        "Nothing you typed gets lost: project names and instructions, half-written jobs and skills, and new chat names stay when you go to another page",
+        "Many small fixes: buttons that did nothing now do something or say why, notices wait until you look, a tool that failed gets a cross instead of a check mark, and the list of models shows what each can do before you download it",
+        "An Android app can be made again after its signing key was damaged. Apps made before that have to be removed from the phone once"
+      ]
+    },
+    {
+      "version": "5.161",
+      "date": "2026-12-30",
+      "changes": [
+        "Long jobs on the computer: up to 250 steps instead of 40. Stop, Pause and the questions before risky steps work as before, and a job that goes in circles ends by itself and says how far it got",
+        "A notepad for long jobs: it writes down the parts of what you asked, reads them again as it works, ticks off what it has seen done, and clears them at the end. Quick questions skip it",
+        "Before it says a job is finished, it checks the screen and your files. If something isn't done, or can't be checked, it says so",
+        "It presses buttons by their names where an app gives them, as Firefox and Zen do, instead of aiming by eye. Brave, Chrome and the others like them do it too when Local AI is what starts them. It also knows the usual keyboard shortcuts",
+        "A much steadier aim: the closer look before a click no longer misses buttons that are plainly there, and pictures are sent in a size the model reads without pointing too high",
+        "The card that asks before a risky step shows what the button really says. While another app plays sound, only stop and wait are taken from what it hears",
+        "New in Settings › Tools: a bigger model, Muse Glimmer 1.5 30B, can plan and check long jobs while the quick one does the clicking",
+        "A browser with two windows open: Enter goes to the window you gave your OK for, not to the other one",
+        "A drop folder: switch it on in Local AI's Settings, put a recording into Drop for Local AI in your home folder, and it becomes notes and a text with every word by itself. Your file is kept as it was",
+        "Files you add to a chat, downloaded models and the search over your files survive a power cut, and a wrong clock no longer deletes old chats",
+        "Damaged lists, notes, jobs and settings keep everything that can still be read. If the Offline setting can't be read, Local AI stays offline until you set it again, and says so",
+        "Text files in older or non-English letters read properly, very long pasted questions fit, a clock change doesn't lose a scheduled job, and things that used to fail silently now say so"
+      ]
+    },
     {
       "version": "5.160",
       "date": "2026-12-29",

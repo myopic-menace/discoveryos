@@ -16,6 +16,9 @@ use std::time::Duration;
 
 
 fn main() -> ExitCode {
+    // Local AI's work (`ai`: the phone's service, jobs) outlives a fault in
+    // one of its threads; everything else ends at the first one.
+    util::end_at_a_fault(std::env::args().nth(1).as_deref() == Some("ai"));
     quiet_when_output_is_cut_short();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Run inside Ground Control: questions go to it, not to a terminal.
@@ -7277,6 +7280,54 @@ fn ai_phone(home: &Path, rest: &[String]) -> Result<u8> {
     Ok(0)
 }
 
+/// Forge's kits without Local AI's window: `discovery ai kit [NAME get|remove]`.
+fn ai_kit(home: &Path, rest: &[String]) -> Result<u8> {
+    use discovery_core::localai_addons as addons;
+    let word = |i: usize| rest.get(i).map(|s| s.as_str());
+    let name = word(1).unwrap_or("rust");
+    let Some(a) = addons::kit(name) else { bail!("there is no kit called {name}: the kits are {}", addons::KITS.join(", ")) };
+    match word(2) {
+        None => {
+            let (left, takes) = (addons::left(home, &a), util::human_size(a.takes));
+            if addons::ready(home, a.key) {
+                println!("{}: ready, in {} (about {takes})", a.name, addons::dir(home, a.key).display());
+            } else if left == 0 {
+                println!("{}: downloaded, not made ready yet: discovery ai kit {name} get", a.name);
+            } else {
+                println!("{}: not here. {} to download, about {takes} on the drive: discovery ai kit {name} get", a.name, util::human_size(left));
+            }
+        }
+        Some("get") => {
+            if let Some(t) = a.terms.filter(|_| addons::left(home, &a) > 0) {
+                println!("{t}\n");
+                if !yes_no("Do you agree?", "Agree", "Not now")? {
+                    bail!("nothing was downloaded");
+                }
+            }
+            let mut said = u64::MAX;
+            addons::install(home, &a, &std::sync::atomic::AtomicBool::new(false), &mut |done, all| {
+                let pct = done * 100 / all.max(1);
+                if pct != said {
+                    said = pct;
+                    if pct < 100 {
+                        println!("  {pct}% of {}", util::human_size(all));
+                    } else {
+                        println!("Making it ready: this computer builds a first app with it. That can take some minutes, once.");
+                    }
+                }
+            })
+            .map_err(util::Error)?;
+            println!("{}: ready.", a.name);
+        }
+        Some("remove") => {
+            addons::remove(home, a.key);
+            println!("{}: removed.", a.name);
+        }
+        _ => bail!("use: discovery ai kit {name}, discovery ai kit {name} get, or discovery ai kit {name} remove"),
+    }
+    Ok(0)
+}
+
 /// The account behind sudo or pkexec, as numbers.
 fn calling_ids() -> Option<(u32, u32)> {
     let e = util::run_ok(&["getent", "passwd", &calling_user()?]).ok()?;
@@ -7738,7 +7789,29 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             Ok(0)
         }
+        // The book maker (5.162): PDFs into EPUBs, each beside its PDF.
+        "book" => {
+            use discovery_core::localai_book as book;
+            if rest.len() < 2 {
+                bail!("say which: discovery ai book FILE.pdf");
+            }
+            let mut failed = 0;
+            for f in &rest[1..] {
+                let pdf = Path::new(f.as_str());
+                let to = discovery_core::localai_tools::unique(&pdf.with_extension("epub"));
+                let tty = stdin_is_tty();
+                match book::make(pdf, &to, &std::sync::atomic::AtomicBool::new(false), &mut |w| if tty { eprint!("\r\x1b[K{w}") }) {
+                    Ok(b) => println!("{}{}\n  {}", if tty { "\r\x1b[K" } else { "" }, to.display(), b.words()),
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("{}{f}: {e}", if tty { "\r\x1b[K" } else { "" });
+                    }
+                }
+            }
+            Ok(if failed == 0 { 0 } else { 1 })
+        }
         "phone" => ai_phone(&home, rest),
+        "kit" => ai_kit(&home, rest),
         // What a timer runs once it has rung.
         "rang" => {
             if let Some(id) = rest.get(1) {

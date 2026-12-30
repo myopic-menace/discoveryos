@@ -1,0 +1,6 @@
+#!/bin/sh
+# The kit's own pkg-config, asking about the libraries this computer has.
+k="$(dirname "$(readlink -f "$0")")/../../cc/usr"
+export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/usr/lib/pkgconfig:/usr/share/pkgconfig}"
+export LD_LIBRARY_PATH="$k/lib"
+exec "$k/bin/pkgconf" "$@"

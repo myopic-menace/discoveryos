@@ -1,0 +1,32 @@
+[package]
+name = "starter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "0BSD"
+
+[dependencies]
+# COSMIC's own toolkit: windows, buttons, lists, colours and icons.
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+    "a11y",
+    "dbus-config",
+    "multi-window",
+    "tokio",
+    "wayland",
+    "wgpu",
+    "winit",
+    "xdg-portal",
+] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Quick to build: no debug information, and the crates it uses are optimized
+# once, when the kit is made ready.
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 1
+

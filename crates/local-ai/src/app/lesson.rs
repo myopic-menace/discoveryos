@@ -1,4 +1,4 @@
-//! Lesson mode (5.162): the card a lesson is taken on, under the chat. What
+//! Lesson mode (5.163): the card a lesson is taken on, under the chat. What
 //! is in a lesson, and whether an answer is right, is in
 //! `discovery_core::localai_lesson`.
 use super::*;

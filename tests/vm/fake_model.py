@@ -7,6 +7,7 @@ one colored square at a time, and tells here where it was clicked.
 """
 import http.server
 import json
+import re
 import subprocess
 import tempfile
 import threading
@@ -20,7 +21,7 @@ SPOTS = [(50, 50), (4, 6), (94, 28), (5, 92), (92, 90), (71, 33)]
 PAGE = """<!DOCTYPE html><meta charset=utf-8><title>Test page</title>
 <style>body{margin:0;background:#fff;font:20px sans-serif}#s,#t{position:fixed;width:24px;height:24px;border:0;padding:0;background:#f0f}
 #t{width:500px;height:44px;left:20%;top:45%;background:#0f0;color:#000;display:none;outline:0}</style>
-<div id=s></div><input id=t autocomplete=off>
+<div id=s></div><input id=t autocomplete=off aria-label="Test words">
 <script>
 const spots=SPOTS;let i=0;
 const tell=(o)=>fetch('/told',{method:'POST',body:JSON.stringify(o)});
@@ -43,6 +44,8 @@ class Model:
         self.looks = 0
         self.saw = []        # the picture's size, and where the square was in it
         self.steps = []      # the steps asked for
+        self.numbers = []    # the box's number, from the names Firefox gives
+        self.asked = []      # what it was asked besides steps: the parts, the check
         self.job = 1
         self.wait = 0        # seconds to think over each step
         self.keep = None     # folder for the pictures it was sent
@@ -89,10 +92,21 @@ class Model:
     def answer(self, d):
         say = lambda t: {"role": "assistant", "content": t}  # noqa: E731
         msgs = d.get("messages") or [{}]
+        said = "\n".join(m.get("content") or "" for m in msgs)
+        # The notepad of a long job, and the check before it calls it done.
+        if "Split it into its parts" in said:
+            self.asked.append("parts")
+            return say(json.dumps({"parts": ["click each square", "type the words"]}))
+        if "Check the work on a job" in said:
+            self.asked.append("check")
+            typed = any("typed" in t for t in self.told)
+            seen = [len([t for t in self.told if t.get("hit")]) >= len(SPOTS), typed]
+            n = len(re.findall(r"^\d+\. ", said.split("Its parts:")[-1].split("What was done")[0], re.M))
+            return say(json.dumps({"parts": [{"n": i + 1, "seen": "the page told", "done": "yes" if (seen[i] if n == 2 else all(seen)) else "no"} for i in range(n)]}))
         pictures = [i for m in msgs for i in m.get("images", [])]
         if pictures:
             time.sleep(self.wait)
-            s = self.step(pictures[-1])
+            s = self.step(pictures[-1], said)
             self.steps.append(s)
             return say(json.dumps(s))
         if msgs[-1].get("role") == "tool":
@@ -101,7 +115,7 @@ class Model:
             return {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "use_computer", "arguments": {"task": msgs[-1].get("content", "")}}}]}
         return say("No tool for the computer was offered.")
 
-    def step(self, picture):
+    def step(self, picture, said=""):
         """The next step, from the picture alone and what the page told."""
         import base64
         self.looks += 1
@@ -128,7 +142,13 @@ class Model:
                 if what == "square":
                     return {"action": "click", "x": x, "y": y, "target": "the square", "app": "Firefox", "undoable": True}
                 if last.get("target") != "the box" and last["action"] == "click":
-                    return {"action": "click", "x": x, "y": y, "target": "the box", "app": "Firefox", "undoable": True}
+                    s = {"action": "click", "x": x, "y": y, "target": "the box", "app": "Firefox", "undoable": True}
+                    named = re.search(r"^(\d+) text box \u201cTest words\u201d", said, re.M)
+                    if named:
+                        # Its number alone: the place is Firefox's to tell.
+                        self.numbers.append(int(named[1]))
+                        s.update(number=int(named[1]), x=5, y=5)
+                    return s
                 if last["action"] == "click":
                     return {"action": "type", "text": WORDS, "app": "Firefox", "target": "the box"}
                 return {"action": "key", "keys": "enter", "app": "Firefox"}

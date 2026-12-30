@@ -1,0 +1,5 @@
+#!/bin/sh
+# Builds Android apps with the kit it is in: android build DIR (tool/Kit.java).
+kit="$(dirname "$(dirname "$(readlink -f "$0")")")"
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS CLASSPATH
+exec "$kit/jdk/bin/java" -Xmx1500m -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "-Dkit=$kit" -cp "$kit/tool/classes:$kit/r8.jar" Kit "$@"

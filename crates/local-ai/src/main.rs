@@ -10,6 +10,7 @@
 mod app;
 #[cfg(test)]
 mod looks;
+mod names;
 mod near;
 mod bar;
 mod panel;
@@ -19,6 +20,7 @@ mod window;
 mod words;
 
 fn main() {
+    discovery_core::util::end_at_a_fault(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
         Some("--words") => words::run(),

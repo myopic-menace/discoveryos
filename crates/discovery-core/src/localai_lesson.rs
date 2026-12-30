@@ -1,4 +1,4 @@
-//! Lesson mode (build 5.162): short lessons with something to do, made from
+//! Lesson mode (build 5.163): short lessons with something to do, made from
 //! the offline library.
 //!
 //! Asked for a lesson, Local AI looks the subject up in the person's Kiwix
