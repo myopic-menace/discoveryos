@@ -111,6 +111,10 @@ pub fn fingerprint(p: &Path) -> std::io::Result<String> {
 
 /// Subtitles that surely belong to this movie, or None.
 pub fn find(home: &Path, m: &Movie, lang: &str, stop: &AtomicBool) -> Answer<Option<String>> {
+    // Looked at each time: it may be switched on halfway.
+    if crate::localai::load_prefs(home).offline {
+        return Err(all("Local AI is set to stay offline."));
+    }
     let key = crate::localai_online::key(home, SERVICE).ok_or_else(|| all("There is no key for OpenSubtitles yet."))?;
     find_at(API, &key, m, lang, stop)
 }
@@ -357,6 +361,32 @@ mod tests {
         assert_eq!(fitting(&v, &m, true), [(2, true), (1, true)]);
         assert_eq!(fitting(&v, &m, false).iter().map(|x| x.0).collect::<Vec<_>>(), [6, 2, 1]);
         assert!(fitting(&json!("no"), &m, true).is_empty());
+    }
+
+    /// The whole job on a real movie file, with the real voice add-on (0.8 GB
+    /// the first time). DISCOVERY_TEST_HOME=folder that is kept,
+    /// DISCOVERY_TEST_MOVIE=movie with English talking in it.
+    #[test]
+    #[ignore]
+    fn a_real_movie_gets_subtitles() {
+        let h = std::path::PathBuf::from(std::env::var("DISCOVERY_TEST_HOME").unwrap());
+        let p = std::path::PathBuf::from(std::env::var("DISCOVERY_TEST_MOVIE").unwrap());
+        let no = AtomicBool::new(false);
+        if !can_hear(&h) {
+            crate::localai_addons::install(&h, &crate::localai_addons::voice(), &no, &mut |_, _| {}).unwrap();
+        }
+        let mut m = movies::look_at(&p).unwrap();
+        m.sound = movies::listen_in(&p);
+        println!("{m:#?}");
+        let t = std::time::Instant::now();
+        let r = movies::tidy_all(&h, &[movies::Todo { to: Some(m.name.stem()), subtitles: true, movie: m }], movies::How { online: false, by_ear: true }, &no, &mut |w, p| println!("{w} {p:.2}"));
+        println!("{r:?} in {:?}", t.elapsed());
+        assert_eq!((r.renamed, r.subtitles), (1, 1));
+        for c in movies::last(&h).unwrap().changes.iter().filter(|c| c.kind == "added") {
+            println!("{}", std::fs::read_to_string(&c.to).unwrap());
+        }
+        assert_eq!(movies::undo(&h, &r.id).unwrap().0, 2);
+        assert!(p.exists());
     }
 
     /// Stands in for the service: answers each request with the next of `say`.

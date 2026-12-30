@@ -12,6 +12,7 @@
 //! - Names of files are only ever names: no model reads them here.
 
 use crate::localai;
+use crate::localai_drop::{Fail, Kind, Made, Work};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -270,19 +271,13 @@ struct Said {
 }
 
 fn read_name(raw: &str) -> Said {
+    // "www.site.com - Title" and "[Group] Title"
+    let raw = if raw.to_lowercase().starts_with("www.") { raw.split_once(" - ").map_or("", |x| x.1) } else { raw };
     let mut w = words(raw);
-    // "[Group] Title" and "www.site.com - Title"
     if raw.trim_start().starts_with('[') {
         let n = w.iter().take_while(|x| x.held).count();
         if n < w.len() {
             w.drain(..n);
-        }
-    }
-    if w.first().is_some_and(|x| x.low == "www") || w.first().is_some_and(|x| x.low.starts_with("www.")) {
-        let n = raw.find(" - ").map(|at| words(&raw[..at]).len()).unwrap_or(0);
-        w.drain(..n.min(w.len()));
-        if n == 0 {
-            return Said::default();
         }
     }
     // Which disc, taken out wherever it stands.
@@ -439,6 +434,11 @@ pub fn language() -> &'static str {
 
 /// Look through a folder (and the ones in it) for movies. `stop` ends it early.
 pub fn look(folder: &Path, stop: &AtomicBool) -> Res<Found> {
+    look_through(folder, false, stop)
+}
+
+/// `whole`: every file is known to be all there, however new it is.
+fn look_through(folder: &Path, whole: bool, stop: &AtomicBool) -> Res<Found> {
     if !folder.is_dir() {
         return Err("That folder isn't there any more.".into());
     }
@@ -469,7 +469,9 @@ pub fn look(folder: &Path, stop: &AtomicBool) -> Res<Found> {
                 files.push((p, m.len(), m.mtime()));
             }
         }
-        in_folder(&dir, files, dir == folder, &mut f);
+        // The name of a folder that was dropped in counts too; one that only
+        // holds the movies says nothing.
+        in_folder(&dir, files, dir == folder && !whole, whole, &mut f);
         if f.movies.len() >= MOST {
             f.movies.truncate(MOST);
             f.more = true;
@@ -481,18 +483,18 @@ pub fn look(folder: &Path, stop: &AtomicBool) -> Res<Found> {
     Ok(f)
 }
 
-/// Only this one file (the drop folder).
+/// Only this one file, which is all there.
 pub fn look_at(path: &Path) -> Option<Movie> {
     let dir = path.parent()?;
     let files = fs::read_dir(dir).ok()?.flatten().filter_map(|e| fs::symlink_metadata(e.path()).ok().filter(|m| m.is_file()).map(|m| (e.path(), m.len(), m.mtime()))).collect();
     let mut f = Found::default();
-    in_folder(dir, files, true, &mut f);
+    in_folder(dir, files, false, true, &mut f);
     let mut one: Vec<Movie> = f.movies.into_iter().filter(|m| m.path == path).collect();
     settle(&mut one);
     one.pop()
 }
 
-fn in_folder(dir: &Path, files: Vec<(PathBuf, u64, i64)>, top: bool, f: &mut Found) {
+fn in_folder(dir: &Path, files: Vec<(PathBuf, u64, i64)>, top: bool, whole: bool, f: &mut Found) {
     let mut videos = Vec::new();
     for (p, bytes, at) in files.iter().filter(|x| is_video(&x.0)) {
         // ".ts" is also a kind of program text.
@@ -522,7 +524,7 @@ fn in_folder(dir: &Path, files: Vec<(PathBuf, u64, i64)>, top: bool, f: &mut Fou
             }
         }
         let mut m = Movie { path: p.clone(), bytes: *bytes, sure: said.sure, name: said.name, along: along(p, &files), ..Default::default() };
-        if m.sure && names.iter().any(|n| n.strip_prefix(&file(p)).is_some_and(|e| [".part", ".crdownload", ".aria2", ".!qb"].contains(&e.to_lowercase().as_str()))) || (0..20).contains(&(util::now_unix() - at)) {
+        if m.sure && names.iter().any(|n| n.strip_prefix(&file(p)).is_some_and(|e| [".part", ".crdownload", ".aria2", ".!qb"].contains(&e.to_lowercase().as_str()))) || !whole && (0..20).contains(&(util::now_unix() - at)) {
             m.sure = false;
             m.why = "It's still being copied or downloaded".into();
         } else if !m.sure {
@@ -1051,18 +1053,112 @@ pub fn tidy_all(home: &Path, list: &[Todo], how: How, stop: &AtomicBool, each: &
     r
 }
 
-/// One file put in the drop folder: a clear name when it is plain which
-/// movie it is, and nothing else. Returns its new place, or why it was left.
-pub fn tidy_dropped(home: &Path, path: &Path) -> Res<(PathBuf, String)> {
-    let m = look_at(path).ok_or("That isn't a movie file, or it's an episode or a trailer.")?;
-    if !m.sure {
-        return Err(format!("{}, so it kept its name.", m.why));
+// ---------------------------------------------------------------- the drop folder
+
+/// A movie, or a folder with movies, put into the drop folder.
+pub const DROP: Kind = Kind {
+    id: "movies",
+    name: "Movies get clear names and subtitles",
+    about: "\u{201c}Heat (1995).mkv\u{201d} instead of a long file name, with subtitles beside it",
+    fits,
+    needs: |_| None,
+    run: drop_run,
+};
+
+fn fits(p: &Path) -> u8 {
+    if p.is_dir() {
+        let f = look_through(p, true, &AtomicBool::new(false)).unwrap_or_default();
+        return if f.movies.iter().any(|m| m.sure) { 80 } else if f.episodes > 0 && f.movies.is_empty() { 60 } else { 0 };
     }
-    if m.named {
-        return Ok((m.path.clone(), String::new()));
+    let s = stem(p);
+    if !is_video(p) {
+        0
+    } else if read_name(&s).sure {
+        80
+    } else if is_episode(&s) || !camera(&s) && words(&s).iter().any(|w| strong(&w.low)) {
+        60
+    } else {
+        0
     }
-    let id = localai::new_id("tidy-");
-    name_it(home, &id, &m, &m.name.stem()).map(|p| (p, id))
+}
+
+fn drop_run(w: &mut Work) -> std::result::Result<Made, Fail> {
+    let one = !w.file.is_dir();
+    let root = if one { w.file.parent().unwrap_or(w.file) } else { w.file };
+    let mut movies = if one {
+        // An episode or an unclear name: subtitles only.
+        vec![look_at(w.file).unwrap_or_else(|| Movie { path: w.file.into(), named: true, name: Name { title: stem(w.file), ..Default::default() }, ..Default::default() })]
+    } else {
+        look_through(w.file, true, w.stop)?.movies
+    };
+    if one {
+        // What lies beside it in the drop folder is a job of its own.
+        movies[0].along.clear();
+    }
+    let mut made = Made::default();
+    let (mut renamed, mut subtitles) = (0, 0);
+    let mut why = String::new();
+    let lang = language();
+    let online = !localai::load_prefs(w.home).offline && crate::localai_subtitles::has_key(w.home);
+    let n = movies.len();
+    for (i, m) in movies.iter_mut().enumerate() {
+        if w.stopped() {
+            return Err(Fail::Later("It was stopped.".into()));
+        }
+        let up = m.path.parent().and_then(|d| d.strip_prefix(root).ok()).unwrap_or(Path::new("")).to_path_buf();
+        let was = stem(&m.path);
+        let name = if m.sure { m.name.stem() } else { was.clone() };
+        if m.sure && !m.named {
+            made.names.push((m.path.clone(), up.join(format!("{name}.{}", m.path.extension().unwrap_or_default().to_string_lossy()))));
+            made.names.extend(m.along.iter().map(|(p, end)| (p.clone(), up.join(format!("{name}{end}")))));
+            renamed += 1;
+        }
+        if n == 1 && m.sure {
+            made.folder = name.clone();
+        }
+        m.sound = listen_in(&m.path);
+        if m.has_subtitles(lang) {
+            continue;
+        }
+        let which = if n > 1 { format!(" ({} of {n})", i + 1) } else { String::new() };
+        let mut found = None;
+        if online {
+            w.say(&format!("Looking for subtitles{which}"));
+            match crate::localai_subtitles::find(w.home, m, lang, w.stop) {
+                Ok(t) => found = t.map(|t| (lang, t)),
+                Err(e) => why = e.words,
+            }
+        }
+        if found.is_none() && crate::localai_subtitles::can_hear(w.home) {
+            let stop = w.stop.clone();
+            match crate::localai_subtitles::by_ear(w.home, m, &stop, &mut |p| w.say(&format!("Writing subtitles{which}, {}%", (p * 100.0) as u32))) {
+                Ok(t) => found = Some(("en", t)).filter(|x| !x.1.is_empty()),
+                Err(e) => why = e,
+            }
+        }
+        if found.is_none() && why.is_empty() {
+            why = if crate::localai_subtitles::can_hear(w.home) { "None were found that surely fit." } else { "They need the voice add-on, in Settings \u{203a} Voice." }.into();
+        }
+        if let Some((l, t)) = found {
+            fs::create_dir_all(w.out.join(&up)).and_then(|()| fs::write(w.out.join(&up).join(format!("{name}.{l}.srt")), t)).map_err(|e| Fail::Later(format!("The subtitles couldn't be kept ({e}).")))?;
+            subtitles += 1;
+        }
+    }
+    if w.stopped() {
+        return Err(Fail::Later("It was stopped.".into()));
+    }
+    let r = Report { renamed, subtitles, ..Default::default() };
+    made.words = match (renamed, subtitles, n) {
+        (0, 0, _) => "The name stayed as it was".into(),
+        (1, 1, 1) => "A clear name and subtitles".into(),
+        (1, 0, 1) => "A clear name".into(),
+        (0, 1, 1) => "Subtitles".into(),
+        _ => r.words().trim_end_matches('.').to_string(),
+    };
+    if !why.is_empty() {
+        made.words.push_str(&format!(". Without subtitles: {why}"));
+    }
+    Ok(made)
 }
 
 /// The renames for a plan in a chat: (from, to) for every sure one.
@@ -1109,7 +1205,7 @@ mod tests {
             ("the_matrix_1999_720p_brrip", "The Matrix (1999)"),
             ("THE MATRIX (1999)", "The Matrix (1999)"),
             ("Blade.Runner.2049.2017.2160p.UHD.BluRay.x265", "Blade Runner 2049 (2017)"),
-            ("2001.A.Space.Odyssey.1968.1080p.BluRay", "2001 a Space Odyssey (1968)"),
+            ("2001.A.Space.Odyssey.1968.1080p.BluRay", "2001 A Space Odyssey (1968)"),
             ("1917.2019.1080p.WEB-DL.DD5.1.H264-X", "1917 (2019)"),
             ("2012.2009.BluRay.1080p", "2012 (2009)"),
             ("E.T.the.Extra-Terrestrial.1982.1080p.BluRay", "E.T. the Extra-Terrestrial (1982)"),
@@ -1159,7 +1255,7 @@ mod tests {
             ("The.Matrix.1999.1080p.BluRay.x264.mkv", "matrix"), ("The.Matrix.1999.1080p.BluRay.x264.en.srt", "words"), ("The.Matrix.1999.1080p.BluRay.x264.mkv.words.txt", "heard"),
             ("Heat.1995.1080p.BluRay-TLS/tls-heat.mkv", "heat"), ("Heat.1995.1080p.BluRay-TLS/Subs/2_English.srt", "s"), ("Heat.1995.1080p.BluRay-TLS/Subs/3_French.srt", "f"), ("Heat.1995.1080p.BluRay-TLS/Sample/sample.mkv", "x"),
             ("Alien (1979).mkv", "named"), ("Aliens.1986.720p.mkv", "small"), ("Aliens.1986.2160p.mkv", "large"),
-            ("Up.2009.1080p.mkv", "one"), ("Up (2009).mkv", "there"), ("Show.S01E02.mkv", "ep"), ("Christmas 2023.mp4", "us"), (".hidden.1999.1080p.mkv", "h"), ("code.1999.1080p.ts", "let x"),
+            ("Up.2009.BluRay.mkv", "one"), ("Up (2009).mkv", "there"), ("Show.S01E02.mkv", "ep"), ("Christmas 2023.mp4", "us"), (".hidden.1999.1080p.mkv", "h"), ("code.1999.1080p.ts", "let x"),
         ] {
             put(&d.join(f), t);
         }
@@ -1168,13 +1264,13 @@ mod tests {
         let f = look(&d, &NO).unwrap();
         assert_eq!((f.episodes, f.extras, f.movies.len()), (1, 1, 8), "{f:#?}");
         let get = |n: &str| f.movies.iter().find(|m| m.file().starts_with(n)).unwrap();
-        assert!(!get("Up.").sure && get("Up.").why.contains("already"), "{:?}", get("Up."));
+        assert!(!get("Up.").sure && get("Up.").why.contains("same movie"), "{:?}", get("Up."));
         assert!(get("Alien (").named && !get("Christmas").sure);
         let list: Vec<Todo> = f.movies.iter().filter(|m| m.sure && !m.named).map(go).collect();
         let r = tidy_all(&h, &list, How::default(), &NO, &mut |_, _| {});
         assert_eq!((r.renamed, r.problems.len()), (4, 0), "{r:?}");
         let now: Vec<String> = all_files(&d).into_iter().map(|x| x.0).collect();
-        for n in ["The Matrix (1999).mkv", "The Matrix (1999).en.srt", "The Matrix (1999).mkv.words.txt", "Heat.1995.1080p.BluRay-TLS/Heat (1995).mkv", "Heat.1995.1080p.BluRay-TLS/Heat (1995).en.srt", "Heat.1995.1080p.BluRay-TLS/Heat (1995).fr.srt", "Aliens (1986) - 720p.mkv", "Aliens (1986) - 2160p.mkv", "Up.2009.1080p.mkv", "Up (2009).mkv", "Christmas 2023.mp4"] {
+        for n in ["The Matrix (1999).mkv", "The Matrix (1999).en.srt", "The Matrix (1999).mkv.words.txt", "Heat.1995.1080p.BluRay-TLS/Heat (1995).mkv", "Heat.1995.1080p.BluRay-TLS/Heat (1995).en.srt", "Heat.1995.1080p.BluRay-TLS/Heat (1995).fr.srt", "Aliens (1986) - 720p.mkv", "Aliens (1986) - 2160p.mkv", "Up.2009.BluRay.mkv", "Up (2009).mkv", "Christmas 2023.mp4"] {
             assert!(now.contains(&n.to_string()), "{n}: {now:#?}");
         }
         // Looked at again, there is nothing more to do.
@@ -1260,6 +1356,67 @@ mod tests {
         looked_up(&mut m, found);
         assert!(m[0].sure && m[0].name.stem() == "Heat (1995)");
         assert!(!m[1].sure && m[1].maybe.len() == 3);
+    }
+
+    #[test]
+    fn what_the_drop_folder_gives_it() {
+        let h = scratch("drop");
+        for (f, n) in [("Heat.1995.1080p.mkv", 80), ("Heat (1995).mp4", 80), ("Show.S01E02.mkv", 60), ("Heat.1080p.mkv", 60), ("Team call 2026-12-01.mp4", 0), ("20261201_120000.mp4", 0), ("IMG_1.mov", 0), ("Heat.1995.1080p.pdf", 0)] {
+            assert_eq!(fits(Path::new(f)), n, "{f}");
+        }
+        put(&h.join("in/Heat.1995.1080p/x-heat.mkv"), "m");
+        put(&h.join("in/Heat.1995.1080p/English.srt"), "s");
+        put(&h.join("call/Team call.mp4"), "c");
+        assert_eq!((fits(&h.join("in")), fits(&h.join("call"))), (80, 0));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn through_the_drop_folder() {
+        use crate::localai_drop as drop;
+        let h = scratch("dropped");
+        drop::switch(&h, true).unwrap();
+        let d = drop::folder(&h);
+        put(&d.join("Heat.1995.1080p.mkv"), "heat");
+        put(&d.join("Show.S01E02.1080p.mkv"), "ep");
+        put(&d.join("Alien.1979.1080p-X/x-alien.mkv"), "alien");
+        put(&d.join("Alien.1979.1080p-X/Subs/English.srt"), "words");
+        put(&d.join("Alien.1979.1080p-X/readme.md"), "r");
+        assert_eq!(drop::run(&h), 3, "{:#?}", drop::entries(&h));
+        assert!(drop::entries(&h).iter().any(|e| e.words.starts_with("The name stayed as it was. Without subtitles: They need the voice")));
+        let now: Vec<String> = all_files(&d.join("Done")).into_iter().map(|x| x.0).collect();
+        assert_eq!(now, ["Alien (1979)/Alien (1979).en.srt", "Alien (1979)/Alien (1979).mkv", "Alien (1979)/readme.md", "Heat (1995)/Heat (1995).mkv", "Show.S01E02.1080p/Show.S01E02.1080p.mkv"]);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn asked_for_in_a_chat() {
+        use crate::localai_actions as act;
+        let h = scratch("chat");
+        let d = h.join("Films");
+        put(&d.join("Heat.1995.1080p.mkv"), "heat");
+        put(&d.join("beach.mp4"), "us");
+        put(&d.join("Private/Alien.1979.1080p.mkv"), "secret");
+        let folder = d.display().to_string();
+        let s = crate::ai::Settings { files: true, folders: vec![folder.clone()], edit: true, never: vec![d.join("Private").display().to_string()], ..Default::default() };
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        s.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let (chat, prefs, cache, stop) = (localai::Chat::default(), localai::Prefs::default(), localai::ExtractionCache::default(), NO);
+        let ctx = crate::localai_tools::Ctx { home: &h, chat_id: "c1", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, cache: &cache, trail: Default::default() };
+        let offered = |w: &[&str]| crate::localai_tools::available(&ctx, false, w).iter().any(|t| t.name == "tidy_movies");
+        assert!(offered(&crate::localai_tools::route("Tidy my movies please")) && !offered(&crate::localai_tools::route("What is a black hole?")));
+        let o = crate::localai_tools::run(&ctx, "tidy_movies", &serde_json::json!({ "folder": folder }));
+        assert_eq!((o.result["renames"].as_u64(), o.result["movies_not_sure"].as_u64()), (Some(1), Some(1)), "{:?}", o.result);
+        assert!(!o.result.to_string().contains("Alien"));
+        assert!(d.join("Heat.1995.1080p.mkv").exists(), "nothing before the OK");
+        let p = act::pending(&h, "c1").unwrap();
+        let r = act::carry_out(&h, "c1", &p);
+        assert!(r.len() == 1 && r[0].1, "{r:?}");
+        assert!(act::report(&r).contains("Undo") && d.join("Heat (1995).mkv").exists());
+        assert_eq!(undo(&h, &last(&h).unwrap().id).unwrap().0, 1);
+        // A folder that isn't shared.
+        assert!(crate::localai_tools::run(&ctx, "tidy_movies", &serde_json::json!({ "folder": "/etc" })).result["error"].is_string());
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
