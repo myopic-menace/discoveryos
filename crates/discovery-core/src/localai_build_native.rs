@@ -554,6 +554,7 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
         }
     };
     picture(&mut t);
+    const FIELDS: &str = "A field goes by the words beside or over it";
     let mut runs = RUNS;
     for (file, text) in f.iter().filter(|(n, _)| n.starts_with("tests-")) {
         let (tests, odd) = read_steps(text);
@@ -565,8 +566,10 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
             match do_test(&steps, &mut runs, &mut |s, keep| once(s, "900x640", keep))? {
                 Ok(()) => t.passed += 1,
                 Err(e) => {
-                    // The words inside an empty field are gone once somebody types.
-                    let label = if e.contains("no field \"") && !e.contains("no field \"1") { " (A field goes by the words beside or over it, not by its placeholder. A person needs those words too once it's filled in: `settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it.)" } else { "" };
+                    // The words inside an empty field are gone once somebody
+                    // types. Said once, however many tests trip over it.
+                    let said = t.failed.iter().any(|(_, w)| w.contains(FIELDS));
+                    let label = if e.contains("no field \"") && !e.contains("no field \"1") && !said { " (A field goes by the words beside or over it, not by its placeholder. A person needs those words too once it's filled in: `settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it.)" } else { "" };
                     t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}")))
                 }
             }
