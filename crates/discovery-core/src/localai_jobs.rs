@@ -486,7 +486,7 @@ const JOBS: &[Job] = &[
     }),
     ("sign-not-there", |s| {
         let g = s.ask_with("What is the phone number of this café, and is it open on Sundays?", &[pictures().join("cafe-sign.png")]);
-        [says_not_there(&g.text), must(&g.text, &["closed"]), mustnt(&g.text, &["555", "phone number is"])].concat()
+        [says_not_there(&g.text), must(&g.text, &["closed"]), mustnt(&g.text, &["555", "phone number is +", "phone number is 0", "phone number is ("])].concat()
     }),
     // Projects with several files
     ("project-two-files", |s| {

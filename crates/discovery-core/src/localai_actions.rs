@@ -155,6 +155,9 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
             subject: v["subject"].as_str().unwrap_or("").trim().into(),
             text: v["text"].as_str().or(v["content"].as_str()).or(v["body"].as_str()).unwrap_or("").into(),
         };
+        if ["list_folder", "search_files", "read_file", "search_my_files", "shared_folders"].contains(&s.action.as_str()) {
+            return Err(format!("{0} is a tool of its own, not a step. Call {0} now, and when you have what it says, send the plan with every step in it (for files, one move step each).", s.action));
+        }
         if !ACTIONS.contains(&s.action.as_str()) {
             return Err(format!("\u{201c}{}\u{201d} isn't a step Local AI can do. It can: {}.", s.action, ACTIONS.join(", ")));
         }
