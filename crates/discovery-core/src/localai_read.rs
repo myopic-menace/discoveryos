@@ -196,6 +196,29 @@ pub fn about(t: &str, ask: &str, most: usize) -> String {
     parts.join("\n[\u{2026}]\n")
 }
 
+/// A web page in short: its first lines and what goes with the question,
+/// or all of it when it is short.
+pub fn taste(t: &str, ask: &str, most: usize) -> String {
+    let t = t.trim();
+    if t.len() <= most {
+        return t.to_string();
+    }
+    let head = crate::library::clip(t, most / 4).0;
+    let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
+    let mut out = head;
+    let picked = best(t, ask, upto, most * 3 / 4);
+    if picked.is_empty() {
+        return crate::library::clip(t, most).0;
+    }
+    for (a, b) in picked {
+        let part = t[a.max(upto)..b].trim();
+        if !part.is_empty() {
+            out.push_str(&format!(" [\u{2026}] {part}"));
+        }
+    }
+    out
+}
+
 /// Part of a document for a tool: the passages about some words, or what
 /// follows from a character on. `most` bytes at a time.
 pub fn part(t: &str, looking_for: &str, from: usize, most: usize) -> Value {
@@ -226,6 +249,112 @@ pub fn at_once() -> usize {
     (crate::library::ollama_context() as usize).clamp(6_000, 40_000)
 }
 
+/// Is this file a table of rows and columns?
+pub fn is_table(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [".csv", ".tsv", ".xlsx", ".xls", ".ods"].iter().any(|e| n.ends_with(e))
+}
+
+/// A number as tables have it: "1,250.00", "$12.50", "-3", "12 %".
+fn number(cell: &str) -> Option<f64> {
+    let c = cell.trim().trim_start_matches(['$', '\u{20ac}', '\u{a3}']).trim_end_matches(['$', '\u{20ac}', '\u{a3}', '%']).trim();
+    if c.is_empty() || !c.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+')) {
+        return None;
+    }
+    // Commas only where thousands have them: "3,50" may mean three and a half.
+    let whole = c.split('.').next().unwrap_or("");
+    if c.contains(',') && (whole.split(',').skip(1).any(|p| p.len() != 3) || c.rfind(',') > c.find('.').or(Some(c.len()))) {
+        return None;
+    }
+    c.replace(',', "").parse().ok()
+}
+
+/// What a table adds up to, worked out from every row: the sums of its
+/// number columns, in all and for each kind in its word columns, and by
+/// month. Models get long columns wrong, and leave rows out when they copy
+/// them into the calculator. None when it isn't plainly a table.
+pub fn sums(t: &str) -> Option<String> {
+    const MOST: usize = 2_000;
+    let head = t.lines().find(|l| !l.trim().is_empty())?;
+    let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
+    let mut rows = crate::localai_slides::read_cells(t.trim_start(), between);
+    rows.retain(|r| r.iter().any(|c| !c.trim().is_empty()));
+    let names: Vec<String> = rows.first()?.iter().map(|c| c.trim().to_string()).collect();
+    if names.iter().any(|n| number(n).is_some()) || names.iter().filter(|n| !n.is_empty()).count() < 2 {
+        return None;
+    }
+    let is_total = |r: &Vec<String>| r.iter().find(|c| !c.trim().is_empty()).is_some_and(|c| ["total", "sum", "grand total", "subtotal"].contains(&c.trim().trim_end_matches(':').to_lowercase().as_str()));
+    let own_total = rows[1..].iter().any(is_total);
+    let rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    let n = rows.len();
+    if n < 4 || rows.iter().filter(|r| r.len() == names.len()).count() * 10 < n * 9 {
+        return None;
+    }
+    let cell = |r: &Vec<String>, c: usize| r.get(c).map_or(String::new(), |x| x.trim().to_string());
+    let (mut numbers, mut kinds, mut days) = (Vec::new(), Vec::new(), Vec::new());
+    for (c, name) in names.iter().enumerate().filter(|x| !x.1.is_empty()) {
+        let full: Vec<String> = rows.iter().map(|r| cell(r, c)).filter(|x| !x.is_empty()).collect();
+        if full.is_empty() {
+            continue;
+        }
+        let low = name.to_lowercase();
+        let label = ["id", "no", "nr", "number", "phone", "zip", "code", "year"].iter().any(|w| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+        let month = |x: &String| x.len() >= 10 && x.is_char_boundary(10) && x[..10].split('-').map(|p| (p.len(), p.parse::<u32>().is_ok())).eq([(4, true), (2, true), (2, true)]);
+        if full.iter().all(month) {
+            days.push(c);
+        } else if full.iter().all(|x| number(x).is_some()) {
+            if !label {
+                numbers.push(c);
+            }
+        } else {
+            let kinds_of: BTreeSet<&String> = full.iter().collect();
+            if (2..=12).contains(&kinds_of.len()) && kinds_of.len() * 2 <= n {
+                kinds.push(c);
+            }
+        }
+    }
+    if numbers.is_empty() {
+        return None;
+    }
+    let show = |x: f64| crate::localai_tools::fmt_num((x * 1e6).round() / 1e6);
+    let mut parts = vec![format!("{n} rows{}", if own_total { " (without the total the table has itself)" } else { "" })];
+    for &c in numbers.iter().take(5) {
+        let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
+        let sum: f64 = all.iter().sum();
+        parts.push(format!("{}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+    }
+    let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
+    for (g, by_month) in groups {
+        for &c in numbers.iter().take(3) {
+            let mut by: std::collections::BTreeMap<String, (f64, usize)> = Default::default();
+            for r in &rows {
+                let (k, Some(v)) = (cell(r, g), number(&cell(r, c))) else { continue };
+                let k = if by_month { k.chars().take(7).collect() } else if k.is_empty() { "(empty)".into() } else { k };
+                let e = by.entry(k).or_default();
+                *e = (e.0 + v, e.1 + 1);
+            }
+            if by.len() > 24 {
+                continue;
+            }
+            let mut list: Vec<(String, (f64, usize))> = by.into_iter().collect();
+            if !by_month {
+                list.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0));
+            }
+            let list: Vec<String> = list.into_iter().map(|(k, (v, m))| format!("{k} {} ({m} rows)", show(v))).collect();
+            parts.push(format!("sum of {} by {}{}: {}", names[c], if by_month { "month of " } else { "" }, names[g], list.join(", ")));
+        }
+    }
+    let mut out = String::from("(Worked out by the app from every row of this table, exactly; use these instead of adding up yourself. ");
+    for p in parts {
+        if out.len() + p.len() > MOST {
+            break;
+        }
+        out.push_str(&p);
+        out.push_str(". ");
+    }
+    Some(format!("{})", out.trim_end()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,8 +374,28 @@ mod tests {
         let s = fitting(&t, "Summarize this, please", 6_000, None);
         assert!(s.contains("Section 25.") && !s.contains("that go with") && !s.contains("read_document"));
         assert!(fitting(&t, "What does section 480 say about zebras?", 6_000, None).contains("Nowhere in the whole document: \u{201c}480\u{201d}, \u{201c}zebra\u{201d}"));
+        let s = taste(&t, "Where does the boiler key hang?", 1_500);
+        assert!(s.len() < 1_700 && s.starts_with("Section 1.") && s.contains("code 4471"), "{s}");
+        assert!(taste(&t, "zebras", 1_500).len() <= 1_510 && taste("Short.", "x", 1_500) == "Short.");
         // The same each time: a model keeps what it has read.
         assert_eq!(f, fitting(&t, "Where does the boiler key hang?", 6_000, Some("rules.pdf")));
+    }
+
+    #[test]
+    fn a_table_is_added_up_from_every_row() {
+        let t = "date,region,amount\n2026-01-03,North,10\n2026-01-09,South,\"1,200.50\"\n2026-02-01,North,5\n2026-02-02,South,1\n";
+        let s = sums(t).unwrap();
+        for x in ["4 rows", "sum 1216.5", "South 1201.5 (2 rows), North 15 (2 rows)", "2026-01 1210.5 (2 rows), 2026-02 6 (2 rows)", "largest 1200.5"] {
+            assert!(s.contains(x), "{x}: {s}");
+        }
+        // Its own total isn't counted twice, and labels aren't added up.
+        let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n").unwrap();
+        assert!(s.contains("4 rows (without the total") && s.contains("price: sum 14") && !s.contains("id: sum"), "{s}");
+        // Decimal commas, loose text and tiny tables are left alone.
+        assert!(sums("a;b\nx;3,50\ny;4,20\nz;1,00\nw;2,00").is_none());
+        assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat").is_none() && sums("a,b\n1,2").is_none() && sums("").is_none());
+        assert_eq!((number("$1,250.00"), number("12 %"), number("1.234,5"), number("12-3")), (Some(1250.0), Some(12.0), None, None));
+        assert!(is_table("Sales.CSV") && !is_table("sales.txt"));
     }
 
     #[test]

@@ -752,8 +752,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let (_, mut v) = crate::ai::handle(&g, ctx.home, path, args);
             if let Some(t) = v["text"].as_str().filter(|t| name == "read_file" && (t.len() > crate::localai_read::at_once() || args["from_character"].is_u64() || !a("words").is_empty())).map(str::to_string) {
                 let (path, cut) = (v["path"].clone(), v["cut_short"].clone());
-                v = read_on("", &t, args).result;
+                v = read_on(&a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
+            }
+            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(crate::localai_read::sums) {
+                v["worked_out"] = json!(s);
             }
             let short = |p: String| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
             let words = match name {
@@ -797,7 +800,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(e) => err(&e, "Couldn't open the page"),
         },
         "web_search" => match web_search(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search, ctx.stop) {
-            Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
+            Ok(mut v) => {
+                read_found(&mut v, &format!("{} {}", a("query"), own_words(ctx.chat).next_back().unwrap_or("")), ctx.stop);
+                Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None }
+            }
             Err(e) => err(&e, "Web search didn't work"),
         },
         "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !outside(ctx), ctx.stop) {
@@ -1203,6 +1209,9 @@ fn read_on(name: &str, text: &str, args: &Value) -> Outcome {
     let mut result = crate::localai_read::part(text, about, from, crate::localai_read::at_once());
     if !name.is_empty() {
         result["name"] = json!(name);
+    }
+    if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text)).flatten() {
+        result["worked_out"] = json!(s);
     }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
 }
@@ -1736,10 +1745,49 @@ fn curl_get(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::
 }
 
 pub fn web_page(url: &str, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Value, String> {
+    web_page_within(url, 25, stop)
+}
+
+/// The first few pages a search found, read right away: a result's own
+/// lines are cut short, and models answered from them as if they had read
+/// the page ("open Thursday to Sunday", when the page goes on "closed all of
+/// February"). Each result gets what its page says about the question, or
+/// that it can't be opened.
+fn read_found(v: &mut Value, ask: &str, stop: &std::sync::atomic::AtomicBool) {
+    const PAGES: usize = 3;
+    const EACH: usize = 1_500;
+    let Some(list) = v["results"].as_array_mut() else { return };
+    let picks: Vec<(usize, String)> = list.iter().enumerate().filter_map(|(i, r)| Some((i, r["url"].as_str()?.to_string()))).filter(|(_, u)| !["youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com"].iter().any(|h| host_of(u).ends_with(h))).take(PAGES).collect();
+    let read: Vec<(usize, std::result::Result<Value, String>)> = std::thread::scope(|s| {
+        let all: Vec<_> = picks.iter().map(|(i, u)| (*i, s.spawn(move || web_page_within(u, 8, stop)))).collect();
+        all.into_iter().filter_map(|(i, t)| Some((i, t.join().ok()?))).collect()
+    });
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut any = false;
+    for (i, r) in read {
+        match r {
+            Ok(p) => {
+                let t = crate::localai_read::taste(p["text"].as_str().unwrap_or(""), ask, EACH);
+                if !t.is_empty() {
+                    any = true;
+                    list[i]["page_says"] = json!(t);
+                }
+            }
+            Err(e) => list[i]["page"] = json!(format!("Couldn't be opened, so don't give it as a source: {e}")),
+        }
+    }
+    if any && v["note"].is_null() {
+        v["note"] = json!("page_says is what the page itself has on this, in parts; a snippet is cut short and may be old. Answer from the pages, and where they differ go by the newest. open_web_page reads one in full. Give as sources only the pages you used, with their addresses copied exactly.");
+    }
+}
+
+fn web_page_within(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Value, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That isn't a web address.".into());
     }
-    let body = fetch_public(url, 25, stop)?;
+    let body = fetch_public(url, secs, stop)?;
     // Many links lead to a PDF: its words are read, not its bytes.
     if body.starts_with(b"%PDF") {
         let f = util::runtime_dir().join(format!("{}.pdf", localai::new_id("discovery-page")));
