@@ -762,7 +762,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
             }
-            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(crate::localai_read::sums) {
+            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::sums(t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
             // Small models read the file they are to change, and then say
@@ -1287,7 +1287,7 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
             result["further_on_about_the_question"] = json!(more);
         }
     }
-    if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text)).flatten() {
+    if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text, own_words(ctx.chat).next_back().unwrap_or(""))).flatten() {
         result["worked_out"] = json!(s);
     }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }

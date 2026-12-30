@@ -294,8 +294,10 @@ pub fn number(cell: &str) -> Option<f64> {
 /// What a table adds up to, worked out from every row: the sums of its
 /// number columns, in all and for each kind in its word columns, and by
 /// month. Models get long columns wrong, and leave rows out when they copy
-/// them into the calculator. None when it isn't plainly a table.
-pub fn sums(t: &str) -> Option<String> {
+/// them into the calculator. `ask` is the question it is for: the rows with
+/// what it names ("Halden", "in October") are added up first. None when it
+/// isn't plainly a table.
+pub fn sums(t: &str, ask: &str) -> Option<String> {
     const MOST: usize = 2_000;
     let head = t.lines().find(|l| !l.trim().is_empty())?;
     let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
@@ -313,7 +315,7 @@ pub fn sums(t: &str) -> Option<String> {
         return None;
     }
     let cell = |r: &Vec<String>, c: usize| r.get(c).map_or(String::new(), |x| x.trim().to_string());
-    let (mut numbers, mut kinds, mut days) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut numbers, mut kinds, mut days, mut words_in) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (c, name) in names.iter().enumerate().filter(|x| !x.1.is_empty()) {
         let full: Vec<String> = rows.iter().map(|r| cell(r, c)).filter(|x| !x.is_empty()).collect();
         if full.is_empty() {
@@ -329,6 +331,7 @@ pub fn sums(t: &str) -> Option<String> {
                 numbers.push(c);
             }
         } else {
+            words_in.push(c);
             let kinds_of: BTreeSet<&String> = full.iter().collect();
             if (2..=12).contains(&kinds_of.len()) && kinds_of.len() * 2 <= n {
                 kinds.push(c);
@@ -344,6 +347,29 @@ pub fn sums(t: &str) -> Option<String> {
         let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
         let sum: f64 = all.iter().sum();
         parts.push(format!("{}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+    }
+    // The rows the question is about.
+    let said = format!(" {} ", ask.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let named = |x: &str| {
+        let x = x.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        x.len() > 1 && (said.contains(&format!(" {x} ")) || said.contains(&format!(" {x}s ")))
+    };
+    const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let months: Vec<String> = MONTHS.iter().enumerate().filter(|(_, m)| if **m == "may" { said.contains(" in may ") || said.contains(" of may ") } else { said.contains(&format!(" {m} ")) }).map(|(i, _)| format!("-{:02}-", i + 1)).collect();
+    let mut only: Vec<(usize, Vec<String>)> = words_in.iter().filter_map(|&c| {
+        let v: BTreeSet<String> = rows.iter().map(|r| cell(r, c)).filter(|x| named(x)).collect();
+        (!v.is_empty() && v.len() <= 4).then(|| (c, v.into_iter().collect()))
+    }).collect();
+    if let Some(d) = days.first().filter(|_| !months.is_empty()) {
+        only.push((*d, months));
+    }
+    if !only.is_empty() {
+        let fits = |r: &&Vec<String>| only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
+        let hit: Vec<&Vec<String>> = rows.iter().filter(fits).collect();
+        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).collect();
+        let what = what.join(" and ");
+        let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
+        parts.insert(0, format!("Rows this question names ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
     let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
     for (g, by_month) in groups {
@@ -406,16 +432,20 @@ mod tests {
     #[test]
     fn a_table_is_added_up_from_every_row() {
         let t = "date,region,amount\n2026-01-03,North,10\n2026-01-09,South,\"1,200.50\"\n2026-02-01,North,5\n2026-02-02,South,1\n";
-        let s = sums(t).unwrap();
+        let s = sums(t, "").unwrap();
         for x in ["4 rows", "sum 1216.5", "South 1201.5 (2 rows), North 15 (2 rows)", "2026-01 1210.5 (2 rows), 2026-02 6 (2 rows)", "largest 1200.5"] {
             assert!(s.contains(x), "{x}: {s}");
         }
+        let s = sums(t, "How much did we sell in the North in January?").unwrap();
+        assert!(s.contains("(region North and date in month 01): 1 rows, sum of amount 10"), "{s}");
+        assert!(sums("day,kind,n\n2026-01-03,a,10\n,a,2\n2026-01-09,b,3\n2026-02-02,b,4\n", "a in january").is_none_or(|s| !s.contains("NaN")));
+        assert!(!sums(t, "What does it say?").unwrap().contains("this question names"));
         // Its own total isn't counted twice, and labels aren't added up.
-        let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n").unwrap();
+        let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n", "").unwrap();
         assert!(s.contains("4 rows (without the total") && s.contains("price: sum 14") && !s.contains("id: sum"), "{s}");
         // Decimal commas, loose text and tiny tables are left alone.
-        assert!(sums("a;b\nx;3,50\ny;4,20\nz;1,00\nw;2,00").is_none());
-        assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat").is_none() && sums("a,b\n1,2").is_none() && sums("").is_none());
+        assert!(sums("a;b\nx;3,50\ny;4,20\nz;1,00\nw;2,00", "").is_none());
+        assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat", "").is_none() && sums("a,b\n1,2", "").is_none() && sums("", "").is_none());
         assert_eq!((number("$1,250.00"), number("12 %"), number("1.234,5"), number("12-3")), (Some(1250.0), Some(12.0), None, None));
         assert!(is_table("Sales.CSV") && !is_table("sales.txt"));
     }

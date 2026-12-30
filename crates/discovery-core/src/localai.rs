@@ -2204,7 +2204,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                         Ok(t) if t.len() <= budget => {
                             budget -= t.len();
                             s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
-                            if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t)).flatten() {
+                            if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t, "")).flatten() {
                                 s.push_str(&format!("\n{x}"));
                             }
                         }
@@ -2326,7 +2326,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::is_table(&a.name).then(|| crate::localai_read::sums(&x)).flatten();
+                let sums = crate::localai_read::is_table(&a.name).then(|| crate::localai_read::sums(&x, &m.text)).flatten();
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
