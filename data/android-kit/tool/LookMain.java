@@ -91,6 +91,7 @@ public class LookMain {
             if (a.remove("--large")) RuntimeEnvironment.setFontScale(1.3f);
             if (a.size() > 1 || a.isEmpty()) throw new Stuck("not known here: " + a.subList(1, a.size()) + ". Steps go after --");
             var app = RuntimeEnvironment.getApplication();
+            allowed(app);
             Intent i = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
             if (i == null) throw new Stuck("AndroidManifest.xml has no activity with MAIN and LAUNCHER, so the app can't be opened");
             start(i, -1);
@@ -131,18 +132,67 @@ public class LookMain {
             if (before != null) before.c.stop();
         }
 
+        /** What a phone asks the person about before an app may do it. Everything else in the manifest it allows by itself. */
+        static final Set<String> ASKED = Set.of("POST_NOTIFICATIONS", "CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION",
+            "READ_CONTACTS", "WRITE_CONTACTS", "GET_ACCOUNTS", "READ_CALENDAR", "WRITE_CALENDAR", "ACTIVITY_RECOGNITION", "BODY_SENSORS", "BODY_SENSORS_BACKGROUND",
+            "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO", "READ_MEDIA_VISUAL_USER_SELECTED", "ACCESS_MEDIA_LOCATION", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
+            "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE", "NEARBY_WIFI_DEVICES", "UWB_RANGING", "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "ANSWER_PHONE_CALLS",
+            "ADD_VOICEMAIL", "USE_SIP", "ACCEPT_HANDOVER", "READ_CALL_LOG", "WRITE_CALL_LOG", "SEND_SMS", "RECEIVE_SMS", "READ_SMS", "RECEIVE_WAP_PUSH", "RECEIVE_MMS");
+
+        static List<String> listed(android.content.Context c) throws Exception {
+            String[] p = c.getPackageManager().getPackageInfo(c.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions;
+            return p == null ? List.of() : List.of(p);
+        }
+
+        /** What the app may do as it opens: what needs no asking, and after "open again" what was allowed before. */
+        static void allowed(Application app) throws Exception {
+            List<String> had = List.of(System.getProperty("look.allowed", "").split(" "));
+            for (String p : listed(app)) if (had.contains(p) || !ASKED.contains(p.replace("android.permission.", ""))) Shadows.shadowOf(app).grantPermissions(p);
+        }
+
+        /** The last question that was answered. */
+        Object answered;
+
+        /** Says yes when the app asks for a permission, as a person trying it would. Did it ask? */
+        boolean answer(Open o) throws Exception {
+            Activity a = o.c.get();
+            var ask = Shadows.shadowOf(a).getLastRequestedPermission();
+            if (ask == null || ask == answered) return false;
+            answered = ask;
+            int[] yes = new int[ask.requestedPermissions.length];
+            for (int i = 0; i < yes.length; i++) {
+                String p = ask.requestedPermissions[i], name = p.replace("android.permission.", "");
+                if (listed(a).contains(p)) {
+                    Shadows.shadowOf(a.getApplication()).grantPermissions(p);
+                    System.setProperty("look.allowed", System.getProperty("look.allowed", "") + " " + p);
+                    tell("(it asks for " + name + ", and is allowed)");
+                } else {
+                    yes[i] = android.content.pm.PackageManager.PERMISSION_DENIED;
+                    tell("! it asks for " + name + ", but AndroidManifest.xml doesn't list it, so a phone always says no");
+                }
+            }
+            o.c.pause();
+            // The phone takes note that it is answered; without that the next question gets an empty answer.
+            org.robolectric.util.ReflectionHelpers.setField(Activity.class, a, "mHasCurrentPermissionsRequest", false);
+            a.onRequestPermissionsResult(ask.requestCode, ask.requestedPermissions, yes);
+            o.c.resume();
+            return true;
+        }
+
         /** Lets the app finish what it began: other screens it opens or closes, and its animations. */
         void settle() throws Exception {
             var app = RuntimeEnvironment.getApplication();
             for (int k = 0; k < 20 && !open.isEmpty(); k++) {
                 do ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS); while (busy());
                 Activity a = now();
+                if (!a.isFinishing() && answer(open.peek())) continue;
                 var next = Shadows.shadowOf(a).getNextStartedActivityForResult();
                 if (next != null && next.intent.getComponent() == null) {
                     var to = app.getPackageManager().resolveActivity(next.intent, 0);
                     if (to != null && to.activityInfo.packageName.equals(app.getPackageName())) next.intent.setClassName(app, to.activityInfo.name);
                 }
                 if (next != null && next.intent.getComponent() != null && next.intent.getComponent().getPackageName().equals(app.getPackageName())) start(next.intent, next.requestCode);
+                else if (next != null && "android.content.pm.action.REQUEST_PERMISSIONS".equals(next.intent.getAction())) continue; // answered already
                 else if (next != null) tell("(it opens something outside the app: " + next.intent.getAction() + ")");
                 else if (a.isFinishing()) {
                     Open gone = open.pop();

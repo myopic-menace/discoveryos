@@ -106,6 +106,9 @@ pub struct Job {
     pub current: String,
     #[serde(default)]
     pub tries: u32,
+    /// How much of it was still to come at that try.
+    #[serde(default)]
+    pub still: u64,
     #[serde(default)]
     pub left: Vec<Left>,
     /// The backup was gone from the drive before all of it was here.
@@ -774,7 +777,22 @@ fn untouched(rel: &Path, to: &To, rules: &[String]) -> bool {
 
 fn gone(p: &Pick, from: &Path) -> bool {
     // A test's drive is a folder, never one of this computer's drives.
-    if !cfg!(test) && Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { !backup::present(&p.uuid) } else { fs::read_dir(from).is_err() }
+    if !cfg!(test) && Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { backup::pulled_out(&p.uuid, &p.luks_uuid) } else { fs::read_dir(from).is_err() }
+}
+
+/// Write down that `key` is tried now, with `need` bytes of it still to come;
+/// true when it was begun before. A big folder takes many evenings, each cut
+/// short by a shutdown or a drive pulled out: only a try after one that
+/// brought nothing new counts, or Videos was given up after the fifth.
+fn another_try(job: &mut Job, key: &str, need: u64) -> bool {
+    let again = job.current == key;
+    if again && (job.still == 0 || need >= job.still) {
+        job.tries += 1;
+    } else {
+        (job.current, job.tries) = (key.into(), 1);
+    }
+    job.still = need;
+    again
 }
 
 /// Copy what is left of `job` from an opened drive. Split from `carry_on`
@@ -828,12 +846,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
         if job.done.contains(&key) {
             continue;
         }
-        let again = job.current == key;
-        if again {
-            job.tries += 1;
-        } else {
-            (job.current, job.tries) = (key.clone(), 1);
-        }
+        let again = another_try(&mut job, &key, *need);
         save(l, &job)?;
         let leave = |job: &mut Job, no_room: bool| job.left.push(Left { name: key.clone(), bytes: *need, no_room });
         let (free, all) = util::avail_and_total(to.home).unwrap_or((0, 0));
@@ -868,7 +881,14 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             let mut hear = |n: u64| say(done_bytes.saturating_add(n.min(*need)), total);
             let (code, said) = rsync(&from, r, to, &temp, linux, again, &rules, &links, stop, &mut hear)?;
             if stop() && code != 0 {
+                // Stopped from outside: that says nothing about this folder.
+                job.tries = job.tries.saturating_sub(1);
+                save(l, &job)?;
                 return Ok(End::Later);
+            }
+            // (Its name can stay listed for a moment after it was pulled out.)
+            if code == 23 && !cfg!(test) && !gone(&job.pick, &from) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
             if code != 0 && gone(&job.pick, &from) {
                 return Ok(End::Unplugged);
@@ -1100,6 +1120,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn a_folder_cut_short_many_times_is_not_given_up() {
+        let mut j = Job::default();
+        assert!(!another_try(&mut j, "Videos", 9000));
+        // Twenty evenings, a little further each time.
+        for n in 1..20 {
+            assert!(another_try(&mut j, "Videos", 9000 - n * 100));
+            assert_eq!(j.tries, 1, "evening {n}");
+        }
+        // Nothing new five times: something is wrong with it.
+        for _ in 0..5 {
+            another_try(&mut j, "Videos", 7100);
+        }
+        assert_eq!(j.tries, 6);
+        assert!(!another_try(&mut j, "Music", 7100));
+        assert_eq!(j.tries, 1);
+        // Stopped by the person, or for a shutdown: that never counts.
+        let r = Rig::new("stopped");
+        r.old("Videos/film", "whole");
+        begin(&r.l, &r.pick(), "al").unwrap();
+        let mut j = pending(&r.l).unwrap();
+        (j.current, j.tries, j.still) = ("Videos".into(), 5, 1);
+        save(&r.l, &j).unwrap();
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(j) if j.left.iter().any(|x| x.name == "Videos")), "a sixth try without anything new is the last");
     }
 
     #[test]

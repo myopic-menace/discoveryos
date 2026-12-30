@@ -5,6 +5,8 @@ What was asked and answered is written down out here, by the stand-in for
 Ollama, so that after every fault the virtual computer's own chats can be
 held against it: an answer that had arrived whole must still be there whole.
 """
+import base64
+import gzip
 import http.server
 import json
 import random
@@ -825,7 +827,116 @@ def s_desk_leaks(r):
     r.m.graphics = False
 
 
+# Files a cut must not leave empty: those with something in them before.
+FILES = ("find /etc /home/test /var/lib/discovery /var/lib/pacman/local /var/lib/flatpak/repo/config /efi -xdev -type f {} "
+         "-not -path '*/.cache/*' -not -path '*/.zen/*' -not -name '*.log' -not -name '*.lock' -not -name '*-wal' 2>/dev/null | sort")
+
+# What people do besides Local AI: a name, the command (test: = as the person), and what undoes it.
+DOINGS = [
+    ("a look", "test:discovery look skyglass; discovery look moonstone", ""),
+    ("icons", "test:discovery icons nebula; discovery icons starlight", ""),
+    ("the unlock screen", "discovery unlock-screen koi && discovery unlock-screen orbit", ""),
+    ("switches", "export SUDO_USER=test; for s in weekly-updates scheduler power-saver hotspot-updates sign-in-once; do discovery $s off; discovery $s on; done", ""),
+    ("AppArmor", "discovery apparmor off; discovery apparmor on", ""),
+    ("read-only", "discovery read-only off && discovery read-only on", ""),
+    ("startup files made again", "discovery read-only --run mkinitcpio -P", ""),
+    ("installing a program", "pacman -Sy --noconfirm cowsay lolcat tree", "pacman -Rns --noconfirm cowsay lolcat tree"),
+    ("removing a program", "pacman -Sy --noconfirm --needed figlet; pacman -Rns --noconfirm figlet", ""),
+    ("undoing an install", "pacman -Sy --noconfirm --needed sl; discovery undo", "discovery update --cancel; pacman -Rns --noconfirm sl"),
+    ("keeping a version", "discovery pin Kept; discovery unpin 1", ""),
+    ("a backup", "head -c 150M /dev/urandom > /home/test/Documents/big.bin; discovery backup now", ""),
+    ("an earlier copy", "SUDO_USER=test discovery history /home/test/Documents/letter.txt", ""),
+    ("an update", "/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", "discovery update --cancel"),
+    ("going back a version", "discovery back", ""),
+    ("cleaning up", "discovery cleanup; discovery space free --yes", ""),
+]
+
+
+def s_sys_cuts(r):
+    """The power goes while settings change, programs come and go, a backup runs or versions are switched: it starts, nothing is lost, and the same thing works afterwards."""
+    r.m.others = [("big", 8)]
+    r.install(autologin=True)
+    r.boot()
+    r.make_files()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart()
+    r.m.ok("mkfs.ext4 -q -L Copies /dev/disk/by-id/virtio-big; udevadm settle; pacman -Sy >/dev/null; systemctl mask --runtime sleep.target suspend.target", wait=200)
+    r.say("backup: " + r.m.run("yes '' | discovery backup choose Copies 2>&1 | tail -5", wait=300)[1].strip()[-400:])
+    rng = random.Random(r.a.seed)
+
+    def line(cmd):
+        return "runuser -l test -c " + shlex.quote(cmd[5:]) if cmd.startswith("test:") else cmd
+
+    def do(cmd, wait=400):
+        return r.m.run(f"set -o pipefail; ( {line(cmd)} ) < /dev/null 2>&1 | tail -c 1200", wait=wait)
+
+    # Once each without a cut: how long it takes, and that it works at all.
+    takes, works = {}, []
+    for name, cmd, undo in DOINGS:
+        t = time.time()
+        code, out = do(cmd)
+        takes[name] = time.time() - t
+        r.say(f"{name}: {takes[name]:.1f} s, code {code}" + (f" {out[-300:]}" if code else ""))
+        if code == 0:
+            works.append((name, cmd, undo))
+        if undo:
+            do(undo)
+    r.expect(len(works) == len(DOINGS), f"each works without a power cut {[d[0] for d in DOINGS if d not in works]}")
+    r.restart()
+    end = r.t0 + r.a.minutes * 60
+    n = 0
+    while time.time() < end or n < 2:
+        if n % len(works) == 0:
+            rng.shuffle(works)
+        name, cmd, undo = works[n % len(works)]
+        n += 1
+        if name == "going back a version":
+            # There has to be one to go back to.
+            r.stage()
+            r.restart()
+        r.m.ok("sync")
+        before = set(unpacked(r.m.ok(f"{FILES.format('-size +0')} | gzip -9 | base64 -w0", wait=200).split()))
+        r.m.tell(f"( {line(cmd)} ) < /dev/null > /var/tmp/doing.log 2>&1 &")
+        # A third of them right after it is done.
+        wait = takes[name] + rng.uniform(0, 4) if n % 3 == 0 else rng.uniform(0.05, max(takes[name], 0.4))
+        time.sleep(wait)
+        r.m.pull_plug()
+        r.say(f"{n}: the power went {wait:.1f} s into {name} ({takes[name]:.1f} s)")
+        r.boot()
+        r.files_ok(f"after cut {n} ({name})")
+        empty = set(unpacked(r.m.ok(f"{FILES.format('-size 0')} | gzip -9 | base64 -w0", wait=200).split()))
+        r.expect(not empty & before, f"no file was emptied by cut {n} ({name}) {sorted(empty & before)[:12]}")
+        db = r.m.run("pacman -Dk 2>&1 | tail -5; pacman -Q >/dev/null 2>/tmp/q || cat /tmp/q; ls /var/lib/pacman/db.lck 2>/dev/null")[1].strip()
+        r.expect("No database errors" in db and "db.lck" not in db, f"the list of programs is sound after cut {n} ({name}) {db[-500:]}")
+        r.healthy(f"after cut {n} ({name})")
+        crashes(r, f"after cut {n} ({name})")
+        # Off or on, a program that is only watched may do its work.
+        held = r.m.run("grep -c '(enforce)' /sys/kernel/security/apparmor/profiles")[1].strip()
+        r.expect(held.isdigit() and int(held) < 25, f"AppArmor holds few programs back after cut {n} ({name}): {held}")
+        r.m.run("discovery update --cancel", wait=200)
+        code, out = do(cmd)
+        if code and name == "going back a version" and "no earlier version" in out:
+            code = 0  # the cut came after it had gone back
+        if code and "is corrupted" in out:
+            # A download cut short: pacman throws it away, and the next go fetches it.
+            r.say(f"(a package cut short by cut {n}: once more)")
+            code, out = do(cmd)
+        r.expect(code == 0, f"{name} works after cut {n}" + (f" {out[-700:]}" if code else ""))
+        if undo:
+            do(undo)
+        if len(r.wrong) > 25:
+            break
+    r.restart()
+    r.healthy("at the end")
+
+
+def unpacked(parts):
+    return gzip.decompress(base64.b64decode("".join(parts))).decode(errors="replace").splitlines()
+
+
 SCENARIOS = {
+    "sys-cuts": s_sys_cuts,
     "ai-moves": s_ai_moves, "desk-leaks": s_desk_leaks,
     "ai-hands": s_ai_hands,
     "ai-downloads": s_ai_downloads,

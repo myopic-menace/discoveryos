@@ -44,7 +44,7 @@ pub(super) fn thumb<'a>(up: bool, on: bool, m: Msg) -> Element<'a, Msg> {
 
 /// A turn's Markdown. Your own questions keep their line breaks, as typed.
 pub(super) fn md_parse(m: &Turn) -> Vec<markdown::Item> {
-    markdown::parse(&if m.user { ai::hard_breaks(&m.text) } else { m.text.clone() }).collect()
+    markdown::parse(&if m.user { ai::hard_breaks(&m.text) } else { discovery_core::localai_math::plain(&m.text) }).collect()
 }
 
 /// In the colours the desktop has at the moment.

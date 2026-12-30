@@ -131,10 +131,11 @@ impl Choice {
 }
 
 /// A folder as kept in a choice: a plain path inside the home folder, or
-/// None. Nothing that could reach outside it or act as an rsync pattern.
+/// None. Nothing that could reach outside it. (A name like "Photos [2019]"
+/// is fine: the rules for rsync spell it out, see `literal`.)
 pub fn clean_folder(f: &str) -> Option<String> {
     let f = f.trim().trim_matches('/');
-    if f.is_empty() || f.len() > 300 || f.chars().any(|c| c.is_control() || matches!(c, '*' | '?' | '[' | ']' | '\\')) {
+    if f.is_empty() || f.len() > 300 || f.chars().any(char::is_control) {
         return None;
     }
     if f.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
@@ -242,12 +243,12 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
         for f in folders {
             let parts: Vec<&str> = f.split('/').collect();
             for i in 1..parts.len() {
-                add(format!("--include=/{user}/{}/", parts[..i].join("/")));
+                add(format!("--include=/{user}/{}/", literal(&parts[..i].join("/"))));
             }
-            add(format!("--include=/{user}/{f}/***"));
+            add(format!("--include=/{user}/{}/***", spelled(&f, true)));
             if parts.len() > 1 {
                 // The wallpaper is a file, not a folder.
-                add(format!("--include=/{user}/{f}"));
+                add(format!("--include=/{user}/{}", literal(&f)));
             }
         }
         // Local AI's chats and projects ride along with whatever is backed up (5.83).
@@ -514,7 +515,13 @@ pub fn to_prune(names: &[String]) -> Vec<String> {
 /// backslash as "the next letter as it is" only in a pattern that has one
 /// of * ? [ in it.)
 fn literal(path: &str) -> String {
-    if !path.contains(['*', '?', '[']) {
+    spelled(path, false)
+}
+
+/// The same for a path that goes into a rule with stars of its own ("/***"),
+/// where a backslash always means "the next letter as it is".
+fn spelled(path: &str, stars: bool) -> String {
+    if !stars && !path.contains(['*', '?', '[']) {
         return path.to_string();
     }
     let mut out = String::with_capacity(path.len() + 4);
@@ -807,7 +814,24 @@ fn hands_off(latest: &Path, source: &Path, keep: &Keep) -> Vec<String> {
     let here = people_in(source);
     let mut v: Vec<String> = people_in(latest).into_iter().filter(|p| !here.contains(p)).collect();
     v.extend(keep.paths.iter().filter_map(|p| clean_folder(p)));
-    v.iter().map(|p| format!("--filter=P /{p}{}", if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { "/***" } else { "" })).collect()
+    v.iter()
+        .map(|p| if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { format!("--filter=P /{}/***", spelled(p, true)) } else { format!("--filter=P /{}", literal(p)) })
+        .collect()
+}
+
+/// The largest file FAT32 can hold.
+pub const FAT_MOST: u64 = (4 << 30) - 1;
+
+/// What to say of the files that were too big for the drive, from rsync's log
+/// ("2026/12/30 03:59:27 [946] al/Videos/film.mkv is over max-size").
+fn over_words(log: &str) -> String {
+    let files: Vec<&str> = log.lines().filter_map(|l| l.strip_suffix(" is over max-size")?.split_once("] ").map(|x| x.1)).collect();
+    let why = "This drive is formatted as FAT32, which can't hold a file over 4 GB (exFAT can)";
+    match files.as_slice() {
+        [] => String::new(),
+        [one] => format!("{why}, so {} was not copied.", one.rsplit('/').next().unwrap_or(one)),
+        more => format!("{why}, so {} files were not copied.", more.len()),
+    }
 }
 
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
@@ -964,6 +988,19 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
     let mut args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    // A file FAT32 can't hold ends rsync there and then, and everything after
+    // it was never copied, at any backup (5.164). They are passed over, and
+    // said. (rsync's list of them goes through a file: its own words can go
+    // straight to a terminal.)
+    let too_big = root.join(".too-big");
+    let _ = fs::remove_file(&too_big);
+    if fstype == "vfat" {
+        let mut log = std::ffi::OsString::from("--log-file=");
+        log.push(&too_big);
+        for a in [format!("--max-size={FAT_MOST}"), "--info=skip1".into(), "--log-file-format=".into(), log.to_string_lossy().into_owned()] {
+            args.insert(1, a);
+        }
+    }
     follow_name(&latest, source, keep);
     for f in hands_off(&latest, source, keep) {
         args.insert(1, f);
@@ -986,6 +1023,8 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             (code, said) = once()?;
         }
     }
+    let big = over_words(&util::read_opt(&too_big).unwrap_or_default());
+    let _ = fs::remove_file(&too_big);
     match rsync_result(code, &said) {
         // As above: the folder copied from went away, so this is not all of it.
         Ok(_) if unreadable(source) => crate::bail!("{SOURCE_GONE}"),
@@ -1003,6 +1042,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
             if !said.trim().is_empty() {
                 util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
             }
+            let note = [big, note].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
             Ok((format!("{FOLDER}/{folder}/latest"), note))
         }
         Err(why) => crate::bail!("{why}"),
@@ -1432,7 +1472,7 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
         Ok(x) if on_drive => x,
         Ok(_) => crate::bail!("{NOT_FINISHED}"),
         // The usual reason for a copy that stops: the drive was pulled out.
-        Err(_) if !present(&cfg.uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
+        Err(_) if pulled_out(&cfg.uuid, &cfg.luks_uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
         Err(e) => return Err(e),
     };
     Ok(Outcome { folder, note, unplug_ok })
@@ -1455,7 +1495,22 @@ pub fn due(cfg: &Config, now: i64) -> bool {
 }
 
 pub fn present(uuid: &str) -> bool {
-    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && Path::new("/dev/disk/by-uuid").join(uuid).exists()
+    present_in(Path::new("/dev/disk/by-uuid"), uuid)
+}
+
+fn present_in(by_uuid: &Path, uuid: &str) -> bool {
+    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && by_uuid.join(uuid).exists()
+}
+
+/// Was a drive that is being used pulled out? What is behind an opened lock
+/// stays listed until the lock is closed, so there the lock itself is asked
+/// for: it goes with the drive.
+pub fn pulled_out(uuid: &str, luks_uuid: &str) -> bool {
+    pulled_out_in(Path::new("/dev/disk/by-uuid"), uuid, luks_uuid)
+}
+
+fn pulled_out_in(by_uuid: &Path, uuid: &str, luks_uuid: &str) -> bool {
+    !present_in(by_uuid, uuid) || (!luks_uuid.is_empty() && !present_in(by_uuid, luks_uuid))
 }
 
 /// A word that is different each time this drive is plugged in: its device
@@ -1502,6 +1557,22 @@ mod tests {
         let found = unfinished(&dir);
         fs::remove_dir_all(dir).unwrap();
         found
+    }
+
+    #[test]
+    fn a_locked_drive_that_was_pulled_out_is_gone() {
+        let d = std::env::temp_dir().join(format!("discovery-pulled-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        for u in ["inner-1", "lock-1"] {
+            fs::write(d.join(u), "").unwrap();
+        }
+        assert!(!pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(!pulled_out_in(&d, "inner-1", ""));
+        // Its opened lock is still listed after the drive went.
+        fs::remove_file(d.join("lock-1")).unwrap();
+        assert!(pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(pulled_out_in(&d, "other", ""));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1762,6 +1833,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_too_big_for_fat_does_not_end_the_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-fat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(src.join("al/Videos")).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        fs::File::create(src.join("al/Videos/a film.mkv")).unwrap().set_len(FAT_MOST + 1).unwrap();
+        fs::write(src.join("al/Videos/b.txt"), "after it").unwrap();
+        let (folder, note) = copy(&src, &drive, "vfat", &[], &[], 1_800_000_000, false).unwrap();
+        assert_eq!(fs::read_to_string(drive.join(&folder).join("al/Videos/b.txt")).unwrap(), "after it");
+        assert!(!drive.join(&folder).join("al/Videos/a film.mkv").exists());
+        assert!(note.contains("4 GB") && note.ends_with("so a film.mkv was not copied."), "{note}");
+        assert!(!drive.join(&folder).parent().unwrap().join(".too-big").exists());
+        // Without one there is nothing to say.
+        fs::remove_file(src.join("al/Videos/a film.mkv")).unwrap();
+        assert_eq!(copy(&src, &drive, "vfat", &[], &[], 1_800_000_600, false).unwrap().1, "");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn nothing_to_read_is_not_a_backup() {
         let base = std::env::temp_dir().join(format!("discovery-backup-empty-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -1876,7 +1967,7 @@ mod tests {
         assert_eq!(Choice::default().folders, vec!["Documents", "Pictures", "Music"]);
         assert_eq!(Choice::default().words(), "Documents, Pictures and Music");
         assert_eq!(clean_folder("/Projects/site/"), Some("Projects/site".into()));
-        for bad in ["", "..", "a/../b", "*", "Pic[t]ures", "a//b", "./x"] {
+        for bad in ["", "..", "a/../b", "a\nb", "a//b", "./x"] {
             assert_eq!(clean_folder(bad), None, "{bad}");
         }
         let al = Choice { folders: vec!["Documents".into(), "Projects/site".into(), "BigDrive".into()], everything: false };
@@ -1928,6 +2019,40 @@ mod tests {
         assert!(all.join("Videos/v.mp4").exists() && all.join("top.txt").exists());
         assert!(fs::symlink_metadata(all.join("BigDrive")).unwrap().file_type().is_symlink());
         assert!(!all.join("BigDrive").canonicalize().unwrap().starts_with(&drive), "nothing from the other drive was copied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_with_brackets_in_its_name_is_backed_up_and_protected() {
+        let c = Choice { folders: vec!["Photos [2019]".into(), "a\\b".into(), "What? *now*/x\\y".into()], everything: false };
+        let scope = scope_filters(&[("al".into(), c)]);
+        if !util::have("rsync") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("discovery-backup-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(&drive).unwrap();
+        for d in ["Photos [2019]", "Photos 2", "a\\b", "ab", "What? *now*/x\\y", "What? *now*/xy"] {
+            fs::create_dir_all(src.join("al").join(d)).unwrap();
+            fs::write(src.join("al").join(d).join("f"), "x").unwrap();
+        }
+        // A drive with one folder ("latest"), as FAT and exFAT ones have.
+        let (folder, _) = copy(&src, &drive, "exfat", &[], &scope, 1_800_000_000, false).unwrap();
+        let at = drive.join(FOLDER).join(host()).join("latest/al");
+        assert!(at.is_dir(), "{folder}");
+        for (d, there) in [("Photos [2019]", true), ("Photos 2", false), ("a\\b", true), ("ab", false), ("What? *now*/x\\y", true), ("What? *now*/xy", false)] {
+            assert_eq!(at.join(d).join("f").exists(), there, "{d}");
+        }
+        // What did not fit on this computer stays on the drive.
+        let keep = Keep { paths: vec!["al/Photos [2019]".into(), "al/a\\b".into()], ..Default::default() };
+        for d in ["Photos [2019]", "a\\b", "What? *now*"] {
+            fs::remove_dir_all(src.join("al").join(d)).unwrap();
+        }
+        copy_to(&src, &drive, &host(), "exfat", &[], &scope, 1_800_090_000, false, &keep).unwrap();
+        for (d, there) in [("Photos [2019]", true), ("a\\b", true), ("What? *now*/x\\y", false)] {
+            assert_eq!(at.join(d).join("f").exists(), there, "{d} after the next backup");
+        }
         let _ = fs::remove_dir_all(&base);
     }
 

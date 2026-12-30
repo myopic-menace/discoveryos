@@ -119,8 +119,8 @@ __discovery_careful() {
     [[ -n $seen ]] || return 0
     case "${1##*/}" in
         # Everyday use of these never needs the question.
-        rm) [[ " $* " == *' -'[!-\ ]*[rR]* || " $* " == *' -'[rR]* || " $* " == *' --recursive '* ]] || return 0 ;;
-        chmod|chown|chgrp) [[ " $* " == *' -'[!-\ ]*R* || " $* " == *' -R'* || " $* " == *' --recursive '* ]] || return 0 ;;
+        rm) [[ " $* " == *' -'[!-\ ]*[rR]* || " $* " == *' -'[rR]* || " $* " == *' --r'* ]] || return 0 ;;
+        chmod|chown|chgrp) [[ " $* " == *' -'[!-\ ]*R* || " $* " == *' -R'* || " $* " == *' --r'* ]] || return 0 ;;
     esac
     command discovery careful -- "$@"
 }

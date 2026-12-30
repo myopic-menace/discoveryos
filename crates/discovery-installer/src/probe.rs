@@ -321,18 +321,25 @@ const RESERVED: &[&str] = &[
 ];
 
 fn fold(ch: char) -> Option<char> {
-    let c = match ch {
-        'a'..='z' | '0'..='9' => ch,
-        'A'..='Z' => ch.to_ascii_lowercase(),
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
-        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
-        'ñ' | 'Ñ' => 'n',
-        'ç' | 'Ç' => 'c',
-        'ý' | 'ÿ' | 'Ý' => 'y',
-        'ß' => 's',
+    // Every letter of the languages this installer offers: "Łukasz" is
+    // lukasz, where a letter that was not known used to be left out.
+    let c = match ch.to_lowercase().next()? {
+        c @ ('a'..='z' | '0'..='9') => c,
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'æ' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => 'i',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ő' | 'œ' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ç' | 'ć' | 'č' => 'c',
+        'ď' | 'đ' | 'ð' => 'd',
+        'ğ' => 'g',
+        'ĺ' | 'ľ' | 'ł' => 'l',
+        'ŕ' | 'ř' => 'r',
+        'ś' | 'ş' | 'š' | 'ș' | 'ß' => 's',
+        'ţ' | 'ť' | 'ț' | 'þ' => 't',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
         _ => return None,
     };
     Some(c)
@@ -365,10 +372,14 @@ pub fn username_from(full_name: &str, taken: &[String]) -> String {
     u
 }
 
+/// Accounts and groups: a new account brings a group of its own name, and
+/// can't be made when there is one already.
 pub fn system_users() -> Vec<String> {
-    fs::read_to_string("/etc/passwd")
-        .map(|t| t.lines().filter_map(|l| l.split(':').next()).map(|s| s.to_string()).collect())
-        .unwrap_or_default()
+    ["/etc/passwd", "/etc/group"]
+        .iter()
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .flat_map(|t| t.lines().filter_map(|l| l.split(':').next()).map(|s| s.to_string()).collect::<Vec<_>>())
+        .collect()
 }
 
 pub fn hostname_from(username: &str) -> String {
@@ -669,6 +680,9 @@ mod tests {
         assert_eq!(username_from("Al Sample", &none), "al");
         assert_eq!(username_from("  Sam  ", &none), "sam");
         assert_eq!(username_from("Émilie Dubois", &none), "emilie");
+        assert_eq!(username_from("Łukasz Żak", &none), "lukasz");
+        assert_eq!(username_from("Šárka", &none), "sarka");
+        assert_eq!(username_from("İpek", &none), "ipek");
         assert_eq!(username_from("Root", &none), "root1");
         assert_eq!(username_from("Games", &none), "games1");
         assert_eq!(username_from("3PO", &none), "u3po");

@@ -44,6 +44,7 @@ pub mod layout;
 pub mod library;
 pub mod localai;
 pub mod localai_letters;
+pub mod localai_math;
 pub mod localai_mend;
 pub mod localai_panel;
 pub mod localai_pointer;
@@ -64,6 +65,7 @@ pub mod localai_sound;
 pub mod localai_subtitles;
 pub mod localai_words;
 pub mod localai_doc;
+pub mod localai_jam;
 pub mod localai_lesson;
 pub mod localai_make;
 pub mod localai_apk;
@@ -177,8 +179,8 @@ Switches:
   discovery unlock-screen        Show or change the design of the startup unlock screen
   discovery icons starlight|nebula|cosmic   Choose the icons
   discovery icons add FILE       Add an icon set you downloaded (.tar.xz, .zip or a folder)
-  discovery look selenite|moonstone|holo  The desktop look: Moonglass in one of its three palettes
-  discovery look skyglass|northlight|frostline|classic  An earlier look: Skyglass, Northlight, Frostline, or the one from before 5.96
+  discovery look duskfall        The desktop look
+  discovery look selenite|moonstone|holo|skyglass|northlight|frostline|classic   An earlier look
   discovery zen-menu short|full  A shorter right-click menu in Zen, or the full one
 
 Extras:

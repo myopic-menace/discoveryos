@@ -559,17 +559,19 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
         if live_medium_disk().as_deref() == Some(disk.as_str()) {
             bail!("that is the USB stick DiscoveryOS is running from. Choose another drive.");
         }
-        let size: u64 = util::run_ok(&["lsblk", "-bdno", "SIZE", &disk])?.trim().parse().unwrap_or(0);
+        let size = size_as_chosen(ctx, &disk)?;
         if size < MIN_DISK {
             bail!("the drive is too small. DiscoveryOS needs at least 24 GB.");
         }
-        if let Some(want) = ctx.cfg.disk_size {
-            if want != size {
-                bail!("the drive at {disk} is not the one you chose (it was {}, this one is {}). Nothing was changed. Drives were plugged in or pulled out since: pick the drive again.", util::human_size(want), util::human_size(size));
-            }
-        }
         release_disk(&disk)?;
         let old_parts: Vec<String> = util::run(&["lsblk", "-nro", "PARTUUID", &disk]).map(|o| o.out.split_whitespace().map(String::from).collect()).unwrap_or_default();
+        // The marks inside the old sections go first. Where a new section
+        // begins or ends as an old one did, an old RAID or LVM mark in it was
+        // found again at once: the volume came back to life and held the
+        // new section, and locking it stopped with "in use" (5.165).
+        for p in lsblk_children(&disk) {
+            let _ = util::run(&["wipefs", "-af", &p]);
+        }
         util::run_ok(&["wipefs", "-af", &disk]).ctx("could not clear the drive")?;
         if !layout::no_efi_vars() {
             bootentry::forget(&old_parts);
@@ -609,6 +611,16 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
         util::run_ok(&["mkfs.fat", "-F", "32", "-n", discovery_core::layout::ESP_LABEL, &ctx.esp_dev]).ctx("could not prepare the startup section")?;
     }
     Ok(())
+}
+
+/// How big the drive is, or why it can't be the one that was picked: names
+/// such as /dev/sda go to another drive when one is pulled out.
+fn size_as_chosen(ctx: &Ctx, disk: &str) -> Result<u64> {
+    let size: u64 = util::run_ok(&["lsblk", "-bdno", "SIZE", disk])?.trim().parse().unwrap_or(0);
+    match ctx.cfg.disk_size {
+        Some(want) if want != size => bail!("the drive at {disk} is not the one you chose (it was {}, this one is {}). Nothing was changed. Drives were plugged in or pulled out since: pick the drive again.", util::human_size(want), util::human_size(size)),
+        _ => Ok(size),
+    }
 }
 
 /// The device to use for one partition. On a real drive that is the
@@ -651,6 +663,7 @@ fn prepare_planned(ctx: &mut Ctx, plan: &DiskPlan) -> Result<()> {
         if live_medium_disk().as_deref() == Some(path.as_str()) {
             bail!("that is the USB stick DiscoveryOS is running from. Choose another drive.");
         }
+        size_as_chosen(ctx, &path)?;
         release_disk(&path)?;
     }
     let mut d = disk::read_disk(&path)?;
@@ -691,11 +704,17 @@ fn prepare_planned(ctx: &mut Ctx, plan: &DiskPlan) -> Result<()> {
         let p = d.part(s.part.number).cloned().ok_or("the Windows partition was not found")?;
         let node = node_of(ctx, &p)?;
         let size = s.new_size.to_string();
+        // In the drive's own sectors, which sfdisk takes as they are. (It
+        // rounds a size given in MiB, which could cut off the end of Windows.)
+        let sector = if image { 512 } else { util::run_ok(&["blockdev", "--getss", &path])?.trim().parse::<u64>().unwrap_or(512).max(512) };
+        if s.new_size % sector != 0 {
+            bail!("the new size for Windows does not fit this drive. Nothing was changed.");
+        }
         progress(2.0, "Making room next to Windows");
         // A practice run first: nothing is written if Windows would not fit.
         util::run_ok(&["ntfsresize", "--no-action", "--no-progress-bar", "--size", &size, &node]).ctx("Windows cannot be made that small")?;
         util::run_ok(&["ntfsresize", "--force", "--no-progress-bar", "--size", &size, &node]).ctx("making Windows smaller did not finish. Windows was not changed in any other way.")?;
-        util::run_ok_input(&["sfdisk", "--no-reread", "--wipe", "never", "-N", &p.number.to_string(), &path], format!(",{}MiB\n", s.new_size / MIB).as_bytes())
+        util::run_ok_input(&["sfdisk", "--no-reread", "--wipe", "never", "-N", &p.number.to_string(), &path], format!(",{}\n", s.new_size / sector).as_bytes())
             .ctx("the Windows partition could not be made smaller in the partition table")?;
         ctx.other_os = true;
     }

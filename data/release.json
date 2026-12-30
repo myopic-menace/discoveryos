@@ -1,6 +1,39 @@
 {
-  "version": "5.163",
+  "version": "5.165",
   "history": [
+    {
+      "version": "5.165",
+      "date": "2026-12-30",
+      "changes": [
+        "Formulas in Local AI's answers read as normal math, such as x², √2 and 3 × 4, instead of codes and dollar signs. That goes for the chat, your phone, documents and the voice",
+        "Local AI finds a file you name without its folder, takes a whole row out of a table when you ask, and \"every Friday at 5\" is a day of the week again",
+        "The unlock screen takes letters typed with an accent key, such as á and ê",
+        "Backups to FAT32 drives carry on past files over 4 GB, and the computer stays awake until Back up now is done",
+        "Undoing settings or going back keeps today's passwords and the accounts made since. Shortening the wait for a USB key works while an update is waiting",
+        "A driver change no longer fails when the startup partition is nearly full, and an update that finds a damaged download fetches it again by itself",
+        "Administrator prompts on the desktop take a finger too, where a reader is set up",
+        "The installer erases drives that were once part of a RAID, finds a backup drive plugged in late, and keeps the first letter of names like Łukasz",
+        "Changing the look many times in one evening keeps reaching every app, and older apps get your text size and pointer"
+      ]
+    },
+    {
+      "version": "5.164",
+      "date": "2026-12-30",
+      "changes": [
+        "A chat could stay at \"...\" and answer nothing more until a restart: the program that runs the models had got stuck. Local AI now notices within half a minute, frees it and asks again by itself",
+        "Going back to an earlier version keeps your newest password, and waits for a restart where one is needed first. Packages can't be installed into a version that is about to go away",
+        "Installing beside Windows works on cloned drives, and Repair no longer picks a version that never started",
+        "Backups never shrink without asking, and they take folders with odd names. Bringing files back carries on after many interruptions instead of giving up",
+        "The terminal and Local AI ask before more commands that could do harm, and passwords are hidden in bug reports however they are written. Asking what a discovery command does no longer starts it",
+        "Ground Control says why a button can't start right now, and keeps a finished job's result until you've seen it. Change your apps says why an app could not be added",
+        "Changing the look or icons no longer crashes parts of the panel. The sound goes first when the computer is busy, so music and calls crackle less",
+        "Local AI doesn't claim what it didn't do: a promise without a plan, or a file it said it changed, is noticed and put right. An answer that is broken off or garbled says so",
+        "Local AI on your computer doesn't press the same button twice by mistake, and does every step you showed it",
+        "Lessons: a question like \"How volcanoes work\" finds the page on volcanoes, and a question whose answer isn't in its source is left out",
+        "Jobs at set times come right on the nights the clocks change, and \"every day except Sunday\" means that",
+        "Long newsletters and older subtitles in Russian, Polish and others are read right, and moving Local AI's models takes every one of them. AppArmor stays off after a power cut when you turned it off"
+      ]
+    },
     {
       "version": "5.163",
       "date": "2026-12-30",

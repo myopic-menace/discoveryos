@@ -677,8 +677,7 @@ fn apps(e: &Eyes, f: &mut Found, app: &str, all: &[Running]) {
 
 fn games(e: &Eyes, f: &mut Found) {
     let steam = crate::steam::steam_dir(&e.home);
-    let log = util::read_opt(&steam.join("logs/console_log.txt")).unwrap_or_default();
-    if !crate::steam::broken_tools(&log).is_empty() {
+    if !crate::steam::broken_now(&e.home).is_empty() {
         f.wrong("Steam can't read its copies of the tools that run Windows games", "So games end right after they start, with \"Compatibility tool failed\".", fix("steam", "", ""));
     } else if steam.exists() {
         f.fine("Steam can read the tools that run Windows games");

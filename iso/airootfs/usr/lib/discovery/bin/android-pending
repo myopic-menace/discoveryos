@@ -26,7 +26,9 @@ while :; do
     if pgrep -x lxc-start >/dev/null 2>&1 && waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
         sleep 20   # let Android finish starting
         while IFS= read -r f; do
-            if waydroid app install "$f" >/dev/null 2>&1; then
+            # Waydroid can print an error and still end as if all went well:
+            # then it is tried again a minute later.
+            if out=$(waydroid app install "$f" 2>&1) && ! grep "ERROR" <<<"$out" >/dev/null; then
                 basename "$f" >>"$DONE"
             fi
         done < <(left)

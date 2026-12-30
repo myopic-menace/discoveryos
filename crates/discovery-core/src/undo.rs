@@ -173,7 +173,7 @@ pub fn stage(l: &Layout, nth: usize, say: &mut dyn FnMut(&str)) -> Result<(Point
     }
     let Some(p) = points.get(nth.wrapping_sub(1)).cloned() else { bail!("there are only {} changes to undo", points.len()) };
     let source = l.undo_dir().join(&p.id);
-    let pin = deploy::read_pin(&source).ok_or("the saved copy has no package date recorded")?;
+    let pin = deploy::pin_of(l, &source, &p.version).ok_or("the saved copy has no package date recorded")?;
     let after = etc_after(l, &p.id);
     // Settings changed since then (a new Wi-Fi network, a new password) are
     // carried over when it is known what the package change itself did.

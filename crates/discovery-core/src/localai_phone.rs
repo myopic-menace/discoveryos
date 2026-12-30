@@ -1247,6 +1247,7 @@ fn parts(text: &str) -> Vec<String> {
 fn for_phone(md: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let (mut code, mut head): (bool, Option<Vec<String>>) = (false, None);
+    let md = crate::localai_math::plain(md);
     let lines: Vec<&str> = md.trim().lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
@@ -1258,7 +1259,10 @@ fn for_phone(md: &str) -> String {
             out.push((*l).to_string());
             continue;
         }
-        let cells = |t: &str| -> Vec<String> { t.trim_matches('|').split('|').map(|c| inline(c.trim())).collect() };
+        let cells = |t: &str| -> Vec<String> {
+            // "\\|" is a line in a cell, not its end.
+            t.replace("\\|", "\u{6}").trim_matches('|').split('|').map(|c| inline(c.trim()).replace('\u{6}', "|")).collect()
+        };
         let rule = |t: &str| t.contains('-') && t.starts_with(['|', ':', '-']) && t.contains('|') && t.chars().all(|c| "|-: ".contains(c));
         if t.starts_with('|') && t.len() > 1 {
             if rule(t) {
@@ -1308,7 +1312,14 @@ fn inline(s: &str) -> String {
             out.push_str(piece);
             continue;
         }
-        let piece = links(piece).replace("**", "\u{1}").replace("__", "\u{1}");
+        // "\\*" is a star and no italics: kept aside until the end.
+        let mut piece = piece.to_string();
+        if piece.contains('\\') {
+            for (from, to) in [("\\*", "\u{2}"), ("\\_", "\u{3}"), ("\\[", "\u{4}"), ("\\]", "\u{5}"), ("\\$", "$"), ("\\-", "-"), ("\\+", "+"), ("\\=", "="), ("\\<", "<"), ("\\>", ">"), ("\\~", "~"), ("\\#", "#"), ("\\|", "|")] {
+                piece = piece.replace(from, to);
+            }
+        }
+        let piece = links(&piece).replace("**", "\u{1}").replace("__", "\u{1}");
         // What is still one star on both sides was italic.
         let mut c = piece.chars().peekable();
         let mut open = false;
@@ -1327,7 +1338,7 @@ fn inline(s: &str) -> String {
             before = x;
         }
     }
-    out
+    out.replace('\u{2}', "*").replace('\u{3}', "_").replace('\u{4}', "[").replace('\u{5}', "]")
 }
 
 /// "[words](address)" as "words (address)", which every SimpleX shows.
@@ -1567,9 +1578,15 @@ mod tests {
     }
 
     #[test]
+    fn formulas_reach_a_phone_in_plain_signs() {
+        assert_eq!(for_phone("$x_i \\times 2 = a*b$, **so** $-5$ is \\$5"), "x_i \u{d7} 2 = a*b, *so* $-5$ is $5");
+    }
+
+    #[test]
     fn answers_are_written_the_way_simplex_shows_them() {
         assert_eq!(for_phone("## The **plan**\n\nDo *this* and __that__, 2 * 3 * 4, `a*b*`.\n* one\n- two\n---\nSee [the page](https://a.b/c)."), "*The plan*\n\nDo _this_ and *that*, 2 * 3 * 4, `a*b*`.\n\u{2022} one\n\u{2022} two\nSee the page (https://a.b/c).");
         assert_eq!(for_phone("| Name | Price | Size |\n|---|---|---|\n| Tea | 3 | big |\n| **Milk** | 2 | |"), "\u{2022} *Tea*: Price: 3, Size: big\n\u{2022} *Milk*: Price: 2");
+        assert_eq!(for_phone("| a | b |\n|---|---|\n| $|x|$ | 1 |\n\nand $|y|$"), "\u{2022} *|x|*: 1\n\nand |y|");
         assert_eq!(for_phone("```rust\nlet a = b[0] * *c;\n```\nok"), "let a = b[0] * *c;\nok");
         assert_eq!(links("a [b] c ![pic](x.png) [y](z)"), "a [b] c pic (x.png) y (z)");
         assert_eq!(for_phone("snake_case and a*b stay, don't [x](y"), "snake_case and a*b stay, don't [x](y");

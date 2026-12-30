@@ -36,6 +36,7 @@ public class TryMain {
             Thread watch = watch(c.name, n == from ? 120 : 30);
             String wrong = null;
             Path kept = null;
+            System.setProperty("look.allowed", "");
             for (int k = 0; k < c.parts.size() && wrong == null; k++) {
                 boolean last = k == c.parts.size() - 1;
                 System.setProperty("look.args", pics.resolve(n + ".png") + "\n--\n" + String.join("\n", c.parts.get(k)));

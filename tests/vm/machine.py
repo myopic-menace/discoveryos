@@ -41,7 +41,7 @@ ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [
 """
 DROPIN = "[Unit]\nWants=%s\n"
 
-KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma"}
+KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma", ";": "semicolon", "'": "apostrophe"}
 SHIFTED = {":": "semicolon", "?": "slash"}
 
 

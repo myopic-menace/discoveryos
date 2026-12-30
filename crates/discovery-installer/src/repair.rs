@@ -127,7 +127,10 @@ fn current_id(l: &Layout, st: &State) -> Option<String> {
     }
     let mut ids: Vec<String> = deploy::list_ids(l).into_iter().filter(|id| st.staged.as_deref() != Some(id) && !st.failed.contains(id) && !st.rejected.contains(id) && st.unfinished.as_deref() != Some(id)).collect();
     ids.sort();
-    ids.pop()
+    // One that used up its tries never started. The record says so only once
+    // another version has started, which has not happened when this is needed.
+    let gave_up: Vec<String> = deploy::entries(l).into_iter().filter(|e| !e.staged && e.failed()).map(|e| e.id).collect();
+    ids.iter().rev().find(|id| !gave_up.contains(id)).or(ids.last()).cloned()
 }
 
 fn builds(l: &Layout) -> Vec<Build> {
@@ -172,8 +175,11 @@ fn open(dev: &str) -> Result<Opened> {
         let mut pw = String::new();
         std::io::stdin().read_to_string(&mut pw)?;
         let pw = pw.trim_end_matches('\n');
-        if util::run_ok_input(&["cryptsetup", "open", "--key-file", "-", dev, MAPPER], pw.as_bytes()).is_err() {
-            bail!("That password didn't open the drive. Check the keyboard layout and try again.");
+        match util::run_env(&["cryptsetup", "open", "--key-file", "-", dev, MAPPER], &[], Some(pw.as_bytes()))?.code {
+            0 => {}
+            // The right password, but something else holds the drive.
+            5 => bail!("The drive is open already in Files. Close it there first, then try again."),
+            _ => bail!("That password didn't open the drive. Check the keyboard layout and try again."),
         }
         format!("/dev/mapper/{MAPPER}")
     } else {
@@ -422,8 +428,9 @@ fn earlier_without_image(l: &Layout, st: &State, cur: &str) -> Vec<String> {
     v
 }
 
-/// Unmount and lock again. Safe to call at any time.
-fn close() {
+/// Unmount and lock again. Safe to call at any time. False: something (a
+/// terminal or a file window) still holds the drive, so it stays open.
+fn close() -> bool {
     let b = base();
     let _ = util::run(&["sync"]);
     for p in [b.join("target"), b.join("home"), b.join("esp"), b.join("top")] {
@@ -437,6 +444,7 @@ fn close() {
     if Path::new(&format!("/dev/mapper/{MAPPER}")).exists() {
         let _ = util::run(&["cryptsetup", "close", MAPPER]);
     }
+    !mounted(&b.join("top")) && !mounted(&b.join("home")) && !Path::new(&format!("/dev/mapper/{MAPPER}")).exists()
 }
 
 pub fn reply<T: Serialize>(r: Result<T>) -> u8 {
@@ -462,10 +470,7 @@ pub fn main(args: &[String]) -> u8 {
         (Some("open"), Some(dev)) => reply(open(dev)),
         (Some("start"), Some(id)) => reply(start(id)),
         (Some("fix-boot"), _) => reply(fix_boot()),
-        (Some("close"), _) => {
-            close();
-            reply(Ok(true))
-        }
+        (Some("close"), _) => reply(Ok(close())),
         _ => 2,
     }
 }
@@ -509,6 +514,16 @@ mod tests {
         // The power went while an update was being prepared.
         let st = State { unfinished: Some(half.into()), ..Default::default() };
         assert_eq!(current_id(&l, &st).as_deref(), Some(good));
+        assert_eq!(current_id(&l, &State::default()).as_deref(), Some(half));
+        // Nor one that used up its tries, before anything else has started to
+        // write that down.
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let entry = |id: &str, tries: &str| l.entries_dir().join(format!("discovery-{id}{tries}.efi"));
+        fs::write(entry(half, "+0-3"), "x").unwrap();
+        fs::write(entry(good, ""), "x").unwrap();
+        assert_eq!(current_id(&l, &State::default()).as_deref(), Some(good));
+        // With nothing better there, that one is still what can be repaired.
+        fs::rename(entry(good, ""), entry(good, "+0-3")).unwrap();
         assert_eq!(current_id(&l, &State::default()).as_deref(), Some(half));
         let _ = fs::remove_dir_all(d);
     }
