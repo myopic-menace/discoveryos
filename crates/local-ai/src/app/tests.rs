@@ -1382,6 +1382,14 @@ fn models_can_be_moved_and_picked_up_again() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+#[test]
+fn tidying_movies_always_ends_with_a_report() {
+    let r = super::movies::to_the_end(|| panic!("a fault"));
+    assert!(r.stopped && r.problems.len() == 1);
+    let one = discovery_core::localai_movies::Report { renamed: 1, ..Default::default() };
+    assert_eq!(super::movies::to_the_end(|| one.clone()), one);
+}
+
 /// Tidy movies: what is ticked, picked and typed is what gets done, and
 /// nothing can be changed while it works.
 #[test]
