@@ -1220,10 +1220,10 @@ impl Work<'_> {
                 let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
                 if let Some(c) = &code {
                     let asked = own::wants_to_see(&text);
-                    if w == Written::default() && !asked.is_empty() && looked < 4 {
+                    if w == Written::default() && !asked.is_empty() && looked < 3 {
                         looked += 1;
                         let found = c.look(&now, &mut spots, &asked);
-                        msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}\n\nYou looked for more:\n{found}{last}", first(&now, &spots)))];
+                        msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}\n\nYou looked for more:\n{found}{}{last}", first(&now, &spots), if looked > 1 { "Write the change now with what is open; look again only for a line you can't do without.\n" } else { "" }))];
                         continue;
                     }
                     for (n, t) in next.iter().filter(|(n, t)| now.get(*n) != Some(*t)) {
