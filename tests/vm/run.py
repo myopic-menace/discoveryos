@@ -1791,21 +1791,31 @@ def s_evening(r):
     r.m.shot("notice")
     said = desk(r, "echo mine > ~/Documents/letter.txt; gio trash ~/Documents/letter.txt; ls ~/Documents; gio trash --list; gio trash --restore \"$(gio trash --list | grep letter | cut -f1)\"; cat ~/Documents/letter.txt")[1]
     r.expect(said.strip().endswith("mine"), f"the trash gives a file back: {said.split()}")
-    # Locked, a wrong password, then the right one.
+    # Locked, a wrong password, then the right one. COSMIC doesn't tell logind
+    # (LockedHint stays "no"), so the middle of the screen is what's looked at.
+    def middle():
+        path = os.path.join(r.dir, "middle.ppm")
+        r.m.qmp("screendump", filename=path, format="ppm")
+        with open(path, "rb") as f:
+            f.readline(), (size := f.readline().split()), f.readline()
+            data = f.read()
+        wide = int(size[0]) * 3
+        return data[wide * 150:wide * 450]
+    open_ = middle()
     desk(r, "loginctl lock-session $(loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1; exit}')")
     time.sleep(6)
     r.m.shot("locked")
-    locked = lambda: r.m.run("loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1}' | while read s; do loginctl show-session $s -p LockedHint --value; done")[1]
-    r.expect("yes" in locked(), f"the screen locks: {locked().split()}")
+    r.expect(middle() != open_, "the screen locks")
     r.m.type("wrong")
     r.m.key("ret")
     time.sleep(5)
     r.m.shot("locked-wrong")
+    r.expect(middle() != open_, "a wrong password doesn't open it")
     r.m.type(PW)
     r.m.key("ret")
     time.sleep(6)
     r.m.shot("unlocked")
-    r.expect("yes" not in locked(), f"and the right password opens it: {locked().split()}")
+    r.expect(middle() == open_, "and the right password opens it")
     # A second account, made the way COSMIC's settings do it.
     said = r.m.run("busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Second Person' 0 2>&1; ls -A /home/megan /home/megan/.config/cosmic; id megan")
     print(said[1])
