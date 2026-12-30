@@ -1,6 +1,6 @@
 ---
 title: Lists of hundreds or thousands of things that stay fast
-when: thousands, hundreds, long list, huge, big list, slow, dictionary, words, contacts, log, database, all songs
+when: thousands*, scrolls*, hundreds, long list, huge, big list, slow, dictionary, words, contacts, log, database, all songs
 ready: longlist.js
 ---
 Use this for more than about 300 rows; below that use `list`. `longList(items, draw, {height: 64})` is ready: `draw` gives the same as in `list`, and every row has the same height. For long texts keep the detail to one line. Read the saved list once per drawing, not once per row: `load` reads everything each time.

@@ -1,6 +1,6 @@
 ---
 title: Photos the person adds
-when: photo, photos, picture, pictures, image, camera, gallery, before and after, receipt, scan
+when: photo*, photos*, camera*, gallery*, picture, pictures, image, before and after, receipt, scan
 ready: photo.js
 ---
 Ready: `await addPhoto(info)` asks for a photo, makes it small, keeps it and gives `{id, added, ...info}`, or null when nothing was chosen. `photo(id, 'what it shows')` is a square picture to put anywhere; `bigPhoto(id, 'what it shows', ...under)` shows it whole. Save only the photo's id with a thing (`plant.photo = p.id`), never the picture itself: `save()` has room for text only. When a thing is deleted, also `forgetFile(thing.photo)`.

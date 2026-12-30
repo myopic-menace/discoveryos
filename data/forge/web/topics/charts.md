@@ -1,6 +1,6 @@
 ---
 title: Charts over a week, a month or a year, and what changed
-when: chart, charts, graph, trend, trends, progress over time, statistics, average, compare, weight, history, report, weekly, monthly, insights
+when: chart*, graph*, charts, trend, trends, progress over time, statistics, average, compare, weight, history, report, weekly, monthly, insights
 ---
 Put the sums in functions without drawing, so tests can check them. Averages skip days without an entry. For more than about 30 days, put days together in weeks or months, or the chart is a blur.
 

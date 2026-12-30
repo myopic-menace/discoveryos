@@ -1,6 +1,6 @@
 ---
 title: Bring in and hand out spreadsheets (CSV)
-when: csv, spreadsheet, excel, import, export, bring in, download a list, bank file, table, columns, share as a file
+when: csv*, spreadsheet*, excel, import, export, bring in, download a list, bank file, table, columns, share as a file
 ready: csv.js
 ---
 Ready: `csvOf(rows, [['name in a row','Heading'], ...])` gives the text of a file, and `readCsv(text)` gives a list like `[{Date:'2026-01-02', Weight:'71'}]`. It knows commas, semicolons, tabs and quotes. Values are text: turn numbers with `+value` and check them. Find columns by a part of their heading, since every program names them otherwise. Say how many rows came in and how many didn't, and skip rows that are there already.

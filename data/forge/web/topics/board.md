@@ -1,6 +1,6 @@
 ---
 title: A board of squares to press or paint
-when: board, squares, grid, cells, paint, pixel, pattern, knitting, chart rows, cross stitch, puzzle, sudoku, tic tac toe, minesweeper, seating, garden plan, drawing
+when: board*, squares, grid, cells, paint, pixel, pattern, knitting, chart rows, cross stitch, puzzle, sudoku, tic tac toe, minesweeper, seating, garden plan, drawing
 ---
 Up to about 40 by 40, use real buttons in a CSS grid. Make them once, keep them in an array, and change only the pressed one: drawing 1,000 buttons again for each press is slow. Keep the squares as one list, row after row.
 

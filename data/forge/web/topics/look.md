@@ -1,6 +1,6 @@
 ---
 title: Making a page look special (big number, ring, tiles, tabs, parts that fold)
-when: look, design, pretty, beautiful, ring, circle, big number, hero, tiles, dashboard, fold, collapse, tabs, sections, expand, gradient, style
+when: ring*, look, design, pretty, beautiful, circle, big number, hero, tiles, dashboard, fold, collapse, tabs, sections, expand, gradient, style
 ---
 The ready look does most of it. Add at most one special thing to a page: a ring or one big number at the top, the rest as cards and lists. Colors only by name: `--accent` lavender for what can be pressed, `--mark` mint for data, `--soft` for quiet words, `--line` for borders. No shadows, no emoji, no second bright button on a page. At least 44 px for anything to press.
 

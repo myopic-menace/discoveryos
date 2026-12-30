@@ -1,6 +1,6 @@
 ---
 title: A form with rows to add (ingredients, sets, items) and boxes that depend on a choice
-when: ingredients, steps, sets, several, more rows, items in one, invoice, recipe with, workout, questions that change, depends on, only when
+when: ingredients*, sets*, invoice*, steps, several, more rows, items in one, recipe with, workout, depends on, only when
 ---
 `form` has a fixed number of boxes. When one thing holds several rows, make a page of its own. Work on a copy (`draft`) and save it at the end; draw only the rows anew when one is added, so what was typed stays. Every box needs its own `aria-label`.
 

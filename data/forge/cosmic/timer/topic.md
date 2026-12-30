@@ -1,6 +1,6 @@
 ---
 title: Countdown, stopwatch, anything with a clock
-when: timer, countdown, stopwatch, clock, minutes, seconds, pause, alarm, pomodoro, every second, time passes, workout
+when: timer*, countdown*, stopwatch*, clock, minutes, seconds, pause, alarm, pomodoro, every second, time passes, workout
 ---
 {{app.rs}}
 

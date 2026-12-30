@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, Result, params};
 
+// <part>
 pub struct Store(Connection);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,7 @@ impl Store {
         self.0.execute("DELETE FROM book WHERE id = ?1", [id]).map(drop)
     }
 }
+// </part>
 
 #[cfg(test)]
 mod tests {

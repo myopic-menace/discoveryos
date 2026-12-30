@@ -1,6 +1,6 @@
 ---
 title: A game that moves (canvas, keys, touch, a loop)
-when: game, arcade, canvas, player, jump, shoot, snake, ball, paddle, level, enemy, score, high score, animation, moving, steer, dodge
+when: game*, arcade*, canvas*, player, jump, shoot, snake, ball, paddle, level, enemy, score, high score, animation, moving, steer, dodge
 ---
 Three parts: the world (plain numbers and `step(world, seconds)`, no drawing), the picture (`paint`), and the loop. Everything moves by the time passed, so it runs alike on every screen. Work in made-up units (here 100 wide, 150 high) and scale once. The loop stops when the page is left and pauses when the window is hidden. Test `step` without a picture.
 

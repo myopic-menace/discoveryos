@@ -1,6 +1,6 @@
 ---
 title: A settings screen with switches, sliders and choices
-when: settings, setting, preferences, options, switch, toggle, slider, on or off, units, goal, configure
+when: settings*, switch*, slider*, setting, preferences, options, toggle, on or off, units, goal, configure
 ready: settings-parts.js
 ---
 Ready rows, put together with `settingsList(...)`: `toggle(label, on, fn, detail)`, `slider(label, value, {min, max, step, unit, show}, fn)`, `choice(label, [['kg','Kilograms'], ...], chosen, fn)`, `stepper(label, value, {min, max, step}, fn)`. Each calls `fn` with the new value. Keep all settings in one object with a default for each, so a setting added later works for people who saved before.

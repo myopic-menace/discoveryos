@@ -1,6 +1,6 @@
 ---
 title: Writing that saves itself (notes, a journal)
-when: notes, note, journal, diary, write, writing, text, editor, autosave, saves itself, draft, letter, story, document
+when: journal*, diary*, autosave*, notes*, note, write, writing, text, editor, saves itself, draft, story, document
 ---
 Never call `redraw()` while the person types: the box would lose its place. Save a moment after each change and once more when the page is left or the window is hidden. A new note is only kept once something is written in it. The box grows with its text.
 

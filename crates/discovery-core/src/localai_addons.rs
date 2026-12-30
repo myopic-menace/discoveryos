@@ -77,15 +77,16 @@ pub(crate) fn left_in(d: &Path, a: &Addon) -> u64 {
     a.parts.iter().filter(|p| !here(p)).map(|p| p.bytes).sum()
 }
 
-/// The keys of Forge's kits.
-pub const KITS: [&str; 2] = ["rust", "android"];
+/// The keys of Forge's kits and guides.
+pub const KITS: [&str; 5] = ["rust", "android", "guide-web", "guide-cosmic", "guide-android"];
 
-/// One of Forge's kits by its key: what an app is built with, without internet.
+/// One of Forge's kits by its key: what an app is built with, without
+/// internet, or a guide with examples for the model (localai_guides).
 pub fn kit(key: &str) -> Option<Addon> {
     match key {
         "rust" => Some(crate::localai_kit::addon()),
         "android" => Some(crate::localai_kit_android::addon()),
-        _ => None,
+        _ => crate::localai_guides::addon(key),
     }
 }
 
@@ -562,6 +563,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
             "phone" => phone_library(home).exists(),
             "rust" => crate::localai_kit::whole(&dir(home, key)),
             "android" => crate::localai_kit_android::whole(&dir(home, key)),
+            _ if crate::localai_guides::KEYS.contains(&key) => crate::localai_guides::whole(&dir(home, key), key),
             _ => true,
         }
 }

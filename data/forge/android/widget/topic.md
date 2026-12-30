@@ -1,6 +1,6 @@
 ---
 title: A widget for the home screen
-when: widget, home screen, launcher, at a glance, without opening
+when: widget*, home screen, launcher, at a glance, without opening
 ---
 A widget can only hold LinearLayout, FrameLayout, RelativeLayout, GridLayout, TextView, ImageView, Button, ProgressBar, Chronometer and ListView, and shows only the phone's own letters. In AndroidManifest.xml inside `<application>`:
 

@@ -1,6 +1,6 @@
 ---
 title: Daily reminders and notifications
-when: remind, reminder, notification, notify, alarm, every day, daily, evening, morning, time of day, schedule, bell, permission
+when: remind*, reminder*, notification*, notify, alarm, every day, daily, evening, time of day, schedule, bell, permission
 ---
 In AndroidManifest.xml above `<application>`: `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />` and the same with `RECEIVE_BOOT_COMPLETED`. Inside it:
 

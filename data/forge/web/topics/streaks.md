@@ -1,6 +1,6 @@
 ---
 title: Days, streaks and a month calendar
-when: day, days, daily, streak, habit, habits, calendar, month, diary, mood, journal, every day, in a row, date, week, period, cycle
+when: streak*, habit*, day, days, daily, habits, calendar, month, diary, mood, journal, every day, in a row, date, week, period, cycle
 ready: month.js
 ---
 A day is text like '2026-12-29' and the key of what was done: `{'2026-12-29': 3}`. Never use `toISOString()` for a day: in the evening it gives tomorrow. `monthView(month, about, onday, onmonth)` is ready: `about(day)` gives `{mark:true}` (tinted), `{strong:true}` (filled), `text` (a word under the number) or `off:true`; `thisMonth()` is the first month to show.

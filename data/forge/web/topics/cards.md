@@ -1,6 +1,6 @@
 ---
 title: Learning cards and a quiz that repeats what was hard
-when: quiz, flashcards, learn, study, cards, vocabulary, language, memorize, questions, answers, practice, score, spaced
+when: quiz*, flashcards*, vocabulary*, learn, study, cards, language, memorize, questions, answers, practice, score, spaced
 ---
 Each card has a box from 0 to 5 and the day it is due. Known: next box, due later. Not known: back to box 0, and again in this round. Keep the round in a variable, not in what is saved. Number keys and the space bar make it quick; take the listener away with `leaving`.
 

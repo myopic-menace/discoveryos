@@ -1,6 +1,6 @@
 ---
 title: Music and sound files that play on while other screens are open
-when: music, song, songs, audio, player, play, playlist, podcast, audiobook, sound, listen, mp3, album
+when: music*, songs*, podcast*, song, audio, player, play, playlist, audiobook, sound, listen, mp3, album
 ---
 Make one `new Audio()` outside every screen. A screen's own `<audio>` stops when the screen is drawn again. Listen to its events and change only the small parts that show the time.
 

@@ -1,6 +1,6 @@
 ---
 title: Money, sums and a month's budget
-when: money, budget, spending, expenses, price, cost, total, sum, bills, dollars, savings, split, tip, tax, currency, month
+when: money*, budget*, spending*, expenses*, price, cost, total, sum, bills, dollars, savings, split, tip, tax, currency, month
 ---
 Keep money as whole cents, so sums are exact: `toCents` when it comes in, `money(cents)` when it is shown. Never add or save prices like 0.1 + 0.2. Keep the day as text ('2026-12-29'); its month is `day.slice(0, 7)`. Splitting: give the leftover cents to the first ones, so the parts add up to the whole.
 

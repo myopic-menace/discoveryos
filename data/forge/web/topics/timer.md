@@ -1,6 +1,6 @@
 ---
 title: Timers and stopwatches that stay right
-when: timer, countdown, stopwatch, pomodoro, interval, rest, seconds, minutes, alarm, focus, cooking, meditation, workout timer
+when: timer*, countdown*, stopwatch*, pomodoro, interval, rest, seconds, minutes, alarm, focus, cooking, meditation, workout timer
 ---
 Keep the moment it ends, not a count of ticks: ticks slow down when the window is hidden. The tick only draws. Save the end, so the timer goes on after the app was closed. Change the one text on each tick, never `redraw()`.
 

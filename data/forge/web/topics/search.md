@@ -1,6 +1,6 @@
 ---
 title: Find, filter and sort in a list
-when: search, find, filter, sort, order, look up, browse, collection, library, catalog, categories, tags
+when: search*, find, filter, sort, order, look up, browse, collection, library, catalog, categories, tags
 ---
 Draw the search box once and only draw the rows again: `redraw()` after every letter would take the box away and lose the typing. Keep what is chosen in a variable outside `draw`, so it is still there when the person comes back.
 

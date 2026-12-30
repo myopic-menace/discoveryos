@@ -408,6 +408,9 @@ impl App {
                 ]));
                 c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
                 c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
+                for g in discovery_core::localai_guides::Guide::ALL {
+                    c = c.push(self.kit_card(g.key(), g.about()));
+                }
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;

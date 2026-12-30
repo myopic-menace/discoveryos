@@ -1,6 +1,6 @@
 ---
 title: Drag things into another order
-when: reorder, drag, drop, move up, arrange, own order, priority, rank, playlist order, queue
+when: drag*, reorder*, drop, move up, arrange, own order, priority, rank, playlist order, queue
 ready: drag.js
 ---
 `dragList(items, draw, onmove)` is ready. It looks like `list(...)`, with a handle on each row that works by finger, mouse and arrow keys. `onmove` gets all the items in their new order. The order in the saved list is the order; no numbers are needed. Only drag a whole list, never one that is filtered or sorted, or the hidden things are lost.

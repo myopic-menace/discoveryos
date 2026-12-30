@@ -4,7 +4,7 @@ The app is `src/app.rs`. It holds the state (`App`), everything that can happen
 (`Msg`), `update` (a message changes the state) and `view` (draws the state).
 Never change the screen by hand: change the state, and `view` is drawn again.
 `src/main.rs` holds the window and `saved`/`save`; leave it alone. Put more code
-in new files: `src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`.
+in new files: `src/app/rules.rs`, with `mod rules;` at the top of `app.rs`.
 
 - Every button and field sends a `Msg`. Add one to the enum, then handle it in
   `update`. `Msg` must be `Clone` and `Debug`.
