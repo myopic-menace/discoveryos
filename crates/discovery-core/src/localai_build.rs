@@ -27,6 +27,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "localai_build_own.rs"]
+pub(crate) mod own;
+
 const KIT_JS: &str = include_str!("../assets/build/kit.js");
 const KIT_CSS: &str = include_str!("../assets/build/kit.css");
 const TRY_JS: &str = include_str!("../assets/build/try.js");
@@ -59,6 +62,8 @@ pub enum Kind {
     Cosmic,
     /// An Android app of its own in Java, with the offline Android kit.
     Native,
+    /// An app of the person's that was there before, its code saved from GitHub.
+    Own,
 }
 
 impl Kind {
@@ -67,10 +72,7 @@ impl Kind {
         matches!(self, Kind::Desktop | Kind::Android)
     }
     pub fn phone(self) -> bool {
-        matches!(self, Kind::Android | Kind::Native)
-    }
-    fn test_file(self, n: u32) -> String {
-        format!("tests-{n:02}.{}", if self.web() { "js" } else { "txt" })
+        matches!(self, Kind::Android | Kind::Native | Kind::Own)
     }
 }
 
@@ -158,6 +160,23 @@ pub struct Project {
     /// The whole was held against what was asked for, once.
     #[serde(default)]
     pub reviewed: bool,
+    /// Versions made of a phone app so far.
+    #[serde(default)]
+    pub version: u32,
+    /// An app that was there before: its folder among the saved code, whether
+    /// its screens are web pages, whether it opens here without a phone, and
+    /// which of its own tests failed before Forge touched it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(default)]
+    pub web: bool,
+    #[serde(default)]
+    pub opens: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
+    /// The lines of its code this change is about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) spots: Vec<own::Spot>,
     #[serde(default)]
     pub created: i64,
     #[serde(default)]
@@ -165,6 +184,13 @@ pub struct Project {
 }
 
 impl Project {
+    /// Where the tests of piece N are.
+    fn test_file(&self, n: u32) -> String {
+        match self.kind {
+            Kind::Own if self.web => format!("test/forge-{n:02}.test.js"),
+            k => format!("tests-{n:02}.{}", if k.web() { "js" } else { "txt" }),
+        }
+    }
     pub fn unfinished(&self) -> bool {
         self.stage == Stage::Going && self.pieces.iter().any(|p| p.state == State::Todo)
     }
@@ -213,13 +239,14 @@ fn fits(kind: Kind, n: &str) -> Result<(), &'static str> {
     let (ok, what) = match kind {
         Kind::Desktop | Kind::Android => (!n.contains('/') && ends(&[".js", ".css"]) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')), "only small letters, digits and hyphens, ending in .js or .css"),
         Kind::Cosmic => (n == "Cargo.toml" || n.starts_with("src/") && ends(&[".rs"]), "Rust files in src/, like src/rules.rs, and Cargo.toml"),
+        Kind::Own => return if own::may_write(n) && !is_test(n) { Ok(()) } else { Err("code files of this app (.js, .css, .html, .java, .xml) by their whole path, not how it is built, signed or released") },
         Kind::Native => (n == "AndroidManifest.xml" || n.starts_with("src/") && ends(&[".java"]) || n.starts_with("test/") && ends(&[".java"]) || n.starts_with("res/") && ends(&[".xml"]) || n.starts_with("assets/"), "Java files in src/forge/app/, .xml files in res/, and AndroidManifest.xml"),
     };
     if ok && good_name(n) && !is_test(n) { Ok(()) } else { Err(what) }
 }
 
 fn is_test(n: &str) -> bool {
-    n.starts_with("tests-") && !n.contains('/')
+    n.starts_with("tests-") && !n.contains('/') || n.starts_with("test/forge-")
 }
 
 /// The app's files as they were last kept. Links are never followed.
@@ -227,14 +254,14 @@ pub fn files(home: &Path, id: &str) -> Files {
     read_folder(&folder(home, id).join("src"))
 }
 
-fn read_folder(d: &Path) -> Files {
+pub(crate) fn read_folder(d: &Path) -> Files {
     fn walk(d: &Path, before: &str, deep: usize, out: &mut Files) {
         for e in fs::read_dir(d).into_iter().flatten().flatten() {
             let n = format!("{before}{}", e.file_name().to_string_lossy());
             let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() && deep < 8 {
+            if t.is_dir() && deep < 11 {
                 walk(&e.path(), &format!("{n}/"), deep + 1, out);
-            } else if t.is_file() && good_name(&n) {
+            } else if t.is_file() && (good_name(&n) || own::may_write(&n)) {
                 if let Ok(t) = fs::read_to_string(e.path()) {
                     out.insert(n, t);
                 }
@@ -266,7 +293,7 @@ pub(crate) fn write_folder(d: &Path, f: &Files) -> Result<(), String> {
     }
     fs::create_dir_all(d).map_err(|e| e.to_string())?;
     sweep(d, "", f);
-    for (n, t) in f.iter().filter(|(n, _)| good_name(n)) {
+    for (n, t) in f.iter().filter(|(n, _)| good_name(n) || own::may_write(n)) {
         let to = d.join(n);
         if fs::read(&to).is_ok_and(|old| old == t.as_bytes()) {
             continue;
@@ -366,6 +393,7 @@ pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, St
     }
     // Where it opens from and what it's called stay: the person's entries hang on them.
     old.made = p.made.clone();
+    old.version = p.version;
     old.name = p.name.clone();
     old.stage = Stage::Going;
     keep(home, &mut old, Some(&f))?;
@@ -649,12 +677,14 @@ fn hunks(body: &str) -> Vec<(String, String)> {
 }
 
 /// The files with what the model wrote put in, and what couldn't be.
-fn put_in(kind: Kind, f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
+fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
     let mut wrong = Vec::new();
     for (name, body) in &w.whole {
         if let Err(what) = fits(kind, name) {
             wrong.push(format!("A file can't be called {name}: {what}."));
+        } else if kind == Kind::Own && there(name).is_some_and(|t| t.len() > 6_000 && t.len() > body.len() * 5 / 4) {
+            wrong.push(format!("{name} is there already and longer than what you wrote: change it with ### EDIT, never whole."));
         } else if body.len() > LONGEST_FILE {
             wrong.push(format!("{name} is too long: split it into two files."));
         } else {
@@ -662,7 +692,13 @@ fn put_in(kind: Kind, f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
         }
     }
     for (name, hunks) in &w.edits {
-        let Some(mut t) = out.get(name).cloned() else {
+        if kind == Kind::Own {
+            if let Err(what) = fits(kind, name) {
+                wrong.push(format!("{name} can't be changed: only {what}."));
+                continue;
+            }
+        }
+        let Some(mut t) = out.get(name).cloned().or_else(|| there(name)) else {
             wrong.push(format!("There is no file {name} to edit. There are: {}.", out.keys().cloned().collect::<Vec<_>>().join(", ")));
             continue;
         };
@@ -680,7 +716,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
         out.insert(name.clone(), t);
     }
     if let Some(t) = &w.tests {
-        out.insert(kind.test_file(n), t.clone());
+        out.insert(own_tests.to_string(), t.clone());
     }
     (out, wrong)
 }
@@ -783,6 +819,7 @@ fn like(kind: Kind) -> (&'static str, &'static str) {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
         Kind::Cosmic => ("src/name.rs", "the files in src/ (new ones need `mod name;` in src/main.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
+        Kind::Own => ("folder/name", "the files"),
     }
 }
 
@@ -944,27 +981,51 @@ impl Work<'_> {
         let of = p.pieces.iter().filter(|x| x.change == it.change).count();
         let at = p.pieces[..=i].iter().filter(|x| x.change == it.change).count();
         let doing = |what: &str| format!("Piece {at} of {of}, {}: {what}", it.title);
-        let sys = rules(self.home, p.kind);
+        let code = if p.kind == Kind::Own { Some(own::Code::open(self.home, p)?) } else { None };
+        let sys = if code.is_some() { own::rules(p) } else { rules(self.home, p.kind) };
         let room = localai::room_for(&self.model);
+        let mut spots = p.spots.clone();
+        let all = |f: &Files, spots: &[own::Spot]| match &code {
+            Some(c) => c.shown(f, spots, room * 45 / 100),
+            None => show(p, f, &it.files, room * 45 / 100),
+        };
+        let how = code.as_ref().map(|c| format!(" Need to see more first? Then answer only `### LOOK` and under it, a line each, words to find or a file with lines, like `assets/web/js/app.js 120-200`. The files are far longer than what is open, so change them only with EDIT, and copy the SEARCH lines exactly; new code can go in a new file.\n{}", own::tests_like(p, c))).unwrap_or_default();
+        let there = |n: &str| code.as_ref().and_then(|c| c.text(base, n));
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let file = like(p.kind).0;
-        let first = |f: &Files| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: {file}`. To change part of a longer file that is there already, write `### EDIT: {file}` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.", about(p), show(p, f, &it.files, room * 45 / 100), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
-        let own = p.kind.test_file(it.n);
+        let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: {file}`. To change part of a longer file that is there already, write `### EDIT: {file}` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
+        let own = p.test_file(it.n);
+        let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
             let mut now = base.clone();
-            let mut msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}", first(base)))];
+            let mut msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}", first(base, &spots)))];
             let mut last = String::new();
             let mut polished = false;
-            for round in 0..ROUNDS {
+            let mut looked = 0;
+            for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
                 }
-                let think = attempt > 0 || round >= 2;
+                let think = attempt > 0 || round >= looked + 2;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
-                let (next, wrong) = put_in(p.kind, &now, &w, it.n);
+                let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                if let Some(c) = &code {
+                    let asked = own::wants_to_see(&text);
+                    if w == Written::default() && !asked.is_empty() && looked < 4 {
+                        looked += 1;
+                        let found = c.look(&now, &mut spots, &asked);
+                        msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}\n\nYou looked for more:\n{found}{last}", first(&now, &spots)))];
+                        continue;
+                    }
+                    for (n, t) in next.iter().filter(|(n, t)| now.get(*n) != Some(*t)) {
+                        if let Some(was) = c.text(&now, n) {
+                            own::moved(&mut spots, n, &was, t);
+                        }
+                    }
+                }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
                 if cut {
@@ -1010,7 +1071,7 @@ impl Work<'_> {
                 }
                 let same = said == last;
                 last = said.clone();
-                if same && round >= 3 {
+                if same && round >= looked + 3 {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
@@ -1018,9 +1079,9 @@ impl Work<'_> {
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
-                if round >= 1 || long > room * 55 / 100 {
+                if round >= looked + 1 || code.is_some() || long > room * 55 / 100 {
                     let tests = now.get(&own).map(|t| format!("### TESTS (this piece's, as they are now)\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
-                    msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}\nPiece {} is being made: {}\n{does}\n{q}", about(p), show(p, &now, &it.files, room * 45 / 100), it.n, it.title))];
+                    msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}\nPiece {} is being made: {}\n{does}\n{q}", about(p), all(&now, &spots), it.n, it.title))];
                 } else {
                     msgs.push(msg("assistant", text));
                     msgs.push(msg("user", q));
@@ -1044,7 +1105,7 @@ impl Work<'_> {
     /// Every piece still to do, one after another, kept after each.
     fn build(&mut self, p: &mut Project) -> Result<(), String> {
         let mut f = files(self.home, &p.id);
-        if f.is_empty() && !p.kind.web() {
+        if f.is_empty() && !p.kind.web() && p.kind != Kind::Own {
             f = native::begin(self.home, p)?;
             keep(self.home, p, Some(&f))?;
         }
@@ -1102,6 +1163,9 @@ impl Work<'_> {
 
 /// The app and where it stands, as the model is told before each piece.
 fn about(p: &Project) -> String {
+    if p.kind == Kind::Own {
+        return own::about(p);
+    }
     let mut s = format!("The app: {}. {}\nWhat the person asked for:\n\u{201c}{}\u{201d}\n", p.name, p.summary, p.asks[0].chars().take(4000).collect::<String>());
     if p.asks.len() > 1 {
         s.push_str("Since then they asked for:\n");
@@ -1133,7 +1197,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     if p.pieces.iter().any(|x| x.state != State::Todo) && p.pieces.iter().all(|x| matches!(x.state, State::Todo | State::LeftOut)) {
         return Err("There's nothing to open yet.".into());
     }
-    if f.keys().all(|n| is_test(n)) {
+    if p.kind != Kind::Own && f.keys().all(|n| is_test(n)) {
         return Err("There's nothing to open yet.".into());
     }
     let (html, _) = page_of(p, &f, false);
@@ -1151,7 +1215,11 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
             let (html, _) = if p.made.is_empty() { page_of(p, &f, false) } else { (html, Lines::new()) };
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
-        Kind::Cosmic | Kind::Native => native::finish(home, p, &f, &AtomicBool::new(false))?,
+        Kind::Cosmic | Kind::Native | Kind::Own => {
+            let to = native::finish(home, p, &f, &AtomicBool::new(false))?;
+            p.version += 1;
+            to
+        }
         Kind::Android => {
             let to = if p.made.is_empty() { folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).replace('_', "-"))) } else { PathBuf::from(&p.made) };
             fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
@@ -1219,10 +1287,14 @@ fn report(p: &Project, change: u32, stopped: bool, opens: bool) -> String {
     if stopped {
         s.push_str(&list("Still to come:", todo));
     }
+    if opens && p.kind == Kind::Own && mine.iter().any(|x| matches!(x.state, State::Done | State::Shaky)) {
+        s.push_str(&own::words(p));
+    }
     if opens && !stopped {
         s.push_str(match p.kind {
             Kind::Desktop => "\nOpen it below or from your app menu. What you enter in it stays when it changes. To change it, just say what should be different.",
             Kind::Cosmic => "\nOpen it below or from your app menu. What you enter in it stays when it changes. To change it, just say what should be different.",
+            Kind::Own => "",
             Kind::Android | Kind::Native => "\nSend the file below to your phone and open it there to install it. A newer version installs over it and keeps what you entered. To change it, just say what should be different.",
         });
     }
@@ -1248,7 +1320,15 @@ fn same_name(a: &str, b: &str) -> bool {
 /// The app meant: by its name, else this chat's, else the only one there is.
 fn meant(home: &Path, chat: &str, name: &str) -> Option<Project> {
     let all: Vec<Project> = projects(home).into_iter().filter(|p| !p.waiting()).collect();
-    all.iter().find(|p| same_name(&p.name, name)).or_else(|| all.iter().find(|p| !chat.is_empty() && p.chat == chat)).or(if all.len() == 1 { all.first() } else { None }).cloned()
+    let named = |p: &&Project| same_name(&p.name, name) || !p.from.is_empty() && same_name(&p.from, name);
+    // One of their own that wasn't changed here before.
+    if let Some(p) = all.iter().find(named) {
+        return Some(p.clone());
+    }
+    if let Some(p) = own::begin(home, name) {
+        return Some(p);
+    }
+    all.iter().find(|p| !chat.is_empty() && p.chat == chat).or(if all.len() == 1 { all.first() } else { None }).cloned()
 }
 
 /// "Carry on building", "keep going": no new ask.
@@ -1265,11 +1345,21 @@ pub fn wants(home: &Path, chat: &str, text: &str) -> bool {
     if just_on(text) && projects(home).iter().any(|p| p.chat == chat && p.unfinished()) {
         return true;
     }
+    if has(&[" add ", " change ", " fix ", " make ", " remove ", " update ", " put ", " show ", " move ", " rename ", " should ", " doesn't ", " isn't "]) && !own_name(home, text).is_empty() {
+        return true;
+    }
     let make = has(&[" make ", " build ", " create ", " write ", " design ", " want ", " need ", " code ", " develop "]);
     let app = has(&[" app ", " apps ", " application ", " program ", " launcher ", " player ", " reader ", " tracker ", " organizer ", " planner "]);
     let small = has(&[" small ", " simple ", " quick ", " tiny ", " little ", " calculator ", " web page ", " webpage ", " website ", " one page "]);
     let big = has(&[" bigger ", " big ", " full ", " proper ", " complete ", " whole ", " project ", " piece by piece "]);
     make && app && (big || !small && text.split_whitespace().count() >= 12)
+}
+
+/// The app of their own, its code saved here, that a message names.
+fn own_name(home: &Path, text: &str) -> String {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let t = format!(" {} ", words(text));
+    crate::localai_code::phone_apps(home).into_iter().map(|a| a.name).find(|n| t.contains(&format!(" {} ", words(n)))).unwrap_or_default()
 }
 
 /// What goes with the newest message when it's for the builder.
@@ -1291,7 +1381,7 @@ pub fn offered(ctx: &Ctx) -> bool {
     let made = projects(ctx.home);
     crate::localai_tools::own_words(ctx.chat).any(|t| {
         let low = format!(" {} ", t.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
-        low.contains(" app ") || low.contains(" apps ") || low.contains(" launcher ") || low.contains(" forge ") || made.iter().any(|p| low.contains(&p.name.to_lowercase()))
+        low.contains(" app ") || low.contains(" apps ") || low.contains(" launcher ") || low.contains(" forge ") || made.iter().any(|p| low.contains(&p.name.to_lowercase())) || !own_name(ctx.home, t).is_empty()
     }) || made.iter().any(|p| p.chat == ctx.chat_id && !p.chat.is_empty())
 }
 
@@ -1302,6 +1392,8 @@ const NUDGE: &str = "\n\n(From the app, not the person: this is a job for build_
 pub fn describe(home: &Path) -> (String, Value) {
     let names: Vec<String> = projects(home).into_iter().filter(|p| !p.waiting()).take(12).map(|p| p.name).collect();
     let there = if names.is_empty() { String::new() } else { format!(" Apps it has made: {}.", names.join(", ")) };
+    let mine: Vec<String> = crate::localai_code::phone_apps(home).into_iter().map(|a| a.name).collect();
+    let there = if mine.is_empty() { there } else { format!("{there} Apps of the person's own it can change too (action change): {}.", mine.join(", ")) };
     (
         format!("Build a whole app for this computer or an Android phone: anything with more than one screen or several features (a health log, a music player, a planner). It plans the app, writes it piece by piece, tries each piece out and puts it right by itself, which takes minutes to hours. Use save_file only for a small one-page thing. Also for changing, fixing or carrying on with an app it made.{there}"),
         json!({ "type": "object", "properties": {
@@ -1338,7 +1430,12 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     let own: Vec<&str> = crate::localai_tools::own_words(ctx.chat).collect();
     let newest = own.last().copied().unwrap_or("").trim().to_string();
     let mut act = a("action");
-    let there = meant(ctx.home, ctx.chat_id, &a("app"));
+    // What the person calls it counts before what the model makes of it.
+    let named = Some(own_name(ctx.home, &newest)).filter(|n| !n.is_empty()).unwrap_or_else(|| a("app"));
+    let there = meant(ctx.home, ctx.chat_id, &named);
+    if act == "new" && there.as_ref().is_some_and(|p| p.kind == Kind::Own && same_name(&p.from, &named)) {
+        act = "change".into();
+    }
     if just_on(&newest) && there.as_ref().is_some_and(|p| p.unfinished()) {
         act = "carry_on".into();
     }
@@ -1446,10 +1543,17 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
             let r = w.build(&mut p);
             done(&mut p, r, change, &mut w)
         }
+        ("change", Some(p)) if p.kind == Kind::Own && !native::ready(ctx.home, Kind::Own) => no("Changing an app that is there already takes the Android kit. Tell the person to get it in Settings \u{203a} Forge; then they can ask again.", "Needs the Android kit"),
         ("change", Some(mut p)) => {
             let Some(_turn) = Turn::take(ctx.home, &p.id) else { return no("This app is being built right now.", "It's being built right now") };
-            let f = files(ctx.home, &p.id);
-            let (data, pieces) = match w.plan_change(&p, &f, &ask) {
+            let mut f = files(ctx.home, &p.id);
+            let planned = if p.kind == Kind::Own {
+                // What the person changed since, by hand or by saving again, counts.
+                own::refresh(ctx.home, &p, &mut f).and_then(|()| keep(ctx.home, &mut p, Some(&f))).and_then(|()| w.before_own(&mut p, &f)).and_then(|()| w.plan_own(&mut p, &f, &ask)).map(|x| (String::new(), x))
+            } else {
+                w.plan_change(&p, &f, &ask)
+            };
+            let (data, pieces) = match planned {
                 Ok(x) => x,
                 Err(e) if e == "stopped" => return no("The person stopped this.", "Stopped"),
                 Err(e) => return no(&e, "Couldn't plan the change"),
@@ -1484,7 +1588,8 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
             let low = ask.to_lowercase();
             let android = a("for") == "android" || ["android", " apk", "my phone", "pixel", "phone app"].iter().any(|x| low.contains(x));
             let kind = if android {
-                Kind::Android
+                let deep = ["native", "in java", "widget", "launcher", "health connect", "in the background", "lock screen", "home screen", "bluetooth", "live wallpaper", "quick settings"];
+                if native::ready(ctx.home, Kind::Native) && deep.iter().any(|x| low.contains(x)) { Kind::Native } else { Kind::Android }
             } else if native::ready(ctx.home, Kind::Cosmic) && ["cosmic", "in rust", "rust app", "native app", "real app"].iter().any(|x| low.contains(x)) {
                 Kind::Cosmic
             } else {

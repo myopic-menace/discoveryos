@@ -11,7 +11,7 @@ fn have_browser() -> bool {
 fn plants() -> (Project, Files) {
     // The example every model is shown has to work itself.
     let w = read_answer(HOW, true);
-    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &w, 1);
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &w, "tests-01.js", &|_| None);
     assert!(wrong.is_empty(), "{wrong:?}");
     let p = Project { id: "app-t".into(), name: "Plants".into(), order: vec!["plants.js".into(), "plants-screen.js".into()], asks: vec!["Plants".into()], ..Default::default() };
     (p, f)
@@ -25,7 +25,7 @@ fn answers_are_read_however_they_are_dressed() {
     assert_eq!(w.edits, [("meals.js".to_string(), vec![("old\n".to_string(), "new\n".to_string())])]);
     assert_eq!(w.tests.as_deref(), Some("test('x', async t => {});\n"));
     let base = Files::from([("meals.js".to_string(), "a\n  old\nb\n".to_string())]);
-    let (f, wrong) = put_in(Kind::Desktop, &base, &w, 3);
+    let (f, wrong) = put_in(Kind::Desktop, &base, &w, "tests-03.js", &|_| None);
     assert!(wrong.is_empty() && f["meals.js"].contains("new") && !f["meals.js"].contains("old") && f.contains_key("tests-03.js"), "{f:?} {wrong:?}");
 }
 
@@ -40,7 +40,7 @@ fn a_model_cannot_write_anywhere_else() {
     for (k, n) in [(Kind::Desktop, "a-1.js"), (Kind::Cosmic, "src/my_rules.rs"), (Kind::Cosmic, "Cargo.toml"), (Kind::Native, "src/forge/app/MainActivity.java"), (Kind::Native, "res/values/strings.xml")] {
         assert!(fits(k, n).is_ok(), "{n}");
     }
-    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &Written { whole: vec![("cargo.toml".into(), "x".into())], ..Default::default() }, 1);
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &Written { whole: vec![("cargo.toml".into(), "x".into())], ..Default::default() }, "tests-01.js", &|_| None);
     assert!(f.is_empty() && wrong.len() == 1);
     // A link in the folder is neither read nor written through.
     let h = std::env::temp_dir().join(format!("discovery-build-{}", std::process::id()));
@@ -164,7 +164,19 @@ fn a_real_model_builds_it() {
                 p.data = data;
                 p
             }
-            None => w.plan(if ask.to_lowercase().contains("android") { Kind::Android } else { Kind::Desktop }, ask).unwrap(),
+            None => match std::env::var("DISCOVERY_TRY_OWN") {
+                Ok(name) => {
+                    let mut p = own::begin(&home, &name).expect("its code is in App code");
+                    w.before_own(&mut p, &Files::new()).unwrap();
+                    eprintln!("[{:>5}s] before: opens {} web {} failing {:?}", t.elapsed().as_secs(), p.opens, p.web, p.failing);
+                    let pieces = w.plan_own(&mut p, &Files::new(), ask).unwrap();
+                    eprintln!("[{:>5}s] {:?}\n{pieces:#?}", t.elapsed().as_secs(), p.spots);
+                    p.pieces = pieces.into_iter().enumerate().map(|(i, x)| Piece { n: 1 + i as u32, change: 1, ..x }).collect();
+                    p.asks.push(ask.into());
+                    p
+                }
+                Err(_) => w.plan(match std::env::var("DISCOVERY_TRY_KIND").as_deref() { Ok("cosmic") => Kind::Cosmic, Ok("native") => Kind::Native, Ok("android") => Kind::Android, _ => Kind::Desktop }, ask).unwrap(),
+            },
         };
         keep(&home, &mut p, None).unwrap();
         eprintln!("[{:>5}s] {}: {}", t.elapsed().as_secs(), p.name, p.pieces.iter().map(|x| x.title.clone()).collect::<Vec<_>>().join(" / "));
@@ -172,9 +184,38 @@ fn a_real_model_builds_it() {
         let to = hand_over(&home, &mut p);
         let change = p.pieces.iter().map(|x| x.change).max().unwrap();
         eprintln!("[{:>5}s] {r:?} {to:?}\n{}", t.elapsed().as_secs(), report(&p, change, p.unfinished(), to.is_ok()));
-        let t = try_page(&p, &files(&home, &p.id), &stop).unwrap();
+        let t = try_out(&home, &p, &files(&home, &p.id), &stop).unwrap();
         for (i, b) in t.pictures.iter().enumerate() {
             fs::write(home.join(format!("screen-{i}.png")), b).unwrap();
         }
     }
+}
+
+/// With a real kit: DISCOVERY_TRY_OUT=a home folder that has it,
+/// DISCOVERY_TRY_KIND=cosmic or native. The starter is built, used, and changed.
+#[test]
+#[ignore = "needs a kit"]
+fn a_real_kit_tries_its_starter() {
+    let home = PathBuf::from(std::env::var_os("DISCOVERY_TRY_OUT").expect("set DISCOVERY_TRY_OUT"));
+    let kind = if std::env::var("DISCOVERY_TRY_KIND").as_deref() == Ok("native") { Kind::Native } else { Kind::Cosmic };
+    assert!(native::ready(&home, kind), "the kit isn't ready");
+    let stop = AtomicBool::new(false);
+    let mut p = Project { id: "app-starter".into(), name: "Milk & \"Co\"".into(), kind, asks: vec!["x".into()], ..Default::default() };
+    let mut f = native::begin(&home, &p).unwrap();
+    let steps = std::env::var("DISCOVERY_TRY_STEPS").unwrap_or_else(|_| "test: opens\nsee Milk\n".into());
+    f.insert("tests-01.txt".into(), steps.replace('|', "\n"));
+    for go in 0..2 {
+        let t = std::time::Instant::now();
+        let r = try_out(&home, &p, &f, &stop).unwrap();
+        eprintln!("[{:?}] {r:?}", t.elapsed());
+        for (i, b) in r.pictures.iter().enumerate() {
+            fs::write(home.join(format!("starter-{go}-{i}.png")), b).unwrap();
+        }
+        let n = if kind == Kind::Native { "src/forge/app/MainActivity.java" } else { "src/app.rs" };
+        let x = f[n].clone() + "\n// again\n";
+        f.insert(n.into(), x);
+    }
+    keep(&home, &mut p, Some(&f)).unwrap();
+    let t = std::time::Instant::now();
+    eprintln!("{:?} in {:?}", hand_over(&home, &mut p), t.elapsed());
 }

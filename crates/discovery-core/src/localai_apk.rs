@@ -278,7 +278,7 @@ fn manifest(b: &[u8], id: &str, name: &str, code: u32, internet: bool) -> Option
 // ---------------------------------------------------------------- signing
 
 /// This computer's own key for apps, made the first time: (key, certificate).
-fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
     let d = localai::data_dir(home).join("android-key");
     let (k, c) = (d.join("key.pem"), d.join("cert.der"));
     if k.is_file() && c.is_file() {

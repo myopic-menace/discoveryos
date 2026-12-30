@@ -319,7 +319,7 @@ impl App {
             row![body("GitHub name"), ui::named("github", field("Like octocat", &f.settings.github).on_input(|t| Msg::Forge(ForgeMsg::Name(t))).on_submit(|_| Msg::Forge(ForgeMsg::Save)))].spacing(10).align_y(Alignment::Center),
         ].spacing(12).into());
         if let Some(e) = &f.error {
-            mine.push(body(e.clone()).tone(Tone::Warn).into());
+            mine.push(column![body(e.clone()).tone(Tone::Warn)].into());
         }
         for (n, w) in &f.went {
             let (what, tone) = match w {
@@ -349,7 +349,7 @@ impl App {
         // The keys.
         if !f.phone.is_empty() {
             let mut keys: Vec<Item<Msg>> = Vec::new();
-            keys.push(small("A phone only takes an update that's signed with the same key as the app it has. Pick each app's key file once (it usually ends in .p12). Forge checks that it's the right one and keeps it where no model and no app can read it.").into());
+            keys.push(column![small("A phone only takes an update that's signed with the same key as the app it has. Pick each app's key file once (it usually ends in .p12). Forge checks that it's the right one and keeps it where no model and no app can read it.")].into());
             for a in &f.phone {
                 let right: Element<Msg> = if a.has_key {
                     row![body("Ready").tone(Tone::Good), btn("Remove", Some(sure(&format!("Remove the key of {}?", a.name), "Updates made here can't go over the app on your phone until you add it again. Your own key file isn't touched.", "Remove", Msg::Forge(ForgeMsg::KeyForget(a.package.clone())))))].spacing(10).align_y(Alignment::Center).into()
