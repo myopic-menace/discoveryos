@@ -338,9 +338,12 @@ fn ways(five: bool, older: bool) -> Vec<[&'static str; 3]> {
 fn go(h: &Hotspot, r: &Radio) -> Result<()> {
     let mut why = String::new();
     for [band, channel, width] in ways(r.five, h.older) {
+        // Where the faster band may not be started nothing says so: it just
+        // never comes up, so the wait for it is short.
+        let wait = if band == "a" { "15" } else { "25" };
         // One change, so that no in-between state is refused.
         util::run_ok(&["nmcli", "connection", "modify", "uuid", &h.uuid, "802-11-wireless.band", band, "802-11-wireless.channel", channel, "802-11-wireless.channel-width", width])?;
-        let o = util::run(&["nmcli", "--wait", "25", "connection", "up", "uuid", &h.uuid, "ifname", &r.dev])?;
+        let o = util::run(&["nmcli", "--wait", wait, "connection", "up", "uuid", &h.uuid, "ifname", &r.dev])?;
         if o.code == 0 {
             return Ok(());
         }

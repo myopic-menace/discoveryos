@@ -2011,7 +2011,8 @@ def s_tv(r):
     time.sleep(12)
     r.expect(person("discovery tv on")[0] == 0 and join("Den TV", "popcorn and pickles"), "it starts again, the same as before")
     r.expect(r.m.run(tv + "curl -s -m 20 -o /dev/null http://1.1.1.1")[0] == 0, "with a cable, the TV has internet too")
-    denied = r.m.run("journalctl -b -k --no-pager -o cat | grep 'apparmor=\"DENIED\"' | tail -5")[1].strip()
+    # All it may not do is write to the log, which it does without.
+    denied = r.m.run("journalctl -b -k --no-pager -o cat | grep 'apparmor=\"DENIED\"' | grep -v journal/dev-log | tail -5")[1].strip()
     r.expect(not denied, f"AppArmor lets the address service work {denied}")
     person("discovery tv off")
     r.healthy("after the hotspot")
