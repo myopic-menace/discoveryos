@@ -374,7 +374,11 @@ fn proposed(json: &str, f: &Files) -> (Left, Files) {
             // Two for one place are two answers.
             (!all.is_empty() && all.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1 && w[0].1 != w[1].1)).then_some(all)
         });
-        let one = one.or_else(|| (m["code"]["code"] == "E0515").then(|| lent(&m, f)).flatten());
+        let one = one.or_else(|| match m["code"]["code"].as_str() {
+            Some("E0515") => lent(&m, f),
+            Some("E0283") => into_twice(&m, f),
+            _ => None,
+        });
         puts.insert(one.unwrap_or_default());
     }
     let (mut out, mut taken): (Files, Vec<(String, usize, usize, String)>) = (f.clone(), Vec::new());
@@ -411,6 +415,17 @@ fn lent(m: &serde_json::Value, f: &Files) -> Option<Vec<(String, usize, usize, S
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// `.into()` handed to something that turns it into an element itself, so
+/// nobody can tell what into: it goes.
+fn into_twice(m: &serde_json::Value, f: &Files) -> Option<Vec<(String, usize, usize, String)>> {
+    let s = m["spans"].as_array()?.iter().find(|s| s["is_primary"] == true)?;
+    let (name, a, b) = (s["file_name"].as_str()?, s["byte_start"].as_u64()? as usize, s["byte_end"].as_u64()? as usize);
+    let t = f.get(name)?;
+    let taken = m["children"].as_array()?.iter().any(|c| c["message"].as_str().is_some_and(|w| w.contains("must implement `Into<")));
+    let before = t.get(..a)?.strip_suffix('.')?.trim_end().len();
+    (taken && t.get(a..b)? == "into" && t[b..].starts_with("()")).then(|| vec![(name.to_string(), before, b + 2, String::new())])
 }
 
 /// How far a build is from done: the steps the compiler still has before it,
@@ -839,6 +854,16 @@ mod tests {
         };
         let (_, out) = proposed(&(said("&cur", 4) + &said("typed", 5) + &said("&self.x", 7)), &f);
         assert_eq!(out["src/app.rs"], "text_input(\"Page\", cur.clone()); text(typed.clone()); text(&self.x)");
+    }
+
+    #[test]
+    fn an_into_too_many_goes() {
+        let code = "x.control(section()\n    .add(a)\n    .into())\n    .more()";
+        let f = Files::from([("src/app.rs".to_string(), code.to_string())]);
+        let a = code.find("into").unwrap();
+        let said = |note: &str| serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": "E0283"}, "children": [{"message": note, "spans": []}], "spans": [{"file_name": "src/app.rs", "byte_start": a, "byte_end": a + 4, "is_primary": true}]}}).to_string();
+        assert_eq!(proposed(&said("the type must implement `Into<Element<'_, Msg>>`"), &f).1["src/app.rs"], "x.control(section()\n    .add(a))\n    .more()");
+        assert_eq!(proposed(&said("the type must implement `Sum`"), &f).1, f);
     }
 
     #[test]
