@@ -519,3 +519,15 @@ fn a_piece_sees_how_earlier_tests_begin() {
     p.kind = Kind::Own;
     assert_eq!(tests_before(&p, 2, &f), "");
 }
+
+#[test]
+fn a_whole_block_between_lines_that_say_the_rest_stays() {
+    let file = "use a::B;\n\nstruct App;\n\nimpl App {\n    fn new() -> App {\n        App\n    }\n    fn go(&self) {}\n}\n\nimpl Extras for App {\n    fn place(&self) -> usize {\n        0\n    }\n}\n";
+    let new = "impl Extras for App {\n    fn place(&self) -> usize {\n        1\n    }\n    fn more(&self) {}\n}\n";
+    let out = swap_parts(file, &format!("// ... existing code ...\n\n{new}\n// ... existing code ...\n")).unwrap();
+    assert_eq!(out, file.replace(&file[file.find("impl Extras").unwrap()..], new));
+    // Half a block would throw away the other half.
+    assert_eq!(swap_parts(file, "impl App {\n    fn go(&self) { x() }\n}\n"), None);
+    assert_eq!(swap_parts(file, "impl Extras for App {\n    // ... existing code ...\n    fn place(&self) -> usize { 2 }\n}\n"), None);
+    assert_eq!(swap_parts("function a() {\n  one();\n}\n", "function a() {\n  // ... rest unchanged\n  two();\n}\n"), None);
+}
