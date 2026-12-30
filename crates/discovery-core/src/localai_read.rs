@@ -49,9 +49,27 @@ fn words(s: &str) -> Vec<String> {
     plain(s)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        // One form for one and many: "sections" goes with "section".
-        .map(|w| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w.to_string() })
+        .flat_map(|w| {
+            // One form for one and many: "sections" goes with "section".
+            let one = |w: &str| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w.to_string() };
+            if w.chars().any(no_spaces) { pieces(w) } else { vec![one(w)] }
+        })
         .collect()
+}
+
+/// Chinese, Japanese, Thai and their neighbours write a sentence as one word.
+fn no_spaces(c: char) -> bool {
+    matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Such a sentence in pieces of two letters, which is how it is searched
+/// (5.161: nothing was ever found in one).
+fn pieces(w: &str) -> Vec<String> {
+    let c: Vec<char> = w.chars().collect();
+    if c.len() == 1 {
+        return vec![w.to_string()];
+    }
+    c.windows(2).map(|p| p.iter().collect()).collect()
 }
 
 /// The text in passages, cut at the ends of paragraphs or lines: (from, to) in bytes.
@@ -146,9 +164,13 @@ fn place(t: &str, byte: usize) -> usize {
 /// telling the model how to read the rest (None: it has no tools).
 pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     let total = t.chars().count();
-    if total <= most {
+    if t.len() <= most {
         return t.to_string();
     }
+    // Room is counted in bytes: three times as many for a Chinese letter as
+    // for one of ours, and it takes that much more of the model's memory too
+    // (5.161: a long Chinese file pushed the question out).
+    let letters = |bytes: usize| (bytes as f64 * total as f64 / t.len() as f64) as usize;
     let start = |chars: usize| {
         let head = crate::library::clip(t, chars).0;
         let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
@@ -158,10 +180,10 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     // takes the last part shown for the end.
     let mut end = passages(t).last().map_or(0, |p| p.0);
     end = passages(t).iter().map(|p| p.0).find(|a| t.len() - a <= (most / 6).max(PASSAGE)).unwrap_or(end);
-    let (mut head, mut upto) = start(most / 3);
+    let (mut head, mut upto) = start(letters(most / 3));
     let picked = best(&t[..end], ask, upto, most / 2);
     if picked.is_empty() {
-        (head, upto) = start(most * 5 / 6);
+        (head, upto) = start(letters(most * 5 / 6));
     }
     end = end.max(upto);
     let some = if picked.is_empty() { "" } else { ", the parts that go with the question" };
@@ -172,7 +194,7 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     }
     out.push_str(&format!("\n\n[\u{2026} the end, from character {} \u{2026}]\n{}\n\n(", place(t, end), t[end..].trim()));
     let said = plain(t);
-    let never: Vec<String> = telling(ask).into_iter().filter(|w| !said.contains(w.as_str())).take(6).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
+    let never: Vec<String> = telling(ask).into_iter().filter(|w| !said.contains(w.as_str()) && !w.chars().any(no_spaces)).take(6).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
     if !never.is_empty() {
         out.push_str(&format!("Nowhere in the whole document: {}. ", never.join(", ")));
     }
@@ -396,6 +418,19 @@ mod tests {
         assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat").is_none() && sums("a,b\n1,2").is_none() && sums("").is_none());
         assert_eq!((number("$1,250.00"), number("12 %"), number("1.234,5"), number("12-3")), (Some(1250.0), Some(12.0), None, None));
         assert!(is_table("Sales.CSV") && !is_table("sales.txt"));
+    }
+
+    #[test]
+    fn languages_without_spaces_are_searched_too() {
+        // "The usual rules hold in the hall." many times, and once "The boiler's key is behind the blue door."
+        let usual = "\u{5927}\u{5385}\u{91cc}\u{901a}\u{5e38}\u{7684}\u{89c4}\u{5219}\u{90fd}\u{9002}\u{7528}\u{3002}\n\n";
+        let t = format!("{}\u{9505}\u{7089}\u{94a5}\u{5319}\u{5728}\u{84dd}\u{8272}\u{7684}\u{95e8}\u{540e}\u{9762}\u{3002}\n\n{}", usual.repeat(1500), usual.repeat(1500));
+        // "Where is the boiler key?"
+        let ask = "\u{9505}\u{7089}\u{7684}\u{94a5}\u{5319}\u{5728}\u{54ea}\u{91cc}\u{ff1f}";
+        let f = fitting(&t, ask, 6_000, None);
+        assert!(f.contains("\u{84dd}\u{8272}") && !f.contains("Nowhere"), "{f}");
+        assert!(about(&t, ask, 4_000).contains("\u{84dd}\u{8272}"));
+        assert!(part(&t, "\u{9505}\u{7089}", 0, 4_000)["parts"][0]["text"].as_str().unwrap().contains("\u{84dd}\u{8272}"));
     }
 
     #[test]

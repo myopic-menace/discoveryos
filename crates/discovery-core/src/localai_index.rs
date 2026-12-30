@@ -122,6 +122,9 @@ pub struct Meta {
     pub updated: i64,
     pub files: Vec<FileEntry>,
     pub chunks: Vec<Chunk>,
+    /// The file with the numbers that belong to this list.
+    #[serde(default, skip_serializing)]
+    pub numbers: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -138,7 +141,11 @@ impl Store {
         if meta.format != FORMAT || meta.model != MODEL || meta.dims != DIMS {
             return None;
         }
-        let bytes = fs::read(d.join("vectors.bin")).ok()?;
+        let numbers = if meta.numbers.is_empty() { "vectors.bin" } else { &meta.numbers };
+        if numbers.contains('/') {
+            return None;
+        }
+        let bytes = fs::read(d.join(numbers)).ok()?;
         if bytes.len() != meta.chunks.len() * DIMS * 4 {
             return None;
         }
@@ -153,11 +160,36 @@ impl Store {
         for v in &self.vectors {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        // Numbers first, then the list that says how many there are: a
-        // stop between the two leaves sizes that don't match, which counts
-        // as no index rather than a wrong one.
-        util::write_atomic(&d.join("vectors.bin"), &bytes, 0o600)?;
-        util::write_atomic(&d.join("meta.json"), serde_json::to_string(&self.meta)?.as_bytes(), 0o600)
+        // The numbers under a new name first, then the list that names them:
+        // a stop between the two leaves the index from before. (With one name
+        // for all, new numbers could stand beside the old list, and be taken
+        // for its own when there were as many.)
+        let numbers = format!("vectors-{}.bin", crate::localai::new_id(""));
+        util::write_atomic(&d.join(&numbers), &bytes, 0o600)?;
+        #[derive(Serialize)]
+        struct Named<'a> {
+            #[serde(flatten)]
+            meta: &'a Meta,
+            numbers: &'a str,
+        }
+        util::write_atomic(&d.join("meta.json"), serde_json::to_string(&Named { meta: &self.meta, numbers: &numbers })?.as_bytes(), 0o600)?;
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("vectors") && n != numbers || n.starts_with(".vectors") {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        Ok(())
+    }
+
+    /// Save what an update made of `old`. A look that found every file as it
+    /// was (most nights) leaves the index alone and only notes the time:
+    /// with many files it is hundreds of MB, written again for nothing.
+    fn save_after(&self, old: Option<&Store>, home: &Path) -> Result<()> {
+        if old.is_some_and(|o| o.meta.updated > 0 && o.meta.files == self.meta.files) {
+            return util::write_atomic(&looked_path(home), self.meta.updated.to_string().as_bytes(), 0o600);
+        }
+        self.save(home)
     }
 
     fn vector(&self, i: usize) -> &[f32] {
@@ -170,6 +202,24 @@ impl Store {
         let i = self.meta.files.partition_point(|f| f.first + f.count <= c);
         self.meta.files.get(i).filter(|f| f.count > 0 && f.first <= c)
     }
+}
+
+fn looked_path(home: &Path) -> PathBuf {
+    dir(home).join("looked")
+}
+
+/// When the files were last looked through, changed or not.
+fn last_looked(home: &Path, meta_updated: i64) -> i64 {
+    let looked = fs::read_to_string(looked_path(home)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    // Without an index, an earlier look says nothing.
+    if meta_updated > 0 { meta_updated.max(looked) } else { 0 }
+}
+
+/// Files read since the last save after which a long first read is saved
+/// again: a fifth of what is there, so all these saves together stay a few
+/// times the index's size however many files there are.
+fn save_every(files: usize) -> usize {
+    (files / 5).max(200)
 }
 
 fn make_private_dir(d: &Path) -> Result<()> {
@@ -401,8 +451,10 @@ pub struct Progress {
     pub when: i64,
 }
 
+/// In memory, not on the drive: it is written every few files, and is only
+/// of use while the reading goes on.
 fn progress_path(home: &Path) -> PathBuf {
-    dir(home).join("progress.json")
+    if cfg!(test) { dir(home).join("progress.json") } else { util::runtime_dir().join("discovery-local-ai-index.json") }
 }
 
 fn set_progress(home: &Path, p: &Progress) {
@@ -478,12 +530,16 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         }
         prog.state = "reading".into();
     }
-    let old = Store::load(home).unwrap_or_default();
+    // Older builds kept the progress here.
+    let _ = fs::remove_file(dir(home).join("progress.json"));
+    let loaded = Store::load(home);
+    let had = loaded.is_some();
+    let old = loaded.unwrap_or_default();
     let by_path: std::collections::HashMap<&str, &FileEntry> = old.meta.files.iter().map(|f| (f.path.as_str(), f)).collect();
     let files = shared_files(home);
     prog.total = files.len();
     report(&prog, say);
-    let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new() }, vectors: Vec::new() };
+    let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new(), numbers: String::new() }, vectors: Vec::new() };
     let (reader, now) = (reader(), util::now_unix());
     let mut read = 0usize;
     let mut since_save = 0usize;
@@ -555,9 +611,9 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             // The engine went away: keep what is done, and try again later.
             prog.state = "failed".into();
             prog.words = e.clone();
-            new.meta.updated = old.meta.updated;
+            new.meta.updated = last_looked(home, old.meta.updated);
             keep_rest(&old, &files[i..], &by_path, &mut new);
-            let _ = new.save(home);
+            let _ = new.save_after(had.then_some(&old), home);
             report(&prog, say);
             return Err(e);
             }
@@ -574,7 +630,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             report(&prog, say);
         }
         // Long first reads are kept as they go, so a stop loses little.
-        if since_save >= 200 {
+        if since_save >= save_every(new.meta.files.len()) {
             since_save = 0;
             let mut partial = new.clone();
             keep_rest(&old, &files[i + 1..], &by_path, &mut partial);
@@ -585,11 +641,11 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
     if stopped {
         // Keep the files not reached yet as they were.
         keep_rest(&old, &files[next.min(files.len())..], &by_path, &mut new);
-        new.meta.updated = old.meta.updated;
+        new.meta.updated = last_looked(home, old.meta.updated);
     } else {
         new.meta.updated = util::now_unix();
     }
-    new.save(home).map_err(|e| format!("The search couldn't be saved: {e}"))?;
+    new.save_after(had.then_some(&old), home).map_err(|e| format!("The search couldn't be saved: {e}"))?;
     prog.done = files.len();
     prog.state = if stopped { "stopped".into() } else { "done".into() };
     prog.when = util::now_unix();
@@ -637,7 +693,7 @@ pub fn status(home: &Path) -> Status {
         files: meta.as_ref().map(|m| m.files.len()).unwrap_or(0),
         with_text: meta.as_ref().map(|m| m.files.iter().filter(|f| f.count > 0).count()).unwrap_or(0),
         passages: meta.as_ref().map(|m| m.chunks.len()).unwrap_or(0),
-        updated: meta.as_ref().map(|m| m.updated).unwrap_or(0),
+        updated: last_looked(home, meta.as_ref().map(|m| m.updated).unwrap_or(0)),
         progress: if running { progress(home) } else { None },
         running,
         scans: localai::ocr_ready(),
@@ -662,7 +718,7 @@ pub fn maybe_start(home: &Path) -> bool {
         return false;
     }
     let meta_updated = fs::read(dir(home).join("meta.json")).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()).map(|m| m.updated).unwrap_or(0);
-    if util::now_unix() - meta_updated < STALE_SECS {
+    if util::now_unix() - last_looked(home, meta_updated) < STALE_SECS {
         return false;
     }
     let have = model_ready();
@@ -888,7 +944,7 @@ mod tests {
         for v in [unit(&[1.0, 0.2]), unit(&[0.2, 1.0]), unit(&[0.0, 0.0, 1.0]), unit(&[0.0, 0.1, 1.0])] {
             vectors.extend(v);
         }
-        Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 1, files, chunks }, vectors }
+        Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 1, files, chunks, numbers: String::new() }, vectors }
     }
 
     #[test]
@@ -919,16 +975,71 @@ mod tests {
         let s = store();
         s.save(&home).unwrap();
         let back = Store::load(&home).unwrap();
-        assert_eq!(back.meta, s.meta);
+        assert_eq!(Meta { numbers: String::new(), ..back.meta.clone() }, s.meta);
         assert_eq!(back.vectors.len(), s.vectors.len());
+        // Saved again: one file of numbers stays.
+        back.save(&home).unwrap();
+        let numbers = || fs::read_dir(dir(&home)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("vectors")).map(|e| e.path()).collect::<Vec<_>>();
+        assert_eq!(numbers().len(), 1);
+        // A stop between the two: the index from before is still whole.
+        fs::write(dir(&home).join("vectors-9.bin"), [0u8; 8]).unwrap();
+        assert!(Store::load(&home).is_some());
+        fs::remove_file(dir(&home).join("vectors-9.bin")).unwrap();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(dir(&home)).unwrap().permissions().mode() & 0o777, 0o700);
-        // Numbers cut short (a stop mid-save): no index rather than a wrong one.
-        fs::write(dir(&home).join("vectors.bin"), [0u8; 8]).unwrap();
+        // Numbers cut short: no index rather than a wrong one.
+        fs::write(&numbers()[0], [0u8; 8]).unwrap();
         assert!(Store::load(&home).is_none());
         forget(&home);
         assert!(!dir(&home).exists());
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_look_that_finds_nothing_new_leaves_the_index_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let home = std::env::temp_dir().join(format!("localai-index-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let old = store();
+        old.save(&home).unwrap();
+        let ids = || {
+            let numbers = fs::read_dir(dir(&home)).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("vectors-")).unwrap();
+            [numbers.path(), dir(&home).join("meta.json")].map(|f| fs::metadata(f).unwrap().ino())
+        };
+        let loaded = || Meta { numbers: String::new(), ..Store::load(&home).unwrap().meta };
+        let before = ids();
+        let mut new = old.clone();
+        new.meta.updated = 500;
+        new.save_after(Some(&old), &home).unwrap();
+        assert_eq!(ids(), before, "neither file was written again");
+        assert_eq!(last_looked(&home, 1), 500, "but the look counts");
+        assert_eq!(loaded(), old.meta);
+        // A changed file, or no index to go by: written whole.
+        new.meta.files[0].mtime += 1;
+        new.save_after(Some(&old), &home).unwrap();
+        assert_ne!(ids(), before);
+        assert_eq!(loaded(), new.meta);
+        let now = ids();
+        new.save_after(None, &home).unwrap();
+        assert_ne!(ids(), now);
+        // The index gone: an earlier look doesn't hold back a new one.
+        assert_eq!(last_looked(&home, 0), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn long_reads_are_saved_a_few_times_not_hundreds() {
+        // 30,000 files: how many files' worth is written along the way.
+        let (mut since, mut written) = (0, 0);
+        for n in 1..=30_000 {
+            since += 1;
+            if since >= save_every(n) {
+                since = 0;
+                written += n;
+            }
+        }
+        assert!(written < 6 * 30_000, "{written}");
+        assert_eq!(save_every(10), 200);
     }
 
     #[test]
