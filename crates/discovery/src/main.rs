@@ -3180,6 +3180,7 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
         // This start's copy of the settings may be offered by 'undo settings' now.
         let versions: Vec<String> = std::fs::read_dir(l.sys_dir()).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
         settings::start_was_good(l, &booted, &versions);
+        discovery_core::appdrive::clear_leftovers(l);
         // Recovery in the startup menu starts the version that just proved itself.
         if let Err(e) = recovery::write_entry(l) {
             util::log(&format!("could not write the recovery entry: {e}"));

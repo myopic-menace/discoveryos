@@ -202,6 +202,22 @@ fn make_dir_like(src: &Node, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The folders on the way to `rel` that the update no longer has, made as
+/// they are in the running system.
+fn make_way(old: &Path, new: &Path, rel: &str) -> Result<()> {
+    for (i, _) in rel.match_indices('/') {
+        let dir = new.join(&rel[..i]);
+        if fs::symlink_metadata(&dir).is_ok() {
+            continue;
+        }
+        match node(&old.join(&rel[..i])).filter(|n| n.kind == Kind::Dir) {
+            Some(like) => make_dir_like(&like, &dir)?,
+            None => fs::create_dir(&dir).ctx(format!("could not create {}", dir.display()))?,
+        }
+    }
+    Ok(())
+}
+
 pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
     for d in [base, old, new] {
         if !d.is_dir() {
@@ -214,20 +230,27 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
     walk(old, Path::new(""), &mut all);
 
     let mut deletions: Vec<String> = Vec::new();
+    // Folders the person put a file or a link in the place of.
+    let mut instead: Vec<(String, Node)> = Vec::new();
 
     for rel in &all {
         if skipped(rel) {
             continue;
         }
         let b = node(&base.join(rel));
-        let o = node(&old.join(rel));
+        // Not through a link the person put in a folder's place: what is
+        // behind it is not in /etc.
+        let o = if way_is_clear(old, rel) { node(&old.join(rel)) } else { None };
         if same(&b, &o) {
             continue; // not changed by the person since the copy was made
         }
         // The update has a file or a link where this change needs a folder:
         // the change has no place to go, so the update's side is kept.
         if !way_is_clear(new, rel) {
-            report.skipped.push(rel.clone());
+            // (Something removed is not there either way.)
+            if o.is_some() {
+                report.skipped.push(rel.clone());
+            }
             continue;
         }
         let n = node(&new.join(rel));
@@ -269,8 +292,15 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
                 match on.kind {
                     Kind::Other => report.skipped.push(rel.clone()),
                     Kind::Dir => match &n {
-                        Some(nn) if nn.kind != Kind::Dir => report.skipped.push(rel.clone()),
+                        // A folder now, where a file or a link was: the
+                        // update's is kept only if it changed that too.
+                        Some(nn) if nn.kind != Kind::Dir && !same(&n, &b) => report.skipped.push(rel.clone()),
                         _ => {
+                            if n.as_ref().is_some_and(|nn| nn.kind != Kind::Dir) {
+                                fs::remove_file(new.join(rel)).ctx(format!("could not replace /etc/{rel}"))?;
+                            }
+                            // The update may have dropped the folder it is in.
+                            make_way(old, new, rel)?;
                             make_dir_like(on, &new.join(rel))?;
                             report.copied.push(format!("{rel}/"));
                         }
@@ -279,7 +309,12 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
                         let target = new.join(rel);
                         if let Some(nn) = &n {
                             if nn.kind == Kind::Dir {
-                                report.skipped.push(rel.clone());
+                                if b.as_ref().is_some_and(|b| b.kind == Kind::Dir) {
+                                    // Once what was in the folder is gone.
+                                    instead.push((rel.clone(), on.clone()));
+                                } else {
+                                    report.skipped.push(rel.clone());
+                                }
                                 continue;
                             }
                             // Both sides changed it: keep the update's version alongside.
@@ -296,13 +331,7 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
                                 report.conflicts.push(rel.clone());
                             }
                         }
-                        if let Some(parent) = target.parent() {
-                            if !parent.exists() {
-                                // The parent is new too; it sorts earlier, so this only
-                                // happens when it was skipped. Create it plainly.
-                                fs::create_dir_all(parent)?;
-                            }
-                        }
+                        make_way(old, new, rel)?;
                         copy_over(&on.path, &target)?;
                         report.copied.push(rel.clone());
                     }
@@ -320,6 +349,16 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
         if done {
             report.deleted.push(rel);
         }
+    }
+    for (rel, on) in instead {
+        let target = new.join(&rel);
+        // Not empty: the update has something of its own in it, which stays.
+        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) && fs::remove_dir(&target).is_err() {
+            report.skipped.push(rel);
+            continue;
+        }
+        copy_over(&on.path, &target)?;
+        report.copied.push(rel);
     }
     Ok(report)
 }
@@ -546,14 +585,66 @@ mod tests {
             put(d, "thing", "a file\n");
             put(d, "hostname", "one\n");
         }
+        // The update has a new one of its own.
+        put(&n, "thing", "a newer file\n");
         // The person turned the file into a folder, and changed something else too.
         fs::remove_file(o.join("thing")).unwrap();
         put(&o, "thing/inner.conf", "x\n");
         put(&o, "hostname", "two\n");
         let r = merge_etc(&b, &o, &n).expect("the rest is still carried over");
-        assert_eq!(get(&n, "thing").as_deref(), Some("a file\n"), "the update's side is kept");
+        assert_eq!(get(&n, "thing").as_deref(), Some("a newer file\n"), "the update's side is kept");
         assert_eq!(get(&n, "hostname").as_deref(), Some("two\n"));
         assert_eq!(r.skipped, vec!["thing".to_string(), "thing/inner.conf".to_string()]);
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn a_folder_the_update_dropped_does_not_stop_the_merge() {
+        let (t, b, o, n) = three("dropped");
+        for d in [&b, &o] {
+            put(d, "app/main.conf", "1\n");
+        }
+        fs::set_permissions(o.join("app"), fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(b.join("app"), fs::Permissions::from_mode(0o750)).unwrap();
+        // The update removed the program; the person added a folder to its settings.
+        put(&o, "app/more/mine.conf", "2\n");
+        for _ in 0..2 {
+            merge_etc(&b, &o, &n).expect("this stopped the update from ever being switched to");
+            assert_eq!(get(&n, "app/more/mine.conf").as_deref(), Some("2\n"));
+            assert!(get(&n, "app/main.conf").is_none(), "what the update dropped stays gone");
+            assert_eq!(fs::metadata(n.join("app")).unwrap().mode() & 0o777, 0o750);
+        }
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn a_file_or_folder_put_in_the_others_place_is_carried_over() {
+        let (t, b, o, n) = three("place");
+        for d in [&b, &o, &n] {
+            put(d, "web/site.conf", "1\n");
+            put(d, "db/main.conf", "1\n");
+            put(d, "hosts.d", "one file\n");
+        }
+        // The settings of two programs moved elsewhere, with a link left in
+        // their place, and one file became a folder of several.
+        let moved = t.join("moved");
+        put(&moved, "site.conf", "1\n");
+        for f in ["web", "db"] {
+            fs::remove_dir_all(o.join(f)).unwrap();
+            symlink(&moved, o.join(f)).unwrap();
+        }
+        fs::remove_file(o.join("hosts.d")).unwrap();
+        put(&o, "hosts.d/home", "mine\n");
+        // The update brought something new in one of them.
+        put(&n, "db/new.conf", "2\n");
+        for _ in 0..2 {
+            let r = merge_etc(&b, &o, &n).unwrap();
+            assert_eq!(fs::read_link(n.join("web")).unwrap(), moved);
+            assert_eq!(get(&n, "hosts.d/home").as_deref(), Some("mine\n"));
+            assert_eq!(get(&n, "db/new.conf").as_deref(), Some("2\n"), "the update's own stays");
+            assert_eq!(r.skipped, vec!["db".to_string()]);
+        }
+        assert_eq!(get(&moved, "site.conf").as_deref(), Some("1\n"));
         let _ = fs::remove_dir_all(t);
     }
 

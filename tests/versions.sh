@@ -118,10 +118,12 @@ check "finalize again is harmless" '"$BIN" finalize && [ -f "$E/discovery-$V2+3.
 
 echo "3. After a good start"
 export DISCOVERY_BOOTED="$V2"; R="$N"
+mkdir -p "$T/state/app-drive-in/objects"; echo x > "$T/state/app-drive-in/objects/1"   # the power went during a copy from a USB drive
 "$BIN" cleanup --after-boot
 check "no clean-up while the version is unproven" '[ -d "$T/state/etc-base/$V2" ]'
 mv "$E/discovery-$V2+3.efi" "$E/discovery-$V2.efi"   # the boot loader marks it good
 "$BIN" cleanup --after-boot
+check "what a cut copy from a USB drive left is cleared" '[ ! -e "$T/state/app-drive-in" ]'
 check "carry-over record removed once proven" '[ ! -d "$T/state/etc-base/$V2" ]'
 check "both versions kept" '[ "$(versions)" = "$V1 $V2 " ]'
 check "up to date now" '"$BIN" update 2>&1 | grep -q "up to date"'
