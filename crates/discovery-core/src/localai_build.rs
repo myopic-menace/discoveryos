@@ -1082,12 +1082,17 @@ impl Work<'_> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
         let room = localai::room_for(&self.model) * 45 / 100;
-        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. Go through what the person asked for, sentence by sentence, and look in the files whether the app really does it. List only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it is there, the list is empty: {{\"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
-        shape["required"] = json!(["pieces"]);
-        let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], true, Some(&shape), "Checking that nothing you asked for is missing")?;
+        // Written down line by line, a model looks at each and needn't think
+        // it over for ten minutes first.
+        let asked = json!({ "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "object", "properties": { "asks": { "type": "string", "maxLength": 120 }, "how": { "type": "string", "maxLength": 160 }, "works": { "type": "boolean" } }, "required": ["asks", "how", "works"] } });
+        let pieces = shape["properties"]["pieces"].take();
+        shape["properties"] = json!({ "asked": asked, "pieces": pieces });
+        shape["required"] = json!(["asked", "pieces"]);
+        let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], false, Some(&shape), "Checking that nothing you asked for is missing")?;
         Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default())
     }
 
