@@ -118,6 +118,7 @@ impl Code {
         if want.chars().count() < 2 {
             return format!("\u{201c}{words}\u{201d}: too short to look for.\n");
         }
+        let exact = words.trim().trim_matches(['"', '`', '\u{201c}', '\u{201d}']);
         let hunt = |hit: &dyn Fn(&str) -> bool| {
             let mut v: Vec<(usize, String, usize, String)> = Vec::new();
             for n in self.all(f) {
@@ -130,7 +131,7 @@ impl Code {
                     if hit(&low) {
                         // Where something is made comes before where it's used, tests last.
                         let made = ["function ", "class ", "const ", "void ", "id=", "."].iter().any(|w| low.trim_start().starts_with(w));
-                        let rank = if n.starts_with("test") { 3 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 2 } else { usize::from(!made) };
+                        let rank = if n.starts_with("test") { 4 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 3 } else if defines(l, exact) { 0 } else { 1 + usize::from(!made) };
                         v.push((rank, n.to_string(), i + 1, around(l, &want)));
                     }
                 }
@@ -157,6 +158,27 @@ impl Code {
         format!("\u{201c}{words}\u{201d}{how}:\n{}\n{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
     }
 
+    /// The place that makes a name looked for, start to end, when there is
+    /// just one: opened at once, so that nobody has to ask for it again.
+    fn home_of(&self, f: &Files, name: &str) -> Option<Spot> {
+        let name = name.trim().trim_matches(['"', '`', '\u{201c}', '\u{201d}']);
+        let mut found = None;
+        for n in self.all(f).filter(|n| !n.starts_with("test") && (n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".java"))) {
+            let Some(t) = self.text(f, n).filter(|t| t.contains(name)) else { continue };
+            let lines: Vec<&str> = t.lines().collect();
+            for (i, _) in lines.iter().enumerate().filter(|(_, l)| defines(l, name)) {
+                if found.is_some() {
+                    return None;
+                }
+                let deep = |l: &str| l.len() - l.trim_start().len();
+                let whole = lines[i].trim_end().ends_with(['{', '[', '(']);
+                let end = if whole { lines[i + 1..].iter().position(|l| !l.trim().is_empty() && deep(l) <= deep(lines[i])).map_or(i, |k| i + 1 + k) } else { i };
+                found = Some(Spot { file: n.into(), from: i + 1, to: (end + 1).min(i + 90) });
+            }
+        }
+        found
+    }
+
     /// The open lines, as many as there's room for; the ones opened last count most.
     pub(super) fn shown(&self, f: &Files, spots: &[Spot], room: usize) -> String {
         let mut left = room;
@@ -174,6 +196,29 @@ impl Code {
         }
         some.sort_by(|a, b| (&a.0.file, a.0.from).cmp(&(&b.0.file, b.0.from)));
         some.into_iter().map(|x| x.1).collect()
+    }
+}
+
+/// Is this the line where a name is made: a function, a value, a class?
+fn defines(l: &str, name: &str) -> bool {
+    if name.len() < 3 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+        return false;
+    }
+    let l = l.trim_start();
+    let Some(at) = l.find(name) else { return false };
+    let (before, after) = (&l[..at], l[at + name.len()..].trim_start());
+    // Inside a function's own line, such as "function a() { var x = 1; }", counts as use.
+    if before.contains(['(', '{', '=', ';', '.', '"', '\'', '/', '*']) {
+        return false;
+    }
+    let kind = before.split_whitespace().last().unwrap_or("");
+    match kind {
+        "function" | "function*" => after.starts_with('('),
+        "var" | "let" | "const" => after.starts_with('='),
+        "class" | "interface" | "enum" => true,
+        "" | "return" | "new" | "else" | "throw" => false,
+        // Java: a type before it, and more than a call.
+        _ => before.ends_with(' ') && (after.starts_with('(') && l.trim_end().ends_with('{') || after.starts_with('=')),
     }
 }
 
@@ -330,6 +375,13 @@ impl Work<'_> {
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
                 results.push_str(&code.find(f, w));
+                if let Some(at) = code.home_of(f, w) {
+                    let had = spots.clone();
+                    if add(&mut spots, &code, f, at).is_ok() {
+                        news |= spots != had;
+                        results.push_str("  Where it is made is open now.\n");
+                    }
+                }
             }
             for o in v["open"].as_array().into_iter().flatten() {
                 let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
@@ -623,6 +675,14 @@ mod tests {
         let f = Files::new();
         let r = c.find(&f, "sleepCard");
         assert!(r.contains("app.js:200") && r.find("app.js") < r.find("a.test.js") && !r.contains("releases"), "{r}");
+        // Where a name is made comes first and is opened whole.
+        let made = Files::from([("assets/web/js/b.js".to_string(), format!("{}  var KINDS = [\n    1,\n    2\n  ];\n  function b() {{ return KINDS; }}\n", "  function kindsOf() { return KINDS; }\n".repeat(20)))]);
+        let r = c.find(&made, "KINDS");
+        assert!(r.lines().nth(1).unwrap().contains("b.js:21:"), "{r}");
+        let at = c.home_of(&made, "KINDS").unwrap();
+        assert_eq!((at.from, at.to), (21, 24));
+        assert!(c.home_of(&made, "kindsOf").is_none() && c.home_of(&made, "the kinds").is_none());
+        assert!(defines("  private static void save(String a) {", "save") && defines("const WIDE = 1;", "WIDE") && !defines("  save(a);", "save") && !defines("  return save(a) + {", "save"));
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
         let mut s = Vec::new();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
