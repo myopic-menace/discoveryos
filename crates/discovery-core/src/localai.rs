@@ -2444,6 +2444,11 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
 }
 
 fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
+    // Local executable skills don't read extra files into online requests.
+    // This is a request-local copy of preferences, not a saved setting.
+    if req.model.online {
+        prefs.set_tool(crate::localai_workflows::LOCAL_ONLY, false);
+    }
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
