@@ -4561,14 +4561,16 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     }
     as_root(args, || {
         let code = match (name, undo) {
-            ("usb-wait", false) => fix_usb_wait()?,
+            ("usb-wait", false) => fix_usb_wait(l)?,
             ("usb-wait", true) => {
                 let f = Path::new("/").join(health::USB_QUIRK_FILE);
-                if f.exists() {
+                if let Some(before) = util::read_opt(&f) {
+                    let _lock = startup_image_lock(l)?;
                     std::fs::remove_file(&f)?;
                     println!("Removed {}. Rebuilding the startup image", f.display());
                     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
-                        bail!("the startup image could not be rebuilt");
+                        util::write_atomic(&f, before.as_bytes(), 0o644)?;
+                        bail!("the startup image could not be rebuilt, so the setting was left as it was");
                     }
                     flair::shine("\nUndone. It takes effect at the next restart.");
                 } else {
@@ -4775,7 +4777,19 @@ fn fix_mouse() -> Result<u8> {
     Ok(0)
 }
 
-fn fix_usb_wait() -> Result<u8> {
+/// Before a setting that lives in the startup image is changed. A waiting
+/// version has its own image, built already with the setting as it was: after
+/// the restart the setting would say one thing and the start do another
+/// (5.165; PIN unlock has asked for the restart first all along).
+fn startup_image_lock(l: &Layout) -> Result<Lock> {
+    let lock = Lock::take_wait(&l.lock_file(), WAIT)?;
+    if State::load(l).staged.is_some() {
+        bail!("an update is waiting for a restart. Restart first, then do this again. Nothing was changed.");
+    }
+    Ok(lock)
+}
+
+fn fix_usb_wait(l: &Layout) -> Result<u8> {
     let dev = health::system_device().ok_or("the system drive could not be found")?;
     let Some(id) = health::usb_id_of(&dev) else {
         println!("The system drive ({dev}) is not connected over USB, so this fix does not apply. Nothing changed.");
@@ -4787,6 +4801,7 @@ fn fix_usb_wait() -> Result<u8> {
         println!("The USB drive ({id}) already uses plain storage mode. Nothing changed.");
         return Ok(0);
     }
+    let _lock = startup_image_lock(l)?;
     util::write_atomic(&file, health::usb_quirk_conf(&id, "'discovery fix usb-wait'").as_bytes(), 0o644)?;
     println!("USB drive {id}: plain storage mode. Rebuilding the startup image (about a minute)");
     fix_step("usb-wait", 2);
