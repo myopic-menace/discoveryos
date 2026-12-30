@@ -745,6 +745,15 @@ fn bring_back_replaced(root: &Path) {
     }
 }
 
+/// Remove an older backup. It loses its name first: cut short (the drive
+/// pulled out, the power gone), what is left of it must not pass for a whole
+/// backup. As an unfinished one it goes the next time.
+fn let_go(root: &Path, old: &str) {
+    let (whole, part) = (root.join(old), root.join(format!("{old}.part")));
+    let _ = fs::remove_dir_all(&part);
+    let _ = fs::remove_dir_all(if fs::rename(&whole, &part).is_ok() { part } else { whole });
+}
+
 /// Thin out older backups once `name` is in place. A copy that left some
 /// files out (rsync 23, `complete` false) is kept, but nothing older goes
 /// because of it: an earlier backup may be the only one holding the files it
@@ -757,7 +766,7 @@ fn tidy(root: &Path, name: &str, complete: bool, keep: &Keep) {
     // Never the one just made, whatever the clock said when the others were
     // (a clock set back sorts it as the oldest).
     for old in to_prune(&dated(root)).into_iter().filter(|o| o != name && !only_copy(root, o, name, keep)) {
-        let _ = fs::remove_dir_all(root.join(old));
+        let_go(root, &old);
     }
     for old in unfinished(root) {
         let _ = fs::remove_dir_all(root.join(old));
@@ -955,7 +964,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
                                 let _ = fs::remove_dir_all(root.join(old));
                             }
                             if let Some(oldest) = oldest {
-                                let _ = fs::remove_dir_all(root.join(oldest));
+                                let_go(&root, oldest);
                             }
                             continue;
                         }
@@ -1511,6 +1520,25 @@ mod tests {
         let found = unfinished(&dir);
         fs::remove_dir_all(dir).unwrap();
         found
+    }
+
+    #[test]
+    fn an_old_backup_loses_its_name_before_its_files() {
+        let d = std::env::temp_dir().join(format!("discovery-let-go-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (a, b) = ("2026-11-20_0900", "2026-11-21_0900");
+        for f in [a.to_string(), b.to_string(), format!("{a}.part")] {
+            fs::create_dir_all(d.join(&f).join("al")).unwrap();
+            fs::write(d.join(&f).join("al/letter.txt"), "dear").unwrap();
+        }
+        let_go(&d, a);
+        assert_eq!(dated(&d), [b]);
+        assert!(unfinished(&d).is_empty());
+        // Cut short after the first half of it, it is an unfinished backup like any other.
+        fs::rename(d.join(b), d.join(format!("{b}.part"))).unwrap();
+        assert!(dated(&d).is_empty());
+        assert_eq!(unfinished(&d), [format!("{b}.part")]);
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
