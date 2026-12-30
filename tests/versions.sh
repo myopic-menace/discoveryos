@@ -223,6 +223,8 @@ check "still five versions" '[ "$(versions)" = "$V2 $V3 $V6 $V8 $V9 " ] && [ "$(
 check "going back further than there are versions is refused" '! "$BIN" back 9 > /dev/null 2>&1'
 "$BIN" back 2 > /dev/null || fail "back 2 ran"
 check "back 2 chooses the version two before this one" '[ "$(field chosen)" = "$V6" ]'
+check "until the restart, installing is refused: the version being left goes away" '! "$BIN" guard 2> "$T/out11" && grep -q "goes back" "$T/out11"'
+rm "$T/run/going-back"                                    # a restart empties /run
 export DISCOVERY_BOOTED="$V6"; "$BIN" cleanup --after-boot
 R6="$T/top/@sys/$V6"
 

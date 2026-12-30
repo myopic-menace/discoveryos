@@ -3213,6 +3213,14 @@ fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
         eprintln!();
         return Ok(1);
     }
+    // The version being left goes away, with what is put into it now.
+    if deploy::going_back(l) {
+        eprintln!();
+        eprintln!("The computer goes back to an earlier version at the next restart. Packages installed now would be missing after it.");
+        eprintln!("Restart first, then try again.");
+        eprintln!();
+        return Ok(1);
+    }
     // The copy is a convenience: failing to take it never blocks the change.
     let what = std::env::var("DISCOVERY_WHAT").unwrap_or_else(|_| parent_command());
     match undo::take(l, &what) {
