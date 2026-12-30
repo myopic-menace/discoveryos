@@ -787,7 +787,11 @@ pub fn message(acc: &Account, d: &Draft) -> String {
     m.push_str(&format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n", person(&name_of(&d.to), &one_line(&address_of(&d.to))), encode_header(&one_line(&d.subject))));
     m.push_str(&format!("Message-ID: <{}@{}>\r\n", localai::new_id("m"), domain));
     if !d.in_reply_to.is_empty() {
-        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", one_line(&d.in_reply_to), one_line(&format!("{} {}", d.references, d.in_reply_to))));
+        // One to a line: a long conversation has many, and some servers
+        // refuse a message with a line over 998 letters.
+        let earlier = one_line(&format!("{} {}", d.references, d.in_reply_to));
+        let earlier: Vec<&str> = earlier.split_whitespace().collect();
+        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", one_line(&d.in_reply_to), earlier.join("\r\n ")));
     }
     m.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n");
     // Mail lines may be 998 letters at most, and some servers still turn
@@ -1842,6 +1846,14 @@ pub fn today_words(home: &Path) -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_reply_in_a_long_conversation_has_no_line_too_long() {
+        let ids: Vec<String> = (0..40).map(|i| format!("<{i:040}@mail.example.org>")).collect();
+        let d = Draft { to: "a@example.org".into(), subject: "Re: x".into(), body: "hi".into(), in_reply_to: ids[39].clone(), references: ids[..39].join(" ") };
+        let m = message(&Account { address: "b@example.org".into(), ..Default::default() }, &d);
+        assert!(m.lines().all(|l| l.len() < 998), "{m}");
+        assert_eq!(parse_mail(m.as_bytes()).references, ids.join(" "));
+    }
     #[test]
     fn mail_of_every_shape_has_its_text() {
         let text = |kind: &str, body: &str| parse_mail(format!("From: a@example.org\r\nContent-Type: multipart/{kind}\r\n\r\n{body}").as_bytes()).text;
