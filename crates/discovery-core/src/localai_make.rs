@@ -326,10 +326,14 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
 /// one cell. "$1,340.00" becomes a number that sums work on, with the sign
 /// in the column's name.
 fn as_commas(text: &str) -> Option<String> {
-    let bars = text.lines().filter(|l| l.trim().starts_with('|')).count() > 2;
+    let bars = text.lines().filter(|l| l.contains('|')).count() > 2;
+    // Without a bar in front of every row, one there means an empty cell.
+    let lead = text.lines().filter(|l| l.contains('|')).all(|l| l.trim().starts_with('|'));
     let cells = |l: &str| -> Vec<String> {
         if bars {
-            return l.trim().trim_matches('|').split('|').map(|c| c.trim().replace("**", "")).collect();
+            let l = l.trim();
+            let l = if lead { &l[l.len().min(1)..] } else { l };
+            return l.strip_suffix('|').unwrap_or(l).split('|').map(|c| c.trim().replace("**", "")).collect();
         }
         l.trim().replace('\t', "  ").split("  ").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
     };
@@ -366,9 +370,25 @@ fn a_table_typed_with_spaces_or_bars_gets_its_columns() {
     assert_eq!(as_commas("Monthly Bills\n\nItem   Amount\nRent       $1,340.00\nPhone        $25.00\nTotal      $1,365.00").unwrap(), want);
     assert_eq!(as_commas("| Item | Amount |\n|---|---:|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| **Total** | $1,365.00 |\n").unwrap(), want);
     assert_eq!(as_commas("| A | B |\n|---|---|\n| x, y | 007 |\n| z | =SUM(1,2) |").unwrap(), "A,B\n\"x, y\",007\nz,\"=SUM(1,2)\"\n");
+    assert_eq!(as_commas("Item | Amount\n---|---\nRent | $1,340.00\nPhone | $25.00\nTotal | $1,365.00").unwrap(), want);
+    assert_eq!(as_commas("Bill | When | Cost\nRent | Monthly | $1,340\nPhone | Monthly | $25\n   | Total | $1,365").unwrap(), "Bill,When,Cost ($)\nRent,Monthly,1340\nPhone,Monthly,25\n,Total,1365\n");
+    assert_eq!(row_as_commas("| Phone | $25.00 |\n| Net | 45 |"), "Phone,25.00\nNet,45");
+    assert_eq!(row_as_commas("Phone        $1,025.00"), "Phone,1025.00");
     for as_is in ["Item,Amount\nRent,1340\nPhone,25\n", "a,  b\nc,  d\ne,  f\n", "Dear Ana\nHello  there\nBye", "Item  Amount\nRent  1\nTax  2  3\n"] {
         assert!(as_commas(as_is).is_none(), "{as_is}");
     }
+}
+
+/// The same for the rows in one change.
+fn row_as_commas(t: &str) -> String {
+    let bars = t.contains('|');
+    let cell = |c: &str| {
+        let c = c.trim().replace("**", "");
+        // As the columns of the saved table have it.
+        if crate::localai_read::number(&c).is_some() { c.replace([',', '$', '\u{20ac}', '\u{a3}'], "") } else { c }
+    };
+    let row = |l: &str| if bars { l.trim().trim_matches('|').split('|').map(cell).collect::<Vec<_>>() } else { l.trim().split("  ").filter(|c| !c.trim().is_empty()).map(cell).collect() }.join(",");
+    t.lines().map(row).collect::<Vec<_>>().join("\n")
 }
 
 /// "Rent,$1,340.00" is two cells, not three: the comma of the thousands goes
@@ -467,7 +487,7 @@ fn a_sum_that_counts_itself_is_noticed() {
 fn wrong_total(text: &str) -> Option<String> {
     let rows = slides::read_csv(text);
     let last = rows.len().checked_sub(1).filter(|n| *n >= 3)?;
-    if !["total", "totals", "sum", "grand total"].contains(&rows[last].first()?.trim().trim_end_matches(':').to_lowercase().as_str()) {
+    if !["total", "totals", "sum", "grand total"].contains(&rows[last].iter().find(|c| !c.trim().is_empty())?.trim().trim_end_matches(':').to_lowercase().as_str()) {
         return None;
     }
     (1..rows[last].len()).find_map(|c| {
@@ -487,7 +507,7 @@ fn wrong_total(text: &str) -> Option<String> {
 /// A row came or went and the total stayed as it was: put right here, when
 /// it was right before. Small models leave it, and say it is done.
 fn total_put_right(before: &str, after: &str) -> Option<String> {
-    let has_total = |t: &str| slides::read_csv(t).last().and_then(|r| r.first().map(|c| c.trim().to_lowercase().starts_with("total"))).unwrap_or(false);
+    let has_total = |t: &str| slides::read_csv(t).last().and_then(|r| r.iter().find(|c| !c.trim().is_empty()).map(|c| c.trim().to_lowercase().starts_with("total"))).unwrap_or(false);
     if !has_total(before) || wrong_total(before).is_some() || wrong_total(after).is_none() {
         return None;
     }
@@ -533,6 +553,7 @@ fn a_total_goes_with_its_rows() {
     assert!(wrong_total(&format!("{t}Total,1451\n")).is_none() && wrong_total(t).is_none());
     assert!(wrong_total(&format!("{t}Internet,45\nTotal,1451\n")).unwrap().contains("add up to 1496"));
     assert!(wrong_total(&format!("{t}Total,=SUM(B2:B4)\n")).is_none());
+    assert!(wrong_total("a,b,c\nx,m,5\ny,m,6\n,Total,12\n").unwrap().contains("add up to 11"));
     assert!(wrong_total(&format!("{t}Internet,45\nTotal,=SUM(B2:B4)\n")).unwrap().contains("row 4, and the last row above it is row 5"));
 }
 
@@ -574,7 +595,12 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         return Err("Say what to change: a list of find and replace.".into());
     }
     let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
+    // The table was put into commas when it was saved; the model still has
+    // it as it typed it.
+    let plain = sheet && !text.contains('|') && !text.contains("  ");
     for (n, (f, r)) in changes.iter().enumerate() {
+        let typed = plain && !text.contains(f.as_str()) && (f.contains('|') || f.trim().contains("  "));
+        let (f, r) = &if typed { (row_as_commas(f), row_as_commas(r)) } else { (f.clone(), r.clone()) };
         // "pine stool,26.50" taken out means the row it starts.
         if let Some(t) = Some(&text).filter(|_| sheet && r.trim().is_empty()).and_then(|t| without_row(t, f)) {
             text = t;
