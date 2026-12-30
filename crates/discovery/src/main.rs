@@ -7527,6 +7527,36 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             discovery_core::localai_computer::stop_now();
             Ok(0)
         }
+        "benchmark" => {
+            use discovery_core::localai_benchmark as bench;
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            if let Some(name) = rest.get(1) {
+                if rest.len() != 2 {
+                    bail!("use: discovery ai benchmark MODEL");
+                }
+                println!("Checking {name} with ten short sample tasks. No personal information or real tools are used. This can take a few minutes; Ctrl+C stops the check.");
+                let report = bench::run(name, &stop, &mut |done, total| {
+                    println!("  {done}/{total} checked");
+                }).map_err(util::Error)?;
+                bench::save(&home, &report)?;
+                for line in report.words() {
+                    println!("  {line}");
+                }
+                println!("Results saved on this computer. These small sample scores compare accuracy on the check, not overall intelligence.");
+                return Ok(0);
+            }
+            let models = bench::list(&stop).map_err(util::Error)?;
+            for m in models {
+                println!("{}", m.name);
+                if let Some(r) = bench::read(&home, &m.digest) {
+                    for line in r.words() { println!("  {line}"); }
+                } else {
+                    println!("  Not checked yet.");
+                }
+            }
+            println!("Choose one to check: discovery ai benchmark MODEL");
+            Ok(0)
+        }
         "speed" => {
             use discovery_core::localai as la;
             let model = match rest.get(1) {

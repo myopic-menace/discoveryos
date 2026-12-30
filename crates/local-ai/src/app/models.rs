@@ -103,6 +103,17 @@ impl App {
             c = c.push(body(if typed.is_empty() { "Nothing of this kind." } else { "Nothing here by that name." }));
         }
 
+        if let Some((id, done, total, stop)) = &self.model_check {
+            let status = if stop.load(Ordering::Relaxed) { "Stopping…".into() } else { format!("{done}/{total} sample tasks checked") };
+            c = c.push(section("Model check", vec![self.item(id.clone(), status, Some(btn("Stop", Some(Msg::ModelCheckStop))))]));
+        }
+        if let Some(report) = &self.model_check_result {
+            let mut rows = vec![self.item(report.model.clone(), "Accuracy on sample tasks, not an overall score. Your results are also saved on this computer.", None)];
+            for line in report.words() {
+                rows.push(self.item(line, "", None));
+            }
+            c = c.push(section("Saved model check", rows));
+        }
         if !yours.is_empty() {
             let rows = yours
                 .iter()
@@ -157,6 +168,13 @@ impl App {
         let mut col = column![row![press, end].spacing(12).align_y(Alignment::Center)].width(Length::Fill);
         if open {
             col = col.push(column![small(format!("{}. {}", l.about.trim_end_matches('.'), self.runs(l))), can_do(l.can, true)].spacing(8).padding(ui::sides(2.0, 0.0, 8.0, 0.0)));
+            if self.models.iter().any(|m| !m.online && m.id == l.id) {
+                let available = self.model_check.is_none() && !self.answering() && self.pulling.is_none() && self.moving.is_none() && self.voice.is_none() && !self.computer_running && !self.plan_running && !self.helpers.iter().any(|j| !j.done) && !matches!(self.fit(l.bytes), Fit::TooBig);
+                col = col.push(column![
+                    small("Check this model on ten sample tasks, using no personal data and no real tools. It may take a few minutes."),
+                    btn("Check model", available.then(|| Msg::ModelCheck(l.id.clone())))
+                ].spacing(6).padding(ui::sides(2.0, 0.0, 8.0, 0.0)));
+            }
         }
         col.into()
     }
