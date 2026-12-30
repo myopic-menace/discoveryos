@@ -7,7 +7,7 @@ on the person's own computer. So making an app needs no Android tools and no int
 `bash tools/android-shell/build.sh` builds the shell again (needs `ANDROID_HOME` with a build-tools and a platform, and a JDK). The
 "Android shell" workflow does the same, and "Try an Android app" tries a made app (`try.html`, driven by `try.py`) on emulated phones.
 
-- `phone.js` is `window.Phone`, what a page can ask of the phone. It is put into each page when the app is made, so changing it alone
+- `phone.js` (with `pretend.js` in `crates/discovery-core/assets/android`) is `window.Phone`, what a page can ask of the phone. It is put into each page when the app is made, so changing it alone
   doesn't need a new shell. It talks to `Calls.java`.
 - `pretend.js` is a made-up phone behind the same `phone.js`, for trying a page in a browser.
 - `localai_apk.rs` tells the model how to use it (`HOW`, `PARTS`) and lists its names (`NAMES`).
