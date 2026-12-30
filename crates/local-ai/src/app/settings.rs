@@ -91,8 +91,8 @@ impl App {
                 if notes.is_empty() {
                     rows.push(self.item("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
                 }
-                for (i, n) in notes.iter().enumerate() {
-                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(i))))));
+                for n in &notes {
+                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(n.clone()))))));
                 }
                 c = c.push(section("Things it remembers", rows));
                 let r = extras::ratings(&self.home);

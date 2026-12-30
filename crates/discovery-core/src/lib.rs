@@ -43,6 +43,8 @@ pub mod perms;
 pub mod layout;
 pub mod library;
 pub mod localai;
+pub mod localai_letters;
+pub mod localai_mend;
 pub mod localai_panel;
 pub mod localai_pointer;
 pub mod localai_windows;

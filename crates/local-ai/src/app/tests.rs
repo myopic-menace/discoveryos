@@ -548,11 +548,14 @@ fn drafts_belong_to_saved_chats_only() {
     let id = a.chat.id.clone();
     a.draft = text_editor::Content::with_text("unfinished");
     let _ = a.update(Msg::TempChat);
+    // Noted for as long as it is open, in case the app never gets to close it.
+    assert!(ai::data_dir(&a.home).join("temporary.json").exists());
     assert!(a.draft.text().trim().is_empty());
     a.draft = text_editor::Content::with_text("private");
     let _ = a.update(Msg::OpenChat(id));
     assert_eq!(a.draft.text().trim(), "unfinished");
     assert!(!a.unsent.values().any(|u| u.text.contains("private")));
+    assert!(!ai::data_dir(&a.home).join("temporary.json").exists());
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -1419,5 +1422,87 @@ fn movies_are_done_as_shown() {
     let id = mv::last(&a.home).unwrap().id;
     mv::undo(&a.home, &id).unwrap();
     assert!(d.join("beach.mp4").exists());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+/// A job's answer that another program wrote into a chat while it was open
+/// here stays, whichever switch is pressed first (5.161).
+#[test]
+fn a_switch_does_not_wipe_an_answer_that_came_in_meanwhile() {
+    for (n, press) in [Msg::PickEffort(EFFORTS[2]), Msg::Research, Msg::Rate(1, Some(true)), Msg::ChatTool("search", false)].into_iter().enumerate() {
+        let mut a = app(&format!("switch-{n}"));
+        a.chat.msgs = vec![Turn::ask("How far is the moon?"), Turn { text: "Far.".into(), ..Default::default() }];
+        a.save();
+        let id = a.chat.id.clone();
+        let mut there = ai::load_chat(&a.home, &id).unwrap();
+        there.msgs.push(Turn::ask("And tonight?"));
+        there.msgs.push(Turn { text: "Rise at nine.".into(), by: "M \u{b7} overnight".into(), at: 5, ..Default::default() });
+        ai::save_chat(&a.home, &there).unwrap();
+        let _ = a.update(press);
+        assert!(ai::load_chat(&a.home, &id).unwrap().msgs.iter().any(|m| m.text == "Rise at nine."), "{n}");
+        assert!(a.chat.msgs.iter().any(|m| m.text == "Rise at nine."), "{n}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+/// What was done after an OK is told in its own chat, also when the person
+/// went on to another one and an answer is being written in the first (5.161).
+#[test]
+fn a_report_reaches_the_chat_that_is_answered_elsewhere() {
+    let mut a = app("report-elsewhere");
+    let mut old = Chat::new("", "m:7b", 1);
+    (old.title, old.msgs) = ("Old".into(), vec![Turn::ask("old question"), Turn { text: "old answer".into(), ..Default::default() }]);
+    ai::save_chat(&a.home, &old).unwrap();
+    a.chat.title = "Files".into();
+    a.chat.msgs = vec![Turn::ask("Tidy my files"), Turn { text: "Here is a plan.".into(), files: vec!["/p/game.html".into()], ..Default::default() }, Turn::ask("And why?"), Turn::default()];
+    a.reparse();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let files = a.chat.id.clone();
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    let _ = a.update(Msg::PlanDone(files.clone(), Vec::new()));
+    let _ = a.update(Msg::ComputerDone(files.clone(), "Opened the calculator.".into()));
+    let _ = a.update(Msg::AndroidMade(files.clone(), "/p/game.html".into(), Ok("/p/game.apk".into())));
+    let _ = a.update(Msg::Engine(Event::Text("Because.".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    let c = ai::load_chat(&a.home, &files).unwrap();
+    let said = |w: &str| c.msgs.iter().position(|m| m.text.contains(w));
+    assert!(said("already gone").is_some() && said("calculator").is_some(), "{:?}", c.msgs);
+    assert!(said("calculator") < said("And why?"));
+    assert_eq!(c.msgs.last().unwrap().text, "Because.");
+    assert!(c.msgs[1].files.iter().any(|f| f.ends_with("game.apk")));
+    assert_eq!(ai::load_chat(&a.home, &old.id).unwrap().msgs.len(), 2);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+/// Nothing says "done" when it wasn't, and nothing fails without a word (5.161).
+#[test]
+fn what_could_not_be_done_is_said() {
+    let mut a = app("say-so");
+    let mut c = Chat::new("", "m:7b", 1);
+    (c.title, c.msgs) = ("Trip".into(), vec![Turn::ask("Where to?"), Turn { text: "Rome.".into(), ..Default::default() }]);
+    ai::save_chat(&a.home, &c).unwrap();
+    a.refresh_lists();
+    let file = ai::data_dir(&a.home).join(format!("chats/{}.json", c.id));
+    std::fs::write(&file, "{").unwrap();
+    let mut says = |m: Msg, w: &str| {
+        a.notice = None;
+        let _ = a.update(m);
+        assert!(a.notice.as_deref().is_some_and(|n| n.contains(w)), "{w}: {:?}", a.notice);
+    };
+    says(Msg::OpenChat(c.id.clone()), "can't be read");
+    says(Msg::MoveChat(c.id.clone(), String::new()), "couldn't");
+    says(Msg::PinChatId(c.id.clone()), "couldn't");
+    let _ = says;
+    a.renaming = Some((c.id.clone(), "Italy".into()));
+    a.notice = None;
+    let _ = a.update(Msg::RenameDone);
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
+    std::fs::write(ai::data_dir(&a.home).join("projects"), "").unwrap();
+    a.notice = None;
+    let _ = a.update(Msg::NewProject);
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
+    a.notice = None;
+    let _ = a.update(Msg::ToolFile(Some(a.home.join("gone.json"))));
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
     let _ = std::fs::remove_dir_all(&a.home);
 }

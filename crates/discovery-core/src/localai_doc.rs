@@ -129,7 +129,9 @@ pub fn inline(s: &str) -> Line {
                     }
                 }
             }
-            if r.to_ascii_lowercase().starts_with("<br") {
+            // Only its start: making the whole rest small for each letter took
+            // minutes on a very long line (5.161).
+            if r.as_bytes().get(..3).is_some_and(|b| b.eq_ignore_ascii_case(b"<br")) {
                 if let Some(e) = r.find('>') {
                     buf.push('\n');
                     i += e + 1;
@@ -1020,6 +1022,14 @@ mod tests {
             page("t", &b, &|_| None);
             docx("t", &b, true, &|_| None);
         }
+    }
+
+    #[test]
+    fn a_very_long_line_is_read_in_a_moment() {
+        let line = "Words that go on # and on, ".repeat(20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(plain(&inline(&format!("{line}<BR>end"))).lines().count(), 2);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]
