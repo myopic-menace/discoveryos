@@ -576,7 +576,14 @@ mod tests {
 
     #[test]
     fn the_usb_sticks_firefox_leaves_the_panel() {
-        let shipped = include_str!("../../../iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicAppList/v1/favorites");
+        // As in iso/airootfs/etc/skel (the ISO build runs this without that folder).
+        let shipped = r#"[
+    "app.zen_browser.zen",
+    "firefox",
+    "com.system76.CosmicFiles",
+    "com.system76.CosmicTerm",
+    "com.system76.CosmicSettings",
+]"#;
         let left = without_pin(shipped, "firefox").unwrap();
         assert_eq!(left, shipped.replace("    \"firefox\",\n", ""));
         assert_eq!(without_pin("[\"firefox\"]", "firefox").as_deref(), Some("[]"));
