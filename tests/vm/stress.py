@@ -883,6 +883,11 @@ def s_sys_cuts(r):
         if undo:
             do(undo)
     r.expect(len(works) == len(DOINGS), f"each works without a power cut {[d[0] for d in DOINGS if d not in works]}")
+    # What a cut can leave: AppArmor on, its watch-only service's link gone.
+    r.m.ok("discovery apparmor on; rm /etc/systemd/system/multi-user.target.wants/discovery-apparmor.service; sync", wait=200)
+    r.restart()
+    held_back(r, "with the link to its watch-only service gone")
+    r.m.ok("systemctl enable discovery-apparmor.service")
     r.restart()
     end = r.t0 + r.a.minutes * 60
     n = 0
@@ -909,11 +914,9 @@ def s_sys_cuts(r):
         r.expect(not empty & before, f"no file was emptied by cut {n} ({name}) {sorted(empty & before)[:12]}")
         db = r.m.run("pacman -Dk 2>&1 | tail -5; pacman -Q >/dev/null 2>/tmp/q || cat /tmp/q; ls /var/lib/pacman/db.lck 2>/dev/null")[1].strip()
         r.expect("No database errors" in db and "db.lck" not in db, f"the list of programs is sound after cut {n} ({name}) {db[-500:]}")
+        held_back(r, f"after cut {n} ({name})")
         r.healthy(f"after cut {n} ({name})")
         crashes(r, f"after cut {n} ({name})")
-        # Off or on, a program that is only watched may do its work.
-        held = r.m.run("grep -c '(enforce)' /sys/kernel/security/apparmor/profiles")[1].strip()
-        r.expect(held.isdigit() and int(held) < 25, f"AppArmor holds few programs back after cut {n} ({name}): {held}")
         r.m.run("discovery update --cancel", wait=200)
         code, out = do(cmd)
         if code and name == "going back a version" and "no earlier version" in out:
@@ -929,6 +932,15 @@ def s_sys_cuts(r):
             break
     r.restart()
     r.healthy("at the end")
+
+
+def held_back(r, when):
+    """Off or on, a program that is only watched may do its work."""
+    held = r.m.run("grep -c '(enforce)' /sys/kernel/security/apparmor/profiles")[1].strip()
+    good = held.isdigit() and int(held) < 25
+    r.expect(good, f"AppArmor holds few programs back {when}: {held}")
+    if not good:
+        r.say(r.m.run("ls -l /etc/discovery/apparmor-off /etc/systemd/system/*.wants/*apparmor* /var/cache/discovery/apparmor-watch/stamp; journalctl -b --no-pager -o cat -u apparmor -u discovery-apparmor | tail -30")[1])
 
 
 def unpacked(parts):
