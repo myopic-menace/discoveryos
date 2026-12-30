@@ -91,8 +91,8 @@ impl App {
                 if notes.is_empty() {
                     rows.push(self.item("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
                 }
-                for (i, n) in notes.iter().enumerate() {
-                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(i))))));
+                for n in &notes {
+                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(n.clone()))))));
                 }
                 c = c.push(section("Things it remembers", rows));
                 let r = extras::ratings(&self.home);
@@ -109,6 +109,7 @@ impl App {
             Tab::Phone => c = c.push(self.phone_part()),
             Tab::Skills => c = c.push(self.skills_part()),
             Tab::Schedules => c = c.push(self.schedules_part()),
+            Tab::Drop => c = c.push(self.drop_part()),
             Tab::Data => {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { pick(l, self.prefs.keep_days == d, Some(Msg::PrefKeep(d))) };
                 c = c.push(section("", vec![
@@ -740,6 +741,43 @@ impl App {
         c = c.push(section("", rows));
         c = c.push(btn("New job", Some(Msg::PlanNew)));
         c = c.push(body("A time that passes while the computer is off or asleep is made up for once, when it's back on. A job can look things up, read what you've shared and make files, but anything it wants to change or send waits in its chat for your OK."));
+        c.into()
+    }
+
+    /// Settings › Drop folder: files that get their job done by themselves (5.161).
+    fn drop_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        let on = drop::is_on(&self.home);
+        let dir = drop::folder(&self.home);
+        c = c.push(body(format!("Put a file into \u{201c}{}\u{201d} in your home folder and its job is done by itself, Local AI open or closed. Your file stays as it is: you find it in Done, beside what was made.", drop::FOLDER)));
+        let mut rows = vec![switch("Drop folder", "A notice tells you when something is ready", on, Some(Msg::DropOn))];
+        if on {
+            if dir.is_dir() {
+                rows.push(self.item("The folder", "Take a file out again to stop its job", Some(btn("Open", Some(Msg::OpenFile(dir.display().to_string()))))));
+            } else {
+                rows.push(self.item("The folder is gone", "It was moved or deleted", Some(btn("Make it again", Some(Msg::DropOn(true))))));
+            }
+        }
+        c = c.push(section("", rows));
+        if let Some(n) = drop::now().filter(|_| on) {
+            c = c.push(section("Now", vec![self.item(n.name, n.words, None)]));
+        }
+        c = c.push(section("What it does", drop::KINDS.iter().map(|k| switch(k.name, k.about, drop::kind_on(&self.home, k.id), on.then_some(move |v| Msg::DropKind(k.id, v)))).collect()));
+        let list = drop::entries(&self.home);
+        if !list.is_empty() {
+            let mut rows: Vec<Item<Msg>> = Vec::new();
+            for e in &list {
+                let place = e.place.display().to_string();
+                let (state, go) = match e.state {
+                    drop::State::Done => ("", Msg::OpenFile(place)),
+                    drop::State::Waiting => ("Waiting. ", Msg::ShowFile(place)),
+                    drop::State::NotDone => ("Not done. ", Msg::ShowFile(place)),
+                };
+                rows.push(self.item(&e.name, format!("{state}{}", e.words), Some(btn(if e.state == drop::State::Done { "Open" } else { "Show" }, e.place.exists().then_some(go)))));
+            }
+            c = c.push(section("Lately", rows));
+            c = c.push(row![fill(), quiet("Clear the list", Some(Msg::DropClear))]);
+        }
         c.into()
     }
 
