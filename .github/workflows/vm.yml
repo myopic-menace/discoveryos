@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121"
+          all="everyday minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121"
           # The long ones (tests/vm/stress.py): on Sundays, or when named.
           [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands sys-cuts"
           # A push can name the ones it is about in tests/vm/only.
@@ -94,7 +94,7 @@ jobs:
           # Small copies in the log too, for where artifacts can't be downloaded.
           for f in shots/*.png; do
             [ -f "$f" ] || continue
-            convert "$f" -resize 640x -quality 60 /tmp/s.jpg || continue
+            convert "$f" -resize 900x -quality 60 /tmp/s.jpg || continue
             echo "BEGIN-JPG $(basename "$f")"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG
           done
       - uses: actions/upload-artifact@v4

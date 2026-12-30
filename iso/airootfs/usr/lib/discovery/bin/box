@@ -121,6 +121,13 @@ export_new_apps() {
         fi
         printf '%s\n' "$app" >> "$next"
     done <<< "$now"
+    # One that was taken off inside the box leaves your apps too: its entry
+    # would open nothing.
+    while IFS= read -r app; do
+        if [ -n "$app" ] && ! grep -Fxq -- "$app" <<< "$now"; then
+            rm -f "$HOME/.local/share/applications/$name-$app"
+        fi
+    done < <(cat "$STATE/$name.apps" 2>/dev/null)
     mv "$next" "$STATE/$name.apps"
 }
 
@@ -358,6 +365,6 @@ if [ $# -eq 0 ]; then
 fi
 distrobox enter "$name" -- "$@"
 status=$?
-# Only after something was installed is it worth looking for new apps.
-case " $* " in *" install "*|*"apt "*|*"dnf "*) export_new_apps "$name" ;; esac
+# Only after something was installed or removed is it worth looking at its apps.
+case " $* " in *" install "*|*"apt "*|*"apt-get "*|*"dnf "*|*"pacman "*|*"paru "*) export_new_apps "$name" ;; esac
 exit $status

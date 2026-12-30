@@ -68,7 +68,8 @@ install_claude() {
     local keep
     keep=$(reports_dir)
     mkdir -p "$keep" && cp "$log" "$keep/claude-code-install-$(date +%Y-%m-%d-%H%M).log" 2>/dev/null
-    if ! curl -fsI --max-time 10 https://claude.ai >/dev/null 2>&1; then
+    # No -f: a page that turns curl away is still an answer from the internet.
+    if ! curl -sI --max-time 10 https://claude.ai >/dev/null 2>&1; then
         echo "Claude Code could not be downloaded: this computer doesn't seem to"
         echo "be online. Connect to the internet, then press Open again."
     else

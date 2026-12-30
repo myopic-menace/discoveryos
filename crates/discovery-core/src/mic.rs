@@ -119,7 +119,8 @@ pub fn state() -> Option<State> {
         return None;
     }
     let list = pactl(&["-f", "json", "list", "sources"])?;
-    let default = pactl(&["get-default-source"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    // "@DEFAULT_SOURCE@" is the server's way of saying there is none.
+    let default = pactl(&["get-default-source"]).map(|s| s.trim().to_string()).filter(|s| !s.starts_with('@')).unwrap_or_default();
     Some(State { default, mics: parse_sources(&list) })
 }
 

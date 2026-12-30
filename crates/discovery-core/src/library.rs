@@ -306,7 +306,15 @@ pub struct Report {
 /// Is the Kiwix app open? Its library is rewritten when it closes, so the
 /// old file is only swapped out while it is closed.
 pub fn kiwix_app_running() -> bool {
-    util::run(&["pgrep", "-f", "kiwix-desktop|org\\.kiwix\\.desktop"]).map(|o| o.code == 0).unwrap_or(false)
+    util::run(&["pgrep", "-a", "-f", "kiwix-desktop|org\\.kiwix\\.desktop"]).map(|o| o.code == 0 && names_kiwix_app(&o.out)).unwrap_or(false)
+}
+
+/// Is one of these ("NUMBER PROGRAM ARGUMENTS") the Kiwix app? Not Local
+/// AI's own kiwix-serve: it is started with the files' names, and the app
+/// keeps its files in a folder of its own name. It runs all day, so newer
+/// editions kept there were never swapped in, and both stayed on the drive.
+fn names_kiwix_app(running: &str) -> bool {
+    running.lines().filter_map(|l| l.split_whitespace().nth(1)).any(|program| !program.ends_with("kiwix-serve"))
 }
 
 /// The Kiwix app remembers files by where they are. Point it at the new
@@ -1461,6 +1469,16 @@ mod tests {
         assert_eq!(folders_for("archlinux_en_all_maxi")[0], "other");
         assert_eq!(friendly("wikipedia_en_all_maxi"), "Wikipedia");
         assert_eq!(friendly("ifixit_en_all"), "iFixit");
+    }
+
+    #[test]
+    fn local_ais_own_server_is_not_the_kiwix_app() {
+        let serve = "812 /usr/bin/kiwix-serve --address=127.0.0.1 --port=8089 --threads=2 /home/a/.var/app/org.kiwix.desktop/data/wikipedia_en_all_maxi_2024-01.zim\n";
+        assert!(!names_kiwix_app(serve));
+        assert!(!names_kiwix_app(""));
+        assert!(names_kiwix_app(&format!("{serve}901 kiwix-desktop\n")));
+        assert!(names_kiwix_app("77 bwrap --args 42 -- kiwix-desktop\n"));
+        assert!(names_kiwix_app("78 /app/bin/kiwix-desktop /home/a/Downloads/x_2024-01.zim\n"));
     }
 
     #[test]

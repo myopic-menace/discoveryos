@@ -820,7 +820,9 @@ impl App {
         let new: Vec<&&catalog::App> = picked.iter().filter(|a| !self.have.contains(&a.id)).collect();
         let from_drive = new.iter().filter(|a| self.on_drive(a)).count();
         let mb: u32 = new.iter().filter(|a| !self.on_drive(a)).map(|a| a.mb).sum();
-        if picked.is_empty() {
+        if picked.is_empty() && self.apps_only {
+            "Nothing new picked yet.".to_string()
+        } else if picked.is_empty() {
             "Nothing extra yet. You still get Zen and the built-in desktop apps.".to_string()
         } else if from_drive > 0 {
             let when = if self.apps_only { "Leave the USB drive plugged in" } else { "Leave the USB drive plugged in when you restart" };
@@ -1185,7 +1187,8 @@ impl App {
                             match discovery_core::util::run(&refs) {
                                 Ok(o) if o.code == 0 => Ok(()),
                                 Ok(o) if o.code == 126 || o.code == 127 => Err("Nothing was added: the password prompt was closed.".to_string()),
-                                _ => Err("The apps could not be added. In a terminal, 'discovery apps' shows more.".to_string()),
+                                Ok(o) => Err(not_added(&o.err)),
+                                Err(e) => Err(not_added(&e.to_string())),
                             }
                         },
                         Msg::AppsAdded,
@@ -1500,14 +1503,16 @@ impl App {
             add = add.on_press(Msg::AddApps);
         }
         let note = if self.apps_busy { "Asking for your password\u{2026}".to_string() } else { self.apps_note.clone() };
-        let foot = row![
-            button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave),
-            horizontal_space(),
-            text(note).size(14).color(MUTED),
-            add
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
+        // The words get what the buttons leave, never the other way round; in
+        // a small window they stand above them.
+        let close = button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave);
+        let above = self.narrow && !note.is_empty();
+        let note = text(note).size(14).color(MUTED);
+        let foot: Element<'_, Msg> = if above {
+            column![note, row![close, horizontal_space(), add].spacing(16).align_y(Alignment::Center)].spacing(10).into()
+        } else {
+            row![close, container(note).width(Length::Fill).align_x(Alignment::End), add].spacing(16).align_y(Alignment::Center).into()
+        };
         // Two tabs: apps, and the use cases from the installer.
         let tab = |label: &'static str, step: Step| button(text(label).font(BOLD).size(14.5)).padding([8, 18]).style(style::pick(self.step == step)).on_press(Msg::Goto(step));
         let tabs = row![tab("Apps", Step::Apps), tab("Use cases", Step::Extras)].spacing(8);
@@ -2652,9 +2657,25 @@ fn run_backend(cfg: Config, demo: bool, tx: mpsc::UnboundedSender<Event>) {
     }
 }
 
+/// Why `discovery apps --add` failed: the last thing it said.
+fn not_added(err: &str) -> String {
+    let why = err.lines().map(|l| l.trim().trim_start_matches("discovery:").trim()).filter(|l| !l.is_empty()).last().unwrap_or("");
+    let mut c = why.chars();
+    match c.next() {
+        Some(a) => format!("The apps could not be added. {}{}.", a.to_uppercase(), c.as_str().trim_end_matches('.')),
+        None => "The apps could not be added. Press Add to try again.".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_add_says_why() {
+        assert_eq!(not_added("warning: x\ndiscovery: the drive is full.\n\n"), "The apps could not be added. The drive is full.");
+        assert!(not_added("").contains("try again"));
+    }
 
     #[test]
     fn helper_stopping_is_explained() {

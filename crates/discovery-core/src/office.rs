@@ -142,9 +142,10 @@ fn command(app: &App, work: &Path, to: &str, input: &Path) -> Command {
     // cannot swallow the job.
     c.arg(format!("-env:UserInstallation={}", file_url(&work.join("profile"))));
     c.args(["--headless", "--norestore", "--nologo"]);
-    // A table (CSV) is read as UTF-8, or letters beyond English come out wrong.
+    // A table (CSV) is read as UTF-8, or letters beyond English come out wrong,
+    // and with a point for decimals (1033), or 1.234 is 1234 on a German computer.
     if input.extension().is_some_and(|e| e == "csv") {
-        c.arg(format!("--infilter={CSV}:44,34,76,1"));
+        c.arg(format!("--infilter={CSV}:44,34,76,1,,1033"));
     }
     c.args(["--convert-to", to, "--outdir"]).arg(work.join("out")).arg(input);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -364,12 +365,15 @@ printf 'made from %s' "$(cat "$last")" > "$out/in.$to""#;
             }
         }
         let table = d.join("sums.csv");
-        fs::write(&table, "item,price\ncafé,3\n").unwrap();
+        fs::write(&table, "item,price\ncafé,3\ncar,1.234\n").unwrap();
         let x = convert_with(&apps, &table, export_for("xlsx").unwrap(), LIMIT).expect("xlsx was not made");
         let sheet = d.join("sums.xlsx");
         fs::copy(&x.file, &sheet).unwrap();
         let t = convert_with(&apps, &sheet, &format!("csv:{CSV}:44,34,76"), LIMIT).unwrap();
-        assert!(fs::read_to_string(&t.file).unwrap().contains("café,3"));
+        let t = fs::read_to_string(&t.file).unwrap();
+        assert!(t.contains("café,3"));
+        // A decimal point stays one, whatever language the computer is set to.
+        assert!(t.contains("car,1.234") || t.contains("car,\"1,234\""), "{t}");
         // The whole way, as Local AI reads a dropped file (needs HOME, as in a session).
         if home().is_some() {
             assert!(text(&sheet).is_some_and(|t| t.starts_with("item,price")));
