@@ -1405,6 +1405,8 @@ def s_android_kit(r):
     desk(r, "discovery ai kit android remove")
     r.check("not here" in desk(r, "discovery ai kit android")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
     r.check(desk(r, "test -s signed.apk")[0] == 0, "the app made with it stays")
+    # The health check fetches the program it runs.
+    r.m.qmp("set_link", name="net0", up=True)
     r.healthy("at the desktop")
 
 

@@ -322,7 +322,10 @@ public class Kit {
     /** Opens the app in Robolectric, in a Java of its own. */
     static int look(Project p, List<String> args) throws Exception {
         if (args.isEmpty()) throw new Wrong("Say where the picture goes: android look DIR OUT.png");
-        var r = run(opener(p, "LookMain", args), p.dir, Map.of(), 240);
+        // Where the caller meant it: the app itself is opened from its own folder.
+        List<String> a = new ArrayList<>(args);
+        a.set(0, Path.of(a.get(0)).toAbsolutePath().toString());
+        var r = run(opener(p, "LookMain", a), p.dir, Map.of(), 240);
         String said = r.said.lines().filter(l -> l.startsWith("LOOK ")).map(l -> l.substring(5)).collect(Collectors.joining("\n"));
         System.out.println(said.isEmpty() ? "It couldn't be opened here:\n" + r.said.lines().limit(30).collect(Collectors.joining("\n")) : said);
         return r.code == 0 && !said.isEmpty() ? 0 : 1;
