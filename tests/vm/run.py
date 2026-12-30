@@ -1468,11 +1468,11 @@ def s_show(r):
 
     def bar():
         return "--bar" in r.m.run("pgrep -a local-ai")[1]
-    # With the keyboard: +, and its third line.
+    # With the keyboard: +, and its fourth line.
     r.m.key("tab")
     r.m.key("ret")
     time.sleep(1)
-    for _ in range(3):
+    for _ in range(4):
         r.m.key("down")
     r.m.shot("menu")
     r.m.key("ret")
