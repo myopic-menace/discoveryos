@@ -91,6 +91,7 @@ fn plain_words(s: &Step) -> String {
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
         "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
         "run_command" => format!("Run the command `{}`", s.text.trim()),
+        crate::localai_fix::STEP => crate::localai_fix::words(s),
         USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
     }
@@ -291,6 +292,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                     if ok { Ok(()) } else { Err(if out.trim().is_empty() { "the command failed".into() } else { format!("it failed:\n```\n{}\n```", out.trim()) }) }
                 }
             }
+            crate::localai_fix::STEP => crate::localai_fix::repair(home, s).map(|said| outputs.push(said)),
             USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
                 Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
                 None => Err("that tool isn't there any more".into()),
@@ -309,6 +311,10 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
             _ => Err("not something Local AI can do".into()),
         };
         match r {
+            Ok(()) if s.action == crate::localai_fix::STEP => {
+                let said = outputs.pop().unwrap_or_default();
+                out.push((if said.is_empty() { w } else { format!("{w}\n\n  {said}") }, true, String::new()))
+            }
             Ok(()) if s.action == "run_command" => {
                 let o = outputs.pop().unwrap_or_default();
                 out.push((if o.trim().is_empty() { w } else { format!("{w}\n\n```\n{}\n```", o.trim()) }, true, String::new()))

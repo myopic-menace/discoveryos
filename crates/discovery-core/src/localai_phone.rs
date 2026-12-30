@@ -1145,7 +1145,7 @@ fn yes_or_no(text: &str) -> Option<bool> {
 
 /// Can this plan be carried out after a yes from the phone?
 fn from_afar(p: &act::Plan) -> bool {
-    !p.steps.iter().any(|s| s.action == "run_command")
+    !p.steps.iter().any(|s| s.action == "run_command" || s.action == crate::localai_fix::STEP)
 }
 
 fn plan_words(p: &act::Plan) -> String {
@@ -1156,7 +1156,7 @@ fn plan_words(p: &act::Plan) -> String {
         format!("\n\u{201c}{start}\u{201d}{}", if all > 700 { format!(" \u{2026} and {} more letters, to read on your computer", all - 700) } else { String::new() })
     });
     let steps: String = p.steps.iter().map(|s| format!("\n\u{2022} {}{}", act::words(s), within(s).unwrap_or_default())).collect();
-    let end = if from_afar(p) { "Shall I do it? Answer *yes* or *no*." } else { "It runs a command, so it needs your OK at the computer, in this chat." };
+    let end = if from_afar(p) { "Shall I do it? Answer *yes* or *no*." } else { if p.steps.iter().any(|s| s.action == crate::localai_fix::STEP) { "It changes something on the computer, so it needs your OK there, in this chat." } else { "It runs a command, so it needs your OK at the computer, in this chat." } };
     format!("*Here is what I would do:*{steps}\n\n{end}")
 }
 

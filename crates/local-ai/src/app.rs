@@ -5095,6 +5095,7 @@ impl App {
                 Some(pl) => format!("{} \u{00b7} {}", pl.name, if pl.fahrenheit { "\u{00b0}F" } else { "\u{00b0}C" }),
                 None => "No town set yet".into(),
             },
+            "fix" => "Finds the cause; each fix waits for your OK".into(),
             "computer" | "terminal" => if p.check_every_step { "Checks with you at every step".into() } else { "Checks with you before what can't be undone".into() },
             "memory" => {
                 let n = ai::memory(&self.home).len();

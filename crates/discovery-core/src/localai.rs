@@ -394,6 +394,7 @@ pub fn save_unsent(home: &Path, all: &AllUnsent) -> Result<()> {
 /// What still waited for an OK in a chat that is gone: a plan, a job on the computer.
 pub fn forget_waiting(home: &Path, id: &str) {
     crate::localai_actions::drop_plan(home, id);
+    crate::localai_fix::forget(home, id);
     crate::localai_computer::forget(home, id);
 }
 
@@ -2193,6 +2194,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && load_prefs(home).tool_on("fix") {
+        t.push_str(crate::localai_fix::LOOK_FIRST);
+    }
     let most = file_share(m, room);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
@@ -2756,6 +2760,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     };
     if name == "more_tools" {
         widen(wanted, args);
+    }
+    if name == "check_computer" {
+        emit(Event::Status("Looking for the cause\u{2026}".into()));
     }
     if matches!(name, "save_file" | "edit_file" | "page_to_android_app") {
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));

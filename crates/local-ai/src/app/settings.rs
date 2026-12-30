@@ -362,6 +362,9 @@ impl App {
                 c = c.push(body("With \u{201c}Read and edit\u{201d} it can change files there. It asks you each time and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
                 c = c.push(self.index_rows());
             }
+            "fix" => {
+                c = c.push(body("Say what's wrong, like \u{201c}there's no sound\u{201d} or \u{201c}my computer is slow\u{201d}. It looks for the cause by itself and changes nothing. A fix shows on a card and is done when you press Do it."));
+            }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
                 let ask = row![seg(!every, "What can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
