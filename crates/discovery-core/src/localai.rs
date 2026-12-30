@@ -3889,6 +3889,13 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
     let did = ["added", "updated", "changed", "removed", "replaced"].iter().any(|w| t.trim_start().starts_with(w) || t.contains(&format!("done. {w}")) || t.contains(&format!("i've {w}")) || t.contains(&format!("i have {w}")));
+    // Right after a file was made or dropped in, "Added it" is about that file.
+    let just_now = chat.msgs.iter().rev().take(2).any(|m| !m.files.is_empty() || m.attachments.iter().any(|a| !a.image));
+    let start: String = t.chars().take(200).collect();
+    let says_so = just_now && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
+    if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
+        return Some(NotDone::Change);
+    }
     if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
@@ -5925,6 +5932,8 @@ mod tests {
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("Done \u{2014} added Internet at 45. New total is $1,496.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("I haven't added it: which month is it for?", &bills, &[], false), None);
         let mut list = ask("Change the price of the oak shelf and give me the changed file.", &[]);
         list.msgs[1].attachments.push(Attachment { name: "price-list.csv".into(), ..Default::default() });
         assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
