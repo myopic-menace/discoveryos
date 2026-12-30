@@ -994,7 +994,7 @@ fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
 fn like(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
-        Kind::Cosmic => ("src/name.rs", "the files in src/ (new ones need `mod name;` in src/main.rs)"),
+        Kind::Cosmic => ("src/app/name.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
         Kind::Own => ("folder/name", "the files"),
     }
