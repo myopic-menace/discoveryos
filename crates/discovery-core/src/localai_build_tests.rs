@@ -540,3 +540,14 @@ fn notes_of_a_cut_thought_go_along() {
     assert!(m.len() == 2 && t.starts_with("Plan it.") && t.contains("three pieces") && t.len() < 6300, "{}", t.len());
     assert_eq!(settled(&q, ""), q);
 }
+
+#[test]
+fn what_the_app_does_not_need_can_go() {
+    let f: Files = [("src/forge/app/MainActivity.java", "class MainActivity {}"), ("src/forge/app/Note.java", "class Note {}"), ("tests-01.txt", "test: a")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let w = read_answer("Not needed:\n### DELETE: src/forge/app/Note.java\n### DELETE: tests-01.txt\n### DELETE: `src/forge/app/MainActivity.java`\n\n### FILE: src/forge/app/Row.java\n```java\nclass Row {}\n```\n", false);
+    assert_eq!(w.gone.len(), 3);
+    let (out, wrong) = put_in(Kind::Native, &f, &w, "tests-01.txt", &|_| None);
+    assert!(out.keys().eq(["src/forge/app/MainActivity.java", "src/forge/app/Row.java", "tests-01.txt"]) && wrong.len() == 1, "{out:?} {wrong:?}");
+    // Not from one of the person's own apps.
+    assert_eq!(put_in(Kind::Own, &f, &w, "", &|_| None).0.len(), 4);
+}

@@ -678,6 +678,8 @@ struct Written {
     tests: Option<String>,
     /// Whole files of tests by their name: this piece's, or an earlier one's.
     older: Vec<(String, String)>,
+    /// Files the app doesn't need any more.
+    gone: Vec<String>,
 }
 
 /// Read "### FILE: name", "### EDIT: name" and "### TESTS" with the fenced
@@ -690,6 +692,7 @@ fn read_answer(text: &str, web: bool) -> Written {
         Tests,
     }
     let text = &marked(text);
+    let gone = std::cell::RefCell::new(Vec::new());
     let head = |l: &str| -> Option<What> {
         let t = l.trim();
         if !t.starts_with('#') && !t.starts_with("**") {
@@ -703,6 +706,13 @@ fn read_answer(text: &str, web: bool) -> Written {
         };
         if up == "TESTS" || up.starts_with("TESTS ") || up.starts_with("TESTS:") {
             return Some(What::Tests);
+        }
+        if let Some(r) = ["DELETE FILE", "DELETE", "REMOVE FILE", "REMOVE"].iter().find_map(|w| up.strip_prefix(w)).filter(|r| r.starts_with([':', ' '])) {
+            let n = name(&t[t.len() - r.len()..]);
+            if n.contains('.') {
+                gone.borrow_mut().push(n);
+            }
+            return None;
         }
         for (w, edit) in [("EDIT", true), ("CHANGE", true), ("FILE", false), ("NEW FILE", false)] {
             if let Some(r) = up.strip_prefix(w).filter(|r| r.starts_with([':', ' '])).map(|r| &t[t.len() - r.len()..]) {
@@ -763,6 +773,7 @@ fn read_answer(text: &str, web: bool) -> Written {
         }
     }
     // Cut off inside a file: half a file is worse than none.
+    out.gone = gone.take();
     out
 }
 
@@ -989,7 +1000,18 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             out.insert(name.clone(), body.clone());
         }
     }
+    for name in w.gone.iter().filter(|_| matches!(kind, Kind::Native | Kind::Cosmic)) {
+        const STAYS: [&str; 6] = ["Cargo.toml", "src/main.rs", "src/app.rs", "AndroidManifest.xml", "src/forge/app/MainActivity.java", "src/forge/app/Ui.java"];
+        if STAYS.contains(&name.as_str()) {
+            wrong.push(format!("{name} can't be deleted, the app starts from it."));
+        } else if fits(kind, name).is_ok() {
+            out.remove(name);
+        }
+    }
     for (name, hunks) in &w.edits {
+        if w.gone.contains(name) && !out.contains_key(name) {
+            continue;
+        }
         if kind == Kind::Own {
             if let Err(what) = fits(kind, name) {
                 wrong.push(format!("{name} can't be changed: only {what}."));
@@ -1412,7 +1434,7 @@ impl Work<'_> {
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let file = like(p.kind).0;
         let before = tests_before(p, i, base);
-        let whole = if p.kind.web() { "A function that changes in many places: only the new one, whole, in a code block of its own without those marks; it takes the old one's place.\n" } else { "" };
+        let whole = if p.kind.web() { "A function that changes in many places: only the new one, whole, in a code block of its own without those marks; it takes the old one's place.\n" } else if p.kind != Kind::Own { "A file the app doesn't need, like one of the example it started from: only the line `### DELETE: its name`, and nothing may use it any more.\n" } else { "" };
         let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}{before}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files. A new file goes whole under a line `### FILE: {file}`. In a file that is there already change only the lines that need it, never write it all again: `### EDIT: {file}` and in the code block, for each place, 1 to 4 lines to find it by, never a whole function:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\n{whole}Then `### TESTS` with this piece's tests. Keep the rest of the app as it is. Is all of this piece there already? Then only the tests that show it. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
