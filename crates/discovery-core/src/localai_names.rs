@@ -43,9 +43,10 @@ pub trait Names: Send + Sync {
     /// called something else by now. With the size of its window.
     fn again(&self, n: usize) -> Option<((i32, i32, i32, i32), (i32, i32))>;
     /// Everything that lies at this place, the innermost first, as the app
-    /// says this moment. The place is a share of the window: 0 to 1.
-    fn under(&self, _x: f64, _y: f64) -> Vec<Named> {
-        Vec::new()
+    /// says this moment, with the size of its window. The place is a share of
+    /// the window: 0 to 1.
+    fn under(&self, _x: f64, _y: f64) -> Option<(Vec<Named>, (i32, i32))> {
+        None
     }
     /// The job is over: apps needn't tell any more.
     fn rest(&self);
@@ -67,6 +68,9 @@ pub fn rest() {
 /// As many as the model is told of: more than this makes it slow, and it
 /// finds the rest on the picture.
 const MOST: usize = 70;
+
+/// A window or a part of a page that asks something: its title says what.
+pub const ASKS: &str = "question";
 
 /// Roles, as AT-SPI numbers them.
 pub fn kind_of(role: u32) -> Option<&'static str> {
@@ -112,7 +116,8 @@ pub fn under(w: &Win, x: i32, y: i32) -> Vec<Named> {
     if !(0.0..1.0).contains(&fx) || !(0.0..1.0).contains(&fy) {
         return Vec::new();
     }
-    HERE.get().map(|h| h.under(fx, fy)).unwrap_or_default()
+    // With another idea of its size, it would tell what lies beside.
+    HERE.get().and_then(|h| h.under(fx, fy)).filter(|(_, size)| scale(*size, (l, t, wide, high)).is_some()).map(|u| u.0).unwrap_or_default()
 }
 
 /// The window's list, with each place on the desktop. None: this app doesn't

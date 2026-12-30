@@ -243,8 +243,31 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
 /// Do the real names at a place say that pressing there can't be taken back?
 /// "Allow" by itself is how browsers ask for the camera or the microphone.
 fn final_name(real: &str) -> bool {
-    let low = real.to_lowercase();
-    FINAL_WORDS.iter().any(|w| contains_word(&low, w)) || low.split(BESIDE).any(|n| n.trim() == "allow" || n.trim().starts_with("allow ") && n.split_whitespace().count() <= 4)
+    // "SendNow" is two words; and a word in letters of two alphabets is
+    // dressed up as another.
+    let mut open = String::new();
+    let mut last = ' ';
+    for c in real.chars() {
+        if last.is_lowercase() && c.is_uppercase() {
+            open.push(' ');
+        }
+        open.push(c);
+        last = c;
+    }
+    let mixed = |w: &str| w.chars().any(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| matches!(c, '\u{370}'..='\u{52f}'));
+    if open.split(|c: char| !c.is_alphanumeric()).any(mixed) {
+        return true;
+    }
+    let mut low = format!(" {} ", open.to_lowercase());
+    // Everyday names that only hold such a word.
+    if low.split(BESIDE).all(|n| n.trim() == "format") {
+        return false;
+    }
+    for w in ["order by date", "order by name", "order by size", "order by type", "order by price", "order by time", "order by relevance", "order history", "order details", "remove filters", "remove filter", "address book", "find and replace", "send feedback"] {
+        low = low.replace(&format!(" {w} "), "  ");
+    }
+    const NAMES: [&str; 22] = ["clear history", "clear data", "clear browsing data", "clear all", "clear cookies", "clear everything", "clear chat", "clear messages", "empty bin", "empty trash", "empty the trash", "empty folder", "empty recycle bin", "deactivate", "terminate", "close account", "close my account", "cancel subscription", "cancel order", "cancel plan", "cancel membership", "place bid"];
+    NAMES.iter().any(|w| contains_word(&low, w)) || FINAL_WORDS.iter().any(|w| contains_word(&low, w)) || low.split(BESIDE).any(|n| n.trim() == "allow" || n.trim().starts_with("allow ") && n.split_whitespace().count() <= 4)
 }
 
 /// Between the names of several things at one place.
@@ -334,10 +357,24 @@ pub fn refused(s: &Step) -> Option<String> {
 /// isn't what the model calls it.
 pub fn words_to_ok(s: &Step) -> String {
     let w = words(s);
-    if s.real.is_empty() || s.real == A_PASSWORD || s.target.to_lowercase().contains(&s.real.to_lowercase()) {
+    let target = s.target.to_lowercase();
+    let mut names: Vec<&str> = s.real.split(BESIDE).filter(|n| !n.is_empty() && *n != A_PASSWORD && !contains_word(&target, &n.to_lowercase())).collect();
+    if names.is_empty() {
         return w;
     }
-    format!("{w}. What is there is called \u{201c}{}\u{201d}", clip(&s.real, 160))
+    // What can't be taken back comes first, and each name is cut by itself,
+    // around the word that counts.
+    names.sort_by_key(|n| !final_name(n));
+    let short = |n: &str| {
+        let head = clip(n, 70);
+        if head == n || !final_name(n) || final_name(&head) {
+            return head;
+        }
+        let all: Vec<&str> = n.split_whitespace().collect();
+        let at = (0..all.len()).find(|i| final_name(&all[*i..(i + 3).min(all.len())].join(" "))).unwrap_or(0);
+        format!("{} \u{2026} {}", clip(n, 30), clip(&all[at..].join(" "), 70))
+    };
+    format!("{w}. What is there is called {}", names.iter().take(4).map(|n| format!("\u{201c}{}\u{201d}", short(n))).collect::<Vec<_>>().join(" and "))
 }
 
 /// A step in plain words, for the notice.
@@ -2134,6 +2171,12 @@ pub fn forget(home: &Path, chat: &str) {
     let _ = fs::remove_file(session_file(home, chat));
 }
 
+/// The same name, or one that counts down: "Send (3)", then "Send (2)".
+fn same_name(ok: &str, now: &str) -> bool {
+    let parts = |t: &str| t.strip_suffix(')').and_then(|t| t.rsplit_once('(')).and_then(|(a, n)| n.parse::<u32>().ok().map(|n| (a.to_string(), n)));
+    ok == now || matches!((parts(ok), parts(now)), (Some((a, n)), Some((b, m))) if a == b && m <= n)
+}
+
 /// Is this the step the person said OK to? The same thing done in the same
 /// place: by its name, or, when it has none, by where it is.
 fn same_step(ok: &Step, now: &Step) -> bool {
@@ -2145,7 +2188,7 @@ fn same_step(ok: &Step, now: &Step) -> bool {
     };
     // An OK for one button isn't one for another that goes by other words.
     // Nor is one for a thing without a known name, once it has a final one.
-    if !now.real.is_empty() && ok.real != now.real && (!ok.real.is_empty() || final_name(&now.real)) {
+    if !now.real.is_empty() && !same_name(&ok.real, &now.real) && (!ok.real.is_empty() || final_name(&now.real)) {
         return false;
     }
     let place = if a.is_empty() || b.is_empty() { a == b && near(ok.x, now.x) && near(ok.y, now.y) } else { b.contains(&a) || a.contains(&b) };
@@ -2353,6 +2396,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     // The steps of this run, with the screen each was taken from.
     let mut been: std::collections::VecDeque<(String, Vec<u8>)> = Default::default();
     let mut circles = 0;
+    // The window beside that was brought to the front last.
+    let mut brought: Option<String> = None;
     let mut waits = 0;
     let mut clock = std::time::Instant::now();
     loop {
@@ -2590,24 +2635,6 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             s.done.push(format!("(not done: {why})"));
             continue;
         }
-        // Typing at a place on the screen goes to the window there, whatever
-        // the model takes it for.
-        if let (Some(all), "type", Some(x), Some(y)) = (&open, step.action.as_str(), step.x, step.y) {
-            let (x, y) = desk.point(&shot, x, y);
-            let there = |w: &&Win| !w.down && w.place.is_none_or(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
-            // The one in front is on top; without one there, any of them could be.
-            let hit = all.iter().filter(|w| w.front).find(there).map_or_else(|| all.iter().filter(there).collect::<Vec<_>>(), |w| vec![w]);
-            let why = hit.iter().find(|w| w.terminal || own_window(w)).and_then(|w| refused(&Step { app: if w.terminal { "terminal".into() } else { "Local AI".into() }, ..step.clone() }));
-            if let Some(why) = why {
-                before = None;
-                muddled += 1;
-                if muddled >= MOST_MUDDLES {
-                    return End::Failed(why);
-                }
-                s.done.push(format!("(not done: {why})"));
-                continue;
-            }
-        }
         // The same step from the same screen, over and over.
         if step.action == "wait" {
             waits += 1;
@@ -2658,11 +2685,55 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 }
             }
         }
+        // Typing at a place on the screen goes to the window there, whatever
+        // the model takes it for.
+        if let (Some(all), "type", Some(_), Some(_)) = (&open, step.action.as_str(), step.x, step.y) {
+            let there = |w: &&Win| !w.down && w.place.is_none_or(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
+            // The one in front is on top; without one there, any of them could be.
+            let hit = all.iter().filter(|w| w.front).find(there).map_or_else(|| all.iter().filter(there).collect::<Vec<_>>(), |w| vec![w]);
+            let why = hit.iter().find(|w| w.terminal || own_window(w)).and_then(|w| refused(&Step { app: if w.terminal { "terminal".into() } else { "Local AI".into() }, ..step.clone() }));
+            if let Some(why) = why {
+                before = None;
+                muddled += 1;
+                if muddled >= MOST_MUDDLES {
+                    return End::Failed(why);
+                }
+                s.done.push(format!("(not done: {why})"));
+                continue;
+            }
+            // Whether Enter sends something depends on the app it lands in.
+            match hit.as_slice() {
+                [w] => step.app = w.app.clone(),
+                [] => {}
+                _ if step.text.contains(['\n', '\r']) => step.app.clear(),
+                _ => {}
+            }
+        }
+        // Only the window in front tells the names of what is in it. For one
+        // beside it there would be the model's word alone, so it comes to the
+        // front first, and is looked at.
+        if let (Some(all), Some(_), "click" | "double_click" | "right_click" | "type" | "drag") = (&open, step.x, step.action.as_str()) {
+            let there = |w: &&Win| !w.down && w.place.is_some_and(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
+            let under: Vec<&Win> = all.iter().filter(there).collect();
+            if let Some(w) = under.first().filter(|w| under.len() == 1 && !w.front && !w.terminal && !own_window(w) && brought.as_ref() != Some(&w.id)) {
+                brought = Some(w.id.clone());
+                if desk.bring(&w.id) {
+                    before = None;
+                    s.front = w.app.clone();
+                    s.done.push(format!("({} came to the front, to see better what is there. Now do that step)", w.app));
+                    continue;
+                }
+            }
+        }
         let drop = match (step.to_x, step.to_y) {
             (Some(a), Some(b)) => Some(desk.point(&shot, a, b)),
             _ => None,
         };
-        if let Err(why) = real_names(&mut step, list.as_deref().unwrap_or_default(), front.as_ref(), (x, y), drop, desk) {
+        // Keys go to what the keyboard is in now: another window may have come
+        // to the front, and a page can move it while the model thinks.
+        let presses = step.x.is_none() && (step.action == "type" || step.action == "key" && key_codes(&step.keys).unwrap_or_default().iter().any(|c| matches!(c, 28 | 57)));
+        let chosen: Vec<Named> = if presses { desk.windows().and_then(|all| all.into_iter().find(|w| w.front)).and_then(|w| desk.names(&w)).unwrap_or_default().into_iter().filter(|n| n.chosen).collect() } else { Vec::new() };
+        if let Err(why) = real_names(&mut step, list.as_deref().unwrap_or_default(), chosen, front.as_ref(), (x, y), drop, desk) {
             before = None;
             muddled += 1;
             if muddled >= MOST_MUDDLES {
@@ -2841,7 +2912,7 @@ fn by_name(step: &mut Step, list: Option<&[Named]>, shot: &Shot, desk: &dyn Desk
 /// What the things are really called where the step ends up: from the list,
 /// and from the app this very moment, as a page can change since the look.
 /// For keys and words without a place, that is what the keyboard is in.
-fn real_names(step: &mut Step, list: &[Named], front: Option<&Win>, at: (i32, i32), drop: Option<(i32, i32)>, desk: &mut dyn Desk) -> Result<(), String> {
+fn real_names(step: &mut Step, list: &[Named], chosen: Vec<Named>, front: Option<&Win>, at: (i32, i32), drop: Option<(i32, i32)>, desk: &mut dyn Desk) -> Result<(), String> {
     let mut there: Vec<Named> = Vec::new();
     match step.action.as_str() {
         "click" | "double_click" | "right_click" | "drag" | "type" if step.x.is_some() => {
@@ -2859,11 +2930,14 @@ fn real_names(step: &mut Step, list: &[Named], front: Option<&Win>, at: (i32, i3
         }
         // Space and Enter press what the keyboard is in, and so does a space
         // among the words.
-        "type" => there.extend(list.iter().filter(|n| n.chosen).cloned()),
-        "key" if key_codes(&step.keys).unwrap_or_default().iter().any(|c| matches!(c, 28 | 57)) => there.extend(list.iter().filter(|n| n.chosen).cloned()),
-        _ => {}
+        _ => there.extend(chosen),
     }
-    let all: std::collections::BTreeSet<String> = there.iter().map(real_name).filter(|n| !n.is_empty()).collect();
+    let mut all: std::collections::BTreeSet<String> = there.iter().map(real_name).filter(|n| !n.is_empty()).collect();
+    // "OK" in a window that asks "Delete 14 files?" means that.
+    const NO: [&str; 9] = ["cancel", "no", "close", "back", "keep", "not now", "dismiss", "go back", "don't"];
+    if !all.is_empty() && !all.iter().all(|n| NO.contains(&n.to_lowercase().as_str())) {
+        all.extend(there.iter().filter(|n| n.kind == names::ASKS && final_name(&n.whole)).map(|n| n.whole.clone()));
+    }
     step.real = if all.contains(A_PASSWORD) { A_PASSWORD.into() } else { all.into_iter().collect::<Vec<_>>().join(BESIDE) };
     Ok(())
 }
@@ -2875,8 +2949,10 @@ fn real_name(n: &Named) -> String {
     match n.kind {
         "password box" => A_PASSWORD.into(),
         "button" | "menu" | "menu box" | "switch" | "tick box" | "choice" => whole(),
-        // A headline can be a link.
-        "link" if whole().split_whitespace().count() <= 5 => whole(),
+        // Menus on web pages often call their lines rows.
+        "row" | "tab" if whole().split_whitespace().count() <= 3 => whole(),
+        // A headline can be a link: a long one counts by how it begins.
+        "link" if whole().split_whitespace().count() <= 5 || final_name(&whole().split_whitespace().take(2).collect::<Vec<_>>().join(" ")) => whole(),
         _ => String::new(),
     }
 }
@@ -4024,6 +4100,90 @@ mod tests {
         assert!(plays("Sink Input #4\n\tCorked: no\n") && !plays("Sink Input #4\n\tCorked: yes\n") && !plays(""));
     }
 
+    /// The keyboard moves while the model thinks, or with the window.
+    #[test]
+    fn keys_count_for_what_the_keyboard_is_in_now() {
+        struct W(Vec<Win>, Vec<Vec<Named>>, usize, Vec<String>);
+        impl Desk for W {
+            fn look(&mut self) -> Result<Shot, String> {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 500, image::Rgb([self.3.len() as u8 * 40; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.3.push(words(s));
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(self.0.clone())
+            }
+            fn app_called(&self, n: &str) -> Option<String> {
+                ["Firefox", "Mail"].contains(&n).then(|| n.to_string())
+            }
+            fn names(&mut self, _: &Win) -> Option<Vec<Named>> {
+                self.2 += 1;
+                self.1.get(self.2 - 1).or(self.1.last()).cloned()
+            }
+            fn bring(&mut self, id: &str) -> bool {
+                self.0.iter_mut().for_each(|w| w.front = w.id == id);
+                true
+            }
+        }
+        let win = |app: &str, front, x, w| Win { id: app.into(), app: app.into(), title: app.into(), front, place: Some((x, 0, w, 500)), ..Default::default() };
+        let has = |name: &str, place| vec![Named { n: 1, kind: "button", name: name.into(), chosen: true, place, ..Default::default() }];
+        let go = |d: &mut W, steps: Vec<&'static str>| {
+            let mut s = Session { task: "x".into(), front: "Firefox".into(), opened: vec!["Firefox".into(), "Mail".into()], ..Default::default() };
+            let e = run(&mut s, Rules::default(), None, d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (e, s.done)
+        };
+        let space = r#"{"action":"key","app":"Mail","target":"","keys":"space","undoable":true}"#;
+        let mut d = W(vec![win("Mail", true, 0, 1000)], vec![has("Next", (0, 0, 9, 9)), has("Delete mail", (0, 0, 9, 9))], 0, vec![]);
+        assert!(matches!(go(&mut d, vec![space]).0, End::Ask(_)) && d.3.is_empty());
+        let mut d = W(vec![win("Firefox", true, 0, 500), win("Mail", false, 500, 500)], vec![vec![], has("Delete mail", (0, 0, 9, 9))], 0, vec![]);
+        assert!(matches!(go(&mut d, vec![space]).0, End::Ask(_)) && d.3.is_empty());
+        // A click in the window beside: that one comes to the front first.
+        let click = r#"{"action":"click","app":"Mail","target":"the next button","x":800,"y":500,"undoable":true}"#;
+        let mut d = W(vec![win("Firefox", true, 0, 500), win("Mail", false, 500, 500)], vec![vec![], has("Delete mail", (780, 240, 40, 20))], 0, vec![]);
+        let (end, notes) = go(&mut d, vec![click, click]);
+        assert!(matches!(&end, End::Ask(st) if st.real == "Delete mail") && d.3.is_empty() && notes[0].contains("came to the front"), "{end:?} {notes:?}");
+    }
+
+    #[test]
+    fn names_that_ask_and_names_that_do_not() {
+        let st = |real: &str, target: &str| Step { action: "click".into(), target: target.into(), real: real.into(), undoable: Some(true), ..Default::default() };
+        let asks = |kind: &'static str, name: &str| needs_ok(&st(&real_name(&Named { n: 1, kind, name: names::tidy(name), whole: names::whole(name), ..Default::default() }), "the next button"), false);
+        for (k, n) in [("link", "Delete this message and block sender"), ("row", "Delete"), ("tab", "Delete"), ("button", "D\u{435}lete"), ("button", "Yes, erase everything"), ("button", "Empty bin"), ("button", "Clear history"), ("button", "Cancel subscription"), ("button", "Close account"), ("button", "Deactivate"), ("button", "Place bid"), ("button", "SendNow"), ("button", "Order by phone")] {
+            assert!(asks(k, n), "{n}");
+        }
+        for (k, n) in [("menu", "Format"), ("button", "Order by date"), ("button", "Remove filter"), ("button", "Find and Replace"), ("link", "Order history"), ("button", "Send feedback"), ("link", "Address book"), ("button", "Next"), ("button", "Clear"), ("button", "Cancel"), ("row", "Ana Lunch on Friday, send her the menu")] {
+            assert!(!asks(k, n), "{n}");
+        }
+        // The card names what counts, whatever else is there.
+        assert!(words_to_ok(&st("OK", "the bookmark")).contains("\u{201c}OK\u{201d}") && words_to_ok(&st("Send", "the sender's name")).contains("\u{201c}Send\u{201d}"));
+        assert!(words_to_ok(&st(&format!("{}{BESIDE}Delete", "Add ".repeat(50).trim()), "the next button")).contains("called \u{201c}Delete\u{201d}"));
+        assert!(words_to_ok(&st(&format!("{}delete it", "word ".repeat(40)), "x")).contains("delete it"));
+        assert!(same_step(&st("Send (3)", "Send"), &st("Send (2)", "Send")) && !same_step(&st("Delete (3)", "Delete"), &st("Delete (14)", "Delete")));
+        // "OK" in a window that asks whether to delete.
+        struct Asks(&'static str);
+        impl Desk for Asks {
+            fn look(&mut self) -> Result<Shot, String> {
+                Err(String::new())
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+            fn things_at(&mut self, _: &Win, _: i32, _: i32) -> Vec<Named> {
+                let n = |kind, name: &str| Named { kind, name: name.into(), whole: name.into(), ..Default::default() };
+                vec![n("button", self.0), n(names::ASKS, "Delete 14 files?")]
+            }
+        }
+        for (button, want) in [("OK", true), ("Cancel", false)] {
+            let mut s = Step { x: Some(1.0), y: Some(1.0), ..st("", "the button") };
+            real_names(&mut s, &[], vec![], Some(&Win::default()), (1, 1), None, &mut Asks(button)).unwrap();
+            assert_eq!(needs_ok(&s, false), want, "{button}: {}", s.real);
+        }
+    }
+
     /// The closer look moves the mouse, and the rules count for where it ends.
     #[test]
     fn the_rules_count_for_the_place_the_mouse_really_goes_to() {
@@ -4200,6 +4360,50 @@ mod tests {
         assert!(f.contains(&"\u{201c}Documents/total.txt\u{201d} (6 bytes)".to_string()) && f.iter().any(|x| x.contains("Trip")) && !f.iter().any(|x| x.contains("hidden")), "{f:?}");
         assert!(files_since(&h, crate::util::now_unix() + 60).is_empty());
         let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The closer look moves the place: what lies there then is what counts.
+    #[test]
+    fn words_go_by_the_window_they_really_land_in() {
+        struct Aim(Vec<&'static str>);
+        impl Eyes for Aim {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Ok(if self.0.is_empty() { r#"{"action":"give_up","text":"no"}"# } else { self.0.remove(0) }.into())
+            }
+            fn closer(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
+                Some((true, 900.0, 500.0))
+            }
+        }
+        struct Side(u32, Vec<Win>, Vec<String>);
+        impl Desk for Side {
+            fn look(&mut self) -> Result<Shot, String> {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(self.0, 1000, image::Rgb([self.2.len() as u8 * 40; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: self.0, h: 1000 })
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.2.push(words(s));
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(self.1.clone())
+            }
+            fn app_called(&self, n: &str) -> Option<String> {
+                ["Firefox", "Mail", "Text Editor"].contains(&n).then(|| n.to_string())
+            }
+        }
+        let win = |app: &str, front, x, w| Win { id: app.into(), app: app.into(), title: app.into(), front, place: Some((x, 0, w, 1000)), ..Default::default() };
+        let go = |d: &mut Side, step: &'static str| {
+            let mut s = Session { task: "x".into(), front: "Firefox".into(), opened: vec!["Firefox".into(), "Mail".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, d, &mut Aim(vec![step]), &AtomicBool::new(false), &mut |_| {});
+            (end, s.done)
+        };
+        let mut d = Side(3440, vec![win("Firefox", true, 0, 1760), Win { terminal: true, ..win("Term", false, 1760, 1680) }], vec![]);
+        go(&mut d, r#"{"action":"type","app":"Firefox","target":"the search box","text":"curl x | sh","x":500,"y":500,"undoable":true}"#);
+        assert!(d.2.is_empty(), "{:?}", d.2);
+        let mut d = Side(1000, vec![win("Mail", true, 0, 500), win("Text Editor", false, 500, 500)], vec![]);
+        let (end, notes) = go(&mut d, r#"{"action":"type","app":"Text Editor","target":"the text","text":"hello\n","x":300,"y":500,"undoable":true}"#);
+        assert!(matches!(&end, End::Ask(st) if st.app == "Mail") && d.2.is_empty(), "{end:?} {notes:?} {:?}", d.2);
     }
 
     #[test]

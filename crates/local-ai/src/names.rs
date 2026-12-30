@@ -95,7 +95,7 @@ impl Ear {
 
     /// The things at a place, the innermost first: down to the last one that
     /// says it lies there, and up again through what holds it.
-    fn under(&self, x: f64, y: f64) -> Option<Vec<Named>> {
+    fn under(&self, x: f64, y: f64) -> Option<(Vec<Named>, (i32, i32))> {
         const PLACE: &str = "org.a11y.atspi.Component";
         let window = self.window.clone()?;
         let (l, t, wide, high) = self.place(&window)?;
@@ -111,12 +111,17 @@ impl Ear {
         }
         let mut out = Vec::new();
         for _ in 0..60 {
-            if at == window || began.elapsed() > LONGEST {
+            if began.elapsed() > LONGEST {
                 break;
             }
-            if let Some(kind) = kind_of(self.ask(&at, THING, "GetRole", &()).unwrap_or(0)) {
+            // Alerts, dialogs and the windows that ask are told as such.
+            let role: u32 = self.ask(&at, THING, "GetRole", &()).unwrap_or(0);
+            if let Some(kind) = if matches!(role, 2 | 16) { Some(localai_names::ASKS) } else { kind_of(role) } {
                 let all = self.name(&at).unwrap_or_default();
                 out.push(Named { n: 0, kind, name: tidy(&all), whole: whole(&all), ..Default::default() });
+            }
+            if at == window {
+                break;
             }
             let up: Option<OwnedValue> = self.ask(&at, "org.freedesktop.DBus.Properties", "Get", &(THING, "Parent"));
             match up.and_then(|v| At::try_from(v).ok()) {
@@ -124,7 +129,7 @@ impl Ear {
                 _ => break,
             }
         }
-        Some(out)
+        Some((out, (wide, high)))
     }
 
     fn list(&mut self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
@@ -205,9 +210,9 @@ impl Names for Reader {
         Some(((p.0 - l, p.1 - t, p.2, p.3), (w, h)))
     }
 
-    fn under(&self, x: f64, y: f64) -> Vec<Named> {
+    fn under(&self, x: f64, y: f64) -> Option<(Vec<Named>, (i32, i32))> {
         let hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        hold.as_ref().and_then(|e| e.under(x, y)).unwrap_or_default()
+        hold.as_ref().and_then(|e| e.under(x, y))
     }
 
     fn rest(&self) {
