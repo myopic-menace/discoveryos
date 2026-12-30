@@ -648,7 +648,7 @@ impl Look<'_> {
     /// Work the question out again with a program that hasn't seen the answer.
     fn twice(&self, text: &str, status: &mut dyn FnMut(&str)) -> Verdict {
         status("Checking the math\u{2026}");
-        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} Print one thing only: the number the question asks for (the last one, if it asks for several). No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Write only the program, in one ```python block.");
+        let ask = |how: &str| format!("{FROM}Don't answer yet. Work this out with a short Python 3 program first: {how} A night goes past midnight, so add 24 hours to the morning. Print one thing only: the number the question asks for (the last one, if it asks for several). No input, files or internet. If it isn't something to work out, or a number it takes isn't known, the program is just print(\"NONE\"). Write only the program, in one ```python block.");
         let steps = ask("give every number in the question a variable with a clear name, then work step by step.");
         let first = match self.worked_out(&steps, 0.2) {
             Work::Failed if !self.stopped() => self.worked_out(&steps, 0.7),
