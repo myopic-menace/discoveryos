@@ -28,7 +28,7 @@ const VERSION: &str = "1";
 const PACKED: [(&str, u64); 3] = [
     ("3fe13a92bc1c1af85cb2f9c19c0c408b9d897b32fe8910c0ef121552e33f655d", 153_600),
     ("798f41cb2e234c341f163516f52541ffd675a57e59aa60be944750d180a2b581", 61_440),
-    ("329c6c449c80eb7e32b704f8e5d3d315308280173dea3c61e70761222d0bd82e", 358_400),
+    ("3d4e95835006dae8cbe0bab5e8cf2fe2ff52b7d32e5bf24ad69aeac62cf458ca", 358_400),
 ];
 
 impl Guide {
