@@ -883,6 +883,7 @@ fn notes_at(w: &mut Work, desk: &Path) -> Result<Made, Fail> {
     let (mut text, mut err) = (String::new(), None);
     localai::run(&Request { home: w.home.to_path_buf(), chat, model, carry_on: false }, &stop, &mut |e| match e {
         Event::Text(t) => text.push_str(&t),
+        Event::TakeBack(t) => text.truncate(text.len().saturating_sub(t.len())),
         Event::Status(s) => w.say(s.trim_end_matches('\u{2026}')),
         Event::Done(e) => err = e,
         _ => {}
