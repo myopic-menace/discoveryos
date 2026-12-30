@@ -1668,6 +1668,10 @@ pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::
 
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) DiscoveryOS-LocalAI";
 
+/// The most of a program's output that is kept: a web page of 8 MB is let in,
+/// and a packed one can be many times that when it is opened.
+const OUTPUT_MOST: u64 = 48 << 20;
+
 /// A program's output once it ends, or an error soon after Stop is pressed
 /// (Interrupted) or its time is up (TimedOut); it is ended then.
 pub(crate) fn output_or_stop(mut child: std::process::Child, stop: &std::sync::atomic::AtomicBool, most: Duration) -> std::io::Result<std::process::Output> {
@@ -1677,7 +1681,10 @@ pub(crate) fn output_or_stop(mut child: std::process::Child, stop: &std::sync::a
         std::thread::spawn(move || {
             let mut all = Vec::new();
             if let Some(mut f) = from {
-                let _ = f.read_to_end(&mut all);
+                let _ = f.by_ref().take(OUTPUT_MOST).read_to_end(&mut all);
+                // The rest is read and thrown away: a program that prints for
+                // ever would fill the memory, or wait on a full pipe (5.161).
+                let _ = std::io::copy(&mut f, &mut std::io::sink());
             }
             let _ = tx.send(all);
         });
@@ -1745,7 +1752,7 @@ pub fn web_page(url: &str, stop: &std::sync::atomic::AtomicBool) -> std::result:
     if body.iter().take(4096).any(|b| *b == 0) {
         return Err("That address is a file to download, not a page to read.".into());
     }
-    let html = page_text(&body);
+    let html = crate::localai_letters::page(&body);
     let text = if html.trim_start().starts_with('<') { crate::library::text_of(&html) } else { html };
     let (text, more) = crate::library::clip(&text, 40_000);
     // Kept from the model, which reads the words: these may be opened next.
@@ -1805,16 +1812,6 @@ fn page_links(body: &[u8], url: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// A page's text: UTF-8, or the older Western letters when it plainly isn't.
-fn page_text(body: &[u8]) -> String {
-    let t = String::from_utf8_lossy(body);
-    let odd = t.chars().filter(|c| *c == '\u{fffd}').count();
-    if odd * 400 > body.len() || odd > 0 && String::from_utf8_lossy(&body[..body.len().min(2048)]).to_lowercase().contains("iso-8859-1") {
-        return body.iter().map(|b| *b as char).collect();
-    }
-    t.into_owned()
 }
 
 /// The port a web address uses.
@@ -2818,8 +2815,13 @@ mod tests {
         let v = tidy_args(&json!({ "minutes": "5", "days": 3.0, "seconds": 1.5, "inside_files": "True", "query": "7" }));
         assert_eq!(v, json!({ "minutes": 5, "days": 3, "seconds": 1.5, "inside_files": true, "query": "7" }));
         assert_eq!(tidy_args(&Value::Null), Value::Null);
-        assert_eq!(page_text(b"caf\xe9 cr\xe8me"), "caf\u{e9} cr\u{e8}me");
-        assert_eq!(page_text("café".as_bytes()), "caf\u{e9}");
+        assert_eq!(crate::localai_letters::page(b"caf\xe9 cr\xe8me"), "caf\u{e9} cr\u{e8}me");
+        assert_eq!(crate::localai_letters::page("café".as_bytes()), "caf\u{e9}");
+        // More than anyone can use is not kept.
+        let child = Command::new("sh").args(["-c", "head -c 60000000 /dev/zero"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let o = output_or_stop(child, &std::sync::atomic::AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+        assert!(o.status.success() && o.stdout.len() as u64 == OUTPUT_MOST);
+        assert!(crate::localai_letters::page(b"<meta charset=windows-1251>\xcf\xf0\xe8\xe2\xe5\xf2").ends_with("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"));
         // What an added tool, a helper or the screen says is someone else's text.
         assert!(from_outside("web__fetch") && from_outside("check_helpers") && from_outside("use_computer") && from_outside("read_file"));
         assert!(!from_outside("calculate") && !from_outside("save_file") && !from_outside("more_tools") && !from_outside("set_timer"));

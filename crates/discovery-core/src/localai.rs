@@ -10,6 +10,7 @@
 //!   made/CHAT/               files the model made (Save as a file)
 //!   memory.json, prefs.json
 
+use crate::localai_mend as mend;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -247,6 +248,10 @@ pub fn title_for(text: &str) -> String {
     let mut t = String::new();
     for w in words {
         if t.chars().count() + w.chars().count() > 44 {
+            // One long word: an address, or a language that has no spaces.
+            if t.is_empty() {
+                t = w.chars().take(44).collect();
+            }
             t.push('\u{2026}');
             break;
         }
@@ -357,6 +362,57 @@ pub fn delete_chat(home: &Path, id: &str) {
     forget_waiting(home, id);
 }
 
+// What a program that was ended from outside (signing out, a crash) left
+// behind (5.161). Nothing else ever took it away.
+
+fn temporary_file(home: &Path) -> PathBuf {
+    data_dir(home).join("temporary.json")
+}
+
+/// A temporary chat begins (Some) or is over (None): only its number is
+/// noted, so its files can go even if the app never gets to close it.
+pub fn note_temporary(home: &Path, id: Option<&str>) {
+    let f = temporary_file(home);
+    let _ = match id {
+        Some(id) => save_json(&f, &[id]),
+        None => fs::remove_file(&f).map_err(Into::into),
+    };
+}
+
+/// As the window opens, the only one there is.
+pub fn sweep(home: &Path) {
+    for id in mend::list::<String>(&temporary_file(home)) {
+        // One that is saved after all isn't temporary.
+        if !chats_dir(home).join(format!("{}.json", safe_id(&id))).exists() {
+            delete_chat(home, &id);
+        }
+    }
+    let _ = fs::remove_file(temporary_file(home));
+    for dir in [util::runtime_dir(), PathBuf::from("/dev/shm")] {
+        sweep_scratch(&dir);
+    }
+}
+
+/// Requests and documents on their way to a model, of programs that are gone.
+fn sweep_scratch(dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    const OURS: [&str; 5] = ["discovery-localai-read-", "discovery-localai-", "discovery-local-ai-hearing-", "discovery-mcp-", "discovery-page"];
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // The name ends in the time, the program's number and a count (new_id).
+        let Some(rest) = OURS.iter().find_map(|o| name.strip_prefix(o)) else { continue };
+        let numbers: Vec<Option<u32>> = rest.split('.').next().unwrap_or("").split('-').map(|n| n.parse().ok()).collect();
+        let [Some(_), Some(pid), Some(_)] = numbers[..] else { continue };
+        let Ok(m) = e.path().symlink_metadata() else { continue };
+        if m.uid() != me || Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        let _ = if m.is_dir() { fs::remove_dir_all(e.path()) } else { fs::remove_file(e.path()) };
+    }
+}
+
 /// Something typed or added and not sent yet. It stays for when the person
 /// comes back to that chat, also after the app was closed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -372,7 +428,7 @@ pub struct Unsent {
 pub type AllUnsent = std::collections::BTreeMap<String, Unsent>;
 
 pub fn load_unsent(home: &Path) -> AllUnsent {
-    let mut all: AllUnsent = load_json(&data_dir(home).join("unsent.json")).unwrap_or_default();
+    let mut all: AllUnsent = mend::object(&data_dir(home).join("unsent.json"));
     for u in all.values_mut() {
         // Only files that are still there, and only ones kept by the app.
         let dir = attachments_dir(home, &u.chat);
@@ -420,11 +476,23 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
 pub fn tidy_old(home: &Path, keep_days: u32) {
+    tidy_old_when(home, keep_days, Path::new("/run/systemd/timesync/synchronized").exists());
+}
+
+fn tidy_old_when(home: &Path, keep_days: u32, clock_is_right: bool) {
     if keep_days == 0 || !prefs_readable(home) {
         return;
     }
-    let cut = util::now_unix() - keep_days as i64 * 86_400;
-    for c in list_chats(home) {
+    let now = util::now_unix();
+    let cut = now - keep_days as i64 * 86_400;
+    let chats = list_chats(home);
+    // A computer whose clock woke up years ahead (an empty clock battery)
+    // would find every chat too old. Two months without one chat: only once
+    // the time is known to be right.
+    if !clock_is_right && !chats.iter().any(|c| (now - c.updated).abs() < 60 * 86_400) {
+        return;
+    }
+    for c in chats {
         if c.project.is_empty() && !c.pinned && c.updated < cut {
             // The lightweight listing only verifies the metadata. Preserve the
             // old full-chat validation before any destructive retention action.
@@ -586,15 +654,19 @@ pub fn project_files(home: &Path, id: &str) -> Vec<PathBuf> {
 }
 
 pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
+    let shown = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match fs::metadata(src) {
+        Ok(m) if m.is_file() => {}
+        Ok(m) if m.is_dir() => crate::bail!("{shown} is a folder. Add the files in it instead."),
+        Ok(_) => crate::bail!("{shown} isn't an ordinary file, so it can't be added."),
+        Err(_) => crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it."),
+    }
     let dir = project_files_dir(home, id);
     fs::create_dir_all(&dir)?;
     let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let dst = tools::unique(&dir.join(name));
     // Project context may be read while the background copy is running.
-    let temp = dir.with_file_name(new_id(".adding-"));
-    let result = fs::copy(src, &temp).and_then(|_| fs::rename(&temp, &dst));
-    if result.is_err() { let _ = fs::remove_file(&temp); }
-    result?;
+    util::copy_whole(src, &dst)?;
     Ok(dst)
 }
 
@@ -639,32 +711,53 @@ pub struct Note {
 }
 
 pub fn memory(home: &Path) -> Vec<Note> {
-    load_json(&data_dir(home).join("memory.json")).unwrap_or_default()
+    mend::list(&data_dir(home).join("memory.json"))
 }
 
-pub fn save_memory(home: &Path, notes: &[Note]) -> Result<()> {
-    save_json(&data_dir(home).join("memory.json"), &notes)
+/// The notes as they are now, for a change to them: a chat, a job at night
+/// and Settings can all make one at once.
+fn change_memory(home: &Path, change: impl FnOnce(&mut Vec<Note>) -> Result<()>) -> Result<()> {
+    let f = data_dir(home).join("memory.json");
+    let _turn = mend::turn(&data_dir(home).join("memory.lock"))?;
+    let mut m: Vec<Note> = mend::read_list(&f)?;
+    let before = m.clone();
+    change(&mut m)?;
+    if m == before {
+        return Ok(());
+    }
+    save_json(&f, &m)
+}
+
+/// Remove this note, wherever it is in the list by now.
+pub fn forget_note(home: &Path, note: &Note) -> Result<()> {
+    change_memory(home, |m| {
+        m.retain(|n| n != note);
+        Ok(())
+    })?;
+    mend::drop_copy(&data_dir(home).join("memory.json"));
+    Ok(())
 }
 
 const NOTES_MOST: usize = 100;
 const NOTE_LONGEST: usize = 500;
 
 pub fn remember(home: &Path, text: &str) -> Result<()> {
-    let mut m = memory(home);
     let t = text.trim().to_string();
     if t.chars().count() > NOTE_LONGEST {
         return Err(util::Error(format!("That note is too long to keep (at most {NOTE_LONGEST} letters). Make it shorter, or two notes.")));
     }
-    if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
-        return Ok(());
-    }
-    // Every chat begins by reading them all, so they can't go on for ever.
-    // None is dropped unasked (5.159).
-    if m.len() >= NOTES_MOST {
-        return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
-    }
-    m.push(Note { text: t, when: util::now_unix() });
-    save_memory(home, &m)
+    change_memory(home, |m| {
+        if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
+            return Ok(());
+        }
+        // Every chat begins by reading them all, so they can't go on for ever.
+        // None is dropped unasked (5.159).
+        if m.len() >= NOTES_MOST {
+            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
+        }
+        m.push(Note { text: t, when: util::now_unix() });
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------- settings
@@ -856,7 +949,26 @@ fn prefs_readable(home: &Path) -> bool {
 }
 
 pub fn load_prefs(home: &Path) -> Prefs {
-    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
+    let (mut p, known) = match mend::read_object::<Prefs>(&data_dir(home).join("prefs.json")) {
+        Ok((p, None)) => return p,
+        Ok((p, Some(known))) => (p, known),
+        Err(_) => (Prefs::default(), Vec::new()),
+    };
+    // Damaged: what can still be read counts (5.161). Of the rest, two are
+    // the careful choice rather than the usual one, since the next change in
+    // Settings saves them for good: no chat is deleted, nothing goes online.
+    if !known.iter().any(|k| k == "keep_days") {
+        p.keep_days = 0;
+    }
+    if !known.iter().any(|k| k == "offline") {
+        p.offline = true;
+    }
+    p
+}
+
+/// The settings are there but not whole (`load_prefs` gives what is left).
+pub fn prefs_damaged(home: &Path) -> bool {
+    !prefs_readable(home)
 }
 
 pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
@@ -886,6 +998,10 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
     if meta.is_dir() {
         crate::bail!("{shown} is a folder. Add the files in it instead, or share the folder in Settings \u{203a} Tools \u{203a} Your folders.");
     }
+    // A pipe or a device never comes to an end.
+    if !meta.is_file() {
+        crate::bail!("{shown} isn't an ordinary file, so it can't be added.");
+    }
     if meta.len() > 50 << 20 {
         crate::bail!("{} is over 50 MB, too big to add to a chat.", src.display());
     }
@@ -893,10 +1009,7 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
     fs::create_dir_all(&dir)?;
     let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let dst = tools::unique(&dir.join(&name));
-    if let Err(e) = fs::copy(src, &dst) {
-        let _ = fs::remove_file(&dst);
-        return Err(e.into());
-    }
+    util::copy_whole(src, &dst)?;
     Ok(Attachment { name, path: dst.display().to_string(), image: is_image(&dst) })
 }
 
@@ -1001,13 +1114,14 @@ fn doc_bytes(p: &Path, stamp: &FileStamp, stop: &AtomicBool)
 }
 
 fn doc_text(bytes: Vec<u8>, plain: bool) -> ExtractResult {
-    if plain && bytes.iter().take(8000).any(|&c| c == 0) {
+    use crate::localai_letters as letters;
+    if plain && !letters::wide(&bytes) && bytes.iter().take(8000).any(|&c| c == 0) {
         return Err(ExtractError::Unsupported);
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = if plain { letters::text(&bytes) } else { String::from_utf8_lossy(&bytes).into_owned() };
     if text.len() > DOC_TEXT_LIMIT { return Err(ExtractError::TooLarge); }
     if text.trim().is_empty() { return Err(ExtractError::Empty); }
-    Ok(Arc::from(text.as_ref()))
+    Ok(Arc::from(text))
 }
 
 /// Converter scratch files belong only to this operation, in RAM-backed
@@ -1911,7 +2025,11 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
     if let Some(imp) = offers().into_iter().find(|o| o.id == id).and_then(|o| o.import) {
         return crate::localai_import::import(id, &imp, stop, progress);
     }
-    pull_from(OLLAMA, id, 5, stop, progress)
+    pull_from(OLLAMA, id, 5, stop, progress)?;
+    // Ollama doesn't wait for the drive: a power cut soon after left a model
+    // that was listed and had holes in it, which Get never looks at again.
+    util::settle_all();
+    Ok(())
 }
 
 /// The download itself, from the engine at `base`. A dropped connection (the
@@ -2190,7 +2308,15 @@ fn file_share(m: &Msg, room: usize) -> usize {
 
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, tools: bool, cache: &ExtractionCache, stop: &AtomicBool) -> String {
-    let mut t = m.text.clone();
+    // A book pasted into the question box: the engine would quietly drop its
+    // beginning (5.161). What it asks stands before or after it.
+    let mut t = if m.user && tokens_of(&m.text) > room * 6 / 10 {
+        let n = m.text.chars().count();
+        let ask: String = m.text.chars().take(400).chain([' ']).chain(m.text.chars().skip(n.saturating_sub(400))).collect();
+        crate::localai_read::fitting(&m.text, &ask, room * 2, None)
+    } else {
+        m.text.clone()
+    };
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
@@ -3742,7 +3868,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 emit(Event::Text(t.to_string()));
             }
             for tc in d["tool_calls"].as_array().cloned().unwrap_or_default() {
+                // No answer has this many; a wrong number would fill the memory.
                 let i = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                if i >= 256 {
+                    continue;
+                }
                 while calls.len() <= i {
                     calls.push(Default::default());
                     notes.push(Value::Null);
@@ -4190,6 +4320,9 @@ mod tests {
         assert_eq!(title_for("\n\n  hi  "), "Hi");
         assert!(title_for(&"word ".repeat(40)).ends_with('\u{2026}'));
         assert_eq!(title_for(""), "New chat");
+        // Languages without spaces, and a long address: their beginning.
+        let t = title_for(&"\u{6211}\u{60f3}\u{77e5}\u{9053}".repeat(20));
+        assert!(t.starts_with('\u{6211}') && t.ends_with('\u{2026}') && t.chars().count() == 45, "{t}");
         let file = Msg { attachments: vec![Attachment { name: "garden_plan 2026.pdf".into(), ..Default::default() }], ..Msg::ask("") };
         assert_eq!(title_of(&file), "Garden plan 2026");
     }
@@ -4313,6 +4446,13 @@ mod tests {
         save_prefs(&h, &Prefs { computer: true, ..load_prefs(&h) }).unwrap();
         assert!(say(&job).contains("Call use_computer now"));
         assert!(user_text(&job, &h, "c", true, 16_384, true, &cache, &stop).contains("in this chat"));
+        // A book pasted into the question box: its beginning and the question
+        // at its end are both there, and it leaves room for the answer.
+        for line in ["The usual rules hold in the hall. ", "\u{5927}\u{5385}\u{91cc}\u{901a}\u{5e38}\u{7684}\u{89c4}\u{5219}\u{90fd}\u{9002}\u{7528}\u{3002}"] {
+            let t = say(&Msg::ask(format!("Rules of the house\n\n{}\n\nWho wrote these rules?", line.repeat(20_000))));
+            assert!(t.starts_with("[Only parts") && t.contains("Rules of the house") && t.contains("Who wrote these rules?"), "{}", &t[..200]);
+            assert!(tokens_of(&t) < 16_384 * 6 / 10, "{}", tokens_of(&t));
+        }
         assert_eq!(say(&Msg { at: 0, ..t }), "How long until 5 pm?");
         // Chats kept by earlier builds still open, and new ones stay small.
         let old: Msg = serde_json::from_str(r#"{"user":true,"text":"hello"}"#).unwrap();
@@ -4384,7 +4524,7 @@ mod tests {
         fs::write(&path, r#"{"id":"unreadable","title":"Old","updated":1,"msgs":"not a transcript"}"#).unwrap();
         assert_eq!(list_chats(&h).len(), 1);
         assert!(load_chat(&h, "unreadable").is_none());
-        tidy_old(&h, 30);
+        tidy_old_when(&h, 30, true);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&h);
     }
@@ -4418,7 +4558,10 @@ mod tests {
         let mut keep = c.clone();
         keep.updated = 1;
         save_chat(&h, &keep).unwrap();
-        tidy_old(&h, 30);
+        // Every chat too old at once: that may be the clock, not the chats.
+        tidy_old_when(&h, 30, false);
+        assert_eq!(list_chats(&h).len(), 2);
+        tidy_old_when(&h, 30, true);
         let left = list_chats(&h);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, c.id);
@@ -4465,6 +4608,46 @@ mod tests {
     }
 
     #[test]
+    fn what_an_ended_program_left_is_taken_away() {
+        let h = tmp_home("sweep");
+        let gone = h.join("scratch");
+        fs::create_dir_all(gone.join(format!("discovery-localai-read-5-{}-0", u32::MAX))).unwrap();
+        for n in [format!("discovery-localai-5-{}-0.json", u32::MAX), format!("discovery-localai-5-{}-0.json", std::process::id()), "discovery-local-ai.now".into(), "discovery-localai-notes.json".into()] {
+            fs::write(gone.join(n), "words").unwrap();
+        }
+        sweep_scratch(&gone);
+        let mut left: Vec<String> = fs::read_dir(&gone).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), 3, "{left:?}");
+        // A temporary chat's files, and never those of one that was saved.
+        let mut kept = Chat::new("", "m", 1);
+        kept.msgs.push(Msg::ask("hello"));
+        save_chat(&h, &kept).unwrap();
+        for id in [kept.id.as_str(), "private"] {
+            fs::create_dir_all(attachments_dir(&h, id)).unwrap();
+            fs::write(attachments_dir(&h, id).join("letter.txt"), "secret").unwrap();
+            note_temporary(&h, Some(id));
+            sweep(&h);
+        }
+        assert!(attachments_dir(&h, &kept.id).join("letter.txt").exists() && !attachments_dir(&h, "private").exists());
+        assert!(!temporary_file(&h).exists());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_pipe_is_not_waited_on() {
+        let h = tmp_home("pipe");
+        fs::create_dir_all(&h).unwrap();
+        let p = h.join("pipe");
+        assert!(Command::new("mkfifo").arg(&p).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h2, p2) = (h.clone(), p.clone());
+        std::thread::spawn(move || tx.send((attach(&h2, "c", &p2).is_err(), add_project_file(&h2, "p", &p2).is_err())));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok((true, true)));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn damaged_settings_never_delete_old_chats() {
         let h = tmp_home("damaged-prefs");
         let mut chat = Chat::new("", "m", 1);
@@ -4474,7 +4657,7 @@ mod tests {
         old.updated = 1;
         save_json(&chats_dir(&h).join(format!("{}.json", chat.id)), &old).unwrap();
         fs::write(data_dir(&h).join("prefs.json"), "not json").unwrap();
-        tidy_old(&h, 365);
+        tidy_old_when(&h, 365, true);
         assert!(load_chat(&h, &chat.id).is_some());
         let _ = fs::remove_dir_all(&h);
     }
