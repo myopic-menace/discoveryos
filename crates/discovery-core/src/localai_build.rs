@@ -802,6 +802,13 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
     (hit > 0 || lines.iter().any(|l| l.starts_with("function ") || l.starts_with("async function "))).then(|| t.join("\n") + "\n")
 }
 
+/// The only other file of code that has these lines, word for word.
+fn in_another(f: &Files, not: &str, find: &str) -> Option<String> {
+    let mut at = f.iter().filter(|(n, t)| *n != not && !is_test(n) && find.trim().len() > 12 && t.matches(find.trim_end()).count() == 1).map(|x| x.0.clone());
+    let one = at.next()?;
+    at.next().is_none().then_some(one)
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -836,6 +843,14 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
             match crate::localai_make::replace_one(&t, find, put) {
                 Ok(x) => t = x,
+                Err(_) if kind != Kind::Own && in_another(&out, name, find).is_some() => {
+                    // Right lines under the wrong file's name.
+                    if let Some(n) = in_another(&out, name, find) {
+                        if let Ok(x) = crate::localai_make::replace_one(&out[&n], find, put) {
+                            out.insert(n, x);
+                        }
+                    }
+                }
                 Err(e) => wrong.push(format!("An edit of {name} didn't fit: {}", e.replace(", or look them up with look_in_file", ""))),
             }
         }

@@ -389,3 +389,12 @@ fn a_test_reads_boxes_and_hears_what_else_a_press_could_mean() {
     assert!(t.broken.is_empty() && t.failed.len() == 1, "{:?} {:?}", t.broken, t.failed);
     assert!(t.failed[0].1.contains("Mind:") && t.failed[0].1.contains("Mood 3 of 5") && t.failed[0].1.contains("in the boxes: 73"), "{:?}", t.failed);
 }
+
+#[test]
+fn an_edit_under_the_wrong_name_finds_its_file() {
+    let f = Files::from([("a.js".to_string(), "function one() {\n  return 1;\n}\n".to_string()), ("b-screen.js".to_string(), "function two() {\n  return 2;\n}\n".to_string())]);
+    let go = |w: &str| put_in(Kind::Desktop, &f, &read_answer(&format!("### EDIT: b-screen.js\n```js\n<<<<<<< SEARCH\n{w}\n=======\nfunction one() {{\n  return 11;\n>>>>>>> REPLACE\n```\n"), true), "tests-01.js", &|_| None);
+    let (out, wrong) = go("function one() {\n  return 1;");
+    assert!(wrong.is_empty() && out["a.js"].contains("11") && out["b-screen.js"] == f["b-screen.js"], "{out:?} {wrong:?}");
+    assert_eq!(go("function none() {\n  return 1;").1.len(), 1);
+}
