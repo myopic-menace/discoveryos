@@ -315,11 +315,14 @@ impl App {
         // Their own code.
         let mut mine: Vec<Item<Msg>> = Vec::new();
         let busy = f.saving.is_some();
-        let save = if let Some((w, _)) = &f.saving { row![small(w.clone()), btn("Stop", say(ForgeMsg::Stop))].spacing(10).align_y(Alignment::Center).into() } else { go("Save my apps' code", say(ForgeMsg::Save)) };
+        let save = if busy { btn("Stop", say(ForgeMsg::Stop)) } else { go("Save my apps' code", say(ForgeMsg::Save)) };
         mine.push(column![
             ui::beside(self.narrow(), label("Save the code of all your apps", "Everything you have on GitHub, on this computer, so Forge can change your apps without internet. Nothing is ever sent to GitHub, and what you changed here is never written over."), Some(save)),
             row![body("GitHub name"), ui::named("github", field("Like octocat", &f.settings.github).on_input(|t| Msg::Forge(ForgeMsg::Name(t))).on_submit(|_| Msg::Forge(ForgeMsg::Save)))].spacing(10).align_y(Alignment::Center),
         ].spacing(12).into());
+        if let Some((w, _)) = &f.saving {
+            mine.push(column![small(w.clone())].into());
+        }
         if let Some(e) = &f.error {
             mine.push(column![body(e.clone()).tone(Tone::Warn)].into());
         }
