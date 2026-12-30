@@ -309,6 +309,9 @@ impl App {
         c = c.push(body("Forge makes apps without any of these. Each one is your choice, works without internet once it's here, and can be removed again."));
         c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
         c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
+        for g in discovery_core::localai_guides::Guide::ALL {
+            c = c.push(self.kit_card(g.key(), g.about()));
+        }
 
         // Their own code.
         let mut mine: Vec<Item<Msg>> = Vec::new();

@@ -7441,12 +7441,8 @@ fn ai_kit(home: &Path, rest: &[String]) -> Result<u8> {
                     said = pct;
                     if pct < 100 {
                         println!("  {pct}% of {}", util::human_size(all));
-                    } else {
-<<<<<<< HEAD
-                        println!("Making it ready: this computer builds a first app with it. That can take some minutes, once.");
-=======
+                    } else if a.finish.is_some() {
                         println!("Making it ready: this computer builds a first app with it. That takes some minutes, once.");
->>>>>>> origin/claude/project-thread-6p3esw
                     }
                 }
             })
