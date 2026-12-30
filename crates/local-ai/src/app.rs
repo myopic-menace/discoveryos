@@ -1966,7 +1966,7 @@ impl App {
 
     fn tell(&self, title: &str, body: &str) {
         if !cfg!(test) {
-            extras::notify(title, body);
+            let _ = extras::notify_soon(title, body);
         }
     }
 
@@ -3057,7 +3057,8 @@ impl App {
                 }
             }
             Msg::ProjFiles(id, files) => {
-                if self.sheet != Sheet::Project(id.clone()) || files.is_empty() || self.copying_project { return Task::none(); }
+                // Its panel may have been closed while the files were picked.
+                if !self.projects.iter().any(|p| p.id == id) || files.is_empty() || self.copying_project { return Task::none(); }
                 self.copying_project = true;
                 let home = self.home.clone();
                 let (tx, rx) = iced::futures::channel::oneshot::channel();
@@ -5907,7 +5908,8 @@ impl cosmic::Application for App {
     }
 
     fn view(&self) -> Element<'_, Msg> {
-        self.page()
+        // The list of chats isn't told when the pointer leaves it for the page.
+        mouse_area(self.page()).on_enter(Msg::HoverChat(None)).into()
     }
 
     /// A window on its way out, already replaced by another.
