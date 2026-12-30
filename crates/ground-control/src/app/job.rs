@@ -248,6 +248,7 @@ impl App {
     /// Run a discovery command in a panel on `page`.
     pub fn start_job(&mut self, page: Page, title: &str, args: &[&str]) -> Task<Msg> {
         if !self.free() || self.upd.running {
+            self.say_not_now(page);
             return Task::none();
         }
         self.page = page;
@@ -311,6 +312,10 @@ impl App {
         job.ask = None;
         let page = job.page;
         let stopped = job.stage == Stage::Stopping;
+        // The word about closing the window (CloseRequested) is over.
+        if self.close_after && self.note.as_ref().is_some_and(|n| n.0 == page) {
+            self.note = None;
+        }
         self.reread();
         match code {
             0 if job.is_upgrade() => {
@@ -333,6 +338,8 @@ impl App {
                 };
                 job.stage = Stage::Failed(why_words(&why));
                 self.job = Some(job);
+                // Closing the window must not take the reason along.
+                self.close_after = false;
             }
         }
         if self.close_after {
@@ -510,6 +517,23 @@ mod tests {
         w.page = Page::Tools;
         w.job = Some(job(args));
         w
+    }
+
+    #[test]
+    fn a_result_waits_on_its_page_until_it_is_seen() {
+        let mut w = with(&["fix", "sound"]);
+        let _ = w.update(Msg::Go(Page::Home));
+        w.job.as_mut().unwrap().stage = Stage::Failed("It broke.".into());
+        // Looking around elsewhere does not lose it.
+        let _ = w.update(Msg::Go(Page::Updates));
+        assert!(w.job.is_some());
+        let shown = |w: &App| w.nav.iter().filter_map(|i| w.nav.text(i)).any(|t| t == "Fix a problem (finished)");
+        assert!(shown(&w), "{:?}", w.nav.iter().filter_map(|i| w.nav.text(i)).collect::<Vec<_>>());
+        let _ = w.update(Msg::Go(Page::Tools));
+        assert!(w.job.is_some() && !shown(&w));
+        // Seen, and left: it makes way.
+        let _ = w.update(Msg::Go(Page::Home));
+        assert!(w.job.is_none());
     }
 
     /// The real pipes: a stand-in command asks, is answered, and is stopped.

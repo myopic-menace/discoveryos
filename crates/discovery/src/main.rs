@@ -5626,7 +5626,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }),
         Some("off") => as_root(args, || {
             readonly::set(false)?;
-            println!("System files stay writable, as before build 5. Turn it back on with: sudo discovery read-only on");
+            println!("System files stay writable. Turn it back on with: sudo discovery read-only on");
             Ok(0)
         }),
         Some("unlock") => as_root(args, || {
