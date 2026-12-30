@@ -30,6 +30,8 @@ struct Before {
 pub struct Bring {
     pub sources: Vec<Source>,
     looking: bool,
+    /// A drive came or went while the last look was still going.
+    again: bool,
     /// The step has been shown with the drives that are here now.
     seen: bool,
     /// Drive, computer and person.
@@ -263,18 +265,22 @@ impl App {
     pub(super) fn bring_do(&mut self, what: Do) -> Task<Msg> {
         match what {
             Do::Drives => {
-                if !self.bring.looking && !self.demo {
+                if self.bring.looking {
+                    // That look may have started before this drive was there.
+                    self.bring.again = true;
+                } else if !self.demo {
                     self.bring.looking = true;
                     return ask(vec!["find".into()], None, Do::Found);
                 }
             }
             Do::Found(found) => {
                 self.bring.looking = false;
+                let next = if std::mem::take(&mut self.bring.again) { Task::done(Msg::Bring(Do::Drives)) } else { Task::none() };
                 // An older answer must not change what an installation uses.
                 if matches!(self.step, Step::Installing | Step::Done) {
                     return Task::none();
                 }
-                let Ok(found) = found else { return Task::none() };
+                let Ok(found) = found else { return next };
                 let known: BTreeSet<&str> = self.bring.sources.iter().flat_map(|s| [s.uuid.as_str(), s.luks_uuid.as_str()]).collect();
                 if found.iter().any(|s| !known.contains(s.uuid.as_str())) && self.step != Step::Restore {
                     self.bring.seen = false;
@@ -288,6 +294,7 @@ impl App {
                 if self.step == Step::Restore && !self.bring_offered() {
                     self.step = Step::Region;
                 }
+                return next;
             }
             Do::Fresh => {
                 self.bring_reset();

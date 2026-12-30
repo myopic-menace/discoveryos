@@ -3223,6 +3223,12 @@ fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
         eprintln!();
         return Ok(1);
     }
+    // Going back to an earlier version: this one keeps what is added to it now.
+    if let Some(c) = State::load(l).chosen.filter(|c| deploy::booted_id().is_ok_and(|b| b != *c)) {
+        eprintln!();
+        eprintln!("The computer goes back to the version from {} at the next restart. That one won't have this change.", deploy::id_when(&c));
+        eprintln!();
+    }
     // The copy is a convenience: failing to take it never blocks the change.
     let what = std::env::var("DISCOVERY_WHAT").unwrap_or_else(|_| parent_command());
     match undo::take(l, &what) {

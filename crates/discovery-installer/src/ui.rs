@@ -999,6 +999,9 @@ impl App {
                     return self.probe_drive(i);
                 }
             }
+            // An answer from before the drives were looked for again: another
+            // drive may have that place in the list now.
+            Msg::Probed(i, Some(d)) if self.drives.get(i).is_none_or(|x| x.path != d.path) => {}
             Msg::Probed(i, d) => {
                 // A slower answer for a drive picked earlier must not end the wait for this one.
                 if self.probing == Some(i) {
