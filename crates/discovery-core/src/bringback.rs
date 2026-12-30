@@ -713,6 +713,34 @@ fn make_way(from: &Path, rel: &Path, to: &To, rules: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A power cut can leave a file under its name that is not whole. It has the
+/// backup's own time and is shorter: that one goes, to be copied afresh.
+/// Anything else that is here was here before, or was changed since, and
+/// stays, however old it is.
+fn drop_cut_short(from: &Path, rel: &Path, to: &To, rules: &[String]) -> Result<()> {
+    let mut both = Vec::new();
+    let mut todo = vec![rel.to_path_buf()];
+    while let Some(r) = todo.pop() {
+        if is_left_out(&r, rules) {
+            continue;
+        }
+        let Ok(m) = fs::symlink_metadata(from.join(&r)) else { continue };
+        if m.is_dir() {
+            todo.extend(fs::read_dir(from.join(&r)).into_iter().flatten().flatten().map(|e| r.join(e.file_name())));
+        } else if m.is_file() {
+            both.push((to.home.join(&r), m.len(), m.mtime()));
+        }
+    }
+    let _as = AsUser::enter(to.uid, to.gid)?;
+    for (here, len, time) in both {
+        // (FAT keeps times to two seconds.)
+        if fs::symlink_metadata(&here).is_ok_and(|h| h.is_file() && h.len() < len && (h.mtime() - time).abs() <= 2) {
+            let _ = fs::remove_file(here);
+        }
+    }
+    Ok(())
+}
+
 /// Folders of the backup that are links in the home folder here (a big folder
 /// moved to another drive, say). Nothing is copied through them: older rsyncs
 /// follow such a link (3.2.7 does, 3.2.8 does not).
@@ -878,6 +906,9 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
                 continue;
             }
             make_way(&from, r, to, &rules)?;
+            if again {
+                drop_cut_short(&from, r, to, &rules)?;
+            }
             let mut hear = |n: u64| say(done_bytes.saturating_add(n.min(*need)), total);
             let (code, said) = rsync(&from, r, to, &temp, linux, again, &rules, &links, stop, &mut hear)?;
             if stop() && code != 0 {
@@ -925,7 +956,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
 
 /// rsync, as the new account. The one right it has on top is to read any
 /// file: the backup's belong to whatever numbers the old computer used.
-fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String], links: &[PathBuf]) -> Vec<OsString> {
+fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, rules: &[String], links: &[PathBuf]) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if util::is_root() && to.uid != 0 {
         let caps = "-all,+dac_read_search";
@@ -939,9 +970,7 @@ fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool,
         a.push("--modify-window=2".into());
         a.push(if hidden(rel) { "--chmod=D700,F600" } else { "--chmod=D755,F644" }.into());
     }
-    // One that was cut short may have left a file that is not whole: that is
-    // replaced, but never one changed since.
-    a.push(if again { "--update" } else { "--ignore-existing" }.into());
+    a.push("--ignore-existing".into());
     for r in rules {
         a.push(format!("--exclude={r}").into());
     }
@@ -964,7 +993,7 @@ fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool,
 fn rsync(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String], links: &[PathBuf], stop: &dyn Fn() -> bool, hear: &mut dyn FnMut(u64)) -> Result<(i32, String)> {
     use std::io::{BufRead as _, Read as _};
     use std::process::{Command, Stdio};
-    let a = argv(from, rel, to, temp, linux, again, rules, links);
+    let a = argv(from, rel, to, temp, linux, rules, links);
     util::log(&format!("bring back: copying {}{}", rel.display(), if again { " (carrying on)" } else { "" }));
     let mut c = Command::new(&a[0]);
     c.args(&a[1..]).env("LC_ALL", "C").current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1270,7 +1299,8 @@ mod tests {
         let r = Rig::new("resume");
         r.old(".config/a/x", "1");
         r.old("Documents/one", "1");
-        r.old("Pictures/two", "2 whole");
+        let whole = r.old("Pictures/two", "2 whole");
+        r.old("Pictures/three", "from the backup");
         begin(&r.l, &r.pick(), "al").unwrap();
         // The power went in the middle of Pictures: a file is there, not whole.
         let mut j = pending(&r.l).unwrap();
@@ -1280,11 +1310,16 @@ mod tests {
         fs::create_dir_all(r.base.join("home/Pictures")).unwrap();
         fs::write(r.base.join("home/Pictures/two"), "2 w").unwrap();
         let old = fs::File::options().write(true).open(r.base.join("home/Pictures/two")).unwrap();
-        old.set_modified(std::time::UNIX_EPOCH).unwrap();
+        old.set_modified(fs::metadata(&whole).unwrap().modified().unwrap()).unwrap();
+        // An old file of the person's own, with the name of one in the backup.
+        fs::write(r.base.join("home/Pictures/three"), "mine").unwrap();
+        let mine = fs::File::options().write(true).open(r.base.join("home/Pictures/three")).unwrap();
+        mine.set_modified(std::time::UNIX_EPOCH).unwrap();
         assert_eq!(r.go(true, &|| true).unwrap(), End::Later);
         assert!(pending(&r.l).is_some());
         assert!(matches!(r.go(true, &|| false).unwrap(), End::Done(_)));
         assert_eq!(r.home("Pictures/two").unwrap(), "2 whole");
+        assert_eq!(r.home("Pictures/three").unwrap(), "mine", "never overwritten, also after an interruption");
         // Done is done: deleted since, it does not come back by itself.
         assert!(r.home("Documents/one").is_none());
     }

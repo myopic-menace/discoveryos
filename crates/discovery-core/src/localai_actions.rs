@@ -142,11 +142,71 @@ pub fn as_plan(name: &str, args: &Value) -> Option<Value> {
     Some(plan)
 }
 
+/// A list that a model sent as text, as JSON or the way Python writes it
+/// (seen with Qwen 4: "[{'action': 'move', …}]").
+fn listed(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(l) => l.clone(),
+        Value::Object(_) => vec![v.clone()],
+        Value::String(t) => match serde_json::from_str::<Value>(t).or_else(|_| serde_json::from_str(&from_python(t))) {
+            Ok(v) if !v.is_string() => listed(&v),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+fn from_python(t: &str) -> String {
+    let c: Vec<char> = t.chars().collect();
+    let (mut out, mut within, mut i) = (String::new(), None, 0);
+    while i < c.len() {
+        match (within, c[i]) {
+            (None, q @ ('\'' | '"')) => {
+                within = Some(q);
+                out.push('"');
+            }
+            (Some(_), '\\') => {
+                i += 1;
+                match c.get(i) {
+                    Some('\'') => out.push('\''),
+                    Some(x) => out.extend(['\\', *x]),
+                    None => {}
+                }
+            }
+            // An apostrophe in a word ends nothing: 'Dana's list'.
+            (Some(q), x) if x == q && c[i + 1..].iter().find(|x| !x.is_whitespace()).is_none_or(|x| matches!(x, ',' | ':' | ']' | '}')) => {
+                within = None;
+                out.push('"');
+            }
+            (Some(_), '"') => out.push_str("\\\""),
+            (Some(_), '\n') => out.push_str("\\n"),
+            (None, 'N') if c[i..].starts_with(&['N', 'o', 'n', 'e']) => {
+                out.push_str("null");
+                i += 3;
+            }
+            (_, x) => out.push(x),
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn a_plan_sent_as_text_is_read() {
+    let steps = json!([{ "action": "move", "path": "/a/Dana's list.txt", "to": "/a/b.txt" }, { "action": "write_file", "path": "/a/c", "text": "x\n\"y\"" }]);
+    let python = "[{'action': 'move', 'path': '/a/Dana's list.txt', 'to': '/a/b.txt', 'text': None}, {'action': 'write_file', 'path': \"/a/c\", 'text': 'x\\n\"y\"'}]";
+    for sent in [steps.clone(), json!(steps.to_string()), json!(python)] {
+        let p = from_args(&json!({ "steps": sent })).unwrap();
+        assert_eq!((p.steps.len(), p.steps[0].path.as_str(), p.steps[1].text.as_str()), (2, "/a/Dana's list.txt", "x\n\"y\""), "{sent}");
+    }
+    assert!(from_args(&json!({ "steps": "move the files" })).is_err() && from_args(&json!({})).is_err());
+}
+
 /// Read the model's plan from the tool's arguments, or say what's wrong.
 pub fn from_args(args: &Value) -> Result<Plan, String> {
     let summary = args["summary"].as_str().unwrap_or("").trim().to_string();
     let mut steps = Vec::new();
-    for v in args["steps"].as_array().cloned().unwrap_or_default() {
+    for v in listed(&args["steps"]) {
         // Models say "content" or "body" as often as "text".
         let s = Step {
             action: v["action"].as_str().unwrap_or("").trim().into(),

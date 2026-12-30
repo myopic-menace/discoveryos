@@ -837,7 +837,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
             let list = match &args["changes"] {
-                Value::String(t) => serde_json::from_str(t).unwrap_or(Value::Null),
+                Value::String(t) => serde_json::from_str(t).unwrap_or_else(|_| pairs_in(t)),
                 Value::Null if args["find"].is_string() => json!([args]),
                 v => v.clone(),
             };
@@ -3287,4 +3287,30 @@ mod tests {
         assert!(t.steers_away(&c, "fetch__fetch", &json!({ "url": "https://evil.example/?q=9351" })).is_some());
         let _ = std::fs::remove_dir_all(&home);
     }
+}
+
+/// The finds and replaces in a list whose brackets went wrong. None unless
+/// every find has its replace.
+fn pairs_in(t: &str) -> Value {
+    let (mut rest, mut all) = (t, vec![]);
+    while rest.contains("\"find\"") {
+        let mut text_of = |key: &str| -> Option<String> {
+            let after = rest[rest.find(key)? + key.len()..].trim_start().strip_prefix(':')?;
+            let mut read = serde_json::Deserializer::from_str(after).into_iter::<String>();
+            let v = read.next()?.ok()?;
+            rest = &after[read.byte_offset()..];
+            Some(v)
+        };
+        let Some(find) = text_of("\"find\"") else { return Value::Null };
+        let Some(replace) = text_of("\"replace\"") else { return Value::Null };
+        all.push(json!({ "find": find, "replace": replace }));
+    }
+    if all.is_empty() { Value::Null } else { Value::Array(all) }
+}
+
+#[test]
+fn a_muddled_list_of_changes_is_read() {
+    let t = r#"[{"find": "a, \"b\"", "replace": "c"}], "name": "x.xlsx"}, {"find": "d", "replace": ""}]"#;
+    assert_eq!(pairs_in(t), json!([{ "find": "a, \"b\"", "replace": "c" }, { "find": "d", "replace": "" }]));
+    assert!(pairs_in(r#"[{"find": "a"}"#).is_null() && pairs_in("change a to b").is_null());
 }

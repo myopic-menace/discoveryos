@@ -118,10 +118,12 @@ check "finalize again is harmless" '"$BIN" finalize && [ -f "$E/discovery-$V2+3.
 
 echo "3. After a good start"
 export DISCOVERY_BOOTED="$V2"; R="$N"
+mkdir -p "$T/state/app-drive-in/objects"; echo x > "$T/state/app-drive-in/objects/1"   # the power went during a copy from a USB drive
 "$BIN" cleanup --after-boot
 check "no clean-up while the version is unproven" '[ -d "$T/state/etc-base/$V2" ]'
 mv "$E/discovery-$V2+3.efi" "$E/discovery-$V2.efi"   # the boot loader marks it good
 "$BIN" cleanup --after-boot
+check "what a cut copy from a USB drive left is cleared" '[ ! -e "$T/state/app-drive-in" ]'
 check "carry-over record removed once proven" '[ ! -d "$T/state/etc-base/$V2" ]'
 check "both versions kept" '[ "$(versions)" = "$V1 $V2 " ]'
 check "up to date now" '"$BIN" update 2>&1 | grep -q "up to date"'
@@ -200,6 +202,15 @@ check "a version that is gone from the drive is no longer in the record" '! grep
 check "nor are the settings that were kept for it" '[ ! -e "$T/state/etc-base/20200101.000000" ]'
 check "and every version that is there still is" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ] && grep -q "\"$V2\"" "$T/state/state.json" && grep -q "\"$V3\"" "$T/state/state.json" && grep -q "\"$V6\"" "$T/state/state.json"'
 
+echo "8b. Power lost right after the switch, and the old version started once more"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update before the cut switch"
+X=$(staged); "$BIN" finalize
+python3 -c "import json;p='$T/state/state.json';s=json.load(open(p));s['staged']='$X';s['chosen']='$V6';json.dump(s,open(p,'w'))"
+echo "after-the-cut" > "$T/top/@sys/$V6/etc/hostname"
+check "a setting changed there still comes along" '"$BIN" finalize && [ -z "$(staged)" ] && [ "$(field chosen)" = None ] && [ "$(cat $T/top/@sys/$X/etc/hostname)" = after-the-cut ]'
+rm -f "$E/discovery-$X+3.efi"; "$BIN" cleanup > /dev/null
+check "and that version is gone again" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ]'
+
 echo "9. Startup image rebuilt in place"
 head -c 9700000 /dev/urandom > "$T/rebuilt.efi"
 DISCOVERY_UKI="$T/rebuilt.efi" "$BIN" publish-startup-image > /dev/null
@@ -239,6 +250,8 @@ touch "$R6/usr/bin/htop"; echo "colors" > "$R6/etc/htoprc"       # what the pack
 "$BIN" guard --after
 echo "renamed-later" > "$R6/etc/hostname"                         # what the person did afterwards
 check "the change is listed by its command" '"$BIN" undo --list | grep -q "pacman -S htop"'
+cp "$R6/etc/fstab" "$T/fstab" 2>/dev/null || : > "$T/fstab"
+printf '%s\n' 'UUID=12-34  /mnt/My\040Files  ext4  defaults,nofail  0 2  # discovery-drive' >> "$R6/etc/fstab"; mkdir -p "$R6/mnt/My Files"
 sleep 1; "$BIN" undo > "$T/out12b" 2>&1 || { cat "$T/out12b"; fail "undo ran"; }
 VU=$(staged); U="$T/top/@sys/$VU"
 check "the undone version lacks what was installed" '[ -n "$VU" ] && [ ! -e "$U/usr/bin/htop" ] && [ ! -e "$U/etc/htoprc" ]'
@@ -247,6 +260,8 @@ check "the undone version has its own name and startup image" '[ "$(cat $U/etc/d
 check "installing more is refused until the restart" '! "$BIN" guard 2>/dev/null'
 "$BIN" finalize
 check "settings changed after the package change are carried over" '[ "$(cat $U/etc/hostname)" = renamed-later ]'
+check "a drive opened at startup since then has its folder" 'grep -q My "$U/etc/fstab" && [ -d "$U/mnt/My Files" ]'
+cp "$T/fstab" "$R6/etc/fstab"
 check "settings the package change made are not" '[ ! -e "$U/etc/htoprc" ]'
 "$BIN" update --cancel > /dev/null 2>&1 || true
 rm -f "$E/discovery-$VU+3.efi"; "$BIN" cleanup > /dev/null   # drop the undone version again

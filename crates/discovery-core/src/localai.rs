@@ -3879,6 +3879,11 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
         return Some(NotDone::Plan);
     }
+    // "Shall I go ahead?", with nothing laid out: the card is what asks.
+    let last: String = t.trim_end().rsplit('\n').next().unwrap_or("").to_string();
+    if !planned && !acted && asks_back && q_has(&["move", "rename", "sort", "tidy"]) && ["go ahead", "proceed", "shall i do", "should i do", "want me to do"].iter().any(|w| last.contains(w)) {
+        return Some(NotDone::Plan);
+    }
     // "Make me a spreadsheet", not "write a summary of this PDF".
     let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
@@ -6038,6 +6043,8 @@ mod tests {
         assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
+        assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
         assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);

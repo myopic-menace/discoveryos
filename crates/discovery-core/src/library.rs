@@ -590,7 +590,9 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
         if !fs::symlink_metadata(&part).map(|m| m.is_file()).unwrap_or(false) {
             crate::bail!("{} is not a plain file; left as it is", part.display());
         }
-        fs::rename(&part, &done)?;
+        // On the drive before the old edition goes: after a power cut only
+        // the new one would be left, short, and nothing would fetch it again.
+        crate::setup::finish_download(&part, &done)?;
         // The new file belongs to whoever owned the old one.
         use std::os::unix::fs::MetadataExt;
         if let Ok(m) = fs::symlink_metadata(&z.path) {
