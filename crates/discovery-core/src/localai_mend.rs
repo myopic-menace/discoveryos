@@ -86,7 +86,11 @@ fn fields(text: &str) -> Map<String, Value> {
             Some(match value_at(after) {
                 Some((v, after)) => (k, v, after),
                 // Cut off inside a list: what came before the cut is still good.
-                None if after.starts_with('[') => (k, Value::Array(entries(after, None)), after),
+                None if after.starts_with('[') => {
+                    // As far as the next field of the object, whose lines are set in less.
+                    let end = ["\n  ]", "\n  \""].iter().filter_map(|e| after.find(e)).min().unwrap_or(after.len());
+                    (k, Value::Array(entries(&after[..end], Some("\n    {"))), after)
+                }
                 None => return None,
             })
         })();

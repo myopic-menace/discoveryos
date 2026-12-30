@@ -573,8 +573,8 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         let (mut chunks, mut skipped) = if m.len() > MAX_FILE_BYTES {
             (Vec::new(), "Too big to read for the search.".to_string())
         } else {
-            match localai::index_text(p, stop) {
-                Ok(t) => (passages(&t), String::new()),
+            match read_apart(|| localai::index_text(p, stop).map(|t| passages(&t))) {
+                Ok(found) => (found, String::new()),
                 Err(ExtractError::Cancelled) => {
                     next = i;
                     break;
@@ -651,6 +651,12 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
     prog.when = util::now_unix();
     report(&prog, say);
     Ok(read)
+}
+
+/// One file the reader trips over is passed by, like any other that can't be
+/// read: it must not end the reading of all the others, every night again.
+fn read_apart(read: impl FnOnce() -> std::result::Result<Vec<Chunk>, ExtractError> + Send) -> std::result::Result<Vec<Chunk>, ExtractError> {
+    util::caught_apart(read).unwrap_or(Err(ExtractError::Unreadable))
 }
 
 /// Carry over the old passages of files not read in this run.
@@ -748,7 +754,7 @@ pub fn start(_home: &Path, get: bool) -> bool {
         let mut c = Command::new("nice");
         c.args(["-n", "15"]).args(&args).process_group(0);
         quiet(&mut c);
-        ok = c.spawn().is_ok();
+        ok = util::let_go(&mut c).is_some();
     }
     if ok {
         // The night update, from now on (the timer is shipped switched off).
@@ -834,7 +840,7 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
     let meta = dir(home).join("meta.json");
     let m = fs::metadata(&meta).ok()?;
     let stamp = (mtime_of(&m), m.len());
-    let mut c = CACHE.lock().ok()?;
+    let mut c = util::held(&CACHE);
     if let Some((h, t, l, s)) = c.as_ref() {
         if h == home && (*t, *l) == stamp {
             return Some(s.clone());
@@ -869,6 +875,12 @@ mod tests {
         // Lists kept by earlier builds still open.
         let old: FileEntry = serde_json::from_str(r#"{"path":"/a","len":1,"mtime":1,"first":0,"count":0,"skipped":"x"}"#).unwrap();
         assert!(try_again(&old, "pdf", 0));
+    }
+
+    #[test]
+    fn a_file_the_reader_trips_over_is_passed_by() {
+        assert!(read_apart(|| panic!("a test")).is_err());
+        assert_eq!(read_apart(|| Ok(Vec::new())).map(|c| c.len()).ok(), Some(0));
     }
 
     #[test]

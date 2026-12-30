@@ -66,7 +66,7 @@ pub struct Kind {
 }
 
 /// Every job, in the order they are listed.
-pub const KINDS: &[Kind] = &[NOTES];
+pub const KINDS: &[Kind] = &[NOTES, crate::localai_movies::DROP, crate::localai_book::DROP];
 
 /// A file and its job. Everything in it is for the job to read.
 pub struct Work<'a> {

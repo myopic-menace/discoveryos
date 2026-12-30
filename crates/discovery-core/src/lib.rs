@@ -61,6 +61,7 @@ mod localai_jobs;
 pub mod localai_addons;
 pub mod localai_voice;
 pub mod localai_sound;
+pub mod localai_subtitles;
 pub mod localai_words;
 pub mod localai_doc;
 pub mod localai_make;
@@ -74,15 +75,21 @@ pub mod localai_shell;
 pub mod localai_slides;
 pub mod localai_pictures;
 pub mod localai_extras;
+pub mod localai_fix;
 pub mod localai_import;
 pub mod localai_index;
+pub mod localai_kit;
+pub mod localai_kit_android;
 pub mod localai_mcp;
 pub mod localai_online;
 pub mod localai_today;
 pub mod localai_research;
 pub mod localai_actions;
 pub mod localai_skills;
+pub mod localai_movies;
 pub mod localai_obsidian;
+pub mod localai_book;
+mod localai_book_flow;
 pub mod localai_computer;
 pub mod lists;
 pub mod pkg;
@@ -188,6 +195,7 @@ Extras:
   discovery ai schedule          List the jobs Local AI does at set times
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery ai models move FOLDER  Move the models to another folder; new ones go there too
+  discovery ai kit [rust|android] [get|remove]  What building apps without internet takes
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model

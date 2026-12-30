@@ -22,4 +22,7 @@ iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 opt-level = 2
 lto = "thin"
 strip = true
-panic = "abort"
+# Faults unwind, so that one answer that trips doesn't close Local AI's window
+# or its phone service. Every other program still ends at its first fault
+# (util::end_at_a_fault, first thing in each main).
+panic = "unwind"

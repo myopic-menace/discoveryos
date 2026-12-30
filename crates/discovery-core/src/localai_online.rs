@@ -85,7 +85,7 @@ fn safe(id: &str) -> String {
 }
 
 pub fn load(home: &Path) -> Online {
-    util::read_opt(&conf(home)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::localai_mend::object(&conf(home))
 }
 
 pub fn save(home: &Path, o: &Online) -> Result<()> {
@@ -99,13 +99,17 @@ pub fn key(home: &Path, id: &str) -> Option<String> {
     util::read_opt(&key_path(home, id)).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
-fn save_key(home: &Path, id: &str, k: &str) -> Result<()> {
+pub(crate) fn save_key(home: &Path, id: &str, k: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let p = key_path(home, id);
     let d = p.parent().expect("keys folder");
     fs::create_dir_all(d)?;
     fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
     util::write_atomic(&p, k.trim().as_bytes(), 0o600)
+}
+
+pub(crate) fn forget_key(home: &Path, id: &str) {
+    let _ = fs::remove_file(key_path(home, id));
 }
 
 /// A key as pasted: no spaces or line breaks inside, and not obviously
@@ -434,6 +438,19 @@ mod tests {
         for bad in ["http://example.com/v1", "http://10.example.com/v1", "http://localhost.example.com/v1", "http://172.99.0.1/v1", "http://127.0.0.1@example.com/v1"] {
             assert!(!url_looks_right(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_damaged_list_keeps_the_other_services() {
+        let h = home("damaged");
+        let s = |id: &str| Service { id: id.into(), name: id.into(), url: "https://a.example/v1".into(), models: vec!["m".into()] };
+        save(&h, &Online { services: vec![s("openai"), s("groq"), s("xai")] }).unwrap();
+        let t = fs::read_to_string(conf(&h)).unwrap();
+        fs::write(conf(&h), t.replacen("\"id\": \"groq\"", "\"id\": \"gr", 1)).unwrap();
+        set_models(&h, "openai", vec!["new".into()]).unwrap();
+        let ids: Vec<String> = load(&h).services.into_iter().map(|s| s.id).collect();
+        assert!(ids.contains(&"openai".to_string()) && ids.contains(&"xai".to_string()), "{ids:?}");
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

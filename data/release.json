@@ -1,6 +1,20 @@
 {
-  "version": "5.161",
+  "version": "5.162",
   "history": [
+    {
+      "version": "5.162",
+      "date": "2026-12-30",
+      "changes": [
+        "Fix my computer: tell Local AI what is wrong, such as \"there's no sound\" or \"my printer won't print\". It looks for the cause by itself, a fix waits for your OK, and afterwards it looks again and says whether that helped",
+        "Tidy movies, under + in Local AI: a folder of movies gets names like \"Heat (1995).mkv\", and the subtitles go along. It can also add subtitles, from OpenSubtitles with your own free key or written from the sound on this computer. Unsure names wait for you, and Undo takes everything back",
+        "Turn a PDF into an EPUB with its own cover: ask in a chat, or put it into the drop folder. The PDF is kept as it is",
+        "Android apps that Local AI makes can have a home screen widget, the camera and photos, books, music with the screen off, location, steps, Health Connect to read, and backup and restore. Each app only asks for what it uses",
+        "If something goes wrong inside Local AI, that one thing stops with a sentence and the window stays open, where it used to close",
+        "Nothing you typed gets lost: project names and instructions, half-written jobs and skills, and new chat names stay when you go to another page",
+        "Many small fixes: buttons that did nothing now do something or say why, notices wait until you look, a tool that failed gets a cross instead of a check mark, and the list of models shows what each can do before you download it",
+        "An Android app can be made again after its signing key was damaged. Apps made before that have to be removed from the phone once"
+      ]
+    },
     {
       "version": "5.161",
       "date": "2026-12-30",

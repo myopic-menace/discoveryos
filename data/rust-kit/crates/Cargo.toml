@@ -1,0 +1,39 @@
+# Crates in the kit besides the ones the starter uses. An app adds one with
+# the same version and any of the features named here.
+[package]
+name = "kit-crates"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+csv = "1"
+dirs = "7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+itertools = "0.16"
+# As the starter has it: HOWTO.md's examples are compiled against it (cargo test).
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["a11y", "dbus-config", "multi-window", "tokio", "wayland", "wgpu", "winit", "xdg-portal"] }
+notify = "9"
+open = "5"
+pulldown-cmark = "0.13"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+quick-xml = { version = "0.43", features = ["serialize"] }
+rand = "0.10"
+regex = "1"
+rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-wav", "symphonia-vorbis", "symphonia-flac"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["full"] }
+toml = "1"
+unicode-segmentation = "1"
+ureq = { version = "3", features = ["json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }

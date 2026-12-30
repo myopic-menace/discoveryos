@@ -29,6 +29,7 @@ use std::process::ExitCode;
 pub const APP_ID: &str = "org.discoveryos.Installer";
 
 fn main() -> ExitCode {
+    discovery_core::util::end_at_a_fault(false);
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Moonglass's palette, as the person's desktop has it (5.115).
     // Whether to move asks gsettings (a separate program): a window asks

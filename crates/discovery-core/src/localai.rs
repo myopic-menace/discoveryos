@@ -101,6 +101,9 @@ pub struct ToolNote {
     /// one" still works later in the chat, and one made up since doesn't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// It didn't work, so it gets no check mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -453,6 +456,7 @@ pub fn save_unsent(home: &Path, all: &AllUnsent) -> Result<()> {
 /// What still waited for an OK in a chat that is gone: a plan, a job on the computer.
 pub fn forget_waiting(home: &Path, id: &str) {
     crate::localai_actions::drop_plan(home, id);
+    crate::localai_fix::forget(home, id);
     crate::localai_computer::forget(home, id);
 }
 
@@ -529,16 +533,20 @@ pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize,
             }
             t
         };
-        let all = format!("{}\n{}", c.title, c.msgs.iter().map(one).collect::<Vec<_>>().join("\n"));
+        // Its name is on the line above already, so it isn't shown twice.
+        let title = format!("{}\n", c.title);
+        let all = title.clone() + &c.msgs.iter().map(one).collect::<Vec<_>>().join("\n");
         let low = plain(&all);
         if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
             let snip = words
                 .first()
                 .and_then(|w| {
                     // `plain` can drop a few letters, so look near where it should be.
-                    let at = low[..low.find(w.as_str())?].chars().count();
-                    let from = all.chars().skip(at.saturating_sub(40)).take(110).collect::<String>();
-                    Some(from.split_whitespace().collect::<Vec<_>>().join(" "))
+                    let after = plain(&title).len().min(low.len());
+                    let at = low[..after + low.get(after..)?.find(w.as_str())?].chars().count();
+                    let start = at.saturating_sub(40).max(title.chars().count());
+                    let from = all.chars().skip(start).take(110).collect::<String>();
+                    Some(crate::localai_panel::plainly(&from).split_whitespace().skip((start > title.chars().count()) as usize).filter(|w| !w.chars().all(|c| "|-:#*".contains(c))).collect::<Vec<_>>().join(" ").replace("**", ""))
                 })
                 .unwrap_or_default();
             out.push((info, snip));
@@ -660,6 +668,11 @@ pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
         Ok(m) if m.is_dir() => crate::bail!("{shown} is a folder. Add the files in it instead."),
         Ok(_) => crate::bail!("{shown} isn't an ordinary file, so it can't be added."),
         Err(_) => crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it."),
+    }
+    // Its chats could only ever say that they can't read it.
+    let kind = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !is_image(src) && !crate::localai_sound::is_sound(src) && kind != "pdf" && !OFFICE_EXT.contains(&kind.as_str()) && index_text(src, &AtomicBool::new(false)) == Err(ExtractError::Unsupported) {
+        crate::bail!("{} can't be read as text, so it wasn't added.", src.file_name().unwrap_or_default().to_string_lossy());
     }
     let dir = project_files_dir(home, id);
     fs::create_dir_all(&dir)?;
@@ -1126,10 +1139,10 @@ fn doc_text(bytes: Vec<u8>, plain: bool) -> ExtractResult {
 
 /// Converter scratch files belong only to this operation, in RAM-backed
 /// Linux shared memory, never in a document index or the user's home.
-struct DocScratch(PathBuf);
+pub(crate) struct DocScratch(pub(crate) PathBuf);
 
 impl DocScratch {
-    fn new() -> std::result::Result<Self, ExtractError> {
+    pub(crate) fn new() -> std::result::Result<Self, ExtractError> {
         use std::os::unix::fs::DirBuilderExt;
         let path = Path::new("/dev/shm").join(new_id("discovery-localai-read-"));
         fs::DirBuilder::new().mode(0o700).create(&path).map_err(|_| ExtractError::Failed)?;
@@ -1146,17 +1159,24 @@ impl Drop for DocScratch {
 fn run_document_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::time::Duration)
     -> std::result::Result<std::process::ExitStatus, ExtractError>
 {
+    run_converter(cmd, stop, timeout, DOC_TEXT_LIMIT + 1)
+}
+
+/// The same with another bound on each file it writes (the book maker).
+pub(crate) fn run_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::time::Duration, largest: usize)
+    -> std::result::Result<std::process::ExitStatus, ExtractError>
+{
     use std::os::unix::process::CommandExt;
     doc_check_stop(stop)?;
     cmd.stdin(Stdio::null()).process_group(0);
     // SAFETY: only async-signal-safe libc operations in the child before exec.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).min((DOC_TEXT_LIMIT + 1) as libc::rlim_t);
+            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).min(largest as libc::rlim_t);
             if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -1648,7 +1668,7 @@ fn read_whole(ram: u64, bytes: u64) -> bool {
 /// A model's size on disk, from Ollama's list (kept for the session).
 fn model_bytes(model: &str) -> Option<u64> {
     static SIZES: std::sync::Mutex<Option<Vec<(String, u64)>>> = std::sync::Mutex::new(None);
-    let mut g = SIZES.lock().ok()?;
+    let mut g = util::held(&SIZES);
     if !g.as_ref().is_some_and(|v| v.iter().any(|(n, _)| n == model)) {
         let v = ollama_get("/api/tags")?;
         *g = Some(v["models"].as_array()?.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["size"].as_u64()?))).collect());
@@ -1723,7 +1743,7 @@ pub struct ModelCache(std::sync::Mutex<std::collections::HashMap<String, Traits>
 impl ModelCache {
     fn traits(&self, digest: &str, fetch: impl FnOnce() -> Value) -> Traits {
         if !digest.is_empty() {
-            if let Some(hit) = self.0.lock().unwrap().get(digest) { return hit.clone(); }
+            if let Some(hit) = util::held(&self.0).get(digest) { return hit.clone(); }
         }
         let show = fetch();
         let caps: Vec<_> = show["capabilities"].as_array().into_iter().flatten()
@@ -1735,7 +1755,7 @@ impl ModelCache {
             experts: info.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with(".expert_count") && v.as_u64().unwrap_or(0) > 1)),
         };
         if !digest.is_empty() && !t.caps.is_empty() {
-            let mut map = self.0.lock().unwrap();
+            let mut map = util::held(&self.0);
             if map.len() >= 256 { map.clear(); }
             map.insert(digest.to_owned(), t.clone());
         }
@@ -1937,6 +1957,9 @@ pub struct Offer {
     /// where Local AI gets it itself (5.106).
     #[serde(default)]
     pub import: Option<crate::localai_import::Import>,
+    /// What it can do, where `about` says something else about it.
+    #[serde(default)]
+    pub can: String,
 }
 
 impl Offer {
@@ -1946,7 +1969,7 @@ impl Offer {
     }
     /// Thinks, uses tools, sees pictures: as its words say.
     pub fn can(&self) -> [bool; 3] {
-        let a = self.about.to_lowercase();
+        let a = if self.can.is_empty() { &self.about } else { &self.can }.to_lowercase();
         [self.kind == "thinking" || a.contains("thinks"), a.contains("tools") && !a.contains("weaker with tools"), self.kind == "sees" || a.contains("sees pictures")]
     }
 }
@@ -2000,7 +2023,9 @@ fn lost_connection(low: &str) -> bool {
 /// Ollama's download errors, in plain words.
 fn pull_words(e: &str, id: &str) -> String {
     let low = e.to_lowercase();
-    if low.contains("file does not exist") || low.contains("not found") {
+    if low.contains("couldn't connect") {
+        "Local AI isn't running. It starts by itself in a moment, then press Get again; if not, restart the computer.".into()
+    } else if low.contains("file does not exist") || low.contains("not found") {
         format!("There's no model called {id}.")
     } else if low.contains("newer version of ollama") {
         "This model is newer than the engine on this computer. Install the updates in Ground Control, then press Get again.".into()
@@ -2328,6 +2353,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && load_prefs(home).tool_on("fix") {
+        t.push_str(crate::localai_fix::LOOK_FIRST);
+    }
     let most = file_share(m, room);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
@@ -2361,7 +2389,7 @@ impl ImageCache {
         if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
         let file = stamp.open(path)?;
         {
-            let mut entries = self.0.lock().unwrap();
+            let mut entries = util::held(&self.0);
             if let Some(i) = entries.iter().position(|(p, _, _)| p == path) {
                 let old = entries.remove(i).unwrap();
                 if old.1 == stamp {
@@ -2376,7 +2404,7 @@ impl ImageCache {
         if FileStamp::at(path)? != stamp { return Err(ExtractError::Changed); }
         let data = base64(&crate::localai_pictures::to_look_at(bytes));
         if data.len() <= LIMIT {
-            let mut entries = self.0.lock().unwrap();
+            let mut entries = util::held(&self.0);
             let mut used: usize = entries.iter().map(|e| e.2.len()).sum();
             while used + data.len() > LIMIT || entries.len() >= 64 {
                 if let Some(old) = entries.pop_front() { used -= old.2.len(); } else { break; }
@@ -2402,6 +2430,22 @@ fn images_of(m: &Msg, cache: &ImageCache, stop: &AtomicBool, historical: bool) -
         }
     }
     Ok(images)
+}
+
+/// An answer that trips while it holds the pictures or the list of models:
+/// the next one still gets at both.
+#[test]
+fn a_lock_held_at_a_fault_opens_again() {
+    let home = std::env::temp_dir().join(new_id("held-lock"));
+    fs::create_dir_all(&home).unwrap();
+    let path = home.join("sample.png");
+    fs::write(&path, b"foo").unwrap();
+    let (pictures, models) = (ImageCache::default(), ModelCache::default());
+    util::caught(|| { let _p = pictures.0.lock().unwrap(); let _m = models.0.lock().unwrap(); panic!("a test") });
+    assert!(pictures.0.is_poisoned() && models.0.is_poisoned());
+    assert_eq!(pictures.encoded(&path, &AtomicBool::new(false)).unwrap(), "Zm9v");
+    assert_eq!(models.traits("a", || json!({"capabilities": ["vision"]})).caps, ["vision"]);
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]
@@ -2904,6 +2948,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
+    if name == "check_computer" {
+        emit(Event::Status("Looking for the cause\u{2026}".into()));
+    }
     if matches!(name, "save_file" | "edit_file" | "page_to_android_app") {
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
@@ -2913,6 +2960,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
         tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+    } else if name == "make_book" {
+        // A long book takes a while, and says how far it is.
+        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_book::book_tool(ctx, args["pdf"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(format!("{w}\u{2026}")))))
     } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))
@@ -2923,7 +2973,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     crate::localai_jobs::trace(name, args, &o.result);
     ctx.trail.borrow_mut().note(name, &o.result);
     if !o.words.is_empty() {
-        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: ctx.trail.borrow().links_in(name, &o.result) }));
+        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: ctx.trail.borrow().links_in(name, &o.result), failed: o.result["error"].is_string() || o.result["finished"] == false }));
     }
     let mut result = o.result;
     if let Some(f) = &o.file {
@@ -3115,6 +3165,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut made_file, mut file_failed) = (false, false);
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
+    let mut told_undone = false;
     let mut fixing = false;
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
@@ -3288,6 +3339,23 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "user", "content": JOB_NUDGE }));
             continue;
         }
+        // Said, but not done (seen with Qwen 4 35B too): asked for the real
+        // thing once, and told plainly when it still doesn't come.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
+            let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool())) {
+                if !told_undone {
+                    told_undone = true;
+                    emit(Event::TakeBack(text.clone()));
+                    msgs.push(json!({ "role": "assistant", "content": text }));
+                    msgs.push(json!({ "role": "user", "content": n.nudge() }));
+                    continue;
+                }
+                if let Some(w) = n.words() {
+                    emit(Event::Text(format!("\n\n*{w}*")));
+                }
+            }
+        }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.
         if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "save_file") {
@@ -3380,6 +3448,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 made_file |= ok;
                 file_failed = !ok;
             }
+            made_file |= name == "make_book" && result["error"].is_null();
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
             }
@@ -3636,6 +3705,57 @@ pub fn claims_saved(text: &str) -> bool {
         "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
     ];
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
+}
+
+/// What an answer says it did when no tool was asked for it.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum NotDone {
+    Plan,
+    Change,
+    Search,
+}
+
+impl NotDone {
+    fn tool(self) -> &'static str {
+        match self {
+            NotDone::Plan => "propose_plan",
+            NotDone::Change => "edit_file",
+            NotDone::Search => "web_search",
+        }
+    }
+
+    fn nudge(self) -> &'static str {
+        match self {
+            NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
+            NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
+            NotDone::Search => "(From the app, not the person.) The person asked you to look this up, and nothing was searched. Call web_search now, then answer from what it finds.",
+        }
+    }
+
+    fn words(self) -> Option<&'static str> {
+        match self {
+            NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
+            NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
+            NotDone::Search => None,
+        }
+    }
+}
+
+fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<NotDone> {
+    let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
+    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file"]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+        return Some(NotDone::Plan);
+    }
+    let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter()).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
+    let did = ["added", "updated", "changed", "removed", "replaced"].iter().any(|w| t.trim_start().starts_with(w) || t.contains(&format!("done. {w}")) || t.contains(&format!("i've {w}")) || t.contains(&format!("i have {w}")));
+    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && made.iter().any(|f| t.contains(f.as_str())) {
+        return Some(NotDone::Change);
+    }
+    let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
+    (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
 }
 
 /// Does this answer hand over a file by name that was never made? ("I've
@@ -5588,6 +5708,23 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_but_not_done_is_noticed() {
+        let ask = |q: &str, files: &[&str]| { let mut c = Chat::new("", "m", 1); c.msgs = vec![Msg { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() }, Msg::ask(q)]; c };
+        let mail = ask("Email Dana that I'm late", &[]);
+        let said = "I\u{2019}ve set up a draft. The plan is ready, press **Do it** to send it.";
+        assert_eq!(not_done(said, &mail, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
+        assert_eq!(not_done(said, &mail, &[], true), None);
+        let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
+        let museum = ask("Is the museum open? Please look it up.", &[]);
+        assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));
+        assert_eq!(not_done("It is closed.", &museum, &["web_search {}".into()], false), None);
+    }
+
+    #[test]
     fn a_claimed_file_is_noticed() {
         assert!(claims_saved("I\u{2019}ve re-generated and saved jaw_dropping_showcase_V2.html for you."));
         assert!(claims_saved("You can find the file, page.html, ready to open."));
@@ -5616,6 +5753,31 @@ mod tests {
         run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| events.push(e));
         assert!(events.iter().any(|e| matches!(e, Event::File(f) if f.ends_with("showcase-v2.html"))), "{events:?}");
         assert!(!events.iter().any(|e| matches!(e, Event::Text(t) if t.contains("No file was saved"))));
+    }
+
+    #[test]
+    fn a_project_takes_only_what_can_be_read_and_search_shows_plain_words() {
+        let home = std::env::temp_dir().join(format!("discovery-newcomer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let p = new_project(&home, "Garden").unwrap();
+        fs::write(home.join("odd.bin"), [0u8, 159, 146, 150, 0, 1, 2, 255]).unwrap();
+        fs::write(home.join("notes"), "Basil in May").unwrap();
+        assert!(add_project_file(&home, &p.id, &home.join("odd.bin")).unwrap_err().0.contains("can't be read as text"));
+        add_project_file(&home, &p.id, &home.join("notes")).unwrap();
+        assert_eq!(project_files(&home, &p.id).len(), 1);
+        let mut c = Chat::new("", "m", 1);
+        c.title = "Basil on the balcony".into();
+        c.msgs.push(Msg { user: true, text: "What now?".into(), ..Default::default() });
+        c.msgs.push(Msg { text: "## What to do\n\n**Water** the `basil` daily".into(), ..Default::default() });
+        save_chat(&home, &c).unwrap();
+        let find = |w: &str| search_list(&home, w, list_chats(&home), 60, &AtomicBool::new(false)).pop().map(|x| x.1);
+        assert_eq!(find("daily").as_deref(), Some("What to do Water the basil daily"));
+        // The words from the chat, not its name once more.
+        assert_eq!(find("basil").as_deref(), Some("What now? What to do Water the basil daily"));
+        assert_eq!(find("balcony").as_deref(), Some(""));
+        assert_eq!(pull_words("Couldn't connect (7): curl: (7) Failed to connect", "m").matches("curl").count(), 0);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

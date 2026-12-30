@@ -106,6 +106,49 @@ fn where_models_are_kept_looks_right() {
     looks::none(out);
 }
 
+/// Tidy movies: nothing yet, a list, a question, at work, and done.
+#[test]
+fn tidy_movies_looks_right() {
+    use super::movies::MoviesMsg as M;
+    use discovery_core::localai_movies as mv;
+    let name = |t: &str, y| mv::Name { title: t.into(), year: y, ..Default::default() };
+    let movie = |f: &str, n: mv::Name, sure: bool, why: &str| mv::Movie { path: format!("/m/{f}").into(), name: n, sure, why: why.into(), bytes: 1, ..Default::default() };
+    let found = || {
+        let mut unclear = movie("heat.mkv", name("Heat", None), false, "Which one is it?");
+        unclear.maybe = vec![name("Heat", Some(1995)), name("Heat", Some(1986)), name("Heat", Some(1972))];
+        mv::Found {
+            movies: vec![
+                movie("The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv", name("The Matrix", Some(1999)), true, ""),
+                movie("Dr.Strangelove.or.How.I.Learned.to.Stop.Worrying.and.Love.the.Bomb.1964.REMASTERED.2160p.UHD.BluRay.x265.10bit.HDR-GROUP.mkv", name("Dr. Strangelove or How I Learned to Stop Worrying and Love the Bomb", Some(1964)), true, ""),
+                unclear,
+                movie("Christmas 2023.mp4", name("Christmas", Some(2023)), false, "It may be another kind of video"),
+            ],
+            episodes: 12,
+            ..Default::default()
+        }
+    };
+    let mut out = Vec::new();
+    let go = |what: &str, steps: Vec<M>, out: &mut Vec<String>| {
+        let mut a = used("look-movies");
+        std::fs::create_dir_all(a.home.join("Videos")).unwrap();
+        let _ = a.update(Msg::Sheet(Sheet::Movies));
+        for s in steps {
+            let _ = a.update(Msg::Movies(s));
+        }
+        look_after(what, a, Msg::Focus(true), out);
+    };
+    let list = || vec![M::Found(1, Ok(found())), M::Inside(1, vec![])];
+    let with = |more: Vec<M>| { let mut l = list(); l.extend(more); l };
+    let done = mv::Report { id: "x".into(), renamed: 2, subtitles: 1, problems: vec![("Dr. Strangelove or How I Learned to Stop Worrying (1964)".into(), "No subtitles were found that surely fit.".into())], stopped: false };
+    go("movies none", vec![M::Found(1, Ok(mv::Found::default()))], &mut out);
+    go("movies list", list(), &mut out);
+    go("movies key", with(vec![M::Online(true), M::Key("abcdefghijklmnopqrstuvwxyz".into())]), &mut out);
+    go("movies name", with(vec![M::Edit("/m/heat.mkv".into())]), &mut out);
+    go("movies working", with(vec![M::Go, M::Progress("Writing subtitles: Dr. Strangelove or How I Learned to Stop Worrying and Love the Bomb (1964)".into(), 0.4)]), &mut out);
+    go("movies done", with(vec![M::Go, M::Done(done), M::Found(2, Ok(found())), M::Inside(2, vec![])]), &mut out);
+    looks::none(out);
+}
+
 /// Every part and every menu, on a new computer and on one in use.
 #[test]
 fn every_part_looks_right() {
@@ -130,6 +173,7 @@ fn every_part_looks_right() {
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)),
         ("today", Msg::Sheet(Sheet::Today)),
+        ("movies", Msg::Sheet(Sheet::Movies)),
         ("project", Msg::Sheet(Sheet::Project("p1".into()))),
         ("models menu", Msg::Popup(Popup::Model)),
         ("tools menu", Msg::Popup(Popup::Tools)),
@@ -483,7 +527,7 @@ fn the_drop_folder_looks_right() {
 fn pressing_everything_in_local_ai() {
     let dir = looks::somewhere_safe("localai");
     let mut out = Vec::new();
-    let starts: Vec<Option<Msg>> = [None, Some(Msg::RecordKeep), Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
+    let starts: Vec<Option<Msg>> = [None, Some(Msg::RecordKeep), Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Movies)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
         .into_iter()
         .chain(TABS.iter().map(|t| Some(Msg::OpenSettingsAt(t.0))))
         .collect();
