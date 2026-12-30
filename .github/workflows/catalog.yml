@@ -24,4 +24,6 @@ jobs:
         run: pacman -Sy --noconfirm --needed git python curl
       - uses: actions/checkout@v4
       - name: Everything named can be downloaded
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash tests/catalog-online.sh

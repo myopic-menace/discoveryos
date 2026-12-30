@@ -733,7 +733,7 @@ fn read_answer(text: &str, web: bool) -> Written {
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
-    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`']).eq_ignore_ascii_case(w);
+    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
     let fence = |l: &str| l.trim_start().starts_with("```");
     let l: Vec<&str> = text.lines().collect();
     let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
@@ -850,6 +850,18 @@ fn in_another(f: &Files, not: &str, find: &str) -> Option<String> {
     at.next().is_none().then_some(one)
 }
 
+/// How the next message to the model begins. An answer that didn't fit leaves
+/// the app as it was, and the model has to hear again what is wrong with it:
+/// told only that its edit was turned away, it went and built something else.
+fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
+    if tried {
+        still.clone_from(said);
+        return "Your files were put in and the app was tried out.";
+    }
+    said.clone_from(still);
+    if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -873,6 +885,21 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
         }
         let Some(mut t) = out.get(name).cloned().or_else(|| there(name)) else {
+            // A file's name got wrong, over lines that only one file has:
+            // that is the file meant. All of its edits fit, or none is made.
+            let elsewhere = || {
+                let mut all = out.clone();
+                for (find, put) in hunks {
+                    let n = in_another(&all, name, find)?;
+                    let x = crate::localai_make::replace_one(&all[&n], find, put).ok()?;
+                    all.insert(n, x);
+                }
+                (kind != Kind::Own && !hunks.is_empty()).then_some(all)
+            };
+            if let Some(all) = elsewhere() {
+                out = all;
+                continue;
+            }
             wrong.push(format!("There is no file {name} to edit. There are: {}.", out.keys().cloned().collect::<Vec<_>>().join(", ")));
             continue;
         };
@@ -1051,7 +1078,7 @@ fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
 fn like(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
-        Kind::Cosmic => ("src/app/name.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
+        Kind::Cosmic => ("src/app.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
         Kind::Own => ("folder/name", "the files"),
     }
@@ -1265,6 +1292,8 @@ impl Work<'_> {
             let mut now = base.clone();
             let mut msgs = vec![msg("system", sys.clone()), msg("user", format!("{}{hint}", first(base, &spots)))];
             let mut last = String::new();
+            // What was wrong when the app was last tried out.
+            let mut still = String::new();
             let mut polished = false;
             let mut looked = 0;
             for round in 0..rounds {
@@ -1304,6 +1333,12 @@ impl Work<'_> {
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
                     let mut t = try_out(self.home, p, &now, self.stop)?;
+                    if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
+                        if let Some(f) = native::put_right(self.home, p, &now, self.stop)? {
+                            now = f;
+                            t = try_out(self.home, p, &now, self.stop)?;
+                        }
+                    }
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
                         t.looks = self.look(p, it, &t, &doing("looking at it"))?;
                         if p.kind == Kind::Own {
@@ -1342,6 +1377,7 @@ impl Work<'_> {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
                 }
+                let head = goes_on(tried.is_some(), &mut said, &mut still);
                 let helps = guide::help(self.home, p, &said);
                 said.push_str(&helps);
                 if !told.is_empty() {
@@ -1353,7 +1389,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("Your files were put in and the app was tried out.\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
@@ -1662,6 +1698,10 @@ fn pending(home: &Path, chat: &str) -> Option<Project> {
 /// Is the builder worth offering here? Where an app comes up, where one was
 /// built before in this chat, or where one it made is named.
 pub fn offered(ctx: &Ctx) -> bool {
+    // On a schedule or overnight its questions would wait for nobody.
+    if crate::localai::no_screen(ctx.chat) {
+        return false;
+    }
     let made = projects(ctx.home);
     crate::localai_tools::own_words(ctx.chat).any(|t| {
         let low = format!(" {} ", t.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
@@ -1698,7 +1738,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         return no("Apps are built in an ordinary chat, where they are kept. Tell the person to ask there.", "Not in a private chat");
     }
     // Nobody is there to see it, or somebody else's words set it off.
-    if ctx.chat.phone || !ctx.chat.parent.is_empty() || ctx.chat.outside {
+    if ctx.chat.phone || !ctx.chat.parent.is_empty() || ctx.chat.outside || crate::localai::no_screen(ctx.chat) {
         return no("Apps are only built in a chat at the computer. Tell the person to ask there.", "Apps are built at the computer");
     }
     if !page::available() {

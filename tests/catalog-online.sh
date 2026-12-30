@@ -97,7 +97,10 @@ echo "== files from other places"
 for u in $(grep -ohE 'https://github\.com/[^"]+\.zip' iso/airootfs/usr/lib/discovery/waydroid_script/stuff/microg.py iso/airootfs/usr/lib/discovery/waydroid_script/stuff/houdini.py iso/airootfs/usr/lib/discovery/waydroid_script/stuff/ndk.py | sort -u); do
     get -o /dev/null -r 0-0 "$u" 2>/dev/null || miss "Android add-on $u"
 done
-get -H "Accept: application/vnd.github+json" "https://api.github.com/repos/cjpais/Handy/releases/latest" 2>/dev/null | grep -Ec 'browser_download_url.*(amd64|x86_64)[^"]*\.AppImage"' >/dev/null || miss "Handy's AppImage (Dictation)"
+# GitHub answers only 60 nameless questions an hour from one address, and its
+# own computers share theirs: there the job's read-only token goes along.
+handy=$(get ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} -H "Accept: application/vnd.github+json" "https://api.github.com/repos/cjpais/Handy/releases/latest" 2>&1)
+grep -Ec 'browser_download_url.*(amd64|x86_64)[^"]*\.AppImage"' <<<"$handy" >/dev/null || miss "Handy's AppImage (Dictation): $(tail -n 1 <<<"$handy" | cut -c1-120)"
 get -o /dev/null "https://claude.ai/install.sh" 2>/dev/null || miss "Claude Code's installer"
 for j in system/lineage/waydroid_x86_64/VANILLA system/lineage/waydroid_x86_64/GAPPS vendor/waydroid_x86_64/MAINLINE; do
     get "https://ota.waydro.id/$j.json" 2>/dev/null | python3 -I -c 'import json,sys; r=json.load(sys.stdin)["response"][0]; assert r["url"].startswith("https://") and len(r["id"])==64 and r["datetime"]>0 and r["filename"]' 2>/dev/null || miss "Android's image list $j"

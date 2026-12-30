@@ -351,11 +351,29 @@ fn an_edit_needs_no_code_block() {
     // The two words with a code block each.
     let w = read_answer("### EDIT: t.js\nSEARCH\n```\ntwo\n```\nREPLACE\n```\n2\n```\n", true);
     assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
+    let w = read_answer("### EDIT: t.js\n```\n// SEARCH\ntwo\n\nREPLACE\n2\n```\n", true);
+    assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
     // Both words in one code block, and the first in a block with the word.
     let w = read_answer("### EDIT: t.js\n```\nSEARCH:\none\nREPLACE:\n1\n```\n\n```\nSEARCH:\ntwo\nthree\n```\nREPLACE:\n```rust\n2\n3\n```\n\n### TESTS\n```\ntest('a')\n```\n", true);
     let (out, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None);
     assert!(wrong.is_empty() && out["tests-01.js"].contains("test('a')"), "{wrong:?}");
     assert_eq!(out["t.js"], "1\n2\n3\n");
+}
+
+/// What the real model wrote after 25 minutes of thinking: right in all but
+/// the file's name.
+#[test]
+fn a_wrong_file_name_over_the_right_lines() {
+    let w = read_answer("### EDIT: src/app/app.rs\n\n```\nSEARCH:\n    /// One book.\n    fn book_row(&self, b: &Book) -> Element<'_, Msg> {\nREPLACE:\n    /// One book.\n    fn book_row<'a>(&'a self, b: &'a Book) -> Element<'a, Msg> {\n```\n", false);
+    let line = "impl App {\n    /// One book.\n    fn book_row(&self, b: &Book) -> Element<'_, Msg> {\n    }\n}\n";
+    let mut f = Files::from([("src/app.rs".to_string(), line.to_string()), ("src/app/book.rs".to_string(), "pub struct Book;\n".to_string())]);
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &w, "tests-02.txt", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(out["src/app.rs"].contains("fn book_row<'a>(&'a self") && !out.contains_key("src/app/app.rs"), "{out:?}");
+    // In two files: it can't be told which is meant, so nothing changes.
+    f.insert("src/app/other.rs".into(), line.into());
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &w, "tests-02.txt", &|_| None);
+    assert!(out == f && wrong.len() == 1 && wrong[0].contains("There is no file src/app/app.rs"), "{wrong:?}");
 }
 
 #[test]
@@ -405,4 +423,32 @@ fn an_edit_under_the_wrong_name_finds_its_file() {
     let (out, wrong) = go("function one() {\n  return 1;");
     assert!(wrong.is_empty() && out["a.js"].contains("11") && out["b-screen.js"] == f["b-screen.js"], "{out:?} {wrong:?}");
     assert_eq!(go("function none() {\n  return 1;").1.len(), 1);
+}
+
+#[test]
+fn what_is_broken_is_said_again_after_an_answer_that_did_not_fit() {
+    let (mut said, mut still) = ("It breaks:\n- a lifetime\n".to_string(), String::new());
+    assert!(goes_on(true, &mut said, &mut still).contains("tried out"));
+    said = String::new();
+    assert!(goes_on(false, &mut said, &mut still).contains("as it was before") && said.contains("a lifetime"));
+    // Once it works, nothing old is brought up again.
+    said = String::new();
+    goes_on(true, &mut said, &mut still);
+    assert!(goes_on(false, &mut said, &mut still).starts_with("Nothing of your answer") && said.is_empty());
+}
+
+/// Its questions and its plan wait for an answer, so it isn't there where
+/// nobody is: a job set for a time, one done overnight.
+#[test]
+fn nothing_is_built_where_nobody_can_answer() {
+    let (stop, prefs) = (std::sync::atomic::AtomicBool::new(false), crate::localai::Prefs::default());
+    let home = std::env::temp_dir().join(format!("forge-nobody-{}", std::process::id()));
+    let mut chat = crate::localai::Chat { msgs: vec![crate::localai::Msg::ask("Make me an app for my plants")], ..Default::default() };
+    let on = |chat: &crate::localai::Chat| {
+        let ctx = Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &Default::default() };
+        (offered(&ctx), tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words)
+    };
+    assert!(on(&chat).0);
+    chat.tools_off = vec!["computer".into(), "later".into()];
+    assert_eq!(on(&chat), (false, "Apps are built at the computer".into()));
 }

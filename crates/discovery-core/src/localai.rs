@@ -2302,7 +2302,7 @@ fn does_the_job(tool: &str) -> bool {
 }
 
 /// Is using the computer off for this chat, whatever Settings says?
-fn no_screen(c: &Chat) -> bool {
+pub(crate) fn no_screen(c: &Chat) -> bool {
     c.tools_off.iter().any(|t| t == "computer")
 }
 

@@ -104,6 +104,14 @@ struct Offered {
 struct OfferedCrate {
     name: String,
     version: String,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default = "yes")]
+    default_features: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Kit {
@@ -139,6 +147,15 @@ impl Kit {
     pub fn crates(&self) -> Vec<(String, String)> {
         let l: Option<Offered> = fs::read(self.root.join("app/kit.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         l.map(|l| l.crates.into_iter().map(|c| (c.name, c.version.split('+').next().unwrap_or("").to_string())).collect()).unwrap_or_default()
+    }
+
+    /// The line of Cargo.toml for a crate the kit has, by its name in code.
+    pub fn crate_line(&self, name: &str) -> Option<String> {
+        let l: Offered = serde_json::from_slice(&fs::read(self.root.join("app/kit.json")).ok()?).ok()?;
+        let c = l.crates.into_iter().find(|c| c.name.replace('-', "_") == name)?;
+        let plain = if c.default_features { "" } else { ", default-features = false" };
+        let with = if c.features.is_empty() { String::new() } else { format!(", features = {}", serde_json::to_string(&c.features).ok()?) };
+        Some(format!("{} = {{ version = \"{}\"{plain}{with} }}", c.name, c.version.split('+').next().unwrap_or("")))
     }
 
     /// Rust's own book and reference, to read in a browser.
