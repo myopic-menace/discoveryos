@@ -174,8 +174,12 @@ fn try_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<
     Ok(t)
 }
 
+/// Only the Android kit can turn the clock on. A timer that forgot the day's
+/// time at the second start passed every test there was without it.
+const WAIT: &str = "wait: time passes at once, like \"wait 5 minutes\" or \"wait 1 day\". Whatever counts time or belongs to a day (a timer, today's total, a streak) gets a test with it that does it twice and sees the sum: start, wait 5 minutes, stop, start, wait 2 minutes, stop, see 7; and one for the next day.";
+
 pub(crate) fn steps() -> String {
-    STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back")
+    format!("{} {WAIT}", STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back"))
 }
 
 /// Open the app without a phone and do the tests in its `tests-` files.
@@ -603,7 +607,7 @@ fn read_steps(text: &str) -> (Vec<(String, Vec<Step>)>, Vec<String>) {
             Step::See(rest(3))
         } else if low.starts_with("gone ") || low.starts_with("gone:") {
             Step::Gone(rest(4))
-        } else if ["press ", "fill ", "key ", "at "].iter().any(|w| low.starts_with(w)) {
+        } else if ["press ", "fill ", "key ", "at ", "wait "].iter().any(|w| low.starts_with(w)) {
             Step::Do(l.to_string())
         } else {
             odd.push(l.chars().take(80).collect());
@@ -850,6 +854,13 @@ mod tests {
         // A place in the side menu is there when it can be pressed.
         let r = do_test(&[Step::See("Months".into())], &mut runs, &mut |s, _| if s == ["press Months"] { Ok(Ok("July".into())) } else { nothing(s, false) });
         assert_eq!(r, Ok(Ok(())));
+    }
+
+    #[test]
+    fn time_can_pass_in_a_test_on_a_phone() {
+        assert!(steps().contains("wait 5 minutes") && !STEPS.contains("wait:"));
+        let (t, odd) = read_steps("test: timer\npress Start\nwait 5 minutes\nsee 0:05\n");
+        assert!(odd.is_empty() && matches!(&t[0].1[1], Step::Do(w) if w == "wait 5 minutes"));
     }
 
     #[test]

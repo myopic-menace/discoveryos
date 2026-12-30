@@ -37,6 +37,7 @@ public class TryMain {
             String wrong = null;
             Path kept = null;
             System.setProperty("look.allowed", "");
+            System.setProperty("look.later", "0");
             for (int k = 0; k < c.parts.size() && wrong == null; k++) {
                 boolean last = k == c.parts.size() - 1;
                 System.setProperty("look.args", pics.resolve(n + ".png") + "\n--\n" + String.join("\n", c.parts.get(k)));

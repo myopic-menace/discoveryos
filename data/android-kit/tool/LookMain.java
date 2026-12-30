@@ -263,6 +263,14 @@ public class LookMain {
                     } else if (rest.equals("Enter") && filled != null) filled.onEditorAction(filled.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
                     else throw new Stuck(rest.equals("Enter") ? "no field was filled before it" : "a phone has no key \"" + rest + "\" here: Back or Enter");
                 }
+                case "wait" -> {
+                    var m = Pattern.compile("(?i)(\\d+) *(second|minute|hour|day)s?").matcher(rest);
+                    if (!m.matches()) throw new Stuck("write it as: wait 5 minutes (or seconds, hours, days)");
+                    long ms = Long.parseLong(m.group(1)) * switch (m.group(2).toLowerCase(Locale.ROOT)) { case "second" -> 1000L; case "minute" -> 60_000L; case "hour" -> 3_600_000L; default -> 86_400_000L; };
+                    System.setProperty("look.later", "" + (Long.getLong("look.later", 0L) + ms));
+                    // What the app does every second, it does for the last of them.
+                    ShadowLooper.idleMainLooper(Math.min(ms, 3000), TimeUnit.MILLISECONDS);
+                }
                 case "see", "gone" -> {
                     String words = rest.matches("\".*\"") && rest.length() > 2 ? rest.substring(1, rest.length() - 1) : rest;
                     if (words.isBlank()) throw new Stuck("say which words");
@@ -270,7 +278,7 @@ public class LookMain {
                     boolean there = flat(w[0].equals("see") ? on + "\n" + String.join("\n", messages()) : on).contains(flat(words));
                     if (there != w[0].equals("see")) throw new Stuck((there ? "it is still there" : "it isn't there") + ". On the screen: " + said(seen()));
                 }
-                default -> throw new Stuck("a step starts with press, fill, see, gone or key, or is \"open again\"");
+                default -> throw new Stuck("a step starts with press, fill, see, gone, key or wait, or is \"open again\"");
             }
         }
 
