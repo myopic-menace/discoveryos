@@ -1550,6 +1550,8 @@ def s_everyday(r):
     r.install(autologin=True)
     r.boot()
     r.fetch_upgrade()
+    # A whole upgrade brings Arch's lists; this shorter one (files only) doesn't.
+    r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
     # The packages new since the released version, as tools/upgrade.sh adds them.
     more = [i for i in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../iso/airootfs/usr/share/discovery/upgrade-packages.txt")).read().splitlines() if i and i[0] != "#"]
