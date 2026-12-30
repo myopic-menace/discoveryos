@@ -3,16 +3,16 @@ title: Days, streaks and a month calendar
 when: streak*, habit*, day, days, daily, habits, calendar, month, diary, mood, journal, every day, in a row, date, week, period, cycle
 ready: month.js
 ---
-A day is text like '2026-12-29' and the key of what was done: `{'2026-12-29': 3}`. Never use `toISOString()` for a day: in the evening it gives tomorrow. `monthView(month, about, onday, onmonth)` is ready: `about(day)` gives `{mark:true}` (tinted), `{strong:true}` (filled), `text` (a word under the number) or `off:true`; `thisMonth()` is the first month to show.
+A day is text like '2026-12-29' and the key of what was done: `{'2026-12-29': true}`. Never use `toISOString()` for a day: in the evening it gives tomorrow. `monthView(month, about, onday, onmonth)` is ready: `about(day)` gives `{mark:true}` (tinted), `{strong:true}` (filled), `text` (a word under the number) or `off:true`; `thisMonth()` is the first month to show. A press that changes something ends with `redraw()`, or the page keeps showing the old state.
 
-### FILE: walks.js
+### FILE: reading.js
 ```js
-/** {'2026-12-29': minutes} */
-const allWalks = () => load('walks', {});
-function setWalk(day, minutes) {
-  const w = allWalks();
-  if (minutes > 0) w[day] = minutes; else delete w[day];
-  save('walks', w);
+/** {'2026-12-29': true} for each day of reading */
+const allRead = () => load('read', {});
+function toggleRead(day) {
+  const r = allRead();
+  if (r[day]) delete r[day]; else r[day] = true;
+  save('read', r);
 }
 /** Days in a row up to today. Today not done yet doesn't break it. */
 function streak(done, now = today()) {
@@ -27,21 +27,17 @@ function longestStreak(days) {
   return best;
 }
 ```
-### FILE: walks-screen.js
+### FILE: reading-screen.js
 ```js
-let walkMonth = null;
-function askWalk(day) {
-  form(niceDate(day), [{ name: 'minutes', label: 'Minutes walked', type: 'number', min: 0 }], { minutes: allWalks()[day] ?? '' }, v => { setWalk(day, v.minutes); redraw(); });
-}
+let readMonth = null;
 addScreen({
-  id: 'walks', name: 'Walks', icon: 'walk',
+  id: 'reading', name: 'Reading', icon: 'book',
   draw(el) {
-    const w = allWalks(), week = lastDays(7);
+    const r = allRead(), week = lastDays(7), press = day => { toggleRead(day); redraw(); };
     el.append(
-      button(w[today()] ? 'Today: ' + w[today()] + ' minutes' : 'Log today', () => askWalk(today()), w[today()] ? '' : 'main'),
-      stats(stat(streak(d => w[d]), 'Days in a row'), stat(longestStreak(Object.keys(w)), 'Longest'), stat(week.filter(d => w[d]).length + ' of 7', 'This week')),
-      card(null, monthView(walkMonth || thisMonth(), d => ({ mark: w[d] > 0, strong: w[d] >= 30, off: d > today() }), askWalk, m => { walkMonth = m; redraw(); })),
-      card('Last two weeks', chart({ type: 'bar', unit: ' min', points: lastDays(14).map(d => ({ label: String(+d.slice(8)), value: w[d] || 0 })) })),
+      button(r[today()] ? 'I read today' : 'Mark today', () => press(today()), r[today()] ? '' : 'main'),
+      stats(stat(streak(d => r[d]), 'Days in a row'), stat(longestStreak(Object.keys(r)), 'Longest'), stat(week.filter(d => r[d]).length + ' of 7', 'This week')),
+      card(null, monthView(readMonth || thisMonth(), d => ({ strong: r[d], off: d > today() }), press, m => { readMonth = m; redraw(); })),
     );
   },
 });
@@ -53,11 +49,12 @@ test('streaks count right', async t => {
   t.same(streak(d => d === '2026-03-01', '2026-03-03'), 0);
   t.same(longestStreak(['2026-01-31', '2026-02-01', '2026-02-05']), 2);
 });
-test('a day can be logged', async t => {
-  await t.tap('Log today');
-  await t.fill('Minutes walked', 35);
-  await t.tap('Save');
-  await t.see('Today: 35 minutes');
-  t.same(allWalks()[today()], 35);
+test('today is marked and taken back', async t => {
+  await t.tap('Mark today');
+  t.same(allRead(), { [today()]: true });
+  await t.tap('I read today');
+  await t.see('Mark today');
+  t.same(allRead(), {});
 });
 ```
+For amounts (minutes, a mood) keep the number instead of `true`, and let the press open a form: `form(niceDate(day), [{ name: 'minutes', label: 'Minutes', type: 'number', min: 0 }], { minutes: r[day] ?? '' }, v => { setMinutes(day, v.minutes); redraw(); })`. Then `chart({ type: 'bar', unit: ' min', points: lastDays(14).map(d => ({ label: String(+d.slice(8)), value: r[d] || 0 })) })` in a card shows two weeks; a yes or no needs no chart.
