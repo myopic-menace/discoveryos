@@ -609,6 +609,13 @@ fn read_steps(text: &str) -> (Vec<(String, Vec<Step>)>, Vec<String>) {
     (out, odd)
 }
 
+/// What a test looked for in vain is the hint in an empty field.
+fn only_inside(e: &str, f: &Files) -> bool {
+    let Some(w) = e.strip_prefix('\u{201c}').and_then(|e| e.split_once("\u{201d} should be in the window")).map(|x| x.0) else { return false };
+    let one = |x: &str| ["text_input(", "search_input(", "secure_input("].iter().any(|k| x.contains(&format!("{k}\"{w}\"")));
+    f.iter().any(|(n, x)| n.ends_with(".rs") && n != "src/main.rs" && one(x))
+}
+
 /// Do a test: each time something should be seen, the app is opened as it was
 /// at the start of its session and everything up to there is done.
 fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool) -> Result<Result<String, String>, String>) -> Result<Result<(), String>, String> {
@@ -763,7 +770,8 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
                     let said = t.failed.iter().any(|(_, w)| w.contains(FIELDS));
                     let label = if e.contains("no field \"") && !e.contains("no field \"1") && !said { " (A field goes by the words beside or over it, not by its placeholder. A person needs those words too once it's filled in: `settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it.)" } else { "" };
                     let list = if e.contains("\": nothing says \"") && f.iter().any(|(n, x)| n != "src/main.rs" && n.ends_with(".rs") && x.contains("dropdown(")) && !t.failed.iter().any(|(_, w)| w.contains(NO_LISTS)) { format!(" ({NO_LISTS})") } else { String::new() };
-                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}{list}")))
+                    let hint = if only_inside(&e, f) { " (Those words are only inside an empty field, where a test can't see them and a person loses them on typing. Leave the app: let the test see the words beside the field.)" } else { "" };
+                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}{list}{hint}")))
                 }
             }
             picture(&mut t);
@@ -910,6 +918,13 @@ mod tests {
         let said = |note: &str| serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": "E0283"}, "children": [{"message": note, "spans": []}], "spans": [{"file_name": "src/app.rs", "byte_start": a, "byte_end": a + 4, "is_primary": true}]}}).to_string();
         assert_eq!(proposed(&said("the type must implement `Into<Element<'_, Msg>>`"), &f).1["src/app.rs"], "x.control(section()\n    .add(a))\n    .more()");
         assert_eq!(proposed(&said("the type must implement `Sum`"), &f).1, f);
+    }
+
+    #[test]
+    fn the_hint_in_an_empty_field_is_known() {
+        let f = Files::from([("src/app.rs".to_string(), "row.push(text_input(\"Page number\", &self.page))".to_string())]);
+        let e = |w: &str| format!("\u{201c}{w}\u{201d} should be in the window and isn't. The window says: Page");
+        assert!(only_inside(&e("Page number"), &f) && !only_inside(&e("Page"), &f) && !only_inside("nothing says \"Page number\"", &f));
     }
 
     #[test]
