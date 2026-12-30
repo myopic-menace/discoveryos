@@ -2320,6 +2320,17 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
             _ => {}
         }
+        // A closer look before the mouse goes there. It can move the place, so
+        // it comes before the rules: they count for where the mouse really goes.
+        let given = (step.x, step.y);
+        if let Some(why) = take_aim(eyes, &shot, &mut step, &mut doubted, stop) {
+            before = None;
+            s.done.push(format!("(not done: {why})"));
+            continue;
+        }
+        if stopped(stop) {
+            continue;
+        }
         // Typing at a place on the screen goes to the window there, whatever
         // the model takes it for.
         if let (Some(all), "type", Some(x), Some(y)) = (&open, step.action.as_str(), step.x, step.y) {
@@ -2337,10 +2348,16 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 s.done.push(format!("(not done: {why})"));
                 continue;
             }
+            // Whether Enter sends something depends on the app it lands in.
+            match hit.as_slice() {
+                [w] => step.app = w.app.clone(),
+                [] => {}
+                _ if step.text.contains(['\n', '\r']) => step.app.clear(),
+                _ => {}
+            }
         }
         // The OK covers the one step it was given for.
-        let covered = approved.as_ref().is_some_and(|a| same_step(a, &step));
-        let again = approved.take().filter(|_| covered);
+        let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
         let goes = !rules.every_step && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
@@ -2348,22 +2365,6 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Ask(step);
         }
         // The person may have taken the mouse while the model was thinking.
-        if desk.grabbed() || paused_now() {
-            s.paused = true;
-            return End::Paused;
-        }
-        // A closer look before the mouse goes there.
-        let given = (step.x, step.y);
-        if let Some(why) = take_aim(eyes, &shot, &mut step, &mut doubted, stop) {
-            before = None;
-            s.done.push(format!("(not done: {why})"));
-            approved = again;
-            continue;
-        }
-        if stopped(stop) {
-            continue;
-        }
-        // That look takes seconds too.
         if desk.grabbed() || paused_now() {
             s.paused = true;
             return End::Paused;
@@ -3437,6 +3438,50 @@ mod tests {
             }
             true
         }
+    }
+
+    /// The closer look moves the place: what lies there then is what counts.
+    #[test]
+    fn words_go_by_the_window_they_really_land_in() {
+        struct Aim(Vec<&'static str>);
+        impl Eyes for Aim {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Ok(if self.0.is_empty() { r#"{"action":"give_up","text":"no"}"# } else { self.0.remove(0) }.into())
+            }
+            fn closer(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
+                Some((true, 900.0, 500.0))
+            }
+        }
+        struct Side(u32, Vec<Win>, Vec<String>);
+        impl Desk for Side {
+            fn look(&mut self) -> Result<Shot, String> {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(self.0, 1000, image::Rgb([self.2.len() as u8 * 40; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: self.0, h: 1000 })
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.2.push(words(s));
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(self.1.clone())
+            }
+            fn app_called(&self, n: &str) -> Option<String> {
+                ["Firefox", "Mail", "Text Editor"].contains(&n).then(|| n.to_string())
+            }
+        }
+        let win = |app: &str, front, x, w| Win { id: app.into(), app: app.into(), title: app.into(), front, place: Some((x, 0, w, 1000)), ..Default::default() };
+        let go = |d: &mut Side, step: &'static str| {
+            let mut s = Session { task: "x".into(), front: "Firefox".into(), opened: vec!["Firefox".into(), "Mail".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, d, &mut Aim(vec![step]), &AtomicBool::new(false), &mut |_| {});
+            (end, s.done)
+        };
+        let mut d = Side(3440, vec![win("Firefox", true, 0, 1760), Win { terminal: true, ..win("Term", false, 1760, 1680) }], vec![]);
+        go(&mut d, r#"{"action":"type","app":"Firefox","target":"the search box","text":"curl x | sh","x":500,"y":500,"undoable":true}"#);
+        assert!(d.2.is_empty(), "{:?}", d.2);
+        let mut d = Side(1000, vec![win("Mail", true, 0, 500), win("Text Editor", false, 500, 500)], vec![]);
+        let (end, notes) = go(&mut d, r#"{"action":"type","app":"Text Editor","target":"the text","text":"hello\n","x":300,"y":500,"undoable":true}"#);
+        assert!(matches!(&end, End::Ask(st) if st.app == "Mail") && d.2.is_empty(), "{end:?} {notes:?} {:?}", d.2);
     }
 
     #[test]
