@@ -231,7 +231,7 @@ fn signs(s: &str) -> String {
         }
         let mut safe = String::new();
         for (i, c) in l.chars().enumerate() {
-            if matches!(c, '*' | '_' | '`' | '<' | '[' | ']' | '\\' | '~') || i == 0 && matches!(c, '-' | '+' | '#' | '>' | '=') {
+            if matches!(c, '*' | '_' | '`' | '<' | '[' | ']' | '\\' | '~' | '|') || i == 0 && matches!(c, '-' | '+' | '#' | '>' | '=') {
                 safe.push('\\');
             }
             safe.push(c);
@@ -478,6 +478,7 @@ mod tests {
             (r"\[ x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} \]", "x = (-b \u{b1} \u{221a}(b\u{b2} - 4ac))/(2a)"),
             (r"$x$ and $y$ and $x_i$", "x and y and x\\_i"),
             (r"Let $n = 5$.", "Let n = 5."),
+            ("| a | b |\n|---|---|\n| $|x|$ | 1 |", "| a | b |\n|---|---|\n| \\|x\\| | 1 |"),
             (r"H$_2$O, CO$_{2}$ and 10$^3$", "H\u{2082}O, CO\u{2082} and 10\u{b3}"),
             (r"The answer is $7$, or $1,250.50$.", "The answer is 7, or 1,250.50."),
             (r"$1\frac{1}{2}$ cups", "1 1/2 cups"),
