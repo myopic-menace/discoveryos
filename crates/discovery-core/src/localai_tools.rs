@@ -328,7 +328,7 @@ fn tidy_args(args: &Value) -> Value {
 /// an empty object for arguments that did not parse.
 pub(crate) fn checked_local_args(name: &str, raw: &Value, schema: &Value) -> std::result::Result<Value, String> {
     let mut args = match raw {
-        Value::String(s) => serde_json::from_str(s).map_err(|_| "Arguments must be a complete JSON object.")?,
+        Value::String(s) => serde_json::from_str(s).map_err(|_| "Arguments weren't readable JSON. Send one complete JSON object.")?,
         v => v.clone(),
     };
     if !args.is_object() {

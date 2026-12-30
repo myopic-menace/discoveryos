@@ -2946,7 +2946,7 @@ fn run_local_tool(ctx: &Ctx, name: &str, raw: &Value, offered: &[Tool], changes:
     let original = match raw {
         Value::String(s) => match serde_json::from_str::<Value>(s) {
             Ok(v) => v,
-            Err(_) => return rejected("Arguments must be a complete JSON object."),
+            Err(_) => return rejected("Arguments weren't readable JSON. Send one complete JSON object."),
         },
         v => v.clone(),
     };
