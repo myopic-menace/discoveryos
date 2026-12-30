@@ -393,6 +393,15 @@ pub fn read_pin(root: &Path) -> Option<Day> {
     util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s))
 }
 
+/// The running version's package date. When its own note is gone, the record
+/// of versions has it too, and the version prepared from it gets a new note:
+/// without that no update could ever be prepared again.
+fn pin_of_running(l: &Layout, booted: &str) -> Result<Day> {
+    read_pin(&l.version_root(booted))
+        .or_else(|| State::load(l).meta(booted).and_then(|m| Day::parse(&m.pin)))
+        .ok_or_else(|| Error("the running system has no package date recorded (/etc/discovery/pin)".into()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DateChoice {
     /// A few days behind the newest packages.
@@ -1151,7 +1160,7 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
     if !cur_root.is_dir() {
         bail!("the running system version ({booted}) was not found on the drive");
     }
-    let from = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+    let from = pin_of_running(l, &booted)?;
 
     let files_only = o.files_only && o.overlay.is_some();
     if !files_only {
@@ -1190,8 +1199,9 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
 /// system as installed. The home folder is not involved.
 pub fn stage_reset(l: &Layout, remove: Vec<String>, say: &mut dyn FnMut(&str)) -> Result<String> {
     ensure_top(l)?;
-    let cur_root = l.version_root(&booted_id()?);
-    let pin = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+    let booted = booted_id()?;
+    let cur_root = l.version_root(&booted);
+    let pin = pin_of_running(l, &booted)?;
     let plan = Plan { source: cur_root, pin, origin: "reset", etc_base: EtcBase::AsCopied, work: Work::Remove(remove) };
     stage_version(l, &plan, say)
 }

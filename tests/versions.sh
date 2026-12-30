@@ -412,5 +412,11 @@ check "without a readable feed and nothing found before, updating is as ever" 'D
 "$BIN" update --cancel > /dev/null
 unset DISCOVERY_NEWS_URL
 
+echo "22. The running version lost its note of the package date"
+mv "$RUNNING/etc/discovery/pin" "$T/pin.kept"; sleep 1
+check "an update still comes, and the new version has its note again" '"$BIN" update --force > "$T/out22" 2>&1 && F=$(staged) && [ -n "$F" ] && grep -Eqx "[0-9]{4}/[0-9]{2}/[0-9]{2}" "$T/top/@sys/$F/etc/discovery/pin"'
+"$BIN" update --cancel > /dev/null
+mv "$T/pin.kept" "$RUNNING/etc/discovery/pin"
+
 echo
 echo "All $pass checks passed."
