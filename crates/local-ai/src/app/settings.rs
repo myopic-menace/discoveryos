@@ -3,9 +3,12 @@
 use super::*;
 use cosmic::iced::widget::{column, row};
 
+<<<<<<< HEAD
 /// What the Rust kit is for, and what it can't do, on its card.
 const RUST_KIT: &str = "Everything to build COSMIC apps in Rust without internet: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
 
+=======
+>>>>>>> origin/claude/project-thread-6p3esw
 impl App {
     /// A row with what it is and its control, beside or under it.
     pub(super) fn item<'a>(&self, title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Item<'a, Msg> {
@@ -110,6 +113,7 @@ impl App {
             Tab::Models => c = c.push(self.models_part()),
             Tab::Checkins => c = c.push(self.checkins_part()),
             Tab::Phone => c = c.push(self.phone_part()),
+            Tab::Forge => c = c.push(self.forge_part()),
             Tab::Skills => c = c.push(self.skills_part()),
             Tab::Schedules => c = c.push(self.schedules_part()),
             Tab::Data => {
@@ -407,10 +411,13 @@ impl App {
                     switch("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", p.code_net, Some(Msg::CodeNet)),
                 ]));
                 c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+<<<<<<< HEAD
                 c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
                 for g in discovery_core::localai_guides::Guide::ALL {
                     c = c.push(self.kit_card(g.key(), g.about()));
                 }
+=======
+>>>>>>> origin/claude/project-thread-6p3esw
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;
@@ -582,7 +589,7 @@ impl App {
     }
 
     /// An add-on's card: what it is, its size, and Get, its progress, or Remove.
-    fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
+    pub(super) fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(8);
         let ready = addons::ready(&self.home, key);
         let right: Element<Msg> = if ready {

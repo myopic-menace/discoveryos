@@ -1,0 +1,251 @@
+use super::*;
+
+fn have_browser() -> bool {
+    let b = page::available();
+    if !b {
+        eprintln!("skipped: no browser");
+    }
+    b
+}
+
+fn plants() -> (Project, Files) {
+    // The example every model is shown has to work itself.
+    let w = read_answer(HOW, true);
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &w, "tests-01.js", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    let p = Project { id: "app-t".into(), name: "Plants".into(), order: vec!["plants.js".into(), "plants-screen.js".into()], asks: vec!["Plants".into()], ..Default::default() };
+    (p, f)
+}
+
+#[test]
+fn answers_are_read_however_they_are_dressed() {
+    let t = "Sure!\n**FILE: `src/Meals_Screen.js`**\n```js\nconst a = 1;\n```\n## EDIT: meals.js\n```\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```\n### TESTS\n```js\ntest('x', async t => {});\n```\n### FILE: cut.js\n```js\nhalf";
+    let w = read_answer(t, true);
+    assert_eq!(w.whole, [("meals-screen.js".to_string(), "const a = 1;\n".to_string())]);
+    assert_eq!(w.edits, [("meals.js".to_string(), vec![("old\n".to_string(), "new\n".to_string())])]);
+    assert_eq!(w.tests.as_deref(), Some("test('x', async t => {});\n"));
+    let base = Files::from([("meals.js".to_string(), "a\n  old\nb\n".to_string())]);
+    let (f, wrong) = put_in(Kind::Desktop, &base, &w, "tests-03.js", &|_| None);
+    assert!(wrong.is_empty() && f["meals.js"].contains("new") && !f["meals.js"].contains("old") && f.contains_key("tests-03.js"), "{f:?} {wrong:?}");
+}
+
+#[test]
+fn a_model_cannot_write_anywhere_else() {
+    for n in ["../x.js", "/etc/x.js", "a/b.js", "index.html", "kit.js", ".js", "a b.js", "x.JS", "build.rs", "x.js\n"] {
+        assert!(fits(Kind::Desktop, n).is_err(), "{n}");
+    }
+    for n in ["src/../../x.rs", "/src/x.rs", "src//x.rs", "src/.x.rs", "build.rs", "Cargo.lock", ".cargo/config.toml", "src/x.js", "src/x.rs\n"] {
+        assert!(fits(Kind::Cosmic, n).is_err(), "{n}");
+    }
+    for (k, n) in [(Kind::Desktop, "a-1.js"), (Kind::Cosmic, "src/my_rules.rs"), (Kind::Cosmic, "Cargo.toml"), (Kind::Native, "src/forge/app/MainActivity.java"), (Kind::Native, "res/values/strings.xml")] {
+        assert!(fits(k, n).is_ok(), "{n}");
+    }
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &Written { whole: vec![("cargo.toml".into(), "x".into())], ..Default::default() }, "tests-01.js", &|_| None);
+    assert!(f.is_empty() && wrong.len() == 1);
+    // A link in the folder is neither read nor written through.
+    let h = std::env::temp_dir().join(format!("discovery-build-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    let src = folder(&h, "app-x").join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(h.join("private.js"), "secret").unwrap();
+    std::os::unix::fs::symlink(h.join("private.js"), src.join("a.js")).unwrap();
+    assert!(files(&h, "app-x").is_empty());
+    write_folder(&src, &Files::from([("a.js".to_string(), "mine".to_string())])).unwrap();
+    assert_eq!(fs::read_to_string(h.join("private.js")).unwrap(), "secret");
+    assert_eq!(files(&h, "app-x")["a.js"], "mine");
+    assert!(folder(&h, "../../x").starts_with(dir(&h)));
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn every_step_can_be_gone_back_to() {
+    let h = std::env::temp_dir().join(format!("discovery-undo-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    let (mut p, f) = plants();
+    keep(&h, &mut p, Some(&f)).unwrap();
+    let made = hand_over(&h, &mut p).unwrap();
+    assert!(made.exists() && crate::localai_extras::apps(&h).len() == 1);
+    remember(&h, &p, "My plants").unwrap();
+    before_change(&h, &p).unwrap();
+    assert_eq!(points(&h, &p.id).len(), 1);
+    // A change of two pieces, each with its own point.
+    p.asks.push("change it".into());
+    for t in ["one", "two"] {
+        let mut g = f.clone();
+        g.insert("plants.js".into(), t.into());
+        keep(&h, &mut p, Some(&g)).unwrap();
+        remember(&h, &p, t).unwrap();
+    }
+    // Undo takes the whole change back, and can be taken back itself.
+    let (back, to) = go_back(&h, &p, None).unwrap();
+    assert!(files(&h, &p.id) == f && back.asks.len() == 1 && back.made == p.made && to == "My plants");
+    let all = points(&h, &p.id);
+    assert!(all.len() == 4 && all[3].words.starts_with("Before going back"), "{all:?}");
+    let (back, _) = go_back(&h, &back, Some(all[1].n)).unwrap();
+    assert!(files(&h, &p.id)["plants.js"] == "one" && back.asks.len() == 2);
+    assert!(go_back(&h, &back, Some(99)).is_err());
+    // One build at a time.
+    let one = Turn::take(&h, &p.id);
+    assert!(one.is_some() && Turn::take(&h, &p.id).is_none());
+    drop(one);
+    assert!(Turn::take(&h, &p.id).is_some());
+    delete(&h, &p.id);
+    assert!(projects(&h).is_empty() && crate::localai_extras::apps(&h).is_empty());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_yes_is_a_yes_and_a_wish_is_not() {
+    for t in ["go", "Yes, looks good!", "ok, go ahead", "That's great, start building", "yes please"] {
+        assert!(yes(t), "{t}");
+    }
+    for t in ["", "yes but in metric", "go with 5 pieces", "no", "the plan", "I'd like a dark look", "add a timer and go"] {
+        assert!(!yes(t), "{t}");
+    }
+    assert!(calls_off("never mind") && !calls_off("Never mind the charts, but keep the list and the goals for each day"));
+}
+
+#[test]
+fn the_example_works_and_mistakes_are_found() {
+    if !have_browser() {
+        return;
+    }
+    let (p, f) = plants();
+    let stop = AtomicBool::new(false);
+    let t = try_page(&p, &f, &stop).unwrap();
+    assert!(t.fine() && t.looks.is_empty() && t.passed == 1 && !t.pictures.is_empty(), "{t:?}");
+    if let Some(d) = std::env::var_os("LOOKS_DIR") {
+        fs::write(Path::new(&d).join("plants.png"), &t.pictures[0]).unwrap();
+    }
+    let with = |n: &str, from: &str, to: &str| {
+        let mut g = f.clone();
+        assert!(g[n].contains(from));
+        g.insert(n.into(), g[n].replace(from, to));
+        try_page(&p, &g, &stop).unwrap()
+    };
+    let t = with("plants.js", "const l = allPlants(), i", "const l = allPlantz(), i");
+    assert!(!t.fine() && format!("{t:?}").contains("plants.js, line 3"), "{t:?}");
+    let t = with("plants.js", "save('plants', l);", "save('plants', l;");
+    assert!(t.broken[0].contains("plants.js, line 5"), "{t:?}");
+    let t = with("plants-screen.js", "'Watered ' + ", "'Wet ' + ");
+    assert!(t.broken.is_empty() && t.failed.len() == 1 && t.failed[0].0 == "tests-01.js" && t.failed[0].1.contains("The screen says"), "{t:?}");
+    let t = with("plants-screen.js", "'Water', e", "'Rain', e");
+    assert!(t.failed[0].1.contains("On the screen:"), "{t:?}");
+}
+
+/// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
+/// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
+/// when run again. Several asks, parted by |, are changes one after another.
+#[test]
+#[ignore]
+fn a_real_model_builds_it() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let (id, asks, home) = (var("DISCOVERY_TRY_MODEL"), var("DISCOVERY_TRY_ASK"), PathBuf::from(var("DISCOVERY_TRY_OUT")));
+    fs::create_dir_all(&home).unwrap();
+    let model = localai::models(&home, &Default::default()).into_iter().find(|m| m.id == id).expect("the model is in Ollama");
+    let stop = AtomicBool::new(false);
+    let t = std::time::Instant::now();
+    let mut emit = |e: Event| {
+        if let Event::Tool(n) = e {
+            eprintln!("[{:>5}s] {}", t.elapsed().as_secs(), n.words);
+        }
+    };
+    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new() };
+    for ask in asks.split('|').map(str::trim) {
+        let there = projects(&home).pop();
+        let mut p = match there {
+            Some(p) if p.asks.iter().any(|a| a == ask) => p,
+            Some(mut p) => {
+                let (data, pieces) = w.plan_change(&p, &files(&home, &p.id), ask).unwrap();
+                before_change(&home, &p).unwrap();
+                let (change, n) = (p.pieces.iter().map(|x| x.change).max().unwrap() + 1, p.pieces.len() as u32);
+                p.pieces.extend(pieces.into_iter().enumerate().map(|(i, x)| Piece { n: n + 1 + i as u32, change, ..x }));
+                p.asks.push(ask.into());
+                p.data = data;
+                p
+            }
+            None => match std::env::var("DISCOVERY_TRY_OWN") {
+                Ok(name) => {
+                    let mut p = own::begin(&home, &name).expect("its code is in App code");
+                    w.before_own(&mut p, &Files::new()).unwrap();
+                    eprintln!("[{:>5}s] before: opens {} web {} failing {:?}", t.elapsed().as_secs(), p.opens, p.web, p.failing);
+                    let pieces = w.plan_own(&mut p, &Files::new(), ask).unwrap();
+                    eprintln!("[{:>5}s] {:?}\n{pieces:#?}", t.elapsed().as_secs(), p.spots);
+                    p.pieces = pieces.into_iter().enumerate().map(|(i, x)| Piece { n: 1 + i as u32, change: 1, ..x }).collect();
+                    p.asks.push(ask.into());
+                    p
+                }
+                Err(_) => w.plan(match std::env::var("DISCOVERY_TRY_KIND").as_deref() { Ok("cosmic") => Kind::Cosmic, Ok("native") => Kind::Native, Ok("android") => Kind::Android, _ => Kind::Desktop }, ask).unwrap(),
+            },
+        };
+        keep(&home, &mut p, None).unwrap();
+        eprintln!("[{:>5}s] {}: {}", t.elapsed().as_secs(), p.name, p.pieces.iter().map(|x| x.title.clone()).collect::<Vec<_>>().join(" / "));
+        let r = w.build(&mut p);
+        let to = hand_over(&home, &mut p);
+        let change = p.pieces.iter().map(|x| x.change).max().unwrap();
+        eprintln!("[{:>5}s] {r:?} {to:?}\n{}", t.elapsed().as_secs(), report(&p, change, p.unfinished(), to.is_ok()));
+        let t = try_out(&home, &p, &files(&home, &p.id), &stop).unwrap();
+        for (i, b) in t.pictures.iter().enumerate() {
+            fs::write(home.join(format!("screen-{i}.png")), b).unwrap();
+        }
+    }
+}
+
+/// With a real kit: DISCOVERY_TRY_OUT=a home folder that has it,
+/// DISCOVERY_TRY_KIND=cosmic or native. The starter is built, used, and changed.
+#[test]
+#[ignore = "needs a kit"]
+fn a_real_kit_tries_its_starter() {
+    let home = PathBuf::from(std::env::var_os("DISCOVERY_TRY_OUT").expect("set DISCOVERY_TRY_OUT"));
+    let kind = if std::env::var("DISCOVERY_TRY_KIND").as_deref() == Ok("native") { Kind::Native } else { Kind::Cosmic };
+    assert!(native::ready(&home, kind), "the kit isn't ready");
+    let stop = AtomicBool::new(false);
+    let mut p = Project { id: "app-starter".into(), name: "Milk & \"Co\"".into(), kind, asks: vec!["x".into()], ..Default::default() };
+    let mut f = native::begin(&home, &p).unwrap();
+    let steps = std::env::var("DISCOVERY_TRY_STEPS").unwrap_or_else(|_| "test: opens\nsee Milk\n".into());
+    f.insert("tests-01.txt".into(), steps.replace('|', "\n"));
+    for go in 0..2 {
+        let t = std::time::Instant::now();
+        let r = try_out(&home, &p, &f, &stop).unwrap();
+        eprintln!("[{:?}] {r:?}", t.elapsed());
+        for (i, b) in r.pictures.iter().enumerate() {
+            fs::write(home.join(format!("starter-{go}-{i}.png")), b).unwrap();
+        }
+        let n = if kind == Kind::Native { "src/forge/app/MainActivity.java" } else { "src/app.rs" };
+        let x = f[n].clone() + "\n// again\n";
+        f.insert(n.into(), x);
+    }
+    keep(&home, &mut p, Some(&f)).unwrap();
+    let t = std::time::Instant::now();
+    eprintln!("{:?} in {:?}", hand_over(&home, &mut p), t.elapsed());
+}
+
+/// With the Android kit and an app's code in "App code": one line of it
+/// changed, its own tests run, and files for the phone made.
+/// DISCOVERY_TRY_OUT=home, DISCOVERY_TRY_OWN=name, DISCOVERY_TRY_EDIT="file|find|put"
+#[test]
+#[ignore = "needs the Android kit and an app's code"]
+fn a_real_app_is_changed() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let (home, edit) = (PathBuf::from(var("DISCOVERY_TRY_OUT")), var("DISCOVERY_TRY_EDIT"));
+    let e: Vec<&str> = edit.split('|').collect();
+    let stop = AtomicBool::new(false);
+    let mut p = own::begin(&home, &var("DISCOVERY_TRY_OWN")).unwrap();
+    let mut emit = |_: Event| {};
+    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new() };
+    let t = std::time::Instant::now();
+    w.before_own(&mut p, &Files::new()).unwrap();
+    eprintln!("[{:?}] web {} opens {} failing {:?}\n{}", t.elapsed(), p.web, p.opens, p.failing, p.summary);
+    let c = own::Code::open(&home, &p).unwrap();
+    let w = Written { edits: vec![(e[0].into(), vec![(e[1].into(), e[2].into())])], ..Default::default() };
+    let (f, wrong) = put_in(Kind::Own, &Files::new(), &w, "test/forge-01.test.js", &|n| c.text(&Files::new(), n));
+    assert!(wrong.is_empty(), "{wrong:?}");
+    eprintln!("{:?} [{:?}]", try_out(&home, &p, &f, &stop).unwrap(), t.elapsed());
+    keep(&home, &mut p, Some(&f)).unwrap();
+    let made = hand_over(&home, &mut p);
+    eprintln!("{made:?} [{:?}]\n{}", t.elapsed(), own::words(&p));
+    // And back again.
+    keep(&home, &mut p, Some(&Files::new())).unwrap();
+    hand_over(&home, &mut p).unwrap();
+    eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
+}

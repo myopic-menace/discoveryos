@@ -1,0 +1,663 @@
+//! Forge on code that is there already: the person's own apps, saved from
+//! GitHub (localai_code), like a health log of thirteen thousand lines.
+//!
+//! Such an app is far too big for a model to read. So it says what to look
+//! for, is shown the lines round it, and says when it has seen enough; then
+//! it plans the change and makes it with small edits. What it changed lies
+//! over the saved code (the project's files hold only that) until the app
+//! builds and passes its own tests as before. Nothing of it is run outside
+//! the sealed box, and nothing is ever sent to GitHub.
+
+use super::*;
+use crate::localai_box::take;
+use crate::localai_code as code;
+
+/// Rounds of looking before the plan, and lines opened in one go.
+const LOOKS: usize = 10;
+const LINES: usize = 200;
+/// A line longer than this is shown up to here.
+const WIDE: usize = 700;
+
+/// Lines of a file the model has open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Spot {
+    pub file: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// The saved code with the project's files over it.
+pub(crate) struct Code {
+    pub root: PathBuf,
+    /// Every file that can be read as text, with its length in lines and what
+    /// it says about itself at the top.
+    names: Vec<(String, usize, String)>,
+}
+
+/// Folders and files that are never code to change, or not to be touched.
+fn aside(n: &str) -> bool {
+    n.split('/').any(|x| x.starts_with('.') || matches!(x, "releases" | "node_modules" | "build" | "dist")) || n.contains(".min.") || matches!(n, "LICENSE" | "build.sh" | "gradlew" | "signing-cert.sha256" | "app.properties")
+}
+
+fn is_text(n: &str) -> bool {
+    ["js", "mjs", "cjs", "css", "html", "java", "xml", "json", "txt", "md", "svg", "properties"].contains(&n.rsplit_once('.').map(|x| x.1).unwrap_or(""))
+}
+
+/// May the model write a file of this name in an app that was there before?
+pub(super) fn may_write(n: &str) -> bool {
+    let parts: Vec<&str> = n.split('/').collect();
+    n.len() <= 200 && parts.len() <= 12 && parts.iter().all(|x| !x.is_empty() && !x.starts_with(['.', '-']) && x.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))) && is_text(n) && !aside(n)
+}
+
+impl Code {
+    pub(crate) fn open(home: &Path, p: &Project) -> Result<Code, String> {
+        let root = code::dir(home).join(&p.from);
+        if p.from.is_empty() || p.from.contains('/') || !root.is_dir() {
+            return Err(format!("The code of {} isn't on this computer any more. Save it again in Settings \u{203a} Forge.", p.name));
+        }
+        fn walk(d: &Path, before: &str, deep: usize, out: &mut Vec<(String, usize, String)>) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let n = format!("{before}{}", e.file_name().to_string_lossy());
+                let Ok(t) = e.file_type() else { continue };
+                if aside(&n) {
+                    continue;
+                }
+                if t.is_dir() && deep < 11 {
+                    walk(&e.path(), &format!("{n}/"), deep + 1, out);
+                } else if t.is_file() && is_text(&n) && e.metadata().is_ok_and(|m| m.len() < 4_000_000) {
+                    if let Ok(t) = fs::read_to_string(e.path()) {
+                        out.push((n, t.lines().count(), says(&t)));
+                    }
+                }
+            }
+        }
+        let mut names = Vec::new();
+        walk(&root, "", 0, &mut names);
+        names.sort();
+        Ok(Code { root, names })
+    }
+
+    /// A file as it is now: changed, or as it was saved.
+    pub(crate) fn text(&self, f: &Files, n: &str) -> Option<String> {
+        f.get(n).cloned().or_else(|| {
+            self.names.iter().any(|x| x.0 == n).then(|| fs::read_to_string(self.root.join(n)).ok()).flatten()
+        })
+    }
+
+    fn all<'a>(&'a self, f: &'a Files) -> impl Iterator<Item = &'a str> {
+        self.names.iter().map(|x| x.0.as_str()).chain(f.keys().map(String::as_str).filter(|n| !n.starts_with("tests-") && !self.names.iter().any(|x| x.0 == *n)))
+    }
+
+    /// Written as a web page in an Android app, or with Android's own screens?
+    pub(crate) fn web(&self) -> bool {
+        self.names.iter().any(|x| x.0.starts_with("assets/") && x.0.ends_with(".html"))
+    }
+
+    /// The files, by folder, each with its length and what it's for.
+    fn map(&self) -> String {
+        let mut s = String::new();
+        let mut last = "";
+        let (tests, rest): (Vec<_>, Vec<_>) = self.names.iter().partition(|x| x.0.starts_with("test/") || x.0.starts_with("tests/"));
+        for (n, lines, what) in rest.iter().filter(|x| x.0.ends_with(".js") || x.0.ends_with(".mjs") || x.0.ends_with(".java") || x.0.ends_with(".css") || x.0.ends_with(".html") || x.0 == "AndroidManifest.xml").take(170) {
+            let (d, file) = n.rsplit_once('/').unwrap_or(("", n));
+            if d != last || s.is_empty() {
+                s.push_str(&format!("{}/\n", if d.is_empty() { "." } else { d }));
+                last = d;
+            }
+            s.push_str(&format!("  {file} ({lines}){}{}\n", if what.is_empty() { "" } else { " " }, what));
+        }
+        if !tests.is_empty() {
+            s.push_str(&format!("test/ has {} files, like {}\n", tests.len(), tests.iter().take(3).map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        s
+    }
+
+    /// Lines with these words, the likeliest first.
+    fn find(&self, f: &Files, words: &str) -> String {
+        let want = words.trim().trim_matches(['"', '`', '\u{201c}', '\u{201d}']).to_lowercase();
+        if want.chars().count() < 2 {
+            return format!("\u{201c}{words}\u{201d}: too short to look for.\n");
+        }
+        let hunt = |hit: &dyn Fn(&str) -> bool| {
+            let mut v: Vec<(usize, String, usize, String)> = Vec::new();
+            for n in self.all(f) {
+                let Some(t) = self.text(f, n) else { continue };
+                if !hit(&t.to_lowercase()) {
+                    continue;
+                }
+                for (i, l) in t.lines().enumerate() {
+                    let low = l.to_lowercase();
+                    if hit(&low) {
+                        // Where something is made comes before where it's used, tests last.
+                        let made = ["function ", "class ", "const ", "void ", "id=", "."].iter().any(|w| low.trim_start().starts_with(w));
+                        let rank = if n.starts_with("test") { 3 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 2 } else { usize::from(!made) };
+                        v.push((rank, n.to_string(), i + 1, around(l, &want)));
+                    }
+                }
+            }
+            v
+        };
+        let mut v = hunt(&|t| t.contains(&want));
+        let mut how = String::new();
+        if v.is_empty() {
+            let each: Vec<&str> = want.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).collect();
+            if each.len() > 1 {
+                v = hunt(&|t| each.iter().all(|w| t.contains(w)));
+                how = " (not word for word; lines with all of its words)".into();
+            }
+        }
+        if v.is_empty() {
+            return format!("\u{201c}{words}\u{201d}: nowhere. Try one word of it, or what a programmer would call it.\n");
+        }
+        v.sort_by_key(|x| x.0);
+        let more = v.len().saturating_sub(12);
+        // Not all from one file.
+        let mut of: BTreeMap<String, usize> = BTreeMap::new();
+        let picked: Vec<String> = v.iter().filter(|x| { let k = of.entry(x.1.clone()).or_default(); *k += 1; *k <= 6 }).take(12).map(|x| format!("  {}:{}: {}", x.1, x.2, x.3)).collect();
+        format!("\u{201c}{words}\u{201d}{how}:\n{}\n{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
+    }
+
+    /// The open lines, as many as there's room for; the ones opened last count most.
+    pub(super) fn shown(&self, f: &Files, spots: &[Spot], room: usize) -> String {
+        let mut left = room;
+        let mut some: Vec<(&Spot, String)> = Vec::new();
+        for s in spots.iter().rev() {
+            let Some(t) = self.text(f, &s.file) else { continue };
+            let n = t.lines().count();
+            let body: String = t.lines().skip(s.from.saturating_sub(1)).take((s.to + 1).saturating_sub(s.from)).map(|l| if l.chars().count() > WIDE { format!("{}\u{27e8}the line goes on\u{27e9}\n", l.chars().take(WIDE).collect::<String>()) } else { format!("{l}\n") }).collect();
+            let text = format!("### {}, lines {} to {} of {n}\n```\n{}```\n", s.file, s.from, s.to.min(n), body);
+            let k = localai::tokens_of(&text) * 5 / 4;
+            if k <= left {
+                left -= k;
+                some.push((s, text));
+            }
+        }
+        some.sort_by(|a, b| (&a.0.file, a.0.from).cmp(&(&b.0.file, b.0.from)));
+        some.into_iter().map(|x| x.1).collect()
+    }
+}
+
+/// The first words a file says about itself.
+fn says(t: &str) -> String {
+    let l = t.lines().take(12).map(str::trim).find(|l| ["/*", "//", "*", "<!--"].iter().any(|m| l.starts_with(m)) && l.chars().filter(|c| c.is_alphabetic()).count() > 8).unwrap_or("");
+    l.trim_matches(|c: char| "/*<!->".contains(c) || c.is_whitespace()).chars().take(95).collect()
+}
+
+/// A line cut to the part round what was looked for.
+fn around(l: &str, want: &str) -> String {
+    let c: Vec<char> = l.trim().chars().collect();
+    if c.len() <= 170 {
+        return c.into_iter().collect();
+    }
+    let low: String = c.iter().collect::<String>().to_lowercase();
+    let at = low.find(want).map(|b| low[..b].chars().count()).unwrap_or(0).saturating_sub(50).min(c.len());
+    format!("\u{2026}{}\u{2026}", c.iter().skip(at).take(160).collect::<String>())
+}
+
+/// Open more lines, joined with what is open beside them.
+fn add(spots: &mut Vec<Spot>, code: &Code, f: &Files, mut s: Spot) -> Result<(), String> {
+    let n = code.text(f, &s.file).ok_or_else(|| format!("There is no file {}.", s.file))?.lines().count().max(1);
+    if s.to == 0 {
+        s.to = s.from + 80;
+    }
+    s.from = s.from.clamp(1, n);
+    s.to = s.to.clamp(s.from, n).min(s.from + LINES);
+    if s.to - s.from < 12 {
+        (s.from, s.to) = (s.from.saturating_sub(12).max(1), (s.to + 20).min(n));
+    }
+    while let Some(i) = spots.iter().position(|o| o.file == s.file && o.from <= s.to + 10 && s.from <= o.to + 10) {
+        let o = spots.remove(i);
+        (s.from, s.to) = (s.from.min(o.from), s.to.max(o.to));
+    }
+    spots.push(s);
+    Ok(())
+}
+
+/// Where the open lines are after a file changed.
+pub(super) fn moved(spots: &mut [Spot], file: &str, was: &str, now: &str) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (was.lines().collect(), now.lines().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count().min(a.len().min(b.len()) - same);
+    let more = b.len() as i64 - a.len() as i64;
+    // The changed part, in lines of the old file.
+    let end = a.len() - tail;
+    for s in spots.iter_mut().filter(|s| s.file == file) {
+        let go = |l: usize| (l as i64 + more).max(1) as usize;
+        if s.from > end {
+            (s.from, s.to) = (go(s.from), go(s.to));
+        } else if s.to > same {
+            s.to = go(s.to).max(s.to);
+            // Several changes far apart: look for its first line again.
+            if s.from > same + 1 {
+                if let Some(first) = a.get(s.from - 1).filter(|l| l.trim().len() > 3) {
+                    if let Some(i) = b.iter().enumerate().filter(|(_, l)| l == &first).map(|x| x.0 + 1).min_by_key(|i| i.abs_diff(s.from)) {
+                        s.from = i;
+                    }
+                }
+            }
+        }
+        s.to = s.to.clamp(1, b.len().max(1));
+        s.from = s.from.clamp(1, s.to);
+    }
+}
+
+/// "### LOOK" in an answer: words to find, or "file.js 120-200".
+pub(super) fn wants_to_see(text: &str) -> Vec<String> {
+    let mut on = false;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        let t = l.trim();
+        if t.starts_with('#') || t.starts_with("**") {
+            on = t.trim_start_matches(['#', '*', ' ']).to_uppercase().starts_with("LOOK");
+        } else if on && !t.is_empty() && !t.starts_with("```") {
+            out.push(t.trim_start_matches(['-', '*', ' ']).to_string());
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+impl Code {
+    /// Do what was asked under LOOK: open lines, and say what words were found.
+    pub(super) fn look(&self, f: &Files, spots: &mut Vec<Spot>, asked: &[String]) -> String {
+        let mut s = String::new();
+        for a in asked {
+            let (file, rest) = a.split_once([' ', ':']).unwrap_or((a, ""));
+            let file = file.trim_matches(['`', ',']);
+            if self.text(f, file).is_some() {
+                let n: Vec<usize> = rest.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+                let from = n.first().copied().unwrap_or(1);
+                match add(spots, self, f, Spot { file: file.into(), from, to: n.get(1).copied().unwrap_or(from + 80) }) {
+                    Ok(()) => s.push_str(&format!("{file} is open at line {from} now.\n")),
+                    Err(e) => s.push_str(&format!("{e}\n")),
+                }
+            } else {
+                s.push_str(&self.find(f, a));
+            }
+        }
+        s
+    }
+}
+
+pub(super) fn rules(p: &Project) -> String {
+    let own = if p.web { "It is an Android app whose screens are web pages in assets/ (JavaScript and CSS without any library), with Java in src/ for what a page can't do." } else { "It is an Android app in Java with Android's own classes only." };
+    format!("You change an app that is there already and is used every day by its owner, who isn't a programmer. {own} There is no Gradle and no library to add. You never see all of it, only the lines that are open. Write the way the code round it is written: the same names, the same helpers, the same style, also when it isn't yours. Change as little as does the job. What the person has saved in the app must still be read: never rename or drop what is kept. Words in the app are short, plain and friendly.")
+}
+
+pub(super) fn about(p: &Project) -> String {
+    let ask = p.asks.last().map(String::as_str).unwrap_or("");
+    let mut s = format!("The app: {}. {}\nWhat the person asks for now:\n\u{201c}{}\u{201d}\n", p.name, p.summary, ask.chars().take(4000).collect::<String>());
+    let change = p.pieces.iter().map(|x| x.change).max().unwrap_or(0);
+    for x in p.pieces.iter().filter(|x| x.change == change) {
+        s.push_str(&format!("{}. {} ({})\n", x.n, x.title, match x.state { State::Todo => "to do", State::LeftOut => "left out", _ => "done" }));
+    }
+    s
+}
+
+/// How a test of this app is written.
+pub(super) fn tests_like(p: &Project, code: &Code) -> String {
+    if !p.web {
+        return format!("{}\n", native::steps());
+    }
+    let mut v: Vec<&(String, usize, String)> = code.names.iter().filter(|x| x.0.starts_with("test/") && x.0.ends_with(".test.js")).collect();
+    v.sort_by_key(|x| (x.1 < 8, x.1));
+    let one = v.first().and_then(|x| fs::read_to_string(code.root.join(&x.0)).ok().map(|t| format!("One of the app's own, {}, to copy the way of:\n```\n{}\n```\n", x.0, t.chars().take(2200).collect::<String>()))).unwrap_or_default();
+    format!("`### TESTS` is one JavaScript file for Node, run in the app's folder as {} and beside its own tests: `const assert = require('assert')`, load what you changed with require('../assets/\u{2026}'), end with a console.log. No library. What can't be loaded without a screen is tested by reading the file and checking for the lines that matter.\n{one}", p.test_file(99))
+}
+
+impl Work<'_> {
+    /// Find where the change goes, then plan it.
+    pub(super) fn plan_own(&mut self, p: &mut Project, f: &Files, ask: &str) -> Result<Vec<Piece>, String> {
+        let code = Code::open(self.home, p)?;
+        let room = localai::room_for(&self.model);
+        let sys = rules(p);
+        let head = format!("The app: {}. {}\nIts files, with their length in lines:\n{}\nThe person says:\n\u{201c}{ask}\u{201d}\n", p.name, p.summary, code.map());
+        let (mut spots, mut results, mut so_far) = (Vec::<Spot>::new(), String::new(), String::new());
+        let text = |n: usize| json!({ "type": "string", "maxLength": n });
+        let shape = json!({ "type": "object", "properties": {
+            "so_far": text(700),
+            "find": { "type": "array", "maxItems": 4, "items": text(60) },
+            "open": { "type": "array", "maxItems": 4, "items": { "type": "object", "properties": { "file": text(120), "from": { "type": "integer" }, "to": { "type": "integer" } }, "required": ["file", "from", "to"] } },
+            "enough": { "type": "boolean" }
+        }, "required": ["so_far", "find", "open", "enough"] });
+        for round in 0..LOOKS {
+            let seen = code.shown(f, &spots, room * 40 / 100);
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, and what still has to be found.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else { "" });
+            let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
+            let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
+            so_far = clean(v["so_far"].as_str().unwrap_or(""), 700);
+            results.clear();
+            let mut news = false;
+            for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+                results.push_str(&code.find(f, w));
+            }
+            for o in v["open"].as_array().into_iter().flatten() {
+                let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
+                let had = spots.clone();
+                match add(&mut spots, &code, f, Spot { file: o["file"].as_str().unwrap_or("").trim_start_matches("./").into(), from: n("from"), to: n("to") }) {
+                    Ok(()) => news |= spots != had,
+                    Err(e) => results.push_str(&format!("{e}\n")),
+                }
+            }
+            if v["enough"].as_bool() == Some(true) && !spots.is_empty() && (!news || round > 0) {
+                break;
+            }
+            if !news && results.is_empty() {
+                results = "Nothing new was asked for. Look for something, open lines, or say enough.\n".into();
+            }
+        }
+        if spots.is_empty() {
+            return Err(format!("I couldn't find where in {} this belongs. Say it with the words that are on the screen there.", p.name));
+        }
+        let open = code.shown(f, &spots, room * 45 / 100);
+        let q = format!("{head}\nWhat you found out: {so_far}\nOpen now:\n{open}\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each leaving an app that works. Only what they ask: everything else stays as it is, and what they have saved must still be there. If they say something doesn't work, name the cause in \"does\".\n- \"title\": the change in a few words the person understands.\n- \"does\": what is different for the person then, exact enough to test, and where it goes in the code.\n- \"files\": the files it changes or adds, with their folders.\nAnswer with JSON only.");
+        let mut shape = plan_shape(MOST_CHANGES, false);
+        shape["properties"].as_object_mut().map(|o| o.remove("data"));
+        shape["properties"]["pieces"]["items"]["properties"]["files"]["items"]["maxLength"] = json!(120);
+        shape["required"] = json!(["pieces"]);
+        for go in 0..3 {
+            let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the change")?;
+            if let Some((_, pieces)) = read_plan(&t, MOST_CHANGES, Kind::Own) {
+                p.spots = spots;
+                return Ok(pieces);
+            }
+        }
+        Err("The model couldn't work out how to make this change. Try saying it in other words.".into())
+    }
+
+    /// Before the first change: which of the app's own tests fail already,
+    /// and does it open here at all?
+    pub(super) fn before_own(&mut self, p: &mut Project, f: &Files) -> Result<(), String> {
+        self.say(format!("Running {}'s own tests as it is now\u{2026}", p.name));
+        let (app, out) = lay_out(self.home, p, f)?;
+        let r = native::android(self.home, &app, &out, &["check", "/app", "--out", "/out"], 600, self.stop)?;
+        if !r.ok {
+            return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", p.name, clean(&r.words(), 300)));
+        }
+        p.failing = failing(&native::android(self.home, &app, &out, &["test", "/app", "--out", "/out"], 1500, self.stop)?.printed).into_iter().map(|x| x.0).collect();
+        if !p.web {
+            let mut t = Tried::default();
+            native::run_steps(self.home, &app, &out, &Files::new(), self.stop, &mut t)?;
+            p.opens = t.broken.is_empty();
+        }
+        Ok(())
+    }
+}
+
+/// The app's folder in the scratch folder: the saved code, and what was
+/// changed over it. Copied anew each time, so nothing a test left counts.
+fn lay_out(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathBuf), String> {
+    let root = Code::open(home, p)?.root;
+    let w = native::work(home, p);
+    let (app, out) = (w.join("app"), w.join("out"));
+    let bad = |e: std::io::Error| format!("The app's scratch folder couldn't be made: {e}");
+    if fs::symlink_metadata(&w).is_ok() {
+        fs::remove_dir_all(&w).map_err(bad)?;
+    }
+    fs::create_dir_all(&out).map_err(bad)?;
+    fn copy(from: &Path, to: &Path, deep: usize) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)?.flatten() {
+            let n = e.file_name();
+            if deep == 0 && matches!(n.to_str(), Some(".git" | ".github" | "releases" | "build" | "dist")) {
+                continue;
+            }
+            let t = e.file_type()?;
+            if t.is_dir() && deep < 14 {
+                copy(&e.path(), &to.join(&n), deep + 1)?;
+            } else if t.is_file() {
+                fs::copy(e.path(), to.join(&n))?;
+            }
+        }
+        Ok(())
+    }
+    copy(&root, &app, 0).map_err(bad)?;
+    lay_over(&app, f)?;
+    Ok((app, out))
+}
+
+fn lay_over(d: &Path, f: &Files) -> Result<(), String> {
+    for (n, t) in f.iter().filter(|(n, _)| !n.starts_with("tests-")) {
+        // Never through a link on the way.
+        let mut at = d.to_path_buf();
+        for part in Path::new(n).components() {
+            at.push(part);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!("{n} is a link in the saved code, so it wasn't changed."));
+            }
+        }
+        fs::create_dir_all(at.parent().unwrap_or(d)).map_err(|e| e.to_string())?;
+        util::write_atomic(&at, t.as_bytes(), 0o644).map_err(|e| e.0)?;
+    }
+    Ok(())
+}
+
+/// The tests that failed, by file, with the end of what each said.
+fn failing(said: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for l in said.lines() {
+        if let Some(n) = l.strip_suffix(" failed:").filter(|n| n.starts_with("test/") && !n.contains(' ')) {
+            out.push((n.into(), String::new()));
+        } else if l.ends_with(" tests passed") {
+            break;
+        } else if let Some(o) = out.last_mut() {
+            o.1.push_str(l);
+            o.1.push('\n');
+        }
+    }
+    out
+}
+
+/// Does what was changed still build, and do all tests pass that did before?
+pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
+    let mut t = Tried::default();
+    let (app, out) = lay_out(home, p, f)?;
+    for n in f.keys().filter(|n| n.ends_with(".js")) {
+        let r = native::in_kit(home, &app, &out, &["node", "--check", &format!("/app/{n}")], 60, stop)?;
+        if !r.ok && !r.words().contains("outside a module") {
+            t.broken.push(format!("{n} can't be read: {}", r.errors.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("at ") && !l.starts_with("Node.js")).take(5).collect::<Vec<_>>().join("\n").replace("/app/", "").chars().take(700).collect::<String>()));
+        }
+    }
+    if t.broken.is_empty() && f.keys().any(|n| n.ends_with(".java") || n.ends_with(".xml")) {
+        let r = native::android(home, &app, &out, &["check", "/app", "--out", "/out"], 600, stop)?;
+        if !r.ok {
+            let said: String = r.words().chars().take(2600).collect();
+            t.broken.push(format!("It doesn't build:\n{said}"));
+            t.broken.extend(native::android_docs(home, &said));
+        }
+    }
+    if !t.broken.is_empty() {
+        return Ok(t);
+    }
+    let r = native::android(home, &app, &out, &["test", "/app", "--out", "/out"], 1500, stop)?;
+    let mine = |n: &str| n.starts_with("test/forge-");
+    for (n, why) in failing(&r.printed) {
+        if !p.failing.contains(&n) {
+            let l: Vec<&str> = why.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("at node:") && !l.starts_with("Node.js")).collect();
+            let end: String = l[l.len().saturating_sub(14)..].join("\n").replace("/app/", "");
+            t.failed.push((n.clone(), format!("{n}{}: {}", if mine(&n) { "" } else { " (the app's own test, it passed before your change)" }, end.chars().take(1100).collect::<String>())));
+        }
+    }
+    // Its own tests come first: they show what was broken.
+    t.failed.sort_by_key(|x| mine(&x.0));
+    t.passed = r.printed.lines().rev().find_map(|l| l.strip_suffix(" tests passed")?.split(' ').next()?.parse().ok()).unwrap_or(0);
+    if r.timed_out {
+        t.broken.push("The app's tests didn't end: something never stops now.".into());
+    }
+    if !p.web && p.opens {
+        let had = t.passed;
+        native::run_steps(home, &app, &out, f, stop, &mut t)?;
+        t.passed += had;
+    }
+    Ok(t)
+}
+
+/// Files as they were before Forge first changed them; None: there was none.
+type Was = BTreeMap<String, Option<String>>;
+
+fn was(home: &Path, id: &str) -> Was {
+    util::read_opt(&folder(home, id).join("was.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Build it, put the changes into the saved code, and make the files for the
+/// phone: one that goes over the app that's there when its key is here, and
+/// one to try beside it.
+pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<PathBuf, String> {
+    let (app, out) = lay_out(home, p, f)?;
+    // Changes taken back since: those files as they were.
+    let mut had = was(home, &p.id);
+    let back: Files = had.iter().filter(|(n, _)| !f.contains_key(*n)).filter_map(|(n, t)| Some((n.clone(), t.clone()?))).collect();
+    let gone: Vec<&String> = had.iter().filter(|(n, t)| t.is_none() && !f.contains_key(*n)).map(|x| x.0).collect();
+    lay_over(&app, &back)?;
+    for n in &gone {
+        let _ = fs::remove_file(app.join(n));
+    }
+    let to = folder(home, &p.id).join("out");
+    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    let make = |more: &[&str], key: &(PathBuf, PathBuf), name: &str| -> Result<PathBuf, String> {
+        let mut w = vec!["build", "/app", "--out", "/out"];
+        w.extend(more);
+        let r = native::android(home, &app, &out, &w, 900, stop)?;
+        let apk = take(&out, "app.apk", 1 << 30).filter(|_| r.ok).ok_or_else(|| format!("The app couldn't be put together: {}", clean(&r.words(), 600)))?;
+        let at = to.join(name);
+        util::write_atomic(&at, &crate::localai_apk::sign_again(&apk, key)?, 0o644).map_err(|e| e.0)?;
+        Ok(at)
+    };
+    let mut made = make(&["--try"], &crate::localai_apk::key(home)?, &format!("{} to try.apk", p.name))?;
+    let over = to.join(format!("{}.apk", p.name));
+    let _ = fs::remove_file(&over);
+    if let Some(k) = package(home, p).and_then(|n| code::key(home, &n)) {
+        made = make(&[], &k, &format!("{}.apk", p.name))?;
+    }
+    // Only now, when it is known to build.
+    let root = Code::open(home, p)?.root;
+    for n in f.keys().filter(|n| !n.starts_with("tests-")) {
+        if !had.contains_key(n) {
+            had.insert(n.clone(), fs::read_to_string(root.join(n)).ok());
+        }
+    }
+    util::write_atomic(&folder(home, &p.id).join("was.json"), serde_json::to_string(&had).map_err(|e| e.to_string())?.as_bytes(), 0o600).map_err(|e| e.0)?;
+    lay_over(&root, &back)?;
+    lay_over(&root, f)?;
+    for n in had.iter().filter(|(n, t)| t.is_none() && !f.contains_key(*n)).map(|x| x.0) {
+        if fs::symlink_metadata(root.join(n)).is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(root.join(n));
+        }
+    }
+    let _ = fs::remove_dir_all(native::work(home, p));
+    Ok(made)
+}
+
+fn package(home: &Path, p: &Project) -> Option<String> {
+    code::phone_apps(home).into_iter().find(|a| a.name == p.from).map(|a| a.package)
+}
+
+/// The files as the person may have changed them since, or saved newer ones.
+pub(super) fn refresh(home: &Path, p: &Project, f: &mut Files) -> Result<(), String> {
+    let root = Code::open(home, p)?.root;
+    for (n, t) in f.iter_mut().filter(|(n, _)| !n.starts_with("tests-")) {
+        if let Ok(now) = fs::read_to_string(root.join(n)) {
+            *t = now;
+        }
+    }
+    Ok(())
+}
+
+/// What is told at the end: where the file goes and what it does there.
+pub(super) fn words(p: &Project) -> String {
+    let beside = format!("{} to try.apk", p.name);
+    if p.made.ends_with(" to try.apk") {
+        return format!("\nThe file below installs as a second app beside the {} on your phone, without what you've saved in yours. To make updates that go over yours, add its key in Settings \u{203a} Forge.", p.name);
+    }
+    format!("\nThe file below goes over the {} on your phone and keeps what you've saved in it. To be careful, install \u{201c}{beside}\u{201d} from the same folder first: that one is a second app beside yours. An update from GitHub later takes this change out again, unless it's made there too.", p.name)
+}
+
+/// A new project for an app whose code is here.
+pub(super) fn begin(home: &Path, name: &str) -> Option<Project> {
+    let from = code::phone_apps(home).into_iter().map(|a| a.name).find(|n| same_name(n, name))?;
+    let readme = util::read_opt(&code::dir(home).join(&from).join("README.md")).unwrap_or_default();
+    let what: String = readme.lines().map(str::trim).filter(|l| l.len() > 40 && !l.contains("](") && !l.starts_with(['#', '*', '[', '!', '|', '-', '<', '`', '>'])).take(3).collect::<Vec<_>>().join(" ").chars().take(500).collect();
+    let mut nice: String = from.replace(['-', '_'], " ");
+    if let Some(c) = nice.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    let mut p = Project { id: localai::new_id("app-"), name: nice, kind: Kind::Own, summary: what, from, stage: Stage::Going, reviewed: true, opens: false, created: util::now_unix(), ..Default::default() };
+    p.web = Code::open(home, &p).ok()?.web();
+    Some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rig(tag: &str) -> (PathBuf, Project) {
+        let h = std::env::temp_dir().join(format!("forge-own-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let d = code::dir(&h).join("vitals");
+        for (n, t) in [("AndroidManifest.xml", "<manifest package=\"com.ev.vitals\"/>".to_string()), ("assets/web/index.html", "<html></html>".into()), ("assets/web/js/app.js", (1..=400).map(|i| if i == 200 { "function sleepCard(day) {\n".to_string() } else { format!("// line {i}\n") }).collect()), ("test/a.test.js", "sleepCard".into()), ("signing-cert.sha256", "x".into()), ("releases/notes.md", "sleepCard".into())] {
+            fs::create_dir_all(d.join(n).parent().unwrap()).unwrap();
+            fs::write(d.join(n), t).unwrap();
+        }
+        fs::create_dir_all(code::dir(&h).join(".forge")).unwrap();
+        fs::write(code::dir(&h).join(".forge/vitals.json"), "{}").unwrap();
+        let p = begin(&h, "Vitals").expect("found");
+        (h, p)
+    }
+
+    #[test]
+    fn the_right_lines_are_found_and_stay_open() {
+        let (h, p) = rig("find");
+        let c = Code::open(&h, &p).unwrap();
+        assert!(c.web() && p.name == "Vitals");
+        let f = Files::new();
+        let r = c.find(&f, "sleepCard");
+        assert!(r.contains("app.js:200") && r.find("app.js") < r.find("a.test.js") && !r.contains("releases"), "{r}");
+        assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
+        let mut s = Vec::new();
+        add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
+        add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 225, to: 260 }).unwrap();
+        assert!(s.len() == 1 && (s[0].from, s[0].to) == (188, 260), "{s:?}");
+        assert!(add(&mut s, &c, &f, Spot { file: "../x.js".into(), from: 1, to: 2 }).is_err());
+        let shown = c.shown(&f, &s, 4000);
+        assert!(shown.contains("lines 188 to 260 of 400") && shown.contains("function sleepCard"));
+        // Five lines more above it: the open part moves with them.
+        let was = c.text(&f, "assets/web/js/app.js").unwrap();
+        let now = was.replacen("// line 10\n", &"new\n".repeat(6), 1);
+        moved(&mut s, "assets/web/js/app.js", &was, &now);
+        assert_eq!((s[0].from, s[0].to), (193, 265));
+        // A change inside grows it.
+        let more = now.replacen("function sleepCard(day) {\n", "function sleepCard(day) {\n  a();\n  b();\n", 1);
+        moved(&mut s, "assets/web/js/app.js", &now, &more);
+        assert_eq!((s[0].from, s[0].to), (193, 267));
+        assert_eq!(wants_to_see("### LOOK\nassets/web/js/app.js 10-60\n- Water\n### EDIT: x.js\n"), ["assets/web/js/app.js 10-60", "Water"]);
+        let said = c.look(&f, &mut s, &["assets/web/js/app.js 10-60".into(), "sleepCard".into()]);
+        assert!(s.len() == 2 && said.contains("open at line 10") && said.contains("app.js:200"), "{said}");
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn only_code_is_written_and_only_new_failures_count() {
+        assert!(may_write("assets/web/js/app.js") && may_write("src/com/ev/x/A.java") && may_write("res/values/strings.xml"));
+        for n in ["build.sh", ".github/workflows/x.js", "../a.js", "/etc/a.js", "releases/a.md", "signing-cert.sha256", "assets/a.png", "test/../../a.js", "app.properties"] {
+            assert!(!may_write(n), "{n}");
+        }
+        let v = failing("test/a.test.js failed:\nAssertionError: 1\n  at x\ntest/BTest.java failed:\nboom\n5 of 7 tests passed\nx");
+        assert!(v.len() == 2 && v[0].0 == "test/a.test.js" && v[0].1.contains("AssertionError") && v[1].1 == "boom\n");
+    }
+
+    #[test]
+    fn links_in_the_saved_code_are_not_written_through() {
+        let (h, p) = rig("links");
+        let root = Code::open(&h, &p).unwrap().root;
+        let out = h.join("outside.js");
+        fs::write(&out, "mine").unwrap();
+        std::os::unix::fs::symlink(&out, root.join("assets/web/js/link.js")).unwrap();
+        assert!(lay_over(&root, &Files::from([("assets/web/js/link.js".to_string(), "x".to_string())])).is_err());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "mine");
+        let (app, _) = lay_out(&h, &p, &Files::from([("assets/web/js/app.js".to_string(), "new".to_string())])).unwrap();
+        assert!(!app.join("assets/web/js/link.js").exists() && !app.join("releases").exists());
+        assert_eq!(fs::read_to_string(app.join("assets/web/js/app.js")).unwrap(), "new");
+        assert!(fs::read_to_string(root.join("assets/web/js/app.js")).unwrap().contains("sleepCard"));
+        let _ = fs::remove_dir_all(h);
+    }
+}

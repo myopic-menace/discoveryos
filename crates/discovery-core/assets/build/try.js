@@ -1,0 +1,53 @@
+// Tries an app out: each test starts with nothing kept, on a fresh page.
+(() => {
+  const D = document, wait = ms => new Promise(r => setTimeout(r, ms)), tests = [];
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+  const top = () => { const d = [...D.querySelectorAll('dialog[open]')]; return d.length ? d[d.length - 1] : D.body; };
+  const words = e => (e.getAttribute?.('aria-label') || e.innerText || e.value || '').trim().replace(/\s+/g, ' ');
+  const quote = s => '“' + s + '”';
+  // Whole words only: 'Water' is not in 'Watered'.
+  const has = (t, w) => { const letter = c => !!c && /[\p{L}\p{N}]/u.test(c); for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) if (!(letter(t[i - 1]) && letter(w[0])) && !(letter(t[i + w.length]) && letter(w[w.length - 1]))) return true; return false; };
+  const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
+  const find = (what, n) => {
+    if (what instanceof Element) return what;
+    let l = [];
+    if (/^[#.\[]|^[a-z]+[.#\[:]/i.test(what)) try { l = [...top().querySelectorAll(what)].filter(shown); } catch { /* words, then */ }
+    if (!l.length) {
+      const all = [...top().querySelectorAll('button,[role=button],a[href],summary,label,option,[onclick],.item')].filter(shown), w = what.toLowerCase();
+      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) l = all.filter(e => has(words(e).toLowerCase(), w));
+      l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
+      if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
+    }
+    if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some());
+    return l[n || 0];
+  };
+  const field = what => {
+    if (what instanceof Element) return what;
+    const l = [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) || e.type === 'checkbox'), w = what.toLowerCase();
+    const label = e => ((e.labels && [...e.labels].map(x => x.innerText).join(' ')) || '') + ' ' + (e.getAttribute('aria-label') || '');
+    const by = f => l.find(f), hit = by(e => label(e).trim().toLowerCase().split('\n')[0] === w) || by(e => e.name === what || e.id === what) || by(e => label(e).toLowerCase().includes(w)) || by(e => (e.placeholder || '').toLowerCase().includes(w));
+    if (hit) return hit;
+    try { const e = top().querySelector(what); if (e) return e; } catch { /* not a selector */ }
+    throw new Error('There is no box called ' + quote(what) + ' to fill in. There are: ' + (l.map(e => label(e).trim().split('\n')[0] || e.placeholder || e.name).map(quote).join(', ') || 'none'));
+  };
+  const T = {
+    async tap(what, n) { const e = find(what, n); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
+    async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
+    sees(text) { return D.body.innerText.toLowerCase().includes(String(text).toLowerCase()); },
+    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(top().innerText.replace(/\s+/g, ' ').slice(0, 260))); },
+    async gone(text) { for (let i = 0; i < 15; i++) { if (!T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there.'); },
+    check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },
+    same(a, b, why) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error((why ? why + ': ' : '') + 'it is ' + String(x).slice(0, 160) + ' and should be ' + String(y).slice(0, 160)); },
+    wait, find, field,
+  };
+  window.test = (name, run) => tests.push([name, run]);
+  window.TRY = {
+    names: () => JSON.stringify(tests.map(t => t[0])),
+    async run(i) {
+      const [name, run] = tests[i]; let late = null; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
+      try { await Promise.race([run(T), wait(8000).then(() => { throw new Error('it took longer than 8 seconds'); })]); await wait(80); if (late) throw late; return '[]'; } catch (e) {
+        const at = String((e && e.stack) || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
+        return JSON.stringify([name, String((e && e.message) || e), at.join(' ')]); }
+    },
+  };
+})();

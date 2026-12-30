@@ -1,0 +1,590 @@
+//! Forge's compiled apps: a COSMIC app in Rust, an Android app in Java.
+//!
+//! Both are built with a kit that was fetched on purpose and holds all it
+//! takes, so there's no internet in it anywhere. The app's files are copied
+//! into a scratch folder; only that folder is seen by the sealed box the
+//! compiler and the app run in (localai_box). A test is a list of steps a
+//! person would do, which the kit's own `look` does without a screen.
+
+use crate::localai_box::{take, Ran, Sealed};
+use crate::localai_build::{self as build, Files, Kind, Project, Tried};
+use crate::{localai_kit, localai_kit_android as droid};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+/// The scratch folder as the box knows it: always the same, so what was
+/// compiled in it stays good.
+const WORK: &str = "/work";
+const LONGEST_BUILD: u64 = 1200;
+/// Most runs of the app for one try.
+const RUNS: usize = 40;
+
+/// Is what this kind of app is built with on this computer?
+pub fn ready(home: &Path, kind: Kind) -> bool {
+    match kind {
+        Kind::Cosmic => localai_kit::ready(home).is_some() && crate::localai_box::there(),
+        Kind::Native | Kind::Own => crate::localai_addons::ready(home, droid::KEY) && crate::localai_box::there(),
+        _ => true,
+    }
+}
+
+/// How to write one: goes with every piece.
+pub fn how(home: &Path, kind: Kind) -> String {
+    match kind {
+        Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\n", k.howto(), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + STEPS,
+        _ => droid::ready(home).map(|k| format!("{}\n\n{}\n", k.howto().split("\n## The commands").next().unwrap_or("").trim(), k.limits())).unwrap_or_default() + &steps(),
+    }
+}
+
+/// The tests both kinds have.
+const STEPS: &str = r#"
+TESTS
+2 to 4 short tests for each piece, as steps a person does. Each starts on the app as it opens with nothing kept, so a test makes what it needs itself. One step on a line, nothing else:
+
+### TESTS
+```
+test: a thing can be added and is still there later
+press Add
+fill Name = Milk
+press Save
+see Milk
+gone Nothing here yet
+open again
+see Milk
+```
+
+press: the words on the button ("press Edit #2" is the second one; a button without words is "press (icon 1)", counted from the top). fill: the words beside or in the field, = what is typed. key: Enter, Escape, Space, Tab, ArrowLeft or a letter. see and gone: words that must be, or must not be, in the window then. open again: the app is closed and opened, with what it kept."#;
+
+/// The files a new app begins with: the kit's starter under its own name.
+pub fn begin(home: &Path, p: &Project) -> Result<Files, String> {
+    if p.kind == Kind::Own {
+        return Ok(Files::new());
+    }
+    if p.kind == Kind::Native {
+        let kit = droid::ready(home).ok_or(GONE)?;
+        let mut f = build::read_folder(&kit.starter());
+        // Its own tests are about the starter's notes.
+        f.retain(|n, _| !n.starts_with("test/"));
+        f.insert("app.properties".into(), about_it(p));
+        return Ok(f);
+    }
+    let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer.")?;
+    let mut f = Files::new();
+    let read = |n: &str| fs::read_to_string(kit.starter().join(n)).map_err(|e| format!("The kit's starter app couldn't be read: {e}"));
+    f.insert("Cargo.toml".into(), read("Cargo.toml")?.replacen("name = \"starter\"", &format!("name = \"{}\"", package(p)), 1));
+    f.insert("src/main.rs".into(), read("src/main.rs")?);
+    let name: String = p.name.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
+    f.insert("src/app.rs".into(), read("src/app.rs")?.replacen("org.example.Starter", &app_id(p), 1).replacen("TITLE: &str = \"Starter\"", &format!("TITLE: &str = \"{name}\""), 1));
+    Ok(f)
+}
+
+const GONE: &str = "The Android kit isn't on this computer any more. Get it again in Settings \u{203a} Forge.";
+
+/// What the phone knows it by. The number goes up with every version made.
+fn about_it(p: &Project) -> String {
+    let name: String = p.name.chars().filter(|c| !matches!(c, '\\' | '\n')).collect();
+    format!("id={}\nname={name}\nversion=1.{}\ncode={}\n", app_id(p), p.version, p.version + 1)
+}
+
+/// One of the Android kit's commands on a folder, which it can only read:
+/// what it said, and whether it went well. OUT is seen as /out.
+pub(crate) fn android(home: &Path, app: &Path, out: &Path, words: &[&str], seconds: u64, stop: &AtomicBool) -> Result<Ran, String> {
+    in_kit(home, app, out, &[&["android"], words].concat(), seconds, stop)
+}
+
+/// The same for any program the kit has.
+pub(crate) fn in_kit(home: &Path, app: &Path, out: &Path, words: &[&str], seconds: u64, stop: &AtomicBool) -> Result<Ran, String> {
+    let kit = droid::ready(home).ok_or(GONE)?;
+    let mut b = Sealed::default().read(&kit.root).read_as(app, Path::new("/app")).write_as(out, Path::new("/out")).at(Path::new("/app")).seconds(seconds).memory(6144);
+    for (k, v) in kit.env() {
+        b = b.env(&k, &if k == "PATH" { format!("{v}:{}", kit.root.join("node/bin").display()) } else { v });
+    }
+    let r = b.run(words, "", stop)?;
+    if stop.load(std::sync::atomic::Ordering::Relaxed) { Err("stopped".into()) } else { Ok(r) }
+}
+
+/// What the kit says about names in an error, for the next try.
+pub(crate) fn android_docs(home: &Path, said: &str) -> Option<String> {
+    let docs = droid::ready(home)?.find_docs(said);
+    let d: String = docs.iter().take(4).map(|(a, b)| format!("{a}\n{b}")).collect::<Vec<_>>().join("\n").chars().take(2200).collect();
+    (!d.trim().is_empty()).then(|| format!("How Android's classes in there are really written:\n{d}"))
+}
+
+/// The scratch folders of an Android app: the code, and what is made of it.
+fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathBuf), String> {
+    let w = work(home, p);
+    let (app, out) = (w.join("app"), w.join("out"));
+    let bad = |e: std::io::Error| format!("The app's scratch folder couldn't be made: {e}");
+    if fs::symlink_metadata(&out).is_ok() {
+        fs::remove_dir_all(&out).or_else(|_| fs::remove_file(&out)).map_err(bad)?;
+    }
+    fs::create_dir_all(&out).map_err(bad)?;
+    let mut f: Files = f.iter().filter(|(n, _)| !n.starts_with("tests-")).map(|(n, t)| (n.clone(), t.clone())).collect();
+    f.insert("app.properties".into(), about_it(p));
+    build::write_folder(&app, &f)?;
+    Ok((app, out))
+}
+
+/// Compile it, open it, do every test in one go, and take its pictures.
+fn try_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
+    let mut t = Tried::default();
+    let (app, out) = lay_out_native(home, p, f)?;
+    run_steps(home, &app, &out, f, stop, &mut t)?;
+    Ok(t)
+}
+
+pub(crate) fn steps() -> String {
+    STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back")
+}
+
+/// Open the app without a phone and do the tests in its `tests-` files.
+pub(crate) fn run_steps(home: &Path, app: &Path, out: &Path, f: &Files, stop: &AtomicBool, t: &mut Tried) -> Result<(), String> {
+    // Each test under a name that says which file it is from.
+    let (mut steps, mut whose) = (String::new(), Vec::new());
+    for (file, text) in f.iter().filter(|(n, _)| n.starts_with("tests-")) {
+        let (tests, odd) = read_steps(text);
+        if !odd.is_empty() {
+            t.failed.push((file.clone(), format!("These lines aren't steps a test can do: {}", odd.iter().take(4).map(|l| format!("\u{201c}{l}\u{201d}")).collect::<Vec<_>>().join(", "))));
+        }
+        for (name, s) in tests {
+            steps.push_str(&format!("test: {}\n", whose.len()));
+            for x in &s {
+                steps.push_str(&match x {
+                    Step::Do(w) => format!("{w}\n"),
+                    Step::See(w) => format!("see {w}\n"),
+                    Step::Gone(w) => format!("gone {w}\n"),
+                    Step::Again => "open again\n".into(),
+                });
+            }
+            whose.push((file.clone(), name));
+        }
+    }
+    let bad = |e: std::io::Error| e.to_string();
+    fs::write(out.join("steps.txt"), &steps).map_err(bad)?;
+    fs::create_dir_all(out.join("pictures")).map_err(bad)?;
+    let r = android(home, app, out, &["try", "/app", "/out/steps.txt", "/out/pictures", "--out", "/out"], 900, stop)?;
+    read_tried(&r, &whose, t);
+    if !t.broken.is_empty() {
+        t.broken.extend(android_docs(home, &t.broken.join("\n")));
+        return Ok(());
+    }
+    let n = whose.len();
+    for i in std::iter::once(0).chain(n.saturating_sub(4) + 1..=n) {
+        if let Some(b) = take(out, &format!("pictures/{i}.png"), 20 << 20).filter(|b| !t.pictures.contains(b)) {
+            t.pictures.push(b);
+        }
+    }
+    Ok(())
+}
+
+/// What `android try` printed, as what's wrong with the app.
+fn read_tried(r: &Ran, whose: &[(String, String)], t: &mut Tried) {
+    if r.timed_out {
+        t.broken.push("Trying it out took longer than 15 minutes: something in it never ends.".into());
+        return;
+    }
+    let mine = |l: &str| -> Option<(String, String)> { whose.get(l.trim().parse::<usize>().ok()?).cloned() };
+    let mut other = Vec::new();
+    for l in r.printed.lines() {
+        if l.strip_prefix("PASS ").and_then(mine).is_some() {
+            t.passed += 1;
+        } else if let Some(((file, name), why)) = l.strip_prefix("FAIL ").and_then(|x| x.split_once(':')).and_then(|(n, why)| Some((mine(n)?, why))) {
+            t.failed.push((file, format!("Test \u{201c}{name}\u{201d}: {}", why.trim())));
+        } else if let Some(w) = l.strip_prefix("! ") {
+            t.looks.push(w.trim().to_string());
+        } else if !l.trim().is_empty() {
+            other.push(l);
+        }
+    }
+    t.looks.truncate(5);
+    if !r.ok {
+        let mut s: String = other.join("\n");
+        if s.trim().is_empty() {
+            s = r.errors.trim().to_string();
+        }
+        t.broken.push(format!("It doesn't build or open:\n{}", s.chars().take(2600).collect::<String>()));
+    }
+}
+
+/// The key a new app is signed with: this computer's own, always the same.
+fn finish_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<PathBuf, String> {
+    let (app, out) = lay_out_native(home, p, f)?;
+    let r = android(home, &app, &out, &["build", "/app", "--out", "/out"], 600, stop)?;
+    let apk = take(&out, "app.apk", 500 << 20).filter(|_| r.ok).ok_or_else(|| format!("The app couldn't be put together: {}", r.words().chars().take(600).collect::<String>()))?;
+    let to = if p.made.is_empty() { build::folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).split('_').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-"))) } else { PathBuf::from(&p.made) };
+    fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(&to, &crate::localai_apk::sign_again(&apk, &crate::localai_apk::key(home)?)?, 0o644).map_err(|e| e.0)?;
+    let _ = fs::remove_dir_all(work(home, p));
+    Ok(to)
+}
+
+/// Its name for cargo, and the program's: from its number, never the model's words.
+fn package(p: &Project) -> String {
+    let id: String = p.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>().to_lowercase();
+    format!("forge-{id}")
+}
+
+pub fn app_id(p: &Project) -> String {
+    format!("org.discoveryos.forge.{}", package(p).replace('-', "_"))
+}
+
+/// Cargo.toml may gain crates the kit has. Anything else in it could run
+/// code of its own while building, or point outside.
+fn cargo_ok(home: &Path, p: &Project, text: &str) -> Result<(), String> {
+    let first = begin(home, p)?.remove("Cargo.toml").unwrap_or_default();
+    let known: Vec<String> = localai_kit::ready(home).map(|k| k.crates().into_iter().map(|c| c.0).collect()).unwrap_or_default();
+    let tidy = |t: &str| t.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let (was, now) = (tidy(&first), tidy(text));
+    let mut part = String::new();
+    for l in &now {
+        if l.starts_with('[') {
+            part = l.clone();
+        }
+        if was.contains(l) {
+            continue;
+        }
+        let name = l.split(['=', '.']).next().unwrap_or("").trim().trim_matches('"');
+        if part != "[dependencies]" || !known.iter().any(|k| k == name) || ["path", "git", "registry", "package"].iter().any(|w| l.contains(&format!("{w} ")) || l.contains(&format!("{w}="))) {
+            return Err(format!("Cargo.toml can only gain lines under [dependencies] for crates the kit has, not: {l}. The kit has: {}.", known.join(", ")));
+        }
+    }
+    match was.iter().find(|l| !now.contains(l)) {
+        Some(l) => Err(format!("This line must stay in Cargo.toml: {l}")),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn work(home: &Path, p: &Project) -> PathBuf {
+    build::folder(home, &p.id).join("work")
+}
+
+/// Put the scratch folder in order: the app's files, the kit's lock file, and
+/// the crates compiled already.
+fn lay_out(home: &Path, p: &Project, f: &Files) -> Result<PathBuf, String> {
+    let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer any more. Get it again in Forge's settings.")?;
+    let (w, bad) = (work(home, p), |e: std::io::Error| format!("The app's scratch folder couldn't be made: {e}"));
+    let app = w.join("app");
+    // Whatever ran in the box may have put a link here.
+    for d in [&w, &app] {
+        if fs::symlink_metadata(d).is_ok_and(|m| !m.is_dir()) {
+            fs::remove_file(d).map_err(bad)?;
+        }
+    }
+    let lock = fs::read(app.join("Cargo.lock")).ok().filter(|_| fs::symlink_metadata(app.join("Cargo.lock")).is_ok_and(|m| m.is_file()));
+    build::write_folder(&app, &f.iter().filter(|(n, _)| !n.starts_with("tests-")).map(|(n, t)| (n.clone(), t.clone())).collect())?;
+    // Swept away with everything that isn't the app's.
+    let lock = match lock {
+        Some(l) => l,
+        None => fs::read(kit.starter().join("Cargo.lock")).map_err(bad)?,
+    };
+    crate::util::write_atomic(&app.join("Cargo.lock"), &lock, 0o600).map_err(|e| e.0)?;
+    if !w.join("target").exists() {
+        if let Some(warm) = kit.warm() {
+            let _ = Command::new("cp").args(["-r", "--reflink=auto", "--preserve=timestamps"]).arg(warm).arg(w.join("target")).status();
+        }
+        fs::create_dir_all(w.join("target")).map_err(bad)?;
+    }
+    Ok(w)
+}
+
+/// Compile it. What the compiler said when it didn't work.
+fn compile(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Result<PathBuf, String>, String> {
+    if let Err(e) = f.get("Cargo.toml").ok_or("Cargo.toml is missing".to_string()).and_then(|t| cargo_ok(home, p, t)) {
+        return Ok(Err(e));
+    }
+    let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer any more. Get it again in Forge's settings.")?;
+    let w = lay_out(home, p, f)?;
+    let mut b = Sealed::default().read(&kit.root).write_as(&w, Path::new(WORK)).at(&Path::new(WORK).join("app")).env("CARGO_TARGET_DIR", &format!("{WORK}/target")).seconds(LONGEST_BUILD).memory(8192);
+    for (k, v) in kit.env() {
+        b = b.env(&k, &v);
+    }
+    let r = b.run(&["cargo", "build", "--offline", "--quiet", "--message-format", "short"], "", stop)?;
+    if r.ok {
+        return Ok(Ok(w.join("target/debug").join(package(p))));
+    }
+    if r.timed_out {
+        return Ok(Err("Building took longer than 20 minutes.".into()));
+    }
+    // Once more with the long words: they say what to do about it.
+    let long = b.run(&["cargo", "build", "--offline", "--quiet"], "", stop)?;
+    Ok(Err(mistakes(&if long.ok { r } else { long })))
+}
+
+/// The compiler's first few mistakes, without its warnings.
+fn mistakes(r: &Ran) -> String {
+    let all = r.words();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut on = false;
+    for l in all.lines() {
+        if l.starts_with("error") || l.starts_with("warning") {
+            on = l.starts_with("error") && !l.contains("could not compile") && !l.contains("aborting due to");
+            if on {
+                blocks.push(Vec::new());
+            }
+        }
+        if let (true, Some(b)) = (on, blocks.last_mut()) {
+            b.push(l);
+        }
+    }
+    if blocks.is_empty() {
+        return all.chars().take(1500).collect();
+    }
+    let more = blocks.len().saturating_sub(5);
+    let mut s = blocks.iter().take(5).map(|b| b.iter().take(22).copied().collect::<Vec<_>>().join("\n").trim_end().chars().take(1300).collect::<String>()).collect::<Vec<_>>().join("\n\n");
+    if more > 0 {
+        s.push_str(&format!("\n\n({more} more like these; they often go away with the first.)"));
+    }
+    s
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Do(String),
+    See(String),
+    Gone(String),
+    Again,
+}
+
+/// The tests in a steps file: each one's name and steps, and lines that
+/// aren't any.
+fn read_steps(text: &str) -> (Vec<(String, Vec<Step>)>, Vec<String>) {
+    let (mut out, mut odd): (Vec<(String, Vec<Step>)>, Vec<String>) = (Vec::new(), Vec::new());
+    for l in text.lines().map(|l| l.trim().trim_start_matches("- ").trim_matches('"')).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("//")) {
+        let low = l.to_lowercase();
+        if low.starts_with("test:") || low.starts_with("test ") {
+            out.push((l[5..].trim().to_string(), Vec::new()));
+            continue;
+        }
+        let rest = |n: usize| l[n..].trim_start_matches(':').trim().trim_matches(['"', '\u{201c}', '\u{201d}']).to_string();
+        let step = if low.starts_with("open again") {
+            Step::Again
+        } else if low.starts_with("see ") || low.starts_with("see:") {
+            Step::See(rest(3))
+        } else if low.starts_with("gone ") || low.starts_with("gone:") {
+            Step::Gone(rest(4))
+        } else if ["press ", "fill ", "key ", "at "].iter().any(|w| low.starts_with(w)) {
+            Step::Do(l.to_string())
+        } else {
+            odd.push(l.chars().take(80).collect());
+            continue;
+        };
+        if out.is_empty() {
+            out.push(("the app works".into(), Vec::new()));
+        }
+        if let Some(t) = out.last_mut() {
+            t.1.push(step);
+        }
+    }
+    (out, odd)
+}
+
+/// Do a test: each time something should be seen, the app is opened as it was
+/// at the start of its session and everything up to there is done.
+fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool) -> Result<Result<String, String>, String>) -> Result<Result<(), String>, String> {
+    let mut done: Vec<String> = Vec::new();
+    let mut i = 0;
+    let has = |words: &str, w: &str| words.to_lowercase().contains(&w.to_lowercase());
+    while i <= steps.len() {
+        match steps.get(i) {
+            Some(Step::Do(s)) => done.push(s.clone()),
+            other => {
+                if *runs == 0 {
+                    return Ok(Err("There are too many tests: keep 2 to 4 short ones for each piece.".into()));
+                }
+                *runs -= 1;
+                // It counts as closed, with what it kept, only before "open again" and at the end.
+                let mut j = i;
+                while matches!(steps.get(j), Some(Step::See(_) | Step::Gone(_))) {
+                    j += 1;
+                }
+                let closing = matches!(steps.get(j), Some(Step::Again));
+                let words = match run(&done, closing)? {
+                    Ok(w) => w,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let shown = || words.chars().take(300).collect::<String>();
+                for s in &steps[i..j] {
+                    match s {
+                        Step::See(w) if !has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be in the window and isn't. The window says: {}", shown()))),
+                        Step::Gone(w) if has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be gone and is still in the window: {}", shown()))),
+                        _ => {}
+                    }
+                }
+                if closing {
+                    done.clear();
+                    i = j + 1;
+                    continue;
+                }
+                if other.is_none() || j >= steps.len() {
+                    break;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(Ok(()))
+}
+
+/// Build it, open it, do every test, and take its picture.
+pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
+    match p.kind {
+        Kind::Native => return try_native(home, p, f, stop),
+        Kind::Own => return build::own::try_out(home, p, f, stop),
+        _ => {}
+    }
+    let mut t = Tried::default();
+    let program = match compile(home, p, f, stop)? {
+        Ok(b) => b,
+        Err(e) => {
+            t.broken.push(format!("It doesn't build:\n{e}"));
+            let docs = localai_kit::ready(home).map(|k| k.find_docs(&e)).unwrap_or_default();
+            if !docs.is_empty() {
+                let d: String = docs.iter().take(3).map(|(a, b)| format!("{a}\n{b}")).collect::<Vec<_>>().join("\n\n").chars().take(2200).collect();
+                t.broken.push(format!("From the documentation, about names in there:\n{d}"));
+            }
+            return Ok(t);
+        }
+    };
+    let w = work(home, p);
+    let name = package(p);
+    let bytes = take(&w, &format!("target/debug/{name}"), 1 << 30).ok_or("The built app isn't where it should be.")?;
+    let _ = program;
+    // The app itself sees neither its source nor the kit: only a folder of its own.
+    let look = build::folder(home, &p.id).join("look");
+    let _ = fs::remove_dir_all(&look);
+    let bad = |e: std::io::Error| format!("The app couldn't be tried out: {e}");
+    for d in ["bin", "run", "kept"] {
+        fs::create_dir_all(look.join(d)).map_err(bad)?;
+    }
+    crate::util::write_atomic(&look.join("bin/app"), &bytes, 0o700).map_err(|e| e.0)?;
+    drop(bytes);
+    let once = |steps: &[String], size: &str, keep: bool| -> Result<Result<String, String>, String> {
+        let run = look.join("run");
+        let _ = fs::remove_dir_all(&run);
+        fs::create_dir_all(&run).map_err(bad)?;
+        let _ = Command::new("cp").arg("-rP").arg(look.join("kept")).arg(run.join("data")).status();
+        let b = Sealed::default().read_as(&look.join("bin"), Path::new("/app")).write_as(&run, Path::new("/look")).env("APP_DATA", "/look/data").seconds(30).memory(2048);
+        let mut words: Vec<&str> = vec!["/app/app", "--look", "/look/window.png", size];
+        words.extend(steps.iter().map(String::as_str));
+        let r = b.run(&words, "", stop)?;
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        if r.timed_out {
+            return Ok(Err("The app stopped answering (it took longer than 30 seconds).".into()));
+        }
+        if !r.ok {
+            let e = r.errors.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("note:")).collect::<Vec<_>>().join(" ");
+            return Ok(Err(e.trim_start_matches(&app_id(p)).trim_start_matches(": ").chars().take(700).collect()));
+        }
+        if keep {
+            let _ = fs::remove_dir_all(look.join("kept"));
+            fs::rename(run.join("data"), look.join("kept")).or_else(|_| fs::create_dir_all(look.join("kept"))).map_err(bad)?;
+        }
+        Ok(Ok(r.printed.trim().to_string()))
+    };
+    let fresh = || {
+        let _ = fs::remove_dir_all(look.join("kept"));
+        fs::create_dir_all(look.join("kept")).map_err(bad)
+    };
+    if let Err(e) = once(&[], "900x640", false)? {
+        t.broken.push(format!("It closes as soon as it is opened: {e}"));
+        return Ok(t);
+    }
+    let picture = |t: &mut Tried| {
+        if let Some(b) = take(&look.join("run"), "window.png", 20 << 20) {
+            if !t.pictures.contains(&b) {
+                t.pictures.push(b);
+            }
+        }
+    };
+    picture(&mut t);
+    let mut runs = RUNS;
+    for (file, text) in f.iter().filter(|(n, _)| n.starts_with("tests-")) {
+        let (tests, odd) = read_steps(text);
+        if !odd.is_empty() {
+            t.failed.push((file.clone(), format!("These lines aren't steps a test can do: {}", odd.iter().take(4).map(|l| format!("\u{201c}{l}\u{201d}")).collect::<Vec<_>>().join(", "))));
+        }
+        for (name, steps) in tests {
+            fresh()?;
+            match do_test(&steps, &mut runs, &mut |s, keep| once(s, "900x640", keep))? {
+                Ok(()) => t.passed += 1,
+                Err(e) => t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}"))),
+            }
+            picture(&mut t);
+        }
+    }
+    // The newest screens are the ones worth looking at.
+    let n = t.pictures.len();
+    if n > 6 {
+        t.pictures.drain(1..n - 5);
+    }
+    let _ = fs::remove_dir_all(&look);
+    Ok(t)
+}
+
+/// The finished program, taken out of the scratch folder; that goes, being
+/// gigabytes, and is made again from the kit when the app changes.
+pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<PathBuf, String> {
+    match p.kind {
+        Kind::Native => return finish_native(home, p, f, stop),
+        Kind::Own => return build::own::finish(home, p, f, stop),
+        _ => {}
+    }
+    compile(home, p, f, stop)??;
+    let w = work(home, p);
+    let b = take(&w, &format!("target/debug/{}", package(p)), 1 << 30).ok_or("The built app isn't where it should be.")?;
+    let to = build::folder(home, &p.id).join("out").join("app");
+    fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(&to, &b, 0o755).map_err(|e| e.0)?;
+    let _ = fs::remove_dir_all(w);
+    Ok(to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_are_read_and_done_like_a_person_would() {
+        let (t, odd) = read_steps("test: add\npress Add\nfill Name = Milk\nsee Milk\ngone \"Nothing\"\nopen again\nsee Milk\n\nTest: two\nclick here\nsee x\n");
+        assert!(t.len() == 2 && t[0].1.len() == 6 && odd == ["click here"], "{t:?} {odd:?}");
+        // An app that keeps what was typed, if it was closed properly.
+        let (mut kept, mut said) = (String::new(), Vec::new());
+        let mut runs = 9;
+        let r = do_test(&t[0].1, &mut runs, &mut |s, keep| {
+            said.push(format!("{}{keep}", s.len()));
+            let words = if s.is_empty() && kept.is_empty() { "Nothing yet".to_string() } else { format!("{kept} {}", if s.is_empty() { "" } else { "Milk" }) };
+            if keep {
+                kept = "Milk".into();
+            }
+            Ok(Ok(words))
+        });
+        assert!(r == Ok(Ok(())) && said == ["2true", "0false"], "{r:?} {said:?}");
+        let r = do_test(&t[1].1, &mut runs, &mut |_, _| Ok(Ok("something".into())));
+        assert!(matches!(&r, Ok(Err(e)) if e.contains("The window says: something")), "{r:?}");
+    }
+
+    #[test]
+    fn what_the_android_kit_says_is_read() {
+        let whose = [("tests-01.txt".to_string(), "adds".to_string()), ("tests-02.txt".into(), "charts".into())];
+        let mut t = Tried::default();
+        read_tried(&Ran { printed: "PASS 0\nFAIL 1: \"Week\" isn't there. The screen says: Today\n! \"Add\" is small for a finger: make it 48dp or more\n".into(), ok: true, ..Default::default() }, &whose, &mut t);
+        assert!(t.passed == 1 && t.failed.len() == 1 && t.failed[0].0 == "tests-02.txt" && t.failed[0].1.contains("Test \u{201c}charts\u{201d}: \"Week\"") && t.looks.len() == 1 && t.broken.is_empty(), "{t:?}");
+        let mut t = Tried::default();
+        read_tried(&Ran { printed: "src/forge/app/Ui.java:12: ';' expected\n".into(), ..Default::default() }, &whose, &mut t);
+        assert!(t.broken[0].contains("Ui.java:12"));
+    }
+
+    #[test]
+    fn only_the_first_mistakes_are_told() {
+        let e = |n: usize| format!("error[E0425]: cannot find value `a{n}`\n --> src/app.rs:{n}:5\n");
+        let r = Ran { errors: format!("warning: unused\n --> src/x.rs\n{}error: could not compile `x`\n", (0..7).map(e).collect::<String>()), ..Default::default() };
+        let m = mistakes(&r);
+        assert!(m.contains("a4") && !m.contains("a5") && m.contains("2 more") && !m.contains("unused") && !m.contains("could not"), "{m}");
+    }
+}

@@ -9,6 +9,7 @@ mod chat;
 mod keys;
 mod marks;
 mod models;
+mod forge;
 mod place;
 mod settings;
 mod sheets;
@@ -75,6 +76,7 @@ pub enum Tab {
     General,
     Models,
     Tools,
+    Forge,
     Skills,
     Schedules,
     Checkins,
@@ -85,10 +87,11 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, &str); 11] = [
+const TABS: [(Tab, &str, &str); 12] = [
     (Tab::General, "General", "emblem-system-symbolic"),
     (Tab::Models, "Models", "package-x-generic-symbolic"),
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
+    (Tab::Forge, "Forge", "applications-engineering-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
     (Tab::Checkins, "Check-ins", "object-select-symbolic"),
@@ -445,6 +448,7 @@ pub enum Msg {
     Pulled(PullEvent),
     PullStop,
     Place(place::PlaceMsg),
+    Forge(forge::ForgeMsg),
     RemoveModel(String),
     Removed(Result<(), String>),
     TextSize(f32),
@@ -860,6 +864,7 @@ pub struct App {
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     place: place::Place,
+    forge: forge::Forge,
     /// A folder picked for the models, and what it would mean.
     place_ask: Option<(PathBuf, discovery_core::localai_place::Look)>,
     moving: Option<place::Moving>,
@@ -1058,6 +1063,7 @@ impl App {
             pull_name: String::new(),
             pulling: None,
             place: Default::default(),
+            forge: Default::default(),
             place_ask: None,
             moving: None,
             status: String::new(),
@@ -1231,6 +1237,7 @@ impl App {
                         "settings-checkins" => Tab::Checkins,
                         "settings-phone" => Tab::Phone,
                         "settings-skills" => Tab::Skills,
+                        "settings-forge" => Tab::Forge,
                         "settings-schedules" => Tab::Schedules,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
@@ -2665,7 +2672,10 @@ impl App {
             // program on this computer.
             Msg::Link(u) if link_opens(u.as_str()) => open(u.as_str()),
             Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
-            Msg::OpenFile(f) => open(&f),
+            Msg::OpenFile(f) => match discovery_core::localai_build::made_as(&self.home, Path::new(&f)) {
+                Some(id) => crate::run_app::start(&id),
+                None => open(&f),
+            },
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
             Msg::Attach => {
                 let epoch = self.attachment_epoch;
@@ -3033,6 +3043,7 @@ impl App {
                 return self.load_models();
             }
             Msg::Place(m) => return self.update_place(m),
+            Msg::Forge(m) => return self.update_forge(m),
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
                     p.3.store(true, Ordering::Relaxed);
@@ -4211,6 +4222,9 @@ impl App {
                 }
                 self.plan_form = None;
                 self.plan_note = None;
+                if t == Tab::Forge {
+                    return self.read_forge();
+                }
                 if t == Tab::Tools {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
