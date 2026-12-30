@@ -382,6 +382,44 @@ pub fn fix_about(name: &str) -> Option<(&'static str, &'static str)> {
     FIXES.iter().find(|(n, _, _)| *n == name).map(|(_, what, undo)| (*what, *undo))
 }
 
+/// A fix as Ground Control shows it while it runs: (name, title, its steps).
+/// `discovery fix` tells which step it is at; looking at the computer again
+/// comes after the last of them (see `fix_steps`).
+const FIX_STEPS: &[(&str, &str, &[&str])] = &[
+    ("usb-wait", "Shorten the wait at the unlock screen", &["changing how the system drive is used", "rebuilding the startup image (about a minute)"]),
+    ("boot-entry", "Repair the startup menu", &["putting the recovery entry back", "putting the startup menu entry back"]),
+    ("bring-back", "Bring your files back", &["copying your files from the backup drive"]),
+    ("old-versions", "Remove old system versions", &["removing versions that are no longer needed"]),
+    ("sign-startup", "Sign the startup files", &["signing the startup files"]),
+    ("power-saver", "Power Saver on battery", &["turning Power Saver on for the battery"]),
+    ("desktop-session", "Repair the sign-in settings", &["putting the sign-in settings right"]),
+    ("app-store", "Repair the app store", &["checking the store's downloaded files (a few minutes)", "downloading damaged files again", "trying apps that failed again"]),
+    ("apps", "Set up apps again", &["clearing what held the installs up", "starting the downloads again"]),
+    ("android-store", "Tidy Android's store apps", &["swapping microG for its small bundle (a minute or two)"]),
+    ("steam-twice", "Keep one Steam", &["removing the store copy of Steam"]),
+    ("steam", "Repair Steam's tools", &["closing Steam", "setting aside what Steam can't read"]),
+    ("mouse", "Reconnect the mouse", &["reconnecting the mouse", "starting Solaar over", "putting your mouse buttons back"]),
+    ("sleep", "Wake from sleep", &["turning off idle power for internal chips", "looking for a firmware update (a minute or two)"]),
+    ("drive-names", "Name the system drive", &["giving the system drive its new name"]),
+    ("drive-open", "Open the second drive", &["checking the drive and opening it"]),
+];
+
+/// Those that run as yourself, so the health check is not run after them.
+pub const FIXES_AS_YOU: &[&str] = &["mouse", "steam"];
+
+pub fn fix_title(name: &str) -> &'static str {
+    FIX_STEPS.iter().find(|f| f.0 == name).map_or("Fix a problem", |f| f.1)
+}
+
+/// The steps of a fix, in words that follow "Step 1 of 3: ".
+pub fn fix_steps(name: &str) -> Vec<&'static str> {
+    let mut v = FIX_STEPS.iter().find(|f| f.0 == name).map(|f| f.2.to_vec()).unwrap_or_default();
+    if !v.is_empty() && !FIXES_AS_YOU.contains(&name) {
+        v.push("looking at the computer again");
+    }
+    v
+}
+
 /// Where the USB storage setting for the system drive is kept.
 pub const USB_QUIRK_FILE: &str = "etc/modprobe.d/discovery-usb-drive.conf";
 
@@ -442,6 +480,18 @@ pub fn has_boot_entry(efibootmgr_out: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_fix_names_its_steps() {
+        for (name, ..) in FIXES {
+            let steps = fix_steps(name);
+            assert!(steps.len() >= 2 && fix_title(name) != "Fix a problem", "{name}");
+            for w in steps {
+                assert!(w.len() < 60 && !w.ends_with('.') && w.starts_with(char::is_lowercase), "{name}: {w}");
+            }
+        }
+        assert_eq!(FIX_STEPS.len(), FIXES.len());
+    }
+
     #[test]
     fn a_desktop_that_lost_power_asleep_is_not_called_a_hang() {
         let laptop = missed_wake_check(true);

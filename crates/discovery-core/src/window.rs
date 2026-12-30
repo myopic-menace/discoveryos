@@ -8,7 +8,12 @@
 //!   - its input closing (Stop pressed, or the window gone) stops it exactly
 //!     as closing a terminal window does.
 //!
-//! Progress uses the lines progress.rs already has (@step, @progress, @done).
+//! An update or upgrade tells how far it is with the lines of progress.rs
+//! (@step, @progress, @done). Every other command names its steps here:
+//! `@at 2 3\twords` (step 2 of 3; `@at 0 0`: nobody knows how many), then
+//! `@progress PCT\twords` for how far that one step is, and `@result` before
+//! what the person is to read at the end. What is printed besides goes under
+//! "Details" in Ground Control. In a terminal none of these lines appear.
 //! Only prompts change: what a command does is the same either way.
 
 use serde_json::{json, Value};
@@ -24,6 +29,13 @@ pub const CANCELLED: i32 = 125;
 /// What a question's line starts with.
 pub const ASK: &str = "@ask ";
 
+/// What the line that names a step starts with.
+pub const AT: &str = "@at ";
+/// The line after which everything printed is the outcome.
+pub const RESULT: &str = "@result";
+
+/// A step was named, so how far it is may be told.
+static IN_STEP: AtomicBool = AtomicBool::new(false);
 static ON: AtomicBool = AtomicBool::new(false);
 static ANSWERS: Mutex<Option<Receiver<String>>> = Mutex::new(None);
 
@@ -72,6 +84,57 @@ macro_rules! hint {
     ($($t:tt)*) => {
         if !$crate::window::on() { println!($($t)*); }
     };
+}
+
+/// Written, not printed: a window that was closed meanwhile must not end the
+/// program halfway.
+fn tell(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+/// Step `n` of `of` begins: "putting the startup menu entry back".
+pub fn step(n: usize, of: usize, words: &str) {
+    if on() {
+        IN_STEP.store(true, Ordering::SeqCst);
+        tell(&format!("{AT}{n} {of}\t{words}"));
+    }
+}
+
+/// Work whose steps can't be counted.
+pub fn doing(words: &str) {
+    step(0, 0, words);
+}
+
+pub fn in_step() -> bool {
+    on() && IN_STEP.load(Ordering::SeqCst)
+}
+
+/// How far the step is (0 to 1).
+pub fn within(frac: f64) {
+    if in_step() {
+        tell(&format!("@progress {:.1}\t", frac.clamp(0.0, 1.0) * 100.0));
+    }
+}
+
+/// What the person is to do or know during the step.
+pub fn detail(words: &str) {
+    if in_step() {
+        tell(&format!("@progress \t{words}"));
+    }
+}
+
+/// What is printed from here on is the outcome.
+pub fn result() {
+    if on() {
+        tell(RESULT);
+    }
+}
+
+/// "[12/345] Verifying …", as flatpak counts: how far that is.
+pub fn counted(line: &str) -> Option<f64> {
+    let (n, of) = line.trim().strip_prefix('[')?.split_once(']')?.0.split_once('/')?;
+    let (n, of): (f64, f64) = (n.trim().parse().ok()?, of.trim().parse().ok()?);
+    (of > 0.0 && n <= of).then_some(n / of)
 }
 
 /// What Ground Control is to show.
@@ -209,6 +272,14 @@ mod tests {
         assert_eq!(Ask::parse("Which copy?"), None);
         // From a program that knows nothing of ticks or room.
         assert_eq!(Ask::parse("@ask {\"kind\":\"many\",\"text\":\"x\",\"options\":[],\"yes\":\"y\"}"), Some(Ask::PickMany { text: "x".into(), options: vec![], yes: "y".into(), on: vec![], room: None }));
+    }
+
+    #[test]
+    fn a_count_in_a_programs_words() {
+        assert_eq!(counted("[1/4] Verifying runtime/org.x"), Some(0.25));
+        assert_eq!(counted("[0/0] x"), None);
+        assert_eq!(counted("[base] x"), None);
+        assert_eq!(counted("Working on the system installation"), None);
     }
 
     #[test]

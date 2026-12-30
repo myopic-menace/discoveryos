@@ -124,7 +124,7 @@ type Open<'a> = dyn Fn(&str) -> std::result::Result<Value, String> + Sync + 'a;
 /// The pages come back in the plan's order. A page that couldn't be read is
 /// made up for with one that was passed over.
 fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emit: &mut dyn FnMut(Event), search: &Search, open: &Open) -> Vec<Page> {
-    let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w });
+    let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, ..Default::default() });
     let mut read: Vec<(usize, Page)> = Vec::new();
     // Every page asked for, read or not: none is asked for twice.
     let mut asked: Vec<Page> = Vec::new();
@@ -208,7 +208,7 @@ fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emi
 /// answer from, or None when there is nothing to research with (offline, or
 /// web search switched off), with the reason already said.
 pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Option<String> {
-    let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w });
+    let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, ..Default::default() });
     if prefs.offline || !prefs.tool_on("search") {
         emit(note("Research needs web search, which is switched off, so this is an ordinary answer".into()));
         return None;
