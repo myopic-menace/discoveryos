@@ -322,7 +322,7 @@ pub fn has_original(name: &str) -> bool {
 // ---------------------------------------------------------------- from a hard job (5.151)
 
 /// Tools that say nothing about how a job was done.
-const SMALL_STEPS: [&str; 8] = ["more_tools", "remember", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
+const SMALL_STEPS: [&str; 9] = ["checked", "more_tools", "remember", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
 
 /// The messages the offer is about: what was asked and done since the last
 /// time the person answered it.
