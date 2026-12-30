@@ -24,7 +24,27 @@ use std::sync::Arc;
 
 /// A notice on the desktop, from Local AI.
 pub fn notify(title: &str, body: &str) {
-    crate::util::let_go(Command::new("notify-send").args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", title, body]).stdout(Stdio::null()).stderr(Stdio::null()));
+    let Ok(mut c) = notice(title, body).spawn() else { return };
+    // A job started by systemd ends right after its last notice, and that
+    // would end notify-send too before it has told anyone.
+    for _ in 0..300 {
+        if !matches!(c.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The same without waiting for it, for a window that has to go on.
+pub fn notify_soon(title: &str, body: &str) {
+    crate::util::let_go(&mut notice(title, body));
+}
+
+fn notice(title: &str, body: &str) -> Command {
+    let mut c = Command::new("notify-send");
+    // An answer may well begin with a dash, which isn't an option.
+    c.args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", "--", title, body]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
 }
 
 // ---------------------------------------------------------------- weather

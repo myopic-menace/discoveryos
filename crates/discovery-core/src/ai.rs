@@ -190,6 +190,18 @@ pub(crate) fn under(home: &Path, name: &str) -> PathBuf {
     home.join(p)
 }
 
+/// A path as a model writes it: "/Documents/list.txt" is the one in the home
+/// folder when the computer has no such folder of its own.
+pub(crate) fn meant(home: &Path, name: &str) -> PathBuf {
+    let p = under(home, name);
+    if let Some(Component::Normal(first)) = p.strip_prefix("/").ok().and_then(|r| r.components().next()) {
+        if !Path::new("/").join(first).exists() && home.join(first).is_dir() {
+            return home.join(p.strip_prefix("/").unwrap_or(&p));
+        }
+    }
+    p
+}
+
 /// The shared folder that still contains `name`, if any (names as the
 /// settings hold them: relative to the home folder, or full paths).
 pub fn covered_by(folders: &[String], home: &Path, name: &str) -> Option<String> {
@@ -256,7 +268,7 @@ impl Guard {
     /// Turn what the model asked for into a real path, or say why not.
     /// Links are followed first, so a link cannot lead out of the folders.
     pub fn existing(&self, asked: &str, home: &Path) -> std::result::Result<PathBuf, String> {
-        let real = fs::canonicalize(under(home, asked)).map_err(|_| format!("There is nothing at {asked}."))?;
+        let real = fs::canonicalize(meant(home, asked)).map_err(|_| format!("There is nothing at {asked}."))?;
         if !self.inside(&real) || self.hidden(&real) {
             return Err(format!("{asked} is outside the folders you have shared with the assistant."));
         }
@@ -268,7 +280,7 @@ impl Guard {
         if !self.edit {
             return Err("The assistant may only read files. Changing them is switched off.".into());
         }
-        let want = under(home, asked);
+        let want = meant(home, asked);
         let name = want.file_name().ok_or("That is not a file name.")?.to_owned();
         if name.to_string_lossy().starts_with('.') {
             return Err("Hidden files cannot be changed by the assistant.".into());

@@ -33,6 +33,18 @@ put();tell({open:[innerWidth,innerHeight,devicePixelRatio]});
 </script>"""
 
 
+# What a person shows once: two boxes and a button, by names that Firefox gives.
+SHOW = """<!DOCTYPE html><meta charset=utf-8><title>Statements</title>
+<style>body{margin:0;background:#fff}*{outline:0;border:0;padding:0}input,button{position:fixed;left:20%;width:420px;height:44px;font:20px sans-serif;color:#000}
+#m{top:35%;background:#0f0}#p{top:50%;background:#0ff}#g{top:65%;width:160px;background:#f0f}</style>
+<input id=m autocomplete=off aria-label=Month><input id=p type=password autocomplete=off aria-label="Your word"><button id=g>Get it</button>
+<script>
+const tell=(o)=>fetch('/told',{method:'POST',body:JSON.stringify(o)});
+g.onclick=()=>{tell({got:m.value,secret:p.value});document.title='Statement ready'};
+tell({open:[innerWidth,innerHeight,devicePixelRatio]});
+</script>"""
+
+
 def can(model):
     return ["completion", "tools"] + (["vision"] if model == EYES else [])
 
@@ -46,6 +58,7 @@ class Model:
         self.steps = []      # the steps asked for
         self.numbers = []    # the box's number, from the names Firefox gives
         self.asked = []      # what it was asked besides steps: the parts, the check
+        self.said = []       # every question's words
         self.job = 1
         self.wait = 0        # seconds to think over each step
         self.keep = None     # folder for the pictures it was sent
@@ -66,7 +79,9 @@ class Model:
             def do_GET(self):
                 name = [{"name": m, "model": m, "size": 4 << 30, "digest": m.encode().hex(), "modified_at": "2026-01-01T00:00:00Z", "capabilities": can(m),
                          "details": {"family": "qwen3vl", "parameter_size": "8.2B"}} for m in (CHAT, EYES)]
-                if self.path == "/page":
+                if self.path == "/show":
+                    self.send(SHOW, "text/html")
+                elif self.path == "/page":
                     self.send(PAGE.replace("SPOTS", json.dumps(SPOTS)), "text/html")
                 elif self.path in ("/api/tags", "/api/ps"):
                     self.send(json.dumps({"models": name}))
@@ -93,16 +108,25 @@ class Model:
         say = lambda t: {"role": "assistant", "content": t}  # noqa: E731
         msgs = d.get("messages") or [{}]
         said = "\n".join(m.get("content") or "" for m in msgs)
+        self.said.append(said)
+        # What was shown once: only its name and what changes are asked for.
+        if "did a job on their computer once" in said:
+            line = re.search("^(\\d+)\\. Type \u201c", said, re.M)
+            return say(json.dumps({"name": "Monthly statement", "when": "get the statement of a month", "slips": [], "changes": [{"line": int(line[1]), "what": "the month"}] if line else []}))
+        if "The red ring shows where" in said:
+            return say(json.dumps({"pressed": "something in the ring"}))
+        if "Two pictures of a person" in said:
+            return say(json.dumps({"wrote": "", "where": "", "other": "", "secret": False}))
         # The notepad of a long job, and the check before it calls it done.
         if "Split it into its parts" in said:
             self.asked.append("parts")
             return say(json.dumps({"parts": ["click each square", "type the words"]}))
         if "Check the work on a job" in said:
             self.asked.append("check")
-            typed = any("typed" in t for t in self.told)
+            typed = any("typed" in t for t in self.told) or self.job == "show"
             seen = [len([t for t in self.told if t.get("hit")]) >= len(SPOTS), typed]
             n = len(re.findall(r"^\d+\. ", said.split("Its parts:")[-1].split("What was done")[0], re.M))
-            return say(json.dumps({"parts": [{"n": i + 1, "seen": "the page told", "done": "yes" if (seen[i] if n == 2 else all(seen)) else "no"} for i in range(n)]}))
+            return say(json.dumps({"parts": [{"n": i + 1, "seen": "the page told", "done": "yes" if (seen[i] if n == 2 else all(seen)) or self.job == "show" else "no"} for i in range(n)]}))
         pictures = [i for m in msgs for i in m.get("images", [])]
         if pictures:
             time.sleep(self.wait)
@@ -112,7 +136,8 @@ class Model:
         if msgs[-1].get("role") == "tool":
             return say("The tool said: " + msgs[-1].get("content", "")[:900])
         if any(t["function"]["name"] == "use_computer" for t in d.get("tools") or []):
-            return {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "use_computer", "arguments": {"task": msgs[-1].get("content", "")}}}]}
+            ask = {"task": msgs[-1].get("content", ""), **({"skill": "monthly-statement"} if self.job == "show" else {})}
+            return {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "use_computer", "arguments": ask}}]}
         return say("No tool for the computer was offered.")
 
     def step(self, picture, said=""):
@@ -129,6 +154,14 @@ class Model:
         w, h = int(size[0]), int(size[1])
         if self.job == 2:
             return {"action": "scroll", "direction": "down", "app": "Firefox", "x": 750, "y": 500}
+        if self.job == "show":
+            did = [x["action"] for x in self.steps if x["action"] != "wait"]
+            if sum("got" in t for t in self.told) > 1:
+                return {"action": "done", "text": "The statement is there."}
+            if did[-1:] == ["click"] and "type" not in did:
+                return {"action": "type", "text": "June 2026", "app": "Zen Browser", "target": "the box"}
+            at = middle(raw, w, h, (255, 0, 255) if "type" in did else (0, 255, 0))
+            return {"action": "click", "x": round(at[0] / w * 1000, 1), "y": round(at[1] / h * 1000, 1), "target": "Get it" if "type" in did else "the box", "app": "Zen Browser", "undoable": True} if at else {"action": "wait"}
         if any("typed" in t for t in self.told):
             return {"action": "done", "text": "All six squares are clicked and the words are in."}
         if not any("open" in t for t in self.told):

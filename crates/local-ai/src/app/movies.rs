@@ -121,6 +121,12 @@ fn aside<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, or: impl FnO
     Task::perform(async move { std::thread::spawn(f).join().unwrap_or_else(|_| or()) }, move |x| Msg::Movies(then(x)))
 }
 
+/// There is a report whatever happens: without one the page would say for
+/// ever that it is at work.
+pub(super) fn to_the_end(work: impl FnOnce() -> mv::Report) -> mv::Report {
+    discovery_core::util::caught(work).unwrap_or_else(|| mv::Report { problems: vec![("Local AI".into(), "Something went wrong, so it stopped early. What was done before that can be undone.".into())], stopped: true, ..Default::default() })
+}
+
 impl App {
     /// The page opens: what was there last, or the Videos folder.
     pub(super) fn open_movies(&mut self) -> Task<Msg> {
@@ -288,8 +294,10 @@ impl App {
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 if !cfg!(test) {
                     std::thread::spawn(move || {
-                        let r = mv::tidy_all(&home, &list, how, &stop, &mut |w, p| {
-                            let _ = tx.unbounded_send(MoviesMsg::Progress(w.into(), p));
+                        let r = to_the_end(|| {
+                            mv::tidy_all(&home, &list, how, &stop, &mut |w, p| {
+                                let _ = tx.unbounded_send(MoviesMsg::Progress(w.into(), p));
+                            })
                         });
                         let _ = tx.unbounded_send(MoviesMsg::Done(r));
                     });

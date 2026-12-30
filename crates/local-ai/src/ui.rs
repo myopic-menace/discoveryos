@@ -77,6 +77,10 @@ fn sized<'a>(s: impl Into<String>, size: f32, line: f32) -> Words<'a> {
 pub fn body<'a>(s: impl Into<String>) -> Words<'a> {
     sized(s, 14.0, 20.0)
 }
+/// Words to be read rather than looked at, as big as an answer's.
+pub fn reading<'a>(s: impl Into<String>) -> Words<'a> {
+    sized(s, 15.0, 22.0)
+}
 /// The smaller words under a title.
 pub fn small<'a>(s: impl Into<String>) -> Words<'a> {
     sized(s, 12.0, 17.0)
