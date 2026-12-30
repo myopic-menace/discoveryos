@@ -1611,19 +1611,26 @@ pub fn pin(l: &Layout, id: &str, kind: &str, label: &str) -> Result<()> {
         bail!("there is no startable version named {id}");
     }
     let mut st = State::read(l)?;
+    add_pin(&mut st.pins, id, kind, label, clock());
+    st.save(l)
+}
+
+fn add_pin(pins: &mut Vec<Pin>, id: &str, kind: &str, label: &str, time: i64) {
     if kind != "manual" {
-        st.pins.retain(|p| p.kind != kind);
+        pins.retain(|p| p.kind != kind);
     }
-    match st.pins.iter_mut().find(|p| p.id == id) {
-        // The original and the checkpoint keep their role; a hand pin only adds a name.
-        Some(p) if p.kind != "manual" && kind == "manual" => {}
+    match pins.iter_mut().find(|p| p.id == id) {
+        // The original is kept for good already.
+        Some(p) if p.kind == "original" && kind == "manual" => {}
+        // The checkpoint is not: it moves on after a month, and the version
+        // it leaves is cleaned up. Pinned by hand, it becomes a pin of its
+        // own (until 5.165 it stayed only the checkpoint, and went with it).
         Some(p) => {
             p.kind = kind.to_string();
             p.label = label.to_string();
         }
-        None => st.pins.push(Pin { id: id.to_string(), kind: kind.to_string(), label: label.to_string(), time: clock() }),
+        None => pins.push(Pin { id: id.to_string(), kind: kind.to_string(), label: label.to_string(), time }),
     }
-    st.save(l)
 }
 
 /// Let a pinned version be cleaned up like any other. Returns what it was.
@@ -1663,11 +1670,11 @@ fn refresh_checkpoint(l: &Layout, st: &mut State) {
         .collect();
     if let Some(id) = pick_checkpoint(&candidates, &st.pins, clock()) {
         st.pins.retain(|p| p.kind != "checkpoint");
-        match st.pins.iter_mut().find(|p| p.id == id) {
-            Some(_) => {} // already pinned by hand; leave it as it is
-            None => st.pins.push(Pin { id: id.clone(), kind: "checkpoint".into(), label: String::new(), time: clock() }),
+        // One already pinned by hand stays as it is and serves as both.
+        if st.pin_of(&id).is_none() {
+            st.pins.push(Pin { id: id.clone(), kind: "checkpoint".into(), label: String::new(), time: clock() });
+            util::log(&format!("version {id} is the new checkpoint"));
         }
-        util::log(&format!("version {id} is the new checkpoint"));
     }
 }
 
@@ -2172,6 +2179,20 @@ mod tests {
         assert_eq!(parse_entry_name("discovery.tmp"), None);
         assert_eq!(parse_entry_name("arch-linux.efi"), None);
         assert_eq!(parse_entry_name("discovery-oops.efi"), None);
+    }
+
+    #[test]
+    fn pinning_the_checkpoint_by_hand_keeps_it() {
+        let mut pins = vec![];
+        add_pin(&mut pins, "v1", "original", "", 1);
+        add_pin(&mut pins, "v3", "checkpoint", "", 2);
+        add_pin(&mut pins, "v3", "manual", "before the trip", 3);
+        // The next checkpoint takes the place of the last one, and of nothing pinned by hand.
+        add_pin(&mut pins, "v5", "checkpoint", "", 4);
+        add_pin(&mut pins, "v1", "manual", "", 5);
+        let kinds: Vec<(&str, &str)> = pins.iter().map(|p| (p.id.as_str(), p.kind.as_str())).collect();
+        assert_eq!(kinds, [("v1", "original"), ("v3", "manual"), ("v5", "checkpoint")]);
+        assert_eq!(pins[1].title(), "Pinned: before the trip");
     }
 
     #[test]
