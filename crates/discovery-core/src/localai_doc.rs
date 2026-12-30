@@ -48,7 +48,7 @@ pub fn read(text: &str) -> Vec<Block> {
     if ["<p>", "<p ", "<h1", "<h2", "<table", "<ul", "<ol", "<html", "<body", "<div"].iter().any(|t| low.contains(t)) {
         from_html(text)
     } else {
-        from_markdown(text)
+        from_markdown(&crate::localai_math::plain(text))
     }
 }
 

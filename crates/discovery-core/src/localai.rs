@@ -3884,7 +3884,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
         ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(6).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
     });
-    if wants_file && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+    // "I will create a five-slide deck now."
+    let promised = crate::localai_make::asked_for(&q).is_some() && !q.trim_end().ends_with('?') && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["create", "make", "build", "write", "prepare", "generate", "put together", "save"].iter().any(|v| r.trim_start_matches("now ").starts_with(v))));
+    if (wants_file || promised) && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
         return Some(NotDone::File);
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
@@ -6037,6 +6039,7 @@ mod tests {
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
         assert_eq!(not_done("| Invoice | Amount |\n|---|---|\n| 102 | 486 |", &sheet, &["read_file {}".into()], false), Some(NotDone::File));
+        assert_eq!(not_done("**When:** first Tuesday.\n\nI will create a five-slide deck now.", &ask("Make a five-slide deck about our book club.", &[]), &[], false), Some(NotDone::File));
         assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
         assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
         assert_eq!(not_done("Open the menu.", &ask("How do I make a CSV of my contacts?", &[]), &[], false), None);
