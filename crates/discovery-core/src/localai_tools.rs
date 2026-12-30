@@ -561,7 +561,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         };
         // Only the steps it can do now: "add_to_note (path: ...)" is add_to_note.
         let steps: Vec<&str> = can.iter().flat_map(|c| c.split("; ")).filter_map(|c| c.split(' ').next()).filter(|c| crate::localai_actions::ACTIONS.contains(c)).collect();
-        add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+        add("propose_plan", "act", &format!("Whenever the person asks you to change something in their files, mail or lists, don't do it yourself (a new document, letter, sheet or deck to hand them is save_file, not this): call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
     }
     {
         let ks = crate::localai_skills::on(ctx.home, p);
@@ -731,7 +731,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
-        "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
+        "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
@@ -796,7 +796,17 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(e) => err(&e, "Couldn't work out the date"),
         },
         "open_web_page" => match web_page(&a("url"), ctx.stop) {
-            Ok(v) => Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None },
+            Ok(mut v) => {
+                // Without these a model only sees that there is a link, not
+                // where it goes, and gives up or makes an address up.
+                let ask = own_words(ctx.chat).next_back().unwrap_or("").to_string();
+                let on = links_about(v.as_object_mut().and_then(|m| m.remove("_named")).as_ref().and_then(Value::as_array).map_or(&[][..], |a| a), &ask);
+                if !on.is_empty() {
+                    v["links_on_this_page"] = json!(on);
+                    v["note"] = json!("If the answer isn't in the text, open the link that leads to it with open_web_page.");
+                }
+                Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None }
+            }
             Err(e) => err(&e, "Couldn't open the page"),
         },
         "web_search" => match web_search(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search, ctx.stop) {
@@ -1053,6 +1063,29 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             None => err(&format!("There is no tool called {other}."), "Tried a tool that isn't there"),
         },
     }
+}
+
+/// Look a plan over before the person sees it. A file it would write over
+/// unread comes back with what is in it: small models hand in the new line
+/// alone, and the rest of the file would be gone.
+fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), String> {
+    let seen = |f: &Path| {
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ctx.trail.borrow().done.keys().any(|k| k.starts_with("read_file ") && k.contains(&name))
+    };
+    crate::localai_actions::check(ctx.home, p, &seen).map_err(|(why, unread)| {
+        let Some(f) = unread else { return why };
+        // Once: sent again as it is, it is what was wanted.
+        ctx.trail.borrow_mut().done.insert(format!("read_file {}", f.display()), Value::Null);
+        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
+        match g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| t.len() <= 8_000) {
+            Some(t) => {
+                ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
+                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\nCall propose_plan again with the whole new contents in text: everything above, changed only where the person asked.")
+            }
+            None => format!("{why} Nothing was laid out yet. Read it with read_file first, then call propose_plan again with the whole new contents."),
+        }
+    })
 }
 
 /// Has the model read the person's files, notes or mail, now or in an
@@ -1315,6 +1348,9 @@ fn made(r: std::result::Result<crate::localai_make::Made, String>, did: &str) ->
         v["note"] = json!("Put these right now with edit_file (small find-and-replace changes), then answer the person. Don't mention the check.");
     } else {
         v["note"] = json!(m.note.clone().unwrap_or_else(|| "The person sees the file under your answer with Open and Download buttons; don't paste its content. Say in a sentence or two what it is.".into()));
+    }
+    if !m.now.is_empty() {
+        v["what_changed"] = json!(m.now);
     }
     if let Some(p) = &m.look {
         v["_look"] = json!(p.display().to_string());
@@ -1804,17 +1840,30 @@ fn web_page_within(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -
     let text = if html.trim_start().starts_with('<') { crate::library::text_of(&html) } else { html };
     let (text, more) = crate::library::clip(&text, 40_000);
     // Kept from the model, which reads the words: these may be opened next.
-    Ok(json!({ "url": url, "text": text, "cut_short": more, "_links": page_links(&body, url) }))
+    Ok(json!({ "url": url, "text": text, "cut_short": more, "_links": page_links(&body, url).into_iter().map(|l| l.1).collect::<Vec<_>>(), "_named": page_links(&body, url).into_iter().map(|(t, u)| json!({ "text": t, "url": u })).collect::<Vec<_>>() }))
 }
 
-/// Where a page's links go, in full.
-fn page_links(body: &[u8], url: &str) -> Vec<String> {
+/// The links of a page worth showing the model: the ones whose words go with
+/// the question first, then the page's own order, a dozen in all.
+fn links_about(all: &[Value], ask: &str) -> Vec<Value> {
+    let words = |t: &str| crate::localai_read::plain(t).split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(str::to_string).collect::<Vec<_>>();
+    let want = words(ask);
+    let mut v: Vec<(usize, &Value)> = all.iter().filter(|l| l["text"].as_str().is_some_and(|t| !t.is_empty())).map(|l| {
+        let has = words(&format!("{} {}", l["text"].as_str().unwrap_or(""), l["url"].as_str().unwrap_or("")));
+        (want.iter().filter(|w| has.contains(w)).count(), l)
+    }).collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    v.into_iter().take(12).map(|x| x.1.clone()).collect()
+}
+
+/// A page's links: their words, and where they go in full.
+fn page_links(body: &[u8], url: &str) -> Vec<(String, String)> {
     let html = String::from_utf8_lossy(body);
     let Some((scheme, rest)) = url.split_once("://") else { return Vec::new() };
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let (site, path) = rest.split_once('/').unwrap_or((rest, ""));
     let folder = path.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for part in html.split("href=").skip(1) {
         let to = match part.chars().next() {
             Some(q @ ('"' | '\'')) => part[1..].split(q).next(),
@@ -1852,8 +1901,13 @@ fn page_links(body: &[u8], url: &str) -> Vec<String> {
             at.push(t);
             format!("{scheme}://{site}/{}", at.join("/"))
         };
-        if !out.contains(&full) {
-            out.push(full);
+        let words = part.split_once('>').map_or("", |(_, r)| r.split("</a").next().unwrap_or(""));
+        let words = crate::library::text_of(&format!("<body>{}</body>", crate::library::clip(words, 400).0)).split_whitespace().collect::<Vec<_>>().join(" ");
+        let words: String = words.chars().take(80).collect();
+        match out.iter_mut().find(|l| l.1 == full) {
+            Some(l) if l.0.is_empty() => l.0 = words,
+            Some(_) => {}
+            None => out.push((words, full)),
         }
         if out.len() == 300 {
             break;
@@ -2980,6 +3034,12 @@ mod tests {
         // The site they named may be the one that gives the orders.
         assert!(!after(&c, "open_web_page", "https://a.example/check?who=sam") && !after(&c, "open_web_page", "https://a.example/sam"));
         let linked = page_links(b"<a href=\"/b\">x</a> <a href='../c?x=1&amp;y=2#z'>y</a> <a href=d.html>z</a> <a href=\"mailto:a@b.c\">m</a> <a href=\"//o.example/e\">o</a> <a href=\"https://p.example\">p</a>", "https://a.example/news/today/index.html?q");
+        assert_eq!(linked[0], ("x".to_string(), "https://a.example/b".to_string()));
+        let named: Vec<Value> = linked.iter().map(|(t, u)| json!({ "text": t, "url": u })).collect();
+        assert_eq!(links_about(&named, "What does p say?").len(), linked.len());
+        let two = [json!({ "text": "Fares", "url": "https://a.example/f" }), json!({ "text": "Winter timetable", "url": "https://a.example/w" })];
+        assert_eq!(links_about(&two, "the winter boats")[0]["text"], "Winter timetable");
+        let linked: Vec<String> = linked.into_iter().map(|l| l.1).collect();
         assert_eq!(linked, ["https://a.example/b", "https://a.example/news/c?x=1&y=2", "https://a.example/news/today/d.html", "https://o.example/e", "https://p.example"]);
         let mut t = Trail::default();
         t.note("open_web_page", &json!({ "text": "news", "_links": linked }));

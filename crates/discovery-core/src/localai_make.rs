@@ -27,6 +27,8 @@ pub struct Made {
     pub instead_of: Option<PathBuf>,
     /// What the model must know to tell the person the truth.
     pub note: Option<String>,
+    /// After a change: the lines that are new, for the model to see.
+    pub now: String,
     /// What's wrong with it, for the model to put right.
     pub problems: Vec<String>,
     /// A small picture of how it looks (a PNG), for a model that sees.
@@ -60,7 +62,7 @@ pub fn asked_for(text: &str) -> Option<Kind> {
         Some(Kind::Slides)
     } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard"]) {
         Some(Kind::Page)
-    } else if has(&["word document", "word doc", "docx", " a document", "a letter", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
+    } else if has(&["word document", "word doc", "word letter", "word file", "docx", " a document", "a letter", " letter to ", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
         Some(Kind::Document)
     } else {
         None
@@ -282,9 +284,20 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     for (n, (f, r)) in changes.iter().enumerate() {
         text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed.", n + 1, changes.len()))?;
     }
+    let before = fs::read_to_string(&src).unwrap_or_default();
+    if matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx") {
+        // Taking a whole row out leaves its empty line.
+        if !before.trim_end().lines().any(|l| l.trim().is_empty()) {
+            text = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
+        }
+        if let Some(row) = broken_row(&before, &text) {
+            return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed."));
+        }
+    }
+    let now = changed_lines(&before, &text);
     let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);
     if mine {
-        return write(ctx, &from, &text, Some(from.clone()));
+        return write(ctx, &from, &text, Some(from.clone())).map(|m| Made { now, ..m });
     }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -292,7 +305,34 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     while to.exists() {
         to = dir.join(next_version(&name_of(&to)));
     }
-    write(ctx, &to, &text, None)
+    write(ctx, &to, &text, None).map(|m| Made { now, ..m })
+}
+
+/// A row that a change left half of: in a table where every row had the same
+/// number of cells, one that hasn't any more, or lost its first cell.
+fn broken_row(before: &str, after: &str) -> Option<String> {
+    let (a, b) = (slides::read_csv(before), slides::read_csv(after));
+    let wide = a.first()?.len();
+    if wide < 2 || a.iter().any(|r| r.len() != wide || r[0].trim().is_empty()) || b.first()?.len() != wide {
+        return None;
+    }
+    b.iter().find(|r| (r.len() != wide || r[0].trim().is_empty()) && r.iter().any(|c| !c.trim().is_empty())).map(|r| r.join(","))
+}
+
+#[test]
+fn half_a_row_is_noticed() {
+    let t = "item,price,stock\nstool,26.50,11\nshelf,12.50,1\n";
+    assert_eq!(broken_row(t, "item,price,stock\n,11\nshelf,12.50,1\n").as_deref(), Some(",11"));
+    assert!(broken_row(t, "item,price,stock\n\nshelf,89.00,1\n").is_none() && broken_row("a,b\n,2\n", "a,b\n,3\n").is_none());
+    assert_eq!(changed_lines(t, "item,price,stock\nshelf,89.00,1\n"), "2 lines of the old text went or changed. New or changed lines: shelf,89.00,1");
+}
+
+/// The lines a change made new, for the model to see what it did.
+fn changed_lines(before: &str, after: &str) -> String {
+    let old: std::collections::HashSet<&str> = before.lines().map(str::trim).collect();
+    let new: Vec<String> = after.lines().map(str::trim).filter(|l| !l.is_empty() && !old.contains(l)).take(12).map(|l| crate::library::clip(l, 160).0).collect();
+    let lost = { let kept: std::collections::HashSet<&str> = after.lines().map(str::trim).collect(); before.lines().map(str::trim).filter(|l| !l.is_empty() && !kept.contains(l)).count() };
+    format!("{lost} line{} of the old text went or changed. New or changed lines: {}", if lost == 1 { "" } else { "s" }, if new.is_empty() { "none".into() } else { new.join("\n") })
 }
 
 /// Swap one passage. It must be there exactly once; spaces at the ends of

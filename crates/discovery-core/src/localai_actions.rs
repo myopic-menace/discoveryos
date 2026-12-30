@@ -185,6 +185,57 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
     Ok(Plan { summary, steps, made: util::now_unix() })
 }
 
+/// Would this plan work, as far as can be told before it is done? A card the
+/// person says OK to and that then fails is worse than telling the model now,
+/// while it can still put it right. `seen`: the files the model has read (or
+/// was warned about) in this answer. Err(why, the file it has yet to see).
+pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), (String, Option<PathBuf>)> {
+    let ai = crate::ai::Settings::for_user(home);
+    let g = crate::ai::Guard::new(&ai, home);
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut coming: Vec<PathBuf> = Vec::new();
+    // The first part of a path that isn't there yet must be one it may make.
+    let may = |path: &str| -> Result<(), String> {
+        let full = crate::ai::under(home, path);
+        let first = full.ancestors().take_while(|p| !p.exists()).last().unwrap_or(&full).to_path_buf();
+        g.writable(&first.to_string_lossy(), home).map(|_| ())
+    };
+    for s in &p.steps {
+        let full = crate::ai::under(home, &s.path);
+        match s.action.as_str() {
+            "write_file" => {
+                let ext = full.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if ["docx", "doc", "odt", "pdf", "pptx", "ppt", "xlsx", "xls", "ods", "png", "jpg", "jpeg", "apk"].contains(&ext.as_str()) {
+                    return Err((format!("write_file only makes plain text files, and {} would be broken. Nothing was laid out. Call save_file with the name {} and the whole text now: that makes a real .{ext} file and gives it to the person.", name(&full), name(&full)), None));
+                }
+                may(&s.path).map_err(|e| (e, None))?;
+                if full.is_file() && !coming.contains(&full) && !seen(&full) {
+                    return Err((format!("{} is there already, and write_file puts your text in place of everything in it.", name(&full)), Some(full)));
+                }
+                coming.push(full);
+            }
+            "make_folder" => {
+                may(&s.path).map_err(|e| (e, None))?;
+                coming.push(full);
+            }
+            "move" => {
+                may(&s.to).map_err(|e| (e, None))?;
+                let made = coming.iter().any(|c| full.starts_with(c));
+                if !made {
+                    if !full.exists() {
+                        let near: Vec<String> = full.parent().filter(|d| g.existing(&d.to_string_lossy(), home).is_ok()).and_then(|d| fs::read_dir(d).ok()).map(|l| l.flatten().filter(|e| g.existing(&e.path().to_string_lossy(), home).is_ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).take(40).collect()).unwrap_or_default();
+                        return Err((format!("There is no {} there, so the plan can't work.{} Use list_folder to see what is there, then send the plan again.", short(&s.path), if near.is_empty() { String::new() } else { format!(" In that folder: {}.", near.join(", ")) }), None));
+                    }
+                    g.existing(&s.path, home).and_then(|_| g.writable(&s.path, home)).map_err(|e| (e, None))?;
+                }
+                coming.push(crate::ai::under(home, &s.to));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn plan_file(home: &Path, chat: &str) -> PathBuf {
     let safe: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     localai::data_dir(home).join("plans").join(format!("{safe}.json"))
@@ -352,6 +403,27 @@ mod tests {
         assert!(one("add_todo", json!({ "task": "Buy tape" })).is_ok());
         assert!(one("move", json!({ "path": "/a" })).is_err());
         assert!(as_plan("run_command", &json!({ "text": "ls" })).is_none() && as_plan("save_file", &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_plan_that_cant_work_is_sent_back() {
+        let h = std::env::temp_dir().join(format!("actions-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        fs::write(h.join("Documents/list.txt"), "one\n").unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let check = |steps: Value, seen: bool| check(&h, &from_args(&json!({ "steps": steps })).unwrap(), &|_| seen);
+        assert!(check(json!([{ "action": "write_file", "path": "~/Documents/a.docx", "text": "x" }]), true).unwrap_err().0.contains("save_file"));
+        let e = check(json!([{ "action": "move", "path": "~/Documents/lst.txt", "to": "~/Documents/Old/" }]), true).unwrap_err().0;
+        assert!(e.contains("no Documents/lst.txt") && e.contains("list.txt."), "{e}");
+        let add = json!([{ "action": "write_file", "path": "~/Documents/list.txt", "text": "two" }]);
+        assert_eq!(check(add.clone(), false).unwrap_err().1, Some(h.join("Documents/list.txt")));
+        assert!(check(add, true).is_ok());
+        assert!(check(json!([{ "action": "write_file", "path": "/etc/x.txt", "text": "x" }]), true).is_err());
+        // Later steps may use what earlier ones make.
+        assert_eq!(check(json!([{ "action": "make_folder", "path": "~/Documents/A/B" }, { "action": "write_file", "path": "~/Documents/A/n.txt", "text": "n" }, { "action": "move", "path": "~/Documents/A/n.txt", "to": "~/Documents/A/B" }, { "action": "add_todo", "text": "t" }]), false), Ok(()));
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
