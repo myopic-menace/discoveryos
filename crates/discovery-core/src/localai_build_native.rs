@@ -206,8 +206,52 @@ fn read_tried(r: &Ran, whose: &[(String, String)], t: &mut Tried) {
         if s.trim().is_empty() {
             s = r.errors.trim().to_string();
         }
-        t.broken.push(format!("It doesn't build or open:\n{}", s.chars().take(2600).collect::<String>()));
+        t.broken.push(format!("It doesn't build or open:\n{}", java_mistakes(&s).chars().take(2800).collect::<String>()));
     }
+}
+
+/// Java's mistakes with each name it doesn't know said once and first: one
+/// missing import can be behind twenty errors, and hides the next.
+fn java_mistakes(all: &str) -> String {
+    let start = |l: &str| l.contains(".java:") && l.contains(": error: ");
+    let (mut head, mut blocks): (Vec<&str>, Vec<Vec<&str>>) = (Vec::new(), Vec::new());
+    for l in all.lines() {
+        if start(l) {
+            blocks.push(vec![l]);
+        } else if let Some(b) = blocks.last_mut() {
+            b.push(l);
+        } else {
+            head.push(l);
+        }
+    }
+    if blocks.len() < 2 {
+        return all.to_string();
+    }
+    let (mut names, mut seen): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut rest = Vec::new();
+    for b in &blocks {
+        let (at, what) = b[0].split_once(": error: ").unwrap_or(("", b[0]));
+        let symbol = b.iter().find_map(|l| l.trim().strip_prefix("symbol:")).map(|x| x.split_whitespace().collect::<Vec<_>>().join(" "));
+        let missing = symbol.clone().filter(|x| x.starts_with("class ")).or_else(|| (what.starts_with("package ") && what.ends_with(" does not exist")).then(|| what.trim_end_matches(" does not exist").to_string()));
+        let same = missing.clone().unwrap_or_else(|| format!("{what} {}", symbol.unwrap_or_default()));
+        if seen.contains(&same) {
+            continue;
+        }
+        seen.push(same);
+        match missing {
+            // In the compiler's own words, which the guide's hints go by.
+            Some(m) if m.starts_with("package ") => names.push(format!("- {m} does not exist (first at {at})")),
+            Some(m) => names.push(format!("- symbol: {m} (first at {at})")),
+            None => rest.push(b.join("\n")),
+        }
+    }
+    let mut out = head.join("\n");
+    if !names.is_empty() {
+        names.truncate(16);
+        out.push_str(&format!("\nNot known here, so each needs its import, or isn't in Android:\n{}\n", names.join("\n")));
+    }
+    out.push_str(&rest.join("\n"));
+    out.trim().to_string()
 }
 
 /// The key a new app is signed with: this computer's own, always the same.
@@ -550,6 +594,16 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_missing_java_name_is_said_once_and_first() {
+        let e = |n: usize, c: &str| format!("src/forge/app/A.java:{n}: error: cannot find symbol\n  {c} x;\n  ^\n  symbol:   class {c}\n  location: class A\n");
+        let all = format!("{}{}src/forge/app/A.java:90: error: ';' expected\n  int a\n       ^\n{}src/forge/app/B.java:3: error: package androidx.core does not exist\nimport androidx.core.X;\n", (1..30).map(|n| e(n, "Button")).collect::<String>(), e(40, "TextView"), e(95, "Button"));
+        let s = java_mistakes(&all);
+        assert!(s.len() < 500 && s.matches("class Button").count() == 1 && s.contains("- symbol: class TextView (first at src/forge/app/A.java:40)") && s.contains("- package androidx.core") && s.contains("';' expected\n  int a"), "{s}");
+        let one = e(1, "Button");
+        assert_eq!(java_mistakes(&one), one);
+    }
 
     #[test]
     fn steps_are_read_and_done_like_a_person_would() {
