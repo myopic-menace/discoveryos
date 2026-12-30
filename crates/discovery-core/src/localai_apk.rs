@@ -347,6 +347,23 @@ fn sign(apk: &[u8], key: &(PathBuf, PathBuf)) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Sign an app that may be signed already, with this key.
+pub(crate) fn sign_again(apk: &[u8], key: &(PathBuf, PathBuf)) -> Result<Vec<u8>, String> {
+    let end = apk.len().checked_sub(22).filter(|e| apk[*e..].starts_with(&[0x50, 0x4b, 5, 6])).ok_or("This isn't a whole app.")?;
+    let list = u32_at(apk, end + 16).filter(|l| *l <= end).ok_or("no list in the app")?;
+    let had = if list >= 24 && &apk[list - 16..list] == b"APK Sig Block 42" { u32_at(apk, list - 24).ok_or("a broken signature")? + 8 } else { 0 };
+    let from = list.checked_sub(had).ok_or("a broken signature")?;
+    let mut bare = [&apk[..from], &apk[list..]].concat();
+    let at = bare.len() - 6;
+    bare[at..at + 4].copy_from_slice(&(from as u32).to_le_bytes());
+    sign(&bare, key)
+}
+
+/// A sum as 64 small hex digits.
+pub(crate) fn sum_of(b: &[u8]) -> String {
+    sha256(&[b]).iter().map(|x| format!("{x:02x}")).collect()
+}
+
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,

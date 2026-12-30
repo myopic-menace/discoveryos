@@ -148,7 +148,7 @@ pub fn uses_git(cmd: &str) -> bool {
 /// Places that hold keys and passwords: looking there takes an OK too.
 fn keeps_secrets(word: &str) -> bool {
     let w = word.to_lowercase();
-    [".ssh", ".gnupg", "keyrings", ".config/discovery", ".password-store", "kwallet", ".aws", ".netrc", ".git-credentials", "credentials", "id_rsa", "id_ed25519", "key4.db", "logins.json", "cookies.sqlite", ".claude"].iter().any(|x| w.contains(x)) || w.rsplit('/').next().is_some_and(|f| f == ".env" || f.ends_with(".key") || f.ends_with(".pem"))
+    [".ssh", ".gnupg", "keyrings", ".config/discovery", ".password-store", "kwallet", ".aws", ".netrc", ".git-credentials", "credentials", "id_rsa", "id_ed25519", "key4.db", "logins.json", "cookies.sqlite", ".claude", "app-keys", "android-key"].iter().any(|x| w.contains(x)) || w.rsplit('/').next().is_some_and(|f| f == ".env" || [".key", ".pem", ".p12", ".pfx", ".jks", ".keystore"].iter().any(|x| f.ends_with(x)))
 }
 
 /// One letter among a word's short options ("-ro" has o)?
