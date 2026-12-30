@@ -1168,6 +1168,22 @@ fn a_skill_is_only_kept_when_the_person_saves_it() {
 }
 
 #[test]
+fn the_drop_folder_is_switched_in_settings() {
+    let mut a = app("drop");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Drop));
+    assert!(!drop::is_on(&a.home) && !drop::folder(&a.home).exists());
+    let _ = a.update(Msg::DropOn(true));
+    assert!(drop::is_on(&a.home) && drop::folder(&a.home).join("Done").is_dir() && a.notice.is_none());
+    let _ = a.update(Msg::DropKind("notes", false));
+    assert!(!drop::kind_on(&a.home, "notes"));
+    let _ = a.update(Msg::DropKind("notes", true));
+    let _ = a.update(Msg::DropOn(false));
+    // Off, the folder and what is in it stay.
+    assert!(!drop::is_on(&a.home) && drop::kind_on(&a.home, "notes") && drop::folder(&a.home).is_dir());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_job_is_set_changed_and_removed_in_settings() {
     let mut a = app("schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
