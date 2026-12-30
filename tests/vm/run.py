@@ -1734,6 +1734,75 @@ def s_everyday(r):
 
 
 
+def s_evening(r):
+    """At the real desktop: light mode, a bigger scale, the lock screen, a screenshot, the trash, a second account, and all of it again after a restart."""
+    newest_build(r)
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    shown = (("ground-control", "home"), ("ground-control --page personalization", "personalization"), ("ground-control --page settings", "settings"), ("ground-control --first", "tour"),
+             ("local-ai", "local-ai"), ("discovery-installer --apps", "apps"), ("discovery-installer --not-from-here /tmp/Firefox_Setup.exe", "not-from-here"), ("cosmic-files", "files"))
+    mode = "~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+    desk(r, f"mkdir -p $(dirname {mode}); echo false > {mode}")
+    time.sleep(5)
+    r.m.shot("light-desktop")
+    for cmd, name in shown:
+        window(r, cmd, f"light-{name}")
+    desk(r, f"echo true > {mode}; sleep 4")
+    # Bigger, as on a small sharp screen.
+    outputs = desk(r, "cosmic-randr list --kdl 2>&1 || cosmic-randr list 2>&1")[1]
+    print(outputs)
+    name = (re.search(r'output "([^"]+)"', outputs) or re.search(r"^(\S+)", outputs) or ["", "Virtual-1"])[1]
+    now = re.search(r"mode (\d+) (\d+) \d+ *(?:#true|current=#true|.*current)", outputs)
+    w, h = (now[1], now[2]) if now else ("1280", "800")
+    for scale in ("1.5", "2"):
+        said = desk(r, f"cosmic-randr mode --scale {scale} {shlex.quote(name)} {w} {h} 2>&1")
+        r.expect(said[0] == 0, f"scale {scale}: {said[1].strip()[-200:]}")
+        time.sleep(4)
+        for cmd, what in shown:
+            window(r, cmd, f"scale-{scale.replace('.', '-')}-{what}")
+    desk(r, f"cosmic-randr mode --scale 1 {shlex.quote(name)} {w} {h}; sleep 3")
+    # A screenshot lands in Pictures, a notice shows, and the trash gives back what it took.
+    said = desk(r, "cosmic-screenshot --interactive=false --notify=true 2>&1; sleep 4; ls ~/Pictures ~/Pictures/Screenshots 2>/dev/null")[1]
+    r.expect(".png" in said, f"a screenshot is saved: {said.split()[-3:]}")
+    desk(r, "notify-send -a DiscoveryOS 'A notice' 'With a line of words that is long enough to need a second line on the screen, as some of ours do.'; sleep 1")
+    r.m.shot("notice")
+    said = desk(r, "echo mine > ~/Documents/letter.txt; gio trash ~/Documents/letter.txt; ls ~/Documents; gio trash --list; gio trash --restore \"$(gio trash --list | grep letter | cut -f1)\"; cat ~/Documents/letter.txt")[1]
+    r.expect(said.strip().endswith("mine"), f"the trash gives a file back: {said.split()}")
+    # Locked, a wrong password, then the right one.
+    desk(r, "loginctl lock-session $(loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1; exit}')")
+    time.sleep(6)
+    r.m.shot("locked")
+    locked = lambda: r.m.run("loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1}' | while read s; do loginctl show-session $s -p LockedHint --value; done")[1]
+    r.expect("yes" in locked(), f"the screen locks: {locked().split()}")
+    r.m.type("wrong")
+    r.m.key("ret")
+    time.sleep(5)
+    r.m.shot("locked-wrong")
+    r.m.type(PW)
+    r.m.key("ret")
+    time.sleep(6)
+    r.m.shot("unlocked")
+    r.expect("yes" not in locked(), f"and the right password opens it: {locked().split()}")
+    # A second account, made the way COSMIC's settings do it.
+    said = r.m.run("busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Second Person' 0 2>&1; ls -A /home/megan /home/megan/.config/cosmic; id megan")
+    print(said[1])
+    r.expect("com.system76.CosmicTheme.Dark" in said[1], "a second account starts with DiscoveryOS's look")
+    said = r.m.run("chpasswd <<< 'megan:second-pass1'; runuser -u megan -- env HOME=/home/megan USER=megan bash -lc 'cd; discovery 2>&1 | head -30; discovery look 2>&1 | head; discovery apps 2>&1 | head'")
+    print(said[1])
+    r.expect("panicked" not in said[1], "and discovery's commands work for it")
+    desk(r, "discovery look holo; discovery icons nebula; sleep 3", 120)
+    kept = desk(r, "discovery look; discovery icons")[1]
+    r.restart()
+    signed_in(r)
+    again = desk(r, "discovery look; discovery icons")[1]
+    r.expect(kept == again, f"look and icons stay after a restart: {again.strip()[-300:]}")
+    desk(r, "pkill -u test -x ground-control; sleep 2")
+    r.m.shot("after-restart")
+    dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
+    r.expect(not dumps, f"nothing crashed {dumps}")
+    r.healthy("after an evening at the desktop")
+
+
 def s_show(r):
     """A person shows Local AI a job once: it sees what they press and write, never their password, and does it again."""
     import fake_model
@@ -1832,7 +1901,7 @@ def s_show(r):
 
 
 SCENARIOS = {
-    "show": s_show, "everyday": s_everyday,
+    "show": s_show, "everyday": s_everyday, "evening": s_evening,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
