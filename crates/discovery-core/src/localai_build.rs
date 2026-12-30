@@ -873,6 +873,21 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
         }
         let Some(mut t) = out.get(name).cloned().or_else(|| there(name)) else {
+            // A file's name got wrong, over lines that only one file has:
+            // that is the file meant. All of its edits fit, or none is made.
+            let elsewhere = || {
+                let mut all = out.clone();
+                for (find, put) in hunks {
+                    let n = in_another(&all, name, find)?;
+                    let x = crate::localai_make::replace_one(&all[&n], find, put).ok()?;
+                    all.insert(n, x);
+                }
+                (kind != Kind::Own && !hunks.is_empty()).then_some(all)
+            };
+            if let Some(all) = elsewhere() {
+                out = all;
+                continue;
+            }
             wrong.push(format!("There is no file {name} to edit. There are: {}.", out.keys().cloned().collect::<Vec<_>>().join(", ")));
             continue;
         };

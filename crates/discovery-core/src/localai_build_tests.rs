@@ -358,6 +358,22 @@ fn an_edit_needs_no_code_block() {
     assert_eq!(out["t.js"], "1\n2\n3\n");
 }
 
+/// What the real model wrote after 25 minutes of thinking: right in all but
+/// the file's name.
+#[test]
+fn a_wrong_file_name_over_the_right_lines() {
+    let w = read_answer("### EDIT: src/app/app.rs\n\n```\nSEARCH:\n    /// One book.\n    fn book_row(&self, b: &Book) -> Element<'_, Msg> {\nREPLACE:\n    /// One book.\n    fn book_row<'a>(&'a self, b: &'a Book) -> Element<'a, Msg> {\n```\n", false);
+    let line = "impl App {\n    /// One book.\n    fn book_row(&self, b: &Book) -> Element<'_, Msg> {\n    }\n}\n";
+    let mut f = Files::from([("src/app.rs".to_string(), line.to_string()), ("src/app/book.rs".to_string(), "pub struct Book;\n".to_string())]);
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &w, "tests-02.txt", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(out["src/app.rs"].contains("fn book_row<'a>(&'a self") && !out.contains_key("src/app/app.rs"), "{out:?}");
+    // In two files: it can't be told which is meant, so nothing changes.
+    f.insert("src/app/other.rs".into(), line.into());
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &w, "tests-02.txt", &|_| None);
+    assert!(out == f && wrong.len() == 1 && wrong[0].contains("There is no file src/app/app.rs"), "{wrong:?}");
+}
+
 #[test]
 fn an_earlier_test_is_brought_up_to_date_not_dropped() {
     let mut f = Files::new();
