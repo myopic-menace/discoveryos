@@ -438,6 +438,7 @@ pub enum Msg {
     PrefDefault(Pick),
     PrefKeep(u32),
     PrefOffline(bool),
+    PrefRecallChats(bool),
     Forget(ai::Note),
     ToolUrl(String),
     ToolName(String),
@@ -3180,6 +3181,11 @@ impl App {
                     std::thread::spawn(move || phone::set_on(!on));
                 }
                 return self.load_models();
+            }
+            Msg::PrefRecallChats(on) => {
+                let mut next = self.prefs.clone();
+                next.recall_chats = on;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::Forget(note) => {
                 if let Err(e) = ai::forget_note(&self.home, &note) {

@@ -38,7 +38,7 @@ pub fn plain(s: &str) -> String {
 }
 
 /// The words of a question that say what it is about.
-fn telling(q: &str) -> BTreeSet<String> {
+pub(crate) fn telling(q: &str) -> BTreeSet<String> {
     const COMMON: [&str; 73] = [
         "the", "and", "for", "are", "was", "were", "with", "that", "this", "what", "when", "where", "which", "who", "why", "how", "does", "did", "from", "into", "about", "have", "has", "had", "not", "but", "you", "your", "can", "could", "would", "should", "will", "please", "tell", "say", "says", "said", "give", "show", "find", "file", "document", "pdf", "attached", "attachment", "there", "their", "they", "them", "its", "his", "her", "our", "out", "any", "all", "some", "much", "many", "more", "than", "then", "also", "just", "summarize", "summary", "read", "look", "word", "whether", "might", "mention",
     ];

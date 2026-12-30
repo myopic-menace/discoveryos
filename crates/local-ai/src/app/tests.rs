@@ -2081,3 +2081,15 @@ fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
     assert!(a.popup == Popup::None && jobs::all(&a.home).is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn earlier_chat_recall_is_opt_in_and_persists() {
+    let mut a = app("recall-setting");
+    a.prefs = Prefs::default();
+    assert!(!a.prefs.recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(true));
+    assert!(a.prefs.recall_chats && ai::load_prefs(&a.home).recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(false));
+    assert!(!a.prefs.recall_chats && !ai::load_prefs(&a.home).recall_chats);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
