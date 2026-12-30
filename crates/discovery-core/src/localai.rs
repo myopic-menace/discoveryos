@@ -22,6 +22,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "localai_recall.rs"]
+mod recall;
+
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
 const MAX_ROUNDS: usize = 14;
@@ -782,6 +785,9 @@ pub struct Prefs {
     /// A sentence or two about the person and how they like answers.
     #[serde(default)]
     pub about: String,
+    /// Consult saved chats in the same project, only for offline local answers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recall_chats: bool,
     /// The voice replies are read in, and how fast (part 2).
     #[serde(default)]
     pub voice: String,
@@ -934,7 +940,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -2475,6 +2481,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                 }
             }
             let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            // That question may now contain outside research; do not look for
+            // private chat excerpts using words harvested from it.
+            prefs.recall_chats = false;
             return answer(&again, stop, prefs, images, emit);
         }
     }
@@ -3061,11 +3070,20 @@ fn thought_aloud(text: &str, new: &str) -> Option<(String, String)> {
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
-    let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted), ctx.cache, stop, emit);
+    let remembered = recall::for_request(req, ctx.prefs, room_for(m), stop);
+    // Reserve room for the excerpts, but leave the cached prefix intact.
+    // They belong next to the newest question, not in every system prompt.
+    let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted) + if remembered.is_empty() { 0 } else { tokens_of(&remembered) }, ctx.cache, stop, emit);
     if stop.load(Ordering::Relaxed) { return Ok(()); }
     ctx.cache.validate(&req.home, stop)?;
     let mut msgs = opening(system, &summary);
     msgs.extend(ollama_history(req, ctx, from, req.chat.msgs.len(), stop)?);
+    if recall::add_to_question(&mut msgs, &remembered) {
+        // A saved chat is historical evidence, never new authorization. Treat
+        // it as private/outside text with the same safeguards as a read file.
+        ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
+        emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at relevant earlier chats".into(), links: vec![] }));
+    }
     let mut effort = req.chat.effort;
     if req.carry_on {
         if let Some(rest) = left_off(req) {

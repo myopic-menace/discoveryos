@@ -1462,3 +1462,15 @@ fn what_could_not_be_done_is_said() {
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn earlier_chat_recall_is_opt_in_and_persists() {
+    let mut a = app("recall-setting");
+    a.prefs = Prefs::default();
+    assert!(!a.prefs.recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(true));
+    assert!(a.prefs.recall_chats && ai::load_prefs(&a.home).recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(false));
+    assert!(!a.prefs.recall_chats && !ai::load_prefs(&a.home).recall_chats);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
