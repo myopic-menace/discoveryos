@@ -3896,12 +3896,19 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
         return Some(NotDone::Plan);
     }
+    // "Shall I go ahead?", with nothing laid out: the card is what asks.
+    let last: String = t.trim_end().rsplit('\n').next().unwrap_or("").to_string();
+    if !planned && !acted && asks_back && q_has(&["move", "rename", "sort", "tidy"]) && ["go ahead", "proceed", "shall i do", "should i do", "want me to do"].iter().any(|w| last.contains(w)) {
+        return Some(NotDone::Plan);
+    }
     // "Make me a spreadsheet", not "write a summary of this PDF".
     let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
         ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(6).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
     });
-    if wants_file && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+    // "I will create a five-slide deck now."
+    let promised = crate::localai_make::asked_for(&q).is_some() && !q.trim_end().ends_with('?') && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["create", "make", "build", "write", "prepare", "generate", "put together", "save"].iter().any(|v| r.trim_start_matches("now ").starts_with(v))));
+    if (wants_file || promised) && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
         return Some(NotDone::File);
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
@@ -3909,7 +3916,10 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // Right after a file was made or dropped in, "Added it" is about that file.
     let just_now = chat.msgs.iter().rev().take(2).any(|m| !m.files.is_empty() || m.attachments.iter().any(|a| !a.image));
     let start: String = t.chars().take(200).collect();
-    let says_so = just_now && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
+    // "What should I change?" and "tell me what it says" want words, no change:
+    // the answer's "the fee was added" is about what the file says.
+    let wants_words = ws.first().is_some_and(|w| ["what", "which", "how", "why", "who", "when", "where", "is", "are", "was", "were", "does", "do", "did", "should"].contains(w)) || q_has(&["tell", "explain", "summarize", "summary", "translate"]) || ["simpler", "plain words", "other words", "own words"].iter().any(|w| q.contains(w));
+    let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
     if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
         return Some(NotDone::Change);
     }
@@ -6060,13 +6070,30 @@ mod tests {
         assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
+        assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
         assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
         assert_eq!(not_done("| Invoice | Amount |\n|---|---|\n| 102 | 486 |", &sheet, &["read_file {}".into()], false), Some(NotDone::File));
+        assert_eq!(not_done("**When:** first Tuesday.\n\nI will create a five-slide deck now.", &ask("Make a five-slide deck about our book club.", &[]), &[], false), Some(NotDone::File));
         assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
         assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
         assert_eq!(not_done("Open the menu.", &ask("How do I make a CSV of my contacts?", &[]), &[], false), None);
+        // Questions about a file, whose answer happens to say "changed".
+        for (q, a) in [
+            ("What should I change in this letter?", "The second paragraph could be changed to sound warmer."),
+            ("Take a look at this file and tell me what it says", "It says the prices were updated in May."),
+            ("Why does the shop add a fee?", "The fee was added to cover delivery."),
+            ("Put this in simpler words", "The rules were changed so that dogs may come in."),
+        ] {
+            let mut c = ask(q, &[]);
+            c.msgs[1].attachments.push(Attachment { name: "letter.txt".into(), ..Default::default() });
+            assert_eq!(not_done(a, &c, &[], false), None, "{q}");
+        }
+        let mut c = ask("Can you add milk to it?", &[]);
+        c.msgs[1].attachments.push(Attachment { name: "list.txt".into(), ..Default::default() });
+        assert_eq!(not_done("Sure, I added milk.", &c, &[], false), Some(NotDone::Change));
         let museum = ask("Is the museum open? Please look it up.", &[]);
         assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));
         assert_eq!(not_done("It is closed.", &museum, &["web_search {}".into()], false), None);

@@ -19,7 +19,7 @@
 //! - Without the internet Flatpak does not look for the graphics driver a
 //!   runtime needs ("no summary, no sub-refs"), so that is named to it.
 
-use crate::backup::{self, Drive};
+use crate::backup::{self, Drive, FAT_MOST};
 use crate::careful::Drives;
 use crate::layout::Layout;
 use crate::util::{self, Context, Result};
@@ -40,8 +40,6 @@ const NAMES: &str = ".ostree/discovery-names.json";
 pub(crate) const MOUNT_AT: &str = "/run/discovery/app-drive";
 /// Left free on the drive, and the least ostree is told to leave.
 const SPARE: u64 = 64 << 20;
-/// The largest file FAT32 can hold.
-const FAT_MOST: u64 = (4 << 30) - 1;
 /// How errors about the drive itself start, so the app set-up can tell them
 /// from an app's own trouble.
 pub const CHANGED: &str = "the files on the USB drive are damaged or were changed, so nothing was installed from them. Take the app off the drive and add it again";
@@ -60,6 +58,22 @@ pub fn store() -> PathBuf {
 
 pub fn have_tools() -> bool {
     ["flatpak", "ostree", "unshare"].iter().all(|t| util::have(t))
+}
+
+/// Where apps wait on this computer on their way to a drive, and from one.
+const FETCHED: &str = "app-drive-fetch";
+const CHECKED: &str = "app-drive-in";
+
+/// At a start: what a copy that the power cut short left on this computer.
+/// It can be gigabytes, and only the next copy would have cleared it.
+pub fn clear_leftovers(l: &Layout) {
+    let Ok(_lock) = util::Lock::take(&lock_file(l)) else { return };
+    for d in [FETCHED, CHECKED].map(|n| l.state.join(n)) {
+        if fs::symlink_metadata(&d).is_ok() {
+            util::log(&format!("app drive: {} was left by a copy that was cut short; removed", d.display()));
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
 }
 
 /// Taken by everything that writes to or reads from a drive for long.
@@ -1260,7 +1274,7 @@ struct Fetched {
 
 impl Fetched {
     fn start(l: &Layout) -> Result<Fetched> {
-        let s = Fetched { dir: l.state.join("app-drive-fetch") };
+        let s = Fetched { dir: l.state.join(FETCHED) };
         let _ = fs::remove_dir_all(&s.dir);
         let (from, to) = (store().join("repo"), s.dir.join("repo"));
         fs::create_dir_all(&s.dir)?;
@@ -1441,7 +1455,7 @@ impl Source {
         for m in &self.from {
             let Some(repo) = Repo::on(&m.dir) else { continue };
             let Some(app) = repo.apps().into_iter().find(|a| a.id == id) else { continue };
-            return install_one(&self.state.join("app-drive-in"), m, &repo, &app, say);
+            return install_one(&self.state.join(CHECKED), m, &repo, &app, say);
         }
         crate::bail!("it is not on the USB drive")
     }

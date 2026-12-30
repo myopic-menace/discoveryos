@@ -245,7 +245,7 @@ fn zim_to_fetch(listing: &str, prefix: &str, here: &[(String, u64)]) -> Option<S
 /// Give a finished download its real name, once it is safely on the drive: a
 /// power cut straight afterwards must not leave a short or empty file under
 /// the finished name, which would count as done from then on.
-fn finish_download(part: &Path, done: &Path) -> Result<()> {
+pub(crate) fn finish_download(part: &Path, done: &Path) -> Result<()> {
     std::fs::File::open(part)?.sync_all()?;
     std::fs::rename(part, done)?;
     if let Some(dir) = done.parent() {

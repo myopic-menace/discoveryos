@@ -25,8 +25,8 @@ MNT=$(findmnt -n -o TARGET -T "$DEST")
 FS=$(findmnt -n -o FSTYPE -T "$DEST")
 case "$MNT" in /|/home|/var) die "$DEST is on the system drive ($MNT). Open the other drive first." ;; esac
 case "$FS" in
-  ext4|btrfs|xfs|f2fs) LINUXFS=1; RS=(-aH) ;;
-  ntfs3|ntfs|fuseblk)  LINUXFS=0; RS=(-rlt) ;;
+  ext4|btrfs|xfs|f2fs) LINUXFS=1; RS=(-aH --inplace) ;;   # in place: stopped half way, no half model is left under an odd name
+  ntfs3|ntfs|fuseblk)  LINUXFS=0; RS=(-rlt --inplace) ;;
   *) die "That drive is $FS, which can't hold links or program files that the voice and picture add-ons need. Use a drive formatted for Linux (ext4 or btrfs)." ;;
 esac
 
@@ -37,9 +37,11 @@ ITEMS=(
   "$HOME/.cache/huggingface|$DEST/Hugging Face"
 )
 
-# Same files on both sides (names, sizes and times)? "same [sudo] FROM TO"
+# Same files on both sides (names, sizes and times), and really on the drive?
+# What was there first is deleted after this. "same [sudo] FROM TO"
 same() {
   local pre=(); [ "$1" = sudo ] && { pre=(sudo); shift; }
+  "${pre[@]}" sync -f "$2" || return 1
   [ -z "$("${pre[@]}" rsync -n -i "${RS[@]}" "$1/" "$2/" | grep -v '^\.d' || true)" ]
 }
 
@@ -97,10 +99,15 @@ move_ollama() {  # from to
 }
 
 # ---- Folders linked back from where the apps look ------------------------
+drop_old() {  # src dst: the folder that was there first, once the link is in its place
+  local old="$1.old-before-move"
+  if [ -d "$old" ] && [ ! -L "$old" ] && same "$old" "$2"; then rm -rf "$old"; fi
+}
+
 move_link() {  # src dst
   local src="$1" dst="$2"
   if [ -L "$src" ]; then
-    [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] && { echo "Already moved: $src"; return; }
+    [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] && { drop_old "$src" "$dst"; echo "Already moved: $src"; return; }
     echo "Skipped $src: it's already a link to somewhere else ($(readlink "$src"))."; return
   fi
   [ -d "$(dirname "$src")" ] || { echo "Skipped $src: that app isn't set up here."; return; }
@@ -111,24 +118,28 @@ move_link() {  # src dst
     same "$src" "$dst" || die "The copy of $src doesn't match, so nothing was changed there."
     mv "$src" "$src.old-before-move"
     ln -s "$dst" "$src"
-    rm -rf "$src.old-before-move"
   else
     ln -s "$dst" "$src"   # nothing there yet: new downloads go to the other drive
   fi
+  drop_old "$src" "$dst"
   echo "Done: $src -> $dst"
 }
 
 unlink_back() {  # src dst
   local src="$1" dst="$2"
+  # Stopped after the link was taken away: the whole copy only needs its name.
+  if [ ! -e "$src" ] && [ ! -L "$src" ] && [ -d "$src.coming-back" ] && [ -d "$dst" ] && same "$dst" "$src.coming-back"; then ln -s "$dst" "$src"; fi
   [ -L "$src" ] && [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] || { echo "Not moved, left alone: $src"; return; }
   # Room first: a copy that ran out half way would leave the app with part of its models.
   local need free
   need=$(du -sb "$dst" | cut -f1); free=$(df --output=avail -B1 "$(dirname "$src")" | tail -1)
   [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room to put $src back ($((need / 1000000000)) GB, $((free / 1000000000)) GB free). It was left on $DEST and still works from there."
   say "Putting back $src"
-  rm "$src"; mkdir -p "$src"
-  rsync -aH --info=progress2 "$dst/" "$src/"
-  same "$dst" "$src" || die "The copy back of $src doesn't match. The other copy is kept in $dst."
+  # Beside the link first: stopped half way, the app still opens the other
+  # copy, and running this again carries on.
+  rsync -aH --inplace --info=progress2 "$dst/" "$src.coming-back/"
+  same "$dst" "$src.coming-back" || die "The copy back of $src doesn't match. The other copy is kept in $dst."
+  rm "$src"; mv "$src.coming-back" "$src"
   rm -rf "$dst"
 }
 

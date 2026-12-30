@@ -610,6 +610,99 @@ def s_recovery(r):
     r.healthy("after recovery")
 
 
+def s_backups(r):
+    """Backups to USB drives: one that knows only small files, one pulled out halfway, a locked one. Then settings put back and a person added are still right after going back."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "this build runs")
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", os.path.join(r.dir, "big.qcow2"), "12G"], check=True)
+    r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": os.path.join(r.dir, "big.qcow2")}})
+
+    def plug():
+        r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+        r.m.ok("for n in $(seq 60); do d=$(lsblk -dno NAME,TRAN | awk '$2 == \"usb\" {print $1}'); [ -n \"$d\" ] && break; sleep 0.5; done; udevadm settle; [ -b /dev/$d ] && echo /dev/$d > /run/usb")
+
+    def pull():
+        r.m.qmp("device_del", id="late0")
+        r.m.run("for n in $(seq 40); do [ -b $(cat /run/usb) ] || break; sleep 0.5; done; sleep 2")
+
+    def now(good=True, wait=600):
+        code, out = r.m.run("discovery backup now 2>&1", wait=wait)
+        print(out[-1500:])
+        r.check((code == 0) == good, "a backup is made" if good else "the backup says that it did not work")
+        return out
+
+    def newest(cmd, dev="$(cat /run/usb)"):
+        """Run something in the newest copy of the home folder on the drive."""
+        return r.m.run(f"mkdir -p /run/look && mount -o ro {dev} /run/look && cd \"$(find /run/look -name letter.txt -printf '%h\\n' | sort | tail -n 1)\" && {{ {cmd}; }}; c=$?; cd /; umount /run/look; exit $c", wait=120)
+
+    def pulled_out_halfway(what):
+        r.m.run("rm -f /run/pulled.log; (discovery backup now > /run/pulled.log 2>&1; echo ended $? >> /run/pulled.log) > /dev/null 2>&1 &")
+        r.m.run("for n in $(seq 300); do [ $(du -sm /run/discovery/backup* 2>/dev/null | awk '{s += $1} END {print s + 0}') -gt 200 ] && break; grep -q ended /run/pulled.log && break; sleep 0.1; done", wait=60)
+        pull()
+        out = r.m.run("for n in $(seq 120); do grep -q ended /run/pulled.log && break; sleep 1; done; cat /run/pulled.log", wait=150)[1]
+        print(out)
+        r.expect("unplugged" in out, f"{what} pulled out halfway: it says so")
+
+    # A stick as it comes from the shop, and a film too big for it. What sorts after the film has to be there too.
+    plug()
+    r.m.ok("mkfs.fat -F 32 -n STICK -I $(cat /run/usb) && udevadm settle; udevadm trigger --settle $(cat /run/usb);"
+           " runuser -l test -c 'cd ~/Documents && truncate -s 4300M film.mkv && echo last > zebra.txt'; systemctl start discovery-home-snapshot")
+    print(r.m.ok("discovery backup choose STICK < /dev/null 2>&1"))
+    out = now()
+    r.expect("4 GB" in out, "it says that a file is too big for this drive")
+    print(newest("pwd; ls -la")[1])
+    r.check(newest("cat zebra.txt")[1].strip() == "last", "everything else is on the drive, also what comes after the big file")
+    pull()
+    # Formatted again for Linux, and pulled out in the middle of the copy.
+    plug()
+    r.m.ok("wipefs -aq $(cat /run/usb); mkfs.ext4 -qF -L Blue $(cat /run/usb) && udevadm trigger --settle $(cat /run/usb);"
+           " runuser -l test -c 'cd ~/Documents && rm film.mkv && for n in $(seq 12); do head -c 200000000 /dev/urandom > part$n; done; cat part* | sha256sum > /tmp/sum'; sync; sleep 2; systemctl start discovery-home-snapshot", wait=300)
+    r.m.ok("discovery backup choose Blue < /dev/null 2>&1")
+    pulled_out_halfway("a drive")
+    plug()
+    now()
+    r.check(newest("cat part* | sha256sum | cmp - /tmp/sum")[0] == 0, "plugged in again, the next backup is whole")
+    r.healthy("after a drive pulled out in a backup")
+    pull()
+    # A locked drive, its password remembered: opened, copied to and locked again by itself.
+    plug()
+    r.m.ok("wipefs -aq $(cat /run/usb); printf drive-pass1 | cryptsetup luksFormat -q --pbkdf pbkdf2 $(cat /run/usb) - && printf drive-pass1 | cryptsetup open $(cat /run/usb) t - && mkfs.ext4 -q -L Vault /dev/mapper/t && cryptsetup close t && udevadm trigger --settle $(cat /run/usb)", wait=200)
+    print(r.m.ok("printf 'drive-pass1\\n' | discovery backup choose $(cat /run/usb) 2>&1", wait=200))
+    print(r.m.ok("printf 'y\\ndrive-pass1\\n' | discovery backup remember-password 2>&1", wait=200))
+    pulled_out_halfway("a locked drive")
+    r.check(r.m.run("ls /dev/mapper | grep -c backup")[1].strip() == "0", "nothing of its lock is left open")
+    plug()
+    now()
+    r.expect(r.m.run("lsblk -no TYPE $(cat /run/usb)")[1].split() == ["disk"], "the drive is locked again")
+    r.m.ok("printf drive-pass1 | cryptsetup open $(cat /run/usb) t -")
+    r.check(newest("cat part* | sha256sum | cmp - /tmp/sum", "/dev/mapper/t")[0] == 0, "and the copy in it is whole")
+    r.m.ok("cryptsetup close t")
+    pull()
+    # A new password and a new person; then yesterday's settings are put back.
+    # (What the timer does ten minutes after a start: from then on it counts as a good one.)
+    r.m.ok("discovery cleanup --after-boot", wait=200)
+    r.m.ok("useradd -m -c 'Bea Rivera' bea && echo 'bea:garden-gate5' | chpasswd && echo 'test:newest-pass7' | chpasswd && echo extra >> /etc/hosts")
+    mine = r.m.ok("grep -E '^(test|bea):' /etc/shadow")
+    print(r.m.ok("discovery undo settings --yes 2>&1"))
+    r.check(r.m.run("grep -c extra /etc/hosts")[1].strip() == "0", "a changed setting is put back")
+    r.check(r.m.run("grep -E '^(test|bea):' /etc/shadow")[1] == mine, "the passwords and the new person stay")
+    # Gone back to the version from before that person came.
+    r.m.ok("discovery back")
+    r.restart()
+    r.check(r.version() == old, "going back works")
+    r.check(r.m.run("grep -E '^(test|bea):' /etc/shadow")[1] == mine, "the new person and both passwords are there after going back")
+    r.check(r.m.run("runuser -l bea -c 'pwd && touch ~/mine && id -un'")[1].split() == ["/home/bea", "bea"], "and they can use their files")
+    r.files_ok("after going back")
+    r.healthy("after going back")
+    print(r.m.run("ls -l /etc/pam.d/polkit-1 /usr/lib/pam.d/polkit-1 /etc/pam.d/sudo; pacman -Qo /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1")[1])
+
+
 def s_wrong_password(r):
     """Wrong passwords at the unlock screen: asked again each time, and a way on if unlocking stops for good."""
     r.install()
@@ -619,6 +712,13 @@ def s_wrong_password(r):
     r.restart(password=["not this", "nor this", "or this", "still wrong", PW])
     r.say("the right password works after four wrong ones")
     r.healthy("after wrong passwords")
+    # A password with an accent, on a Spanish keyboard: there these keys type ñ, the accent and an a.
+    dev = "/dev/disk/by-uuid/$(sed -n 's/.*rd.luks.name=\\([^=]*\\)=.*/\\1/p' /etc/kernel/cmdline)"
+    r.m.ok(f"cp /etc/vconsole.conf /root/keys; printf '{PW}' > /run/old; printf 'contrase\\303\\261\\303\\2411' > /run/new; cryptsetup luksAddKey --batch-mode --key-file /run/old {dev} /run/new"
+           " && printf 'KEYMAP=es\\nXKBLAYOUT=es\\n' > /etc/vconsole.conf && discovery read-only --run mkinitcpio -P", wait=400)
+    r.restart(password="contrase;'a1")
+    r.say("a password with letters that take a dead key opens the drive")
+    r.m.ok("cp /root/keys /etc/vconsole.conf")
     # The way it was: three tries (here one), then systemd gives up.
     r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && discovery read-only --run mkinitcpio -P", wait=300)
     r.m.off()
@@ -739,7 +839,7 @@ def window(r, cmd, name, rest=9):
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
     r.m.shot(name)
-    prog = os.path.basename(cmd.split()[0])[:15]  # as the system shortens names
+    prog = os.path.basename(next(i for i in cmd.split() if i != "env" and "=" not in i))[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
@@ -1450,7 +1550,13 @@ def s_everyday(r):
     r.install(autologin=True)
     r.boot()
     r.fetch_upgrade()
+    # A whole upgrade brings Arch's lists; this shorter one (files only) doesn't.
+    r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
+    # The packages new since the released version, as tools/upgrade.sh adds them.
+    more = [i for i in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../iso/airootfs/usr/share/discovery/upgrade-packages.txt")).read().splitlines() if i and i[0] != "#"]
+    got, said = r.m.run(f"/var/tmp/up/discovery stage-packages {' '.join(more)} 2>&1", wait=400)
+    r.check(got == 0, f"new packages are added: {said.strip()[-300:]}")
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
@@ -1489,15 +1595,24 @@ def s_everyday(r):
         said = does(f"icons {name}", person=True)
         r.expect("pkill" not in said, "without a complaint")
         time.sleep(3)
+    # How many files COSMIC's settings program has open, what they are, and how many it may.
+    held = "p=$(pgrep -u test -f cosmic-settings-daemon | head -1); ls /proc/$p/fd | wc -l; ls -l /proc/$p/fd | sed 's/.*-> //; s/[0-9]\\{2,\\}/N/g' | sort | uniq -c | sort -rn | head -4; grep 'open files' /proc/$p/limits"
+    print(r.m.run(held)[1])
     for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
         does(f"look {name}", person=True)
         time.sleep(2)
+        print(r.m.run(held)[1])
         r.m.shot(f"look-{name}")
     time.sleep(8)
     after = desk(r, parts)[1]
     r.expect(after == before, "the panel and all its parts are back" + ("" if after == before else f": {before} then {after}"))
+    full = r.m.run("journalctl -b --no-pager -o cat | grep -ci 'too many open files'")[1].strip()
+    r.expect(full == "0", f"and nothing ran out of open files ({full})")
     dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
     r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
+    # What X11 apps are told about text size and pointer.
+    told = desk(r, "DISPLAY=:0 timeout 10 xrdb -query 2>&1; command -v cpp mcpp")[1]
+    r.expect("Xcursor" in told or "Xft" in told, f"X11 apps are told the pointer and text size: {told.strip()}")
     # An earlier copy of a file.
     desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
     does("home-snapshot", code=None)
@@ -1535,6 +1650,50 @@ def s_everyday(r):
     window(r, "ground-control --page updates", "offline-updates")
     r.m.qmp("set_link", name="net0", up=True)
     time.sleep(12)
+    # What a double-click on everyday files opens.
+    kinds = {"photo.png": "image/png", "photo.jpg": "image/jpeg", "drawing.svg": "image/svg+xml", "scan.tiff": "image/tiff", "phone.avif": "image/avif",
+             "paper.pdf": "application/pdf", "notes.txt": "text/plain", "readme.md": "text/markdown", "list.csv": "text/csv", "page.html": "text/html",
+             "film.mp4": "video/mp4", "film.mkv": "video/x-matroska", "film.webm": "video/webm", "film.mov": "video/quicktime", "song.mp3": "audio/mpeg", "song.flac": "audio/flac", "song.ogg": "audio/x-vorbis+ogg", "song.m4a": "audio/mp4",
+             "things.zip": "application/zip", "things.tar.gz": "application/x-compressed-tar", "things.7z": "application/x-7z-compressed", "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
+    for what, kind in kinds.items():
+        said = desk(r, f"gio mime {shlex.quote(kind)} 2>&1 | head -1; xdg-mime query default {shlex.quote(kind)}")[1].split("\n")
+        r.expect(said[-1].strip() or (len(said) > 1 and said[-2].strip().endswith(".desktop")), f"{what} opens with {' / '.join(i.strip() for i in said if i.strip())}")
+    # And a few for real: made here, opened as Files does it.
+    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder' list.csv; mkdir -p ~/zips; cp things.zip ~/zips/; "
+            "gst-launch-1.0 -q videotestsrc num-buffers=60 ! videoconvert ! theoraenc ! oggmux ! filesink location=film.ogv; gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! pngenc ! filesink location=photo.png; ls", wait=120)
+    for f in filter(None, desk(r, "ls -p ~/try | grep -v /")[1].split("\n")):
+        before = set(desk(r, "ps -u test -o pid= ")[1].split())
+        said = desk(r, f"(setsid gio open ~/try/{shlex.quote(f)} > /tmp/open.log 2>&1 &); sleep 10; cat /tmp/open.log")[1]
+        r.m.shot("open-" + re.sub(r"[^A-Za-z0-9]", "-", f)[:24])
+        own = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before and i.split()[-1] not in ("ps", "bash", "runuser", "sleep", "gio")]
+        r.expect(own, f"{f} opens: {sorted({i.split(None, 1)[1] for i in own})} {said.strip()[:200]}")
+        desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 1")
+    r.expect(desk(r, "cat '/home/test/try/things/a folder/x.txt'")[1].strip() == "x", "the zip was unpacked beside itself")
+    # The same in COSMIC Files itself, by keyboard: what does it do with a zip?
+    desk(r, "(setsid cosmic-files ~/zips > /tmp/files.log 2>&1 &)")
+    time.sleep(9)
+    r.m.key("down")
+    time.sleep(1)
+    r.m.shot("files-zip-picked")
+    r.m.key("ret")
+    time.sleep(8)
+    r.m.shot("files-zip-opened")
+    # It asks where to extract to (see the picture); the opener for other apps stays out of its way.
+    r.expect(desk(r, "ls -A ~/zips")[1].strip() == "things.zip" and desk(r, "pgrep -u test -x cosmic-files")[0] == 0, "Files asks before it unpacks")
+    desk(r, "pkill -u test -x cosmic-files; sleep 1; rm -rf ~/zips/*; cp ~/try/things.zip ~/zips/; (setsid gio open ~/zips/things.zip > /tmp/open.log 2>&1 &)")
+    time.sleep(20)
+    r.m.shot("zip-from-an-app")
+    r.expect(desk(r, "ls ~/zips/things; pgrep -u test -x cosmic-files")[0] == 0, "opened from an app, its folder is shown")
+    desk(r, "pkill -u test -x cosmic-files")
+    # GTK 3 apps (Network Configurator) take the desktop's colours, dark and light.
+    theme = desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; ls -d /usr/share/themes/adw-gtk3")[1].split()
+    r.expect(theme == ["'adw-gtk3'", "/usr/share/themes/adw-gtk3"], f"GTK 3 apps use the theme that takes COSMIC's colours: {theme}")
+    mode = "~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+    for word in ("true", "false"):
+        desk(r, f"mkdir -p $(dirname {mode}); echo {word} > {mode}; sleep 5; readlink ~/.config/gtk-3.0/gtk.css")
+        for name, env in (("own", ""), ("dark-theme", "GTK_THEME=adw-gtk3-dark")):
+            window(r, f"env {env} nm-connection-editor", f"gtk3-dark-{word}-{name}")
+    desk(r, f"echo true > {mode}; sleep 4")
     # Every app in the app list opens, and is still there a while later.
     since = r.m.run("date +%s")[1].strip()
     apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
@@ -1562,6 +1721,9 @@ def s_everyday(r):
         own = [i for i in now if i.split()[-1] not in ("ps", "bash", "runuser", "sleep")]
         r.expect(own, f"{title} opens")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 2")
+        # The Screenshot tool belongs to the desktop itself: Esc closes it.
+        if "Screenshot" in title:
+            r.m.key("esc")
     print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
     # What the logs hold after all of that.
     print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
@@ -1676,6 +1838,7 @@ SCENARIOS = {
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,
     "windows": s_windows,
+    "backups": s_backups,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,

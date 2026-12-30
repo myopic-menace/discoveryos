@@ -321,7 +321,8 @@ pub fn prefetch(gapps: bool) -> Result<()> {
             img,
         ])
         .ctx("Android's image could not be unpacked")?;
-        std::fs::rename(tmp.join(img), images.join(img))?;
+        // On the drive first: cut short by a power cut, it would count as there.
+        crate::setup::finish_download(&tmp.join(img), &images.join(img))?;
         let _ = std::fs::remove_dir_all(&tmp);
         note_in_cfg(
             &cfg_path,

@@ -43,7 +43,51 @@ const SKIP: &[&str] = &[
     "cups/subscriptions.conf.O",
     "cups/printers.conf.O",
     "cups/classes.conf.O",
+    // The previous copy the system keeps of each list of accounts.
+    "passwd-",
+    "shadow-",
+    "group-",
+    "gshadow-",
+    "subuid-",
+    "subgid-",
 ];
+
+/// The lists of accounts, with how many fields a whole line has. They are
+/// put back line by line (5.164). Put back whole, a password changed since
+/// went back to the old one, and an account made since (a person's, or one a
+/// program brought) was gone, while someone only wanted fstab mended.
+const ACCOUNTS: &[(&str, usize)] = &[("passwd", 7), ("shadow", 9), ("group", 4), ("gshadow", 4), ("subuid", 3), ("subgid", 3)];
+
+/// What a list of accounts becomes when it is put back: as in the copy, but
+/// with the passwords of today and everyone who was added since.
+fn accounts_mended(rel: &str, copy: &str, live: &str) -> Option<String> {
+    let fields = ACCOUNTS.iter().find(|a| a.0 == rel)?.1;
+    let whole = |l: &&str| l.split(':').count() == fields && !l.starts_with(':');
+    let name = |l: &str| l.split(':').next().unwrap_or("").to_string();
+    let now: Vec<&str> = live.lines().filter(whole).collect();
+    let mut out: Vec<String> = Vec::new();
+    for then in copy.lines() {
+        let today = now.iter().find(|l| name(l) == name(then));
+        out.push(match (rel, today) {
+            ("shadow" | "gshadow", Some(l)) => l.to_string(),
+            // Whoever joined a group since stays in it.
+            ("group", Some(l)) => {
+                let (head, members) = then.rsplit_once(':').unwrap_or((then, ""));
+                let mut all: Vec<&str> = members.split(',').filter(|m| !m.is_empty()).collect();
+                for m in l.rsplit(':').next().unwrap_or("").split(',').filter(|m| !m.is_empty()) {
+                    if !all.contains(&m) {
+                        all.push(m);
+                    }
+                }
+                format!("{head}:{}", all.join(","))
+            }
+            _ => then.to_string(),
+        });
+    }
+    let known: Vec<String> = copy.lines().map(name).collect();
+    out.extend(now.iter().filter(|l| !known.contains(&name(l))).map(|l| l.to_string()));
+    Some(out.iter().map(|l| format!("{l}\n")).collect())
+}
 
 /// The print service's lists of printers also hold each printer's state
 /// of the moment (idle or printing, since when, ink levels), rewritten as
@@ -55,12 +99,24 @@ fn printer_settings(text: &[u8]) -> Vec<&[u8]> {
     text.split(|b| *b == b'\n').filter(|l| !PRINTER_STATE.iter().any(|p| l.starts_with(p.as_bytes()))).collect()
 }
 
-/// Do two files hold the same settings? Byte for byte, except for the
-/// printer lists, where only the lines that are settings count.
+/// Do two files (the copy's, and today's) hold the same settings? Byte for
+/// byte, except for the printer lists, where only the lines that are settings
+/// count, and the lists of accounts, where only what would be put back does.
 fn same_file(rel: &str, a: &Path, b: &Path, same_len: bool) -> bool {
     if PRINTER_LISTS.contains(&rel) {
         if let (Ok(x), Ok(y)) = (fs::read(a), fs::read(b)) {
             return printer_settings(&x) == printer_settings(&y);
+        }
+    }
+    if ACCOUNTS.iter().any(|x| x.0 == rel) {
+        if let (Ok(copy), Ok(live)) = (fs::read_to_string(a), fs::read_to_string(b)) {
+            // The order of the lines says nothing.
+            let lines = |t: &str| {
+                let mut v: Vec<String> = t.lines().map(str::to_string).collect();
+                v.sort();
+                v
+            };
+            return accounts_mended(rel, &copy, &live).is_some_and(|m| lines(&m) == lines(&live));
         }
     }
     same_len && util::same_bytes(a, b)
@@ -275,6 +331,22 @@ pub fn at_start(l: &Layout, version: &str, live: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Remove a copy. It stops counting as good before its files go: one cut
+/// short here was still offered, and putting it back would have taken away
+/// every setting it had already lost.
+fn remove_copy(c: &Copy) {
+    remove_copy_with(c, |p| fs::remove_dir_all(p));
+}
+
+fn remove_copy_with(c: &Copy, remove: impl Fn(&Path) -> std::io::Result<()>) {
+    match fs::remove_file(c.path.join("good")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {}
+        _ => {
+            let _ = remove(&c.path);
+        }
+    }
+}
+
 /// This start proved good: its copy may be offered from now on. Older copies
 /// beyond `KEEP`, and those of versions that are gone, are removed.
 pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
@@ -284,7 +356,7 @@ pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
         }
     }
     for c in list(l, version).into_iter().skip(KEEP) {
-        let _ = fs::remove_dir_all(&c.path);
+        remove_copy(&c);
     }
     if versions.is_empty() {
         return; // never tidy on a list that could not be read
@@ -328,6 +400,13 @@ fn put_one(copy_etc: &Path, live: &Path, c: &Change) -> Result<()> {
             let tmp = dst.with_file_name(format!(".{name}.discovery-undo"));
             let _ = remove_any(&tmp);
             copy_tree(&src, &tmp)?;
+            if c.kind == Kind::Changed {
+                if let (Ok(then), Ok(now)) = (fs::read_to_string(&src), fs::read_to_string(&dst)) {
+                    if let Some(mended) = accounts_mended(&c.rel, &then, &now) {
+                        fs::write(&tmp, mended)?;
+                    }
+                }
+            }
             if fs::symlink_metadata(&dst).map(|m| m.is_dir()).unwrap_or(false) {
                 remove_any(&dst)?;
             }
@@ -464,6 +543,46 @@ mod tests {
     }
 
     #[test]
+    fn putting_settings_back_keeps_passwords_and_new_accounts() {
+        let (l, live) = scratch("accounts");
+        let put = |f: &str, t: &str| fs::write(live.join(f), t).unwrap();
+        let get = |f: &str| fs::read_to_string(live.join(f)).unwrap();
+        put("passwd", "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\n");
+        put("shadow", "root:!:1::::::\nal:OLD:1:0:99999:7:::\n");
+        put("group", "root:x:0:\nwheel:x:998:al\nvideo:x:985:\n");
+        fs::set_permissions(live.join("shadow"), fs::Permissions::from_mode(0o600)).unwrap();
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        let copy = list(&l, "v1").remove(0);
+        // A new password, a second person, a program's own account.
+        put("passwd", "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\nsam:x:1001:1001::/home/sam:/bin/bash\n");
+        put("shadow", "root:!:1::::::\nal:NEW:2:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        put("shadow-", "root:!:1::::::\nal:OLD:1:0:99999:7:::\n");
+        put("group", "root:x:0:\nwheel:x:998:al\nvideo:x:985:sam\nsam:x:1001:\n");
+        assert!(changes(&copy.etc(), &live).is_empty(), "nothing there went wrong");
+        // Now something did: al is no administrator any more, and a slip of the hand.
+        put("group", "root:x:0:\nwheel:x:998:\nvideo:x:985:sam\nsam:x:1001:\n");
+        put("shadow", "root:!:1::::::\nal:NEW:2:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        put("passwd", "root:x:0:0::/root:/bin/bash\nal:x:1000:10\nsam:x:1001:1001::/home/sam:/bin/bash\n");
+        let (done, failed) = put_back(&l, "v1", &copy, &live, None).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(done.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), ["group", "passwd"]);
+        assert_eq!(get("group"), "root:x:0:\nwheel:x:998:al\nvideo:x:985:sam\nsam:x:1001:\n");
+        assert_eq!(get("passwd"), "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\nsam:x:1001:1001::/home/sam:/bin/bash\n");
+        assert_eq!(get("shadow"), "root:!:1::::::\nal:NEW:2:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        // A damaged line of the password list is mended, with the rest kept.
+        put("shadow", "root:!:1::::::\nal\nsam:SAM:2:0:99999:7:::\n");
+        put_back(&l, "v1", &copy, &live, None).unwrap();
+        assert_eq!(get("shadow"), "root:!:1::::::\nal:OLD:1:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        assert_eq!(fs::metadata(live.join("shadow")).unwrap().mode() & 0o777, 0o600);
+        // Gone altogether: as it was.
+        fs::remove_file(live.join("shadow")).unwrap();
+        put_back(&l, "v1", &copy, &live, None).unwrap();
+        assert!(get("shadow").contains("al:OLD:"));
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
     fn folder_permissions_count_and_go_back() {
         let (l, live) = scratch("access");
         fs::set_permissions(live.join("sudoers.d"), fs::Permissions::from_mode(0o750)).unwrap();
@@ -519,6 +638,25 @@ mod tests {
         let e = put_back(&l, "v9", &copy, &live, None).unwrap_err();
         assert!(e.to_string().contains("nothing was changed"), "{e}");
         assert_eq!(fs::read_to_string(live.join("fstab")).unwrap(), "broken\n");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_copy_half_removed_is_never_offered() {
+        let (l, live) = scratch("half-removed");
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        let copy = list(&l, "v1").remove(0);
+        // Something in it cannot be removed, as when the power goes halfway.
+        let stuck = copy.path.join("etc");
+        remove_copy_with(&copy, |p| {
+            fs::remove_file(p.join("etc/fstab"))?;
+            Err(std::io::Error::other("cut"))
+        });
+        assert!(stuck.is_dir() && !stuck.join("fstab").exists());
+        assert!(list(&l, "v1").is_empty(), "putting it back would take fstab away");
+        at_start(&l, "v1", &live).unwrap();
+        assert!(all(&l, "v1").iter().all(|c| c.etc().join("fstab").exists()), "and the rest of it goes at the next start");
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 

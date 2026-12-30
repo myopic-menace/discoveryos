@@ -1053,19 +1053,25 @@ pub struct Plan<'a> {
 fn make_room(l: &Layout) -> Result<()> {
     ensure_esp(l)?;
     let need_esp = largest_uki(l) * 13 / 10 + (16 << 20);
-    let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
-    prune(l, keep)?;
-    while util::free_bytes(&l.esp)? < need_esp && keep > 1 {
-        keep -= 1;
-        prune(l, keep)?;
-    }
-    if util::free_bytes(&l.esp)? < need_esp {
+    if !fewer_versions(l, need_esp)? {
         bail!("not enough room on the boot partition for another system version. Unpinning a version frees room: discovery unpin");
     }
     if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
         bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
     }
     Ok(())
+}
+
+/// Older versions go, the oldest first and never the newest fallback, until
+/// `need` bytes are free on the boot partition. False: there is still less.
+fn fewer_versions(l: &Layout, need: u64) -> Result<bool> {
+    let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
+    prune(l, keep)?;
+    while util::free_bytes(&l.esp)? < need && keep > 1 {
+        keep -= 1;
+        prune(l, keep)?;
+    }
+    Ok(util::free_bytes(&l.esp)? >= need)
 }
 
 fn preparing_file(l: &Layout) -> PathBuf {
@@ -1330,7 +1336,18 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             } else {
                 &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"]
             };
-            let code = in_stage_watched(&stage, refresh, Watch::Refresh)?;
+            // Each step gets a second go by itself. A download cut short by a
+            // power cut or a poor connection stays in the package folder; the
+            // package manager finds it damaged, throws it away and gives up,
+            // and only the next go fetches it again.
+            let again = |code: i32, argv: &[&str], kind: Watch| -> Result<i32> {
+                if code == 0 {
+                    return Ok(0);
+                }
+                util::log(&format!("the package manager returned {code}; going again once"));
+                in_stage_watched(&stage, argv, kind)
+            };
+            let code = again(in_stage_watched(&stage, refresh, Watch::Refresh)?, refresh, Watch::Refresh)?;
             if code != 0 {
                 bail!("could not refresh the package list (the package manager returned {code})");
             }
@@ -1338,7 +1355,7 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             if !o.interactive {
                 upgrade.push("--noconfirm");
             }
-            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { in_stage_watched(&stage, &upgrade, Watch::Pacman)? };
+            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(in_stage_watched(&stage, &upgrade, Watch::Pacman)?, &upgrade, Watch::Pacman)? };
             if code != 0 {
                 bail!(
                     "the package manager could not finish (it returned {code}). Nothing was changed. \
@@ -1478,6 +1495,17 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     if booted == id || live.iter().any(|e| image_whole(&e.file, &new_root)) {
         // Both names, when the cut fell in the middle of the renaming.
         let _ = fs::remove_file(&staged);
+        // The computer may have started the version before it once more (after
+        // a "go back" that was still in force). What was changed there comes
+        // along as well; the record of the earlier settings is there until
+        // the update has run.
+        let base = l.etc_base(&id);
+        if booted != id && base.is_dir() {
+            let rep = etcmerge::merge_etc(&base, &l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
+            util::log(&format!("settings carried over to {id}: {}", rep.summary()));
+            drive_folders(&new_root);
+            util::run_ok(&["sync", "-f", util::path_str(&new_root)])?;
+        }
         let mut st = State::read(l)?;
         st.staged = None;
         // The rest of the switch that was cut short (see the end of this
@@ -1521,7 +1549,12 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
         }
     } else {
         util::log("no record of the earlier settings; skipping the settings carry-over");
+        // Still never last week's password, nor an account less: nobody
+        // could sign in with today's ('discovery undo' of a change whose
+        // settings were not written down).
+        people_as_now(&l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
     }
+    drive_folders(&new_root);
     // Flush the system drive before touching the boot partition.
     util::run_ok(&["sync", "-f", util::path_str(&new_root)]).ctx("could not write the update to the drive; it stays prepared and is tried again at the next shutdown")?;
 
@@ -1541,6 +1574,19 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     }
     st.save(l)?;
     Ok(Some(id))
+}
+
+/// The folders the drives in the settings open in. A version made by
+/// 'discovery undo' is a copy from before the change: a drive set to open at
+/// startup since then came along in the settings, but not its folder, and a
+/// drive slow to appear cannot get one once the system files are read-only.
+fn drive_folders(new_root: &Path) {
+    let tab = fs::read_to_string(new_root.join("etc/fstab")).unwrap_or_default();
+    for at in crate::drives::folders(&tab) {
+        if let Err(e) = fs::create_dir_all(new_root.join(at.trim_start_matches('/'))) {
+            util::log(&format!("could not make the folder {at}: {e}"));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ a switch that keeps failing
@@ -1611,19 +1657,26 @@ pub fn pin(l: &Layout, id: &str, kind: &str, label: &str) -> Result<()> {
         bail!("there is no startable version named {id}");
     }
     let mut st = State::read(l)?;
+    add_pin(&mut st.pins, id, kind, label, clock());
+    st.save(l)
+}
+
+fn add_pin(pins: &mut Vec<Pin>, id: &str, kind: &str, label: &str, time: i64) {
     if kind != "manual" {
-        st.pins.retain(|p| p.kind != kind);
+        pins.retain(|p| p.kind != kind);
     }
-    match st.pins.iter_mut().find(|p| p.id == id) {
-        // The original and the checkpoint keep their role; a hand pin only adds a name.
-        Some(p) if p.kind != "manual" && kind == "manual" => {}
+    match pins.iter_mut().find(|p| p.id == id) {
+        // The original is kept for good already.
+        Some(p) if p.kind == "original" && kind == "manual" => {}
+        // The checkpoint is not: it moves on after a month, and the version
+        // it leaves is cleaned up. Pinned by hand, it becomes a pin of its
+        // own (until 5.165 it stayed only the checkpoint, and went with it).
         Some(p) => {
             p.kind = kind.to_string();
             p.label = label.to_string();
         }
-        None => st.pins.push(Pin { id: id.to_string(), kind: kind.to_string(), label: label.to_string(), time: clock() }),
+        None => pins.push(Pin { id: id.to_string(), kind: kind.to_string(), label: label.to_string(), time }),
     }
-    st.save(l)
 }
 
 /// Let a pinned version be cleaned up like any other. Returns what it was.
@@ -1663,11 +1716,11 @@ fn refresh_checkpoint(l: &Layout, st: &mut State) {
         .collect();
     if let Some(id) = pick_checkpoint(&candidates, &st.pins, clock()) {
         st.pins.retain(|p| p.kind != "checkpoint");
-        match st.pins.iter_mut().find(|p| p.id == id) {
-            Some(_) => {} // already pinned by hand; leave it as it is
-            None => st.pins.push(Pin { id: id.clone(), kind: "checkpoint".into(), label: String::new(), time: clock() }),
+        // One already pinned by hand stays as it is and serves as both.
+        if st.pin_of(&id).is_none() {
+            st.pins.push(Pin { id: id.clone(), kind: "checkpoint".into(), label: String::new(), time: clock() });
+            util::log(&format!("version {id} is the new checkpoint"));
         }
-        util::log(&format!("version {id} is the new checkpoint"));
     }
 }
 
@@ -1708,22 +1761,148 @@ pub fn sync_passwords(l: &Layout) -> Result<usize> {
     ensure_top(l)?;
     let booted = booted_id()?;
     let st = State::read(l)?;
-    let etc = l.version_root(&booted).join("etc");
-    let (Ok(passwd), Ok(shadow)) = (fs::read_to_string(etc.join("passwd")), fs::read_to_string(etc.join("shadow"))) else { return Ok(0) };
-    let people = human_accounts(&passwd);
+    let now = People::read(&l.version_root(&booted).join("etc"));
+    if now.passwd.is_empty() || now.shadow.is_empty() {
+        return Ok(0);
+    }
     let mut changed = 0;
     // A prepared update gets them with the other settings, when it is
     // switched to (finalize); one still being made is left alone.
     for id in list_ids(l).into_iter().filter(|id| *id != booted && st.staged.as_ref() != Some(id) && st.unfinished.as_ref() != Some(id)) {
-        let file = l.version_root(&id).join("etc/shadow");
-        let Ok(old) = fs::read_to_string(&file) else { continue };
-        let new = shadow_with_passwords(&old, &shadow, &people);
-        if new != old {
-            util::write_atomic(&file, new.as_bytes(), 0o600)?;
-            changed += 1;
-        }
+        changed += usize::from(bring_up_to(&l.version_root(&id).join("etc"), &now)?);
     }
     Ok(changed)
+}
+
+fn bring_up_to(etc: &Path, now: &People) -> Result<bool> {
+    let old = People::read(etc);
+    if old.passwd.is_empty() || old.shadow.is_empty() {
+        return Ok(false);
+    }
+    let new = old.brought_up_to(now);
+    if new != old {
+        new.write(etc, &old)?;
+    }
+    Ok(new != old)
+}
+
+/// Passwords and people as in the running version's /etc.
+fn people_as_now(from: &Path, to: &Path) -> Result<bool> {
+    let now = People::read(from);
+    if now.passwd.is_empty() || now.shadow.is_empty() {
+        return Ok(false);
+    }
+    bring_up_to(to, &now)
+}
+
+/// The lists that say who has an account, as text.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct People {
+    passwd: String,
+    shadow: String,
+    group: String,
+    gshadow: String,
+    subuid: String,
+    subgid: String,
+}
+
+impl People {
+    fn read(etc: &Path) -> People {
+        let r = |f: &str| fs::read_to_string(etc.join(f)).unwrap_or_default();
+        People { passwd: r("passwd"), shadow: r("shadow"), group: r("group"), gshadow: r("gshadow"), subuid: r("subuid"), subgid: r("subgid") }
+    }
+
+    /// passwd last: an account is there once everything about it is.
+    fn write(&self, etc: &Path, old: &People) -> Result<()> {
+        for (f, new, old, mode) in [
+            ("group", &self.group, &old.group, 0o644),
+            ("gshadow", &self.gshadow, &old.gshadow, 0o600),
+            ("subuid", &self.subuid, &old.subuid, 0o644),
+            ("subgid", &self.subgid, &old.subgid, 0o644),
+            ("shadow", &self.shadow, &old.shadow, 0o600),
+            ("passwd", &self.passwd, &old.passwd, 0o644),
+        ] {
+            if new != old {
+                util::write_atomic(&etc.join(f), new.as_bytes(), mode)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// These lists with today's passwords, and with the people whose accounts
+    /// were made since: without them, someone could not sign in after going
+    /// back, and the next update from there would have dropped their account
+    /// for good. Nobody is ever taken out.
+    fn brought_up_to(&self, now: &People) -> People {
+        let mut p = self.clone();
+        p.shadow = shadow_with_passwords(&p.shadow, &now.shadow, &human_accounts(&now.passwd));
+        for name in human_accounts(&now.passwd) {
+            let (Some(line), Some(secret)) = (line_of(&now.passwd, &name), line_of(&now.shadow, &name)) else { continue };
+            let (uid, gid) = (field(line, 2), field(line, 3));
+            if line_of(&p.passwd, &name).is_some() || p.passwd.lines().any(|l| field(l, 2) == uid) {
+                continue;
+            }
+            // Their own group. A number that means another group here would
+            // hand them that group's files.
+            let Some(own) = now.group.lines().find(|l| field(l, 2) == gid) else { continue };
+            match line_of(&p.group, field(own, 0)) {
+                Some(l) if field(l, 2) == gid => {}
+                None if !p.group.lines().any(|l| field(l, 2) == gid) => {
+                    add_line(&mut p.group, own);
+                    if let Some(l) = line_of(&now.gshadow, field(own, 0)) {
+                        add_line(&mut p.gshadow, l);
+                    }
+                }
+                _ => continue,
+            }
+            p.group = in_groups_as(&p.group, &now.group, &name);
+            p.gshadow = in_groups_as(&p.gshadow, &now.gshadow, &name);
+            for (mine, theirs) in [(&mut p.subuid, &now.subuid), (&mut p.subgid, &now.subgid)] {
+                if line_of(mine, &name).is_none() {
+                    for l in theirs.lines().filter(|l| field(l, 0) == name) {
+                        add_line(mine, l);
+                    }
+                }
+            }
+            if line_of(&p.shadow, &name).is_none() {
+                add_line(&mut p.shadow, secret);
+            }
+            add_line(&mut p.passwd, line);
+        }
+        p
+    }
+}
+
+fn field(line: &str, n: usize) -> &str {
+    line.split(':').nth(n).unwrap_or("")
+}
+
+fn line_of<'a>(list: &'a str, name: &str) -> Option<&'a str> {
+    list.lines().find(|l| !name.is_empty() && field(l, 0) == name)
+}
+
+fn add_line(list: &mut String, line: &str) {
+    if !list.is_empty() && !list.ends_with('\n') {
+        list.push('\n');
+    }
+    list.push_str(line);
+    list.push('\n');
+}
+
+/// The groups in `list`, with `who` a member of each that has them in `now`.
+fn in_groups_as(list: &str, now: &str, who: &str) -> String {
+    let member = |l: &str| l.rsplit(':').next().unwrap_or("").split(',').any(|m| m == who);
+    list.lines()
+        .map(|l| {
+            if member(l) || !line_of(now, field(l, 0)).is_some_and(member) {
+                format!("{l}\n")
+            } else if l.ends_with(':') {
+                format!("{l}{who}\n")
+            } else {
+                format!("{l},{who}\n")
+            }
+        })
+        .collect()
 }
 
 /// Runs after a version has started properly.
@@ -1943,6 +2122,16 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
     // Prepare and sign a copy next to it first, so a failed signature never
     // replaces the working, signed entry.
     let tmp = l.entries_dir().join(format!(".{ENTRY_PREFIX}{booted}.efi.new"));
+    // The new image lies beside the old one until it is whole. On a small or
+    // shared boot partition the older versions could have left no room for
+    // that, and the old image stayed in use, with a kernel or drivers that
+    // were no longer there (5.165). An update being prepared makes its own.
+    let need = fs::metadata(&uki)?.len() + (16 << 20);
+    if util::free_bytes(&l.esp).is_ok_and(|free| free < need) && !being_prepared(l) {
+        if let Err(e) = fewer_versions(l, need) {
+            util::log(&format!("making room for the rebuilt startup image: {e}"));
+        }
+    }
     util::copy_flush_rename(&uki, &tmp)?;
     if secure::keys_exist() {
         if let Err(e) = secure::sign(&tmp) {
@@ -2175,6 +2364,20 @@ mod tests {
     }
 
     #[test]
+    fn pinning_the_checkpoint_by_hand_keeps_it() {
+        let mut pins = vec![];
+        add_pin(&mut pins, "v1", "original", "", 1);
+        add_pin(&mut pins, "v3", "checkpoint", "", 2);
+        add_pin(&mut pins, "v3", "manual", "before the trip", 3);
+        // The next checkpoint takes the place of the last one, and of nothing pinned by hand.
+        add_pin(&mut pins, "v5", "checkpoint", "", 4);
+        add_pin(&mut pins, "v1", "manual", "", 5);
+        let kinds: Vec<(&str, &str)> = pins.iter().map(|p| (p.id.as_str(), p.kind.as_str())).collect();
+        assert_eq!(kinds, [("v1", "original"), ("v3", "manual"), ("v5", "checkpoint")]);
+        assert_eq!(pins[1].title(), "Pinned: before the trip");
+    }
+
+    #[test]
     fn checkpoint_choice() {
         let day = 86_400;
         let now = 2_000_000_000;
@@ -2202,6 +2405,53 @@ mod tests {
         let out = shadow_with_passwords(pinned, current, &human_accounts(passwd));
         // Only the people's passwords follow; system accounts and missing accounts are left alone.
         assert_eq!(out, "root:!:19000::::::\nal:NEW:19500:0:99999:7:::\ncups:!*:19000::::::\n");
+    }
+
+    #[test]
+    fn someone_who_came_since_has_an_account_after_going_back() {
+        let then = People {
+            passwd: "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\n".into(),
+            shadow: "root:!:1::::::\nal:OLD:1:0:99999:7:::\n".into(),
+            group: "root:x:0:\nwheel:x:998:al\nvideo:x:985:\nal:x:1000:\n".into(),
+            gshadow: "root:::\nwheel:!*::al\nvideo:!*::\nal:!::\n".into(),
+            subuid: "al:100000:65536\n".into(),
+            subgid: "al:100000:65536\n".into(),
+        };
+        let now = People {
+            passwd: then.passwd.clone() + "newpkg:x:970:970::/:/usr/bin/nologin\nsam:x:1001:1001:Sam:/home/sam:/bin/bash\n",
+            shadow: "root:!:1::::::\nal:NEW:2:0:99999:7:::\nnewpkg:!*:2::::::\nsam:SAM:2:0:99999:7:::\n".into(),
+            group: "root:x:0:\nwheel:x:998:al,sam\nvideo:x:985:sam\nal:x:1000:\nnewpkg:x:970:sam\nsam:x:1001:\n".into(),
+            gshadow: "root:::\nwheel:!*::al,sam\nvideo:!*::sam\nal:!::\nnewpkg:!*::sam\nsam:!::\n".into(),
+            subuid: "al:100000:65536\nsam:165536:65536\n".into(),
+            subgid: "al:100000:65536\nsam:165536:65536\n".into(),
+        };
+        let p = then.brought_up_to(&now);
+        assert_eq!(p.passwd, then.passwd.clone() + "sam:x:1001:1001:Sam:/home/sam:/bin/bash\n");
+        assert_eq!(p.shadow, "root:!:1::::::\nal:NEW:2:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        assert_eq!(p.group, "root:x:0:\nwheel:x:998:al,sam\nvideo:x:985:sam\nal:x:1000:\nsam:x:1001:\n");
+        assert_eq!(p.gshadow, "root:::\nwheel:!*::al,sam\nvideo:!*::sam\nal:!::\nsam:!::\n");
+        assert_eq!(p.subuid, now.subuid);
+        assert_eq!(p.brought_up_to(&now), p, "once is enough");
+        // The same from folder to folder, as when a change is undone.
+        let d = std::env::temp_dir().join(format!("discovery-people-{}", std::process::id()));
+        for (n, x) in [("then", &then), ("now", &now)] {
+            fs::create_dir_all(d.join(n)).unwrap();
+            x.write(&d.join(n), &People::default()).unwrap();
+        }
+        assert!(people_as_now(&d.join("now"), &d.join("then")).unwrap());
+        assert_eq!(People::read(&d.join("then")), p);
+        assert!(!people_as_now(&d.join("now"), &d.join("then")).unwrap());
+        assert!(!people_as_now(&d.join("nowhere"), &d.join("then")).unwrap());
+        let _ = fs::remove_dir_all(&d);
+        // An account taken away since stays where it is.
+        assert_eq!(p.brought_up_to(&then).passwd, p.passwd);
+        // Its number belongs to someone else there: not touched.
+        let mut other = then.clone();
+        other.passwd.push_str("eve:x:1001:1002::/home/eve:/bin/bash\n");
+        assert_eq!(other.brought_up_to(&now).passwd, other.passwd);
+        let mut other = then.clone();
+        other.group.push_str("games:x:1001:\n");
+        assert_eq!(other.brought_up_to(&now).passwd, other.passwd);
     }
 
     #[test]

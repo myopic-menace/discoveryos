@@ -1,5 +1,9 @@
 # DiscoveryOS: the Dart cursors for GTK and Flatpak apps. Someone who picks
 # another cursor keeps it: this only changes the default.
+# And the theme that takes COSMIC's own colours, dark or light (5.165): COSMIC
+# writes them for GTK 3 apps such as Network Configurator, but those stayed on
+# a theme that doesn't read them, white on a dark desktop.
 [org.gnome.desktop.interface]
 cursor-theme='Discovery'
 cursor-size=24
+gtk-theme='adw-gtk3'
