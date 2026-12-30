@@ -547,7 +547,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         let mut err = None;
         {
             let last = chat.msgs.last_mut().expect("just pushed");
-            localai::run(&req, &stop, &mut |e| match e {
+            let ran = util::caught_apart(|| localai::run(&req, &stop, &mut |e| match e {
                 localai::Event::Text(t) => last.text.push_str(&t),
                 localai::Event::Tool(t) => last.tools.push(t),
                 localai::Event::File(f) => last.add_file(f, None),
@@ -555,7 +555,11 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
                 localai::Event::FileInstead(old, f) => last.add_file(f, Some(&old)),
                 localai::Event::Done(e) => err = e,
                 _ => {}
-            });
+            }));
+            // This one is marked as failed, and the jobs after it get their turn.
+            if ran.is_none() {
+                err = Some("Something went wrong inside Local AI while it was working on this. Press Try again, or ask in another way.".into());
+            }
             done_flag.store(true, std::sync::atomic::Ordering::Relaxed);
             if stop.load(std::sync::atomic::Ordering::Relaxed) && err.is_none() {
                 last.stopped = true;

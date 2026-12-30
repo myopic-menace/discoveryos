@@ -345,6 +345,12 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
+/// The same for work the main thread waits for: done on a thread of its own,
+/// since a fault on the main one ends the program (`end_at_a_fault`).
+pub fn caught_apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|s| s.spawn(work).join().ok())
+}
+
 /// End the program at a fault, with the record the crash catcher reads:
 /// wherever it happens, or (`main_only`) only on the main thread, where the
 /// window is. Work on other threads is then lost alone.
@@ -1161,6 +1167,8 @@ pub(crate) mod tests {
         assert!(!all.lines().any(|l| l.split('#').next().unwrap_or("").replace(' ', "") == "panic=\"abort\""), "every fault ends the whole program");
         assert_eq!(caught(|| 1), Some(1));
         assert_eq!(caught(|| -> u8 { panic!("a test") }), None);
+        assert_eq!(caught_apart(|| 1), Some(1));
+        assert_eq!(caught_apart(|| -> u8 { panic!("a test") }), None);
     }
 
     #[test]
