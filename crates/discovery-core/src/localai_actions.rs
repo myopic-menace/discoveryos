@@ -196,12 +196,12 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
     let mut coming: Vec<PathBuf> = Vec::new();
     // The first part of a path that isn't there yet must be one it may make.
     let may = |path: &str| -> Result<(), String> {
-        let full = crate::ai::under(home, path);
+        let full = crate::ai::meant(home, path);
         let first = full.ancestors().take_while(|p| !p.exists()).last().unwrap_or(&full).to_path_buf();
         g.writable(&first.to_string_lossy(), home).map(|_| ())
     };
     for s in &p.steps {
-        let full = crate::ai::under(home, &s.path);
+        let full = crate::ai::meant(home, &s.path);
         match s.action.as_str() {
             "write_file" => {
                 let ext = full.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -228,12 +228,40 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
                     }
                     g.existing(&s.path, home).and_then(|_| g.writable(&s.path, home)).map_err(|e| (e, None))?;
                 }
-                coming.push(crate::ai::under(home, &s.to));
+                coming.push(crate::ai::meant(home, &s.to));
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// How many lines a new text would take out of a file, when that can't be
+/// what was asked: any at all when something is only to be added, or more
+/// than half of them.
+pub fn lines_lost(now: &str, new: &str, asked: &str) -> usize {
+    let lines = |t: &str| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let (old, new) = (lines(now), lines(new));
+    let lost = old.iter().filter(|l| !new.contains(l)).count();
+    let says = |ws: &[&str]| asked.split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w));
+    let only_adds = says(&["add", "append"]) && !says(&["change", "replace", "remove", "delete", "rewrite", "fix", "correct"]);
+    if (only_adds && lost > 0) || lost * 2 > old.len() { lost } else { 0 }
+}
+
+/// Files of the kind asked for that a plan to move all of them leaves
+/// behind. Small models put the first file in and stop.
+pub fn left_out(home: &Path, p: &Plan, asked: &str, g: &crate::ai::Guard) -> Option<String> {
+    let words: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).collect();
+    if !words.iter().any(|w| ["all", "every", "each"].contains(w)) {
+        return None;
+    }
+    let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let pictures = ["jpg", "jpeg", "png", "heic", "webp"];
+    let says = |e: &str| words.iter().any(|w| w.trim_end_matches('s') == e || (pictures.contains(&e) && ["photo", "photos", "picture", "pictures", "image", "images"].contains(w)));
+    let moved: Vec<PathBuf> = p.steps.iter().filter(|s| s.action == "move").map(|s| crate::ai::meant(home, &s.path)).collect();
+    let one = moved.iter().find(|f| says(&ext(f)))?;
+    let left: Vec<String> = fs::read_dir(one.parent()?).ok()?.flatten().map(|e| e.path()).filter(|f| f.is_file() && says(&ext(f)) && !moved.contains(f) && g.existing(&f.to_string_lossy(), home).is_ok()).filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).filter(|n| !n.starts_with('.')).take(40).collect();
+    (!left.is_empty()).then(|| left.join(", "))
 }
 
 fn plan_file(home: &Path, chat: &str) -> PathBuf {
@@ -266,7 +294,7 @@ pub fn drop_plan(home: &Path, chat: &str) {
 /// Make the folders a path needs that aren't there yet, each one only where
 /// it may change things.
 fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), String> {
-    let full = crate::ai::under(home, path);
+    let full = crate::ai::meant(home, path);
     let mut missing: Vec<&Path> = full.ancestors().skip(1).take_while(|p| !p.exists()).collect();
     missing.reverse();
     for m in missing {
@@ -421,6 +449,18 @@ mod tests {
         assert_eq!(check(add.clone(), false).unwrap_err().1, Some(h.join("Documents/list.txt")));
         assert!(check(add, true).is_ok());
         assert!(check(json!([{ "action": "write_file", "path": "/etc/x.txt", "text": "x" }]), true).is_err());
+        // What a plan would lose or leave behind.
+        assert_eq!(lines_lost("a\nb\nc\n", "d", "add d"), 3);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\nc\nd", "add d"), 0);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\n", "add d"), 1);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\n", "take c out"), 0);
+        for n in ["a.pdf", "b.pdf", "c.jpg"] {
+            fs::write(h.join("Documents").join(n), "x").unwrap();
+        }
+        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(&h), &h);
+        let one = from_args(&json!({ "steps": [{ "action": "move", "path": "/Documents/a.pdf", "to": "/Documents/P/" }] })).unwrap();
+        assert_eq!(left_out(&h, &one, "move all the pdfs", &g).as_deref(), Some("b.pdf"));
+        assert!(left_out(&h, &one, "move a.pdf", &g).is_none() && left_out(&h, &one, "move all the photos", &g).is_none());
         // Later steps may use what earlier ones make.
         assert_eq!(check(json!([{ "action": "make_folder", "path": "~/Documents/A/B" }, { "action": "write_file", "path": "~/Documents/A/n.txt", "text": "n" }, { "action": "move", "path": "~/Documents/A/n.txt", "to": "~/Documents/A/B" }, { "action": "add_todo", "text": "t" }]), false), Ok(()));
         let _ = fs::remove_dir_all(&h);

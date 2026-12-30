@@ -1069,23 +1069,36 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
 /// unread comes back with what is in it: small models hand in the new line
 /// alone, and the rest of the file would be gone.
 fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), String> {
-    let seen = |f: &Path| {
-        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        ctx.trail.borrow().done.keys().any(|k| k.starts_with("read_file ") && k.contains(&name))
-    };
-    crate::localai_actions::check(ctx.home, p, &seen).map_err(|(why, unread)| {
-        let Some(f) = unread else { return why };
-        // Once: sent again as it is, it is what was wanted.
-        ctx.trail.borrow_mut().done.insert(format!("read_file {}", f.display()), Value::Null);
-        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
-        match g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| t.len() <= 8_000) {
+    let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let seen = |f: &Path| ctx.trail.borrow().done.keys().any(|k| k.starts_with("read_file ") && k.contains(&name(f)));
+    // Each doubt once: a plan sent again as it is, is what was wanted.
+    let first = |what: String| ctx.trail.borrow_mut().done.insert(what, Value::Null).is_none();
+    let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
+    let text_of = |f: &Path| g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| t.len() <= 8_000);
+    let whole = "Call propose_plan again with the whole new contents in text: everything in it now, changed only where the person asked.";
+    if let Err((why, unread)) = crate::localai_actions::check(ctx.home, p, &seen) {
+        let Some(f) = unread else { return Err(why) };
+        first(format!("read_file {}", f.display()));
+        return Err(match text_of(&f) {
             Some(t) => {
                 ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
-                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\nCall propose_plan again with the whole new contents in text: everything above, changed only where the person asked.")
+                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{whole}")
             }
             None => format!("{why} Nothing was laid out yet. Read it with read_file first, then call propose_plan again with the whole new contents."),
+        });
+    }
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    for s in p.steps.iter().filter(|s| s.action == "write_file") {
+        let f = crate::ai::meant(ctx.home, &s.path);
+        let lost = text_of(&f).map_or(0, |t| crate::localai_actions::lines_lost(&t, &s.text, &asked));
+        if lost > 0 && first(format!("lines lost {}", f.display())) {
+            return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
         }
-    })
+    }
+    if let Some(left) = crate::localai_actions::left_out(ctx.home, p, &asked, &g).filter(|_| first("left out".into())) {
+        return Err(format!("The person asked for all of them, and these are in the same folder but not in the plan: {left}. Nothing was laid out yet. Call propose_plan again with a move step for every file they meant."));
+    }
+    Ok(())
 }
 
 /// Has the model read the person's files, notes or mail, now or in an

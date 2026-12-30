@@ -256,7 +256,7 @@ pub fn is_table(name: &str) -> bool {
 }
 
 /// A number as tables have it: "1,250.00", "$12.50", "-3", "12 %".
-fn number(cell: &str) -> Option<f64> {
+pub fn number(cell: &str) -> Option<f64> {
     let c = cell.trim().trim_start_matches(['$', '\u{20ac}', '\u{a3}']).trim_end_matches(['$', '\u{20ac}', '\u{a3}', '%']).trim();
     if c.is_empty() || !c.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+')) {
         return None;

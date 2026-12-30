@@ -250,7 +250,35 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
     let target = again.clone().unwrap_or_else(|| unique(&dir.join(&name)));
-    write(ctx, &target, content, again)
+    let m = write(ctx, &target, content, again)?;
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    Ok(match no_total(&name, content, &asked).filter(|_| m.problems.is_empty()) {
+        Some(what) => Made { problems: vec![what], ..m },
+        None => m,
+    })
+}
+
+/// They asked for the total, and the sheet has none: models say it in the
+/// answer and leave it out of the file.
+fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
+    let low = text.to_lowercase();
+    if !matches!(ext_of(name).as_str(), "csv" | "xlsx") || !asked.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total" || w == "totals") || ["total", "sum(", "altogether"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let rows = slides::read_csv(text);
+    let last = rows.last()?;
+    let sums: Vec<String> = (1..last.len()).filter_map(|c| {
+        let all: Vec<f64> = rows[1..].iter().filter_map(|r| r.get(c).and_then(|x| crate::localai_read::number(x))).collect();
+        (rows.len() > 2 && all.len() == rows.len() - 1).then(|| format!("{} {:.2}", rows[0].get(c).map_or("", |s| s.trim()), all.iter().sum::<f64>()))
+    }).collect();
+    (!sums.is_empty()).then(|| format!("The person asked for the total and the sheet has none. Add a last row that starts with Total. The columns add up to: {}.", sums.join(", ")))
+}
+
+#[test]
+fn a_missing_total_is_noticed() {
+    let t = "Invoice,Amount,Due\nA,486.00,2027-01-08\nB,139.75,2027-01-12\n";
+    assert!(no_total("x.csv", t, "a sheet with the total").unwrap().contains("Amount 625.75."));
+    assert!(no_total("x.csv", t, "a sheet").is_none() && no_total("x.csv", &format!("{t}Total,625.75,\n"), "the total").is_none());
 }
 
 /// Turn a page made in this chat, or dropped in, into an Android app.
