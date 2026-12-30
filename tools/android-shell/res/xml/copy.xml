@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Photos, books and music are too much for Android's own backup, which would then keep nothing. Moving straight to a new phone takes them along. -->
+<data-extraction-rules>
+    <cloud-backup><exclude domain="file" path="kept/"/></cloud-backup>
+</data-extraction-rules>

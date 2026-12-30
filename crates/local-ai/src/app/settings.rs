@@ -343,7 +343,7 @@ impl App {
                     let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
                     let stop = quiet("Stop sharing", Some(Msg::FolderShare(f.clone(), false)));
                     rows.push(if self.narrow() {
-                        column![body(f.clone()), row![choice, fill(), stop].align_y(Alignment::Center)].spacing(8).into()
+                        column![body(f.clone()), ui::buttons(vec![choice.into(), stop])].spacing(8).into()
                     } else {
                         row![row![symbol("folder-symbolic", 16, Tone::Accent), body(f.clone())].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).into()
                     });
@@ -362,6 +362,9 @@ impl App {
                 c = c.push(add.wrap());
                 c = c.push(body("With \u{201c}Read and edit\u{201d} it can change files there. It asks you each time and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
                 c = c.push(self.index_rows());
+            }
+            "fix" => {
+                c = c.push(body("Say what's wrong, like \u{201c}there's no sound\u{201d} or \u{201c}my computer is slow\u{201d}. It looks for the cause by itself and changes nothing. A fix shows on a card and is done when you press Do it."));
             }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
@@ -434,7 +437,7 @@ impl App {
                     let ctl: Element<Msg> = if is_shared && !own {
                         Space::new().into()
                     } else if own {
-                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).into()
+                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).wrap().into()
                     } else {
                         btn("Share it", Some(Msg::FolderShare(key.clone(), true)))
                     };
@@ -599,6 +602,44 @@ impl App {
                 let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
                 col = col.push(column![meter(pct), small(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)))].spacing(5));
             }
+        }
+        section("", vec![col.into()])
+    }
+
+    /// One of Forge's kits (localai_addons::kit): what it is, its real size
+    /// before anything is fetched, how far it is, and Remove.
+    #[allow(dead_code)] // For Forge's page, which holds it.
+    pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
+        let Some(a) = addons::kit(key) else { return Space::new().into() };
+        // Small enough to be told in MB.
+        let gb = |b: u64| if b < 1_000_000_000 { format!("{} MB", b.div_ceil(1_000_000)) } else { gb(b) };
+        let (left, takes) = (addons::left(&self.home, &a), gb(a.takes.max(a.bytes())));
+        let going = self.addon.as_ref().filter(|x| x.0 == key);
+        let gone = |ask: &str| sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key));
+        let mut col = Column::new().spacing(8);
+        let right: Element<Msg> = if going.is_some() {
+            btn("Stop", Some(Msg::AddonStop))
+        } else if addons::ready(&self.home, key) {
+            row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
+        } else {
+            let get = match a.terms {
+                Some(t) if left > 0 => sure(&format!("Get the {}?", a.name), t, "Agree and get", Msg::AddonGet(key)),
+                _ => Msg::AddonGet(key),
+            };
+            let begun = addons::begun(&self.home, &a);
+            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Carry on \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
+            let mut r = Row::new().spacing(8).align_y(Alignment::Center);
+            if begun {
+                r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));
+            }
+            r.push(go(says, self.addon.is_none().then_some(get))).into()
+        };
+        let room = if left == 0 { format!("Takes about {takes} on the drive.") } else { format!("Downloads {}, takes about {takes} on the drive.", gb(a.bytes())) };
+        col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
+        if let Some((_, done, total, _)) = going {
+            let last = a.finish.is_some() && done >= total;
+            let says = if last { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
+            col = col.push(column![meter(if *total > 0 { *done as f32 / *total as f32 } else { 0.0 }), small(says)].spacing(5));
         }
         section("", vec![col.into()])
     }
@@ -844,10 +885,8 @@ impl App {
             small(format!("{help} The address is kept on this computer only.")),
             row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
         ].spacing(8);
-        if a.has_mail() {
-            if let Some(e) = &self.mail.error {
-                add = add.push(body(e.clone()).tone(Tone::Warn));
-            }
+        if let Some(e) = &self.mail.cal_error {
+            add = add.push(body(e.clone()).tone(Tone::Warn));
         }
         rows.push(add.into());
         c = c.push(section("Calendars", rows));

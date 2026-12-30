@@ -44,6 +44,10 @@ pub const ACTIONS: [&str; 9] = ["write_file", "make_folder", "move", "send_email
 /// plan itself, only a call to that tool becomes one.
 pub const USE_TOOL: &str = "use_tool";
 
+/// Give a movie file its clear name (localai_movies.rs). Not in ACTIONS
+/// either: only the movie tidier lays these out.
+pub const NAME_MOVIE: &str = "name_movie";
+
 fn short(p: &str) -> String {
     let p = p.trim_end_matches('/');
     let mut parts: Vec<&str> = p.rsplit('/').take(2).collect();
@@ -91,6 +95,11 @@ fn plain_words(s: &Step) -> String {
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
         "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
         "run_command" => format!("Run the command `{}`", s.text.trim()),
+        NAME_MOVIE => {
+            let name = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!("Name \u{201c}{}\u{201d} what is now \u{201c}{}\u{201d}", name(&s.to), name(&s.path))
+        },
+        crate::localai_fix::STEP => crate::localai_fix::words(s),
         USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
     }
@@ -291,6 +300,15 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                     if ok { Ok(()) } else { Err(if out.trim().is_empty() { "the command failed".into() } else { format!("it failed:\n```\n{}\n```", out.trim()) }) }
                 }
             }
+            NAME_MOVIE => (|| {
+                let from = g.existing(&s.path, home)?;
+                g.writable(&s.path, home)?;
+                g.writable(&s.to, home)?;
+                let m = crate::localai_movies::look_at(&from).ok_or("it isn't a movie file any more")?;
+                let to = Path::new(&s.to).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::localai_movies::name_it(home, &format!("plan-{chat}-{}", p.made), &m, &to).map(|_| ())
+            })(),
+            crate::localai_fix::STEP => crate::localai_fix::repair(home, s).map(|said| outputs.push(said)),
             USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
                 Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
                 None => Err("that tool isn't there any more".into()),
@@ -309,6 +327,10 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
             _ => Err("not something Local AI can do".into()),
         };
         match r {
+            Ok(()) if s.action == crate::localai_fix::STEP => {
+                let said = outputs.pop().unwrap_or_default();
+                out.push((if said.is_empty() { w } else { format!("{w}\n\n  {said}") }, true, String::new()))
+            }
             Ok(()) if s.action == "run_command" => {
                 let o = outputs.pop().unwrap_or_default();
                 out.push((if o.trim().is_empty() { w } else { format!("{w}\n\n```\n{}\n```", o.trim()) }, true, String::new()))
@@ -326,6 +348,9 @@ pub fn report(results: &[(String, bool, String)]) -> String {
     let mut s = if done == results.len() { format!("Done: all {} step{}.\n", done, if done == 1 { "" } else { "s" }) } else { format!("Done {done} of {} steps.\n", results.len()) };
     for (w, ok, why) in results {
         s.push_str(&if *ok { format!("\n- \u{2713} {w}") } else { format!("\n- \u{2717} {w}: {why}") });
+    }
+    if results.iter().any(|r| r.1 && r.0.starts_with("Name ")) {
+        s.push_str("\n\nTo have the old names back: the + under the question box, Tidy movies, Undo.");
     }
     if results.iter().any(|r| r.1 && r.0.starts_with("Change")) {
         s.push_str("\n\nFiles that were changed can be put back from their earlier copies (Ground Control \u{203a} AI helpers \u{203a} Undo changes).");

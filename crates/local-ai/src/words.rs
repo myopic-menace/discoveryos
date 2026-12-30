@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 const SIZE: Size = Size::new(600.0, 640.0);
 const BOX: &str = "words-ask";
+/// The words themselves, when none were highlighted.
+const GIVEN: &str = "words-given";
 const PAGE: &str = "words-page";
 
 /// Set when the new words are to be pasted, once the window is gone.
@@ -27,7 +29,7 @@ static WORKING: Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>> = Mutex::new(N
 /// The window was closed in the middle of an answer: the question, with the
 /// highlighted words in it, is a file until its program ends. Neither stays.
 fn end_work() {
-    let Some((stop, ended)) = WORKING.lock().ok().and_then(|mut w| w.take()) else { return };
+    let Some((stop, ended)) = discovery_core::util::held(&WORKING).take() else { return };
     stop.store(true, Ordering::Relaxed);
     let began = std::time::Instant::now();
     while !ended.load(Ordering::Relaxed) && began.elapsed().as_millis() < 1000 {
@@ -131,13 +133,11 @@ impl Words {
         self.answers.push(Answer { job, text: String::new(), done: false });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let ended = Arc::new(AtomicBool::new(false));
-        if let Ok(mut w) = WORKING.lock() {
-            *w = Some((stop.clone(), ended.clone()));
-        }
+        *discovery_core::util::held(&WORKING) = Some((stop.clone(), ended.clone()));
         std::thread::spawn(move || {
-            let r = w::work(&m, &j, &words, &stop, &mut |t| {
+            let r = discovery_core::util::caught(|| w::work(&m, &j, &words, &stop, &mut |t| {
                 let _ = tx.unbounded_send(Msg::Bit(n, t.to_string()));
-            });
+            })).unwrap_or_else(|| Err("Something went wrong with that. Try again.".into()));
             ended.store(true, Ordering::Relaxed);
             let _ = tx.unbounded_send(Msg::Done(n, r));
         });
@@ -149,7 +149,7 @@ impl Words {
             Msg::Highlighted(t) => {
                 self.typing = t.is_empty();
                 self.given = Some(t);
-                return text_input::focus(Id::new(BOX));
+                return text_input::focus(Id::new(if self.typing { GIVEN } else { BOX }));
             }
             Msg::Model(m) => {
                 let there = m.is_some();
@@ -174,6 +174,10 @@ impl Words {
                 if !self.busy() && !self.words().trim().is_empty() {
                     self.ask.clear();
                     return self.start(Job::Own(t));
+                }
+                if self.typing && self.words().trim().is_empty() {
+                    // Nothing to do it to yet.
+                    return text_input::focus(Id::new(GIVEN));
                 }
             }
             Msg::Do(j) => return self.start(j),
@@ -262,7 +266,7 @@ impl Words {
     fn page(&self) -> Element<'_, Msg> {
         let words = self.given.as_deref().unwrap_or("");
         let given: Element<Msg> = if self.typing {
-            ui::field("Paste or type the words here", words).on_input(Msg::Typed).into()
+            ui::named(GIVEN, ui::field("Paste or type the words here", words).on_input(Msg::Typed))
         } else {
             // Enough to know it by: the page below is for the answer.
             let t = words.split_whitespace().collect::<Vec<_>>().join(" ");

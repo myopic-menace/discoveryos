@@ -1,0 +1,6 @@
+# What the offline Rust kit is made from (docs/RUST-KIT.md): the starter app,
+# and `crates`, which only names more crates an app may ask for. Not part of
+# DiscoveryOS itself: `tools/make-rust-kit.sh` packs it.
+[workspace]
+resolver = "3"
+members = ["starter", "crates"]
