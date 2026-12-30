@@ -301,6 +301,8 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     if ext_of(&name) == "csv" && ["spreadsheet", "excel"].iter().any(|w| asked.contains(w)) && !asked.contains("csv") {
         name = name_of(&Path::new(&name).with_extension("xlsx"));
     }
+    let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)));
+    let content = columns.as_deref().unwrap_or(content);
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
@@ -311,12 +313,96 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
     let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
-    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
     ctx.trail.borrow_mut().to_fix = m.problems.clone();
     Ok(m)
+}
+
+/// A table typed with spaces or bars between its cells, as commas have it.
+/// Models send one for a sheet now and then, and every row would land in
+/// one cell. "$1,340.00" becomes a number that sums work on, with the sign
+/// in the column's name.
+fn as_commas(text: &str) -> Option<String> {
+    let bars = text.lines().filter(|l| l.trim().starts_with('|')).count() > 2;
+    let cells = |l: &str| -> Vec<String> {
+        if bars {
+            return l.trim().trim_matches('|').split('|').map(|c| c.trim().replace("**", "")).collect();
+        }
+        l.trim().replace('\t', "  ").split("  ").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
+    };
+    let mut rows: Vec<Vec<String>> = text.lines().filter(|l| !l.trim().is_empty()).map(cells).filter(|r| !r.iter().all(|c| c.chars().all(|x| matches!(x, '-' | ':' | '=')))).collect();
+    // One line above the table is its title, which the file's name says.
+    if rows.first().is_some_and(|r| r.len() == 1) {
+        rows.remove(0);
+    }
+    let wide = rows.first()?.len();
+    // Every row as wide as the first, or it isn't plainly a table. Commas
+    // elsewhere than in numbers mean that it has commas already.
+    let commas = |c: &str| c.contains(',') && crate::localai_read::number(c).is_none();
+    if rows.len() < 3 || wide < 2 || rows.iter().any(|r| r.len() != wide) || (!bars && rows.iter().flatten().any(|c| commas(c))) {
+        return None;
+    }
+    for c in 0..wide {
+        for sign in ['$', '\u{20ac}', '\u{a3}'] {
+            if rows[1..].iter().all(|r| r[c].contains(sign) && crate::localai_read::number(&r[c]).is_some()) {
+                rows[0][c].push_str(&format!(" ({sign})"));
+                rows[1..].iter_mut().for_each(|r| r[c] = r[c].replace(sign, ""));
+            }
+        }
+        if rows[1..].iter().all(|r| r[c].starts_with('=') || crate::localai_read::number(&r[c]).is_some()) {
+            rows[1..].iter_mut().filter(|r| !r[c].starts_with('=')).for_each(|r| r[c] = r[c].replace(',', "").trim().to_string());
+        }
+    }
+    let cell = |c: &String| if c.contains([',', '"']) { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() };
+    Some(rows.iter().map(|r| format!("{}\n", r.iter().map(cell).collect::<Vec<_>>().join(","))).collect())
+}
+
+#[test]
+fn a_table_typed_with_spaces_or_bars_gets_its_columns() {
+    let want = "Item,Amount ($)\nRent,1340.00\nPhone,25.00\nTotal,1365.00\n";
+    assert_eq!(as_commas("Monthly Bills\n\nItem   Amount\nRent       $1,340.00\nPhone        $25.00\nTotal      $1,365.00").unwrap(), want);
+    assert_eq!(as_commas("| Item | Amount |\n|---|---:|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| **Total** | $1,365.00 |\n").unwrap(), want);
+    assert_eq!(as_commas("| A | B |\n|---|---|\n| x, y | 007 |\n| z | =SUM(1,2) |").unwrap(), "A,B\n\"x, y\",007\nz,\"=SUM(1,2)\"\n");
+    for as_is in ["Item,Amount\nRent,1340\nPhone,25\n", "a,  b\nc,  d\ne,  f\n", "Dear Ana\nHello  there\nBye", "Item  Amount\nRent  1\nTax  2  3\n"] {
+        assert!(as_commas(as_is).is_none(), "{as_is}");
+    }
+}
+
+/// "Rent,$1,340.00" is two cells, not three: the comma of the thousands goes
+/// in rows that come out wider than the first.
+fn thousands(text: &str) -> Option<String> {
+    let wide = slides::read_csv(text.lines().next()?).first()?.len();
+    let mut any = false;
+    let new: String = text.lines().map(|l| {
+        let r: Vec<&str> = l.split(',').collect();
+        let mut i = 0;
+        while !l.contains('"') && r.len() > wide && i + 1 < r.len() {
+            let (a, b) = (r[i].trim(), r[i + 1].trim_end());
+            let start = a.trim_start_matches(['$', '\u{20ac}', '\u{a3}', '-']);
+            let three = b.len() >= 3 && b.is_char_boundary(3) && b[..3].bytes().all(|x| x.is_ascii_digit()) && (b.len() == 3 || b[3..].starts_with('.'));
+            if a != start && (1..4).contains(&start.len()) && start.bytes().all(|x| x.is_ascii_digit()) && three {
+                let both = format!("{a}{b}");
+                let mut row: Vec<String> = r.iter().map(|x| x.to_string()).collect();
+                row.splice(i..i + 2, [both]);
+                any = true;
+                return format!("{}\n", row.join(","));
+            }
+            i += 1;
+        }
+        format!("{l}\n")
+    }).collect();
+    any.then_some(new)
+}
+
+#[test]
+fn the_comma_of_thousands_makes_no_cell() {
+    assert_eq!(thousands("Item,Amount\nRent,$1,340.00\nPhone,$25.00\n").unwrap(), "Item,Amount\nRent,$1340.00\nPhone,$25.00\n");
+    for as_is in ["Item,Amount\nRent,\"$1,340.00\"\n", "a,b,c\n$1,340,2\n", "a,b\nx,1,340\n", ""] {
+        assert!(thousands(as_is).is_none(), "{as_is}");
+    }
 }
 
 /// The headings of the last text, when the new one has none of them: a file
@@ -345,6 +431,35 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
 
 fn tried_enough(ctx: &Ctx, p: &Path) -> bool {
     ctx.trail.borrow().made.iter().any(|m| m.0 == p && m.1 > TRIES)
+}
+
+/// A sum that counts its own cell, like =SUM(2:4) in row 2: whoever opens
+/// the sheet sees an error or 0 there.
+fn counts_itself(text: &str) -> Option<String> {
+    // "$B12" is column 2, row 12; a missing part is 0.
+    let at = |c: &str| -> Option<(usize, usize)> {
+        let c = c.replace('$', "").to_uppercase();
+        let n = c.find(|x: char| !x.is_ascii_uppercase()).unwrap_or(c.len());
+        let (col, row) = c.split_at(n);
+        (col.len() < 4 && !c.is_empty()).then_some(())?;
+        Some((col.bytes().fold(0, |a, b| a * 26 + (b - b'A') as usize + 1), if row.is_empty() { 0 } else { row.parse().ok()? }))
+    };
+    let within = |a: usize, b: usize, x: usize| a == 0 || b == 0 || (a.min(b)..=a.max(b)).contains(&x);
+    slides::read_csv(text).iter().enumerate().find_map(|(r, row)| row.iter().enumerate().find_map(|(c, cell)| {
+        let f = cell.trim().strip_prefix('=').filter(|f| !f.contains(['!', '"', '\'']))?;
+        f.split(|x: char| !(x.is_ascii_alphanumeric() || x == '$' || x == ':')).filter_map(|p| p.split_once(':')).any(|(a, b)| {
+            at(a).zip(at(b)).is_some_and(|(a, b)| within(a.0, b.0, c + 1) && within(a.1, b.1, r + 1))
+        }).then(|| format!("\u{201c}{}\u{201d} in row {} counts its own cell, so it shows an error instead of a number. Name the cells to add up by column letter and row number, without its own, like =SUM(A2:C2) for cells beside it or =SUM(B2:B5) for cells above it.", cell.trim(), r + 1))
+    }))
+}
+
+#[test]
+fn a_sum_that_counts_itself_is_noticed() {
+    assert!(counts_itself("Rent,Power,Phone,Total\n1340,86,25,=SUM(2:4)\n").unwrap().contains("row 2"));
+    assert!(counts_itself("a,b\nx,1\nTotal,=SUM(B2:B3)\n").is_some() && counts_itself("a,b\nx,1\nTotal,=SUM(B:B)\n").is_some());
+    for fine in ["a,b\nx,1\nTotal,=SUM(B2:B2)\n", "a,b,c\n1,2,=SUM(A2:B2)\n", "a,b\n1,=SUM(A:A)\n", "a,b\n10:30,=A2*2\n", "a\n=SUM(Sheet2!A:A)\n", "a\n=TEXT(1,\"2:30\")\n"] {
+        assert!(counts_itself(fine).is_none(), "{fine}");
+    }
 }
 
 /// The last row is the total, and it isn't what the rows add up to, or its
@@ -483,8 +598,14 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // A total that was right and isn't any more.
-    let off = wrong_total(&text).filter(|_| sheet && wrong_total(&before).is_none());
+    let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
+    // The change that puts a word right may miss it, so the word that was
+    // still in is looked for again.
+    let mut all = changes.to_vec();
+    all.extend(still_in(&ctx.trail.borrow().to_fix).map(|w| (w, "-".to_string())));
+    let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
+        m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
         ctx.trail.borrow_mut().to_fix = m.problems.clone();
         Made { now: now.clone(), ..m }
@@ -629,6 +750,21 @@ fn nearest(text: &str, find: &str) -> Option<String> {
     (n >= 2 && n * 2 >= want.len()).then(|| crate::library::clip(l.trim(), 400).0)
 }
 
+/// The word that the last check still found, if that is what it was about.
+fn still_in(to_fix: &[String]) -> Option<String> {
+    let p = to_fix.iter().find(|p| p.ends_with(" Change those too."))?;
+    Some(p.strip_prefix('\u{201c}')?.split_once("\u{201d} is still in: ")?.0.to_string())
+}
+
+/// "Change garlic to onions", with no "only" or "not": every garlic.
+fn everywhere(asked: &str, text: &str, changes: &[(String, String)]) -> bool {
+    let q: Vec<String> = asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    if q.iter().any(|w| ["not", "only", "except", "just", "first", "last", "but"].contains(&w.as_str())) || still_there(text, changes, asked).is_none() {
+        return false;
+    }
+    q.windows(3).any(|w| ["change", "replace", "swap", "rename"].contains(&w[0].as_str()) && w[1].len() > 3 && ["to", "with", "for", "by"].contains(&w[2].as_str()) && still_there(text, changes, &w[1]).is_some())
+}
+
 /// A word the person wanted changed that is still in other lines: models
 /// change one place and say they changed them all.
 fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<String> {
@@ -647,6 +783,11 @@ fn changes_find_their_place() {
     assert!(replace_one(t, "Garlic: planted in the autumn months", "x").unwrap_err().contains("**Garlic**: planted in autumn"));
     let c = [("Garlic: planted".to_string(), "Onions: planted".to_string())];
     assert!(still_there("Onions: planted\nWe like garlic's smell.", &c, "Change garlic to onions").unwrap().contains("We like garlic's smell"));
+    let still = "Onions: planted\nWe like garlic's smell.";
+    assert!(everywhere("Change garlic to onions and leave the rest.", still, &c) && !everywhere("Change garlic to onions on slide 2 only.", still, &c) && !everywhere("Make the garlic part shorter", still, &c));
+    assert_eq!(still_in(&["\u{201c}garlic\u{201d} is still in: \u{201c}We like garlic\u{201d}. Change those too.".into()]).as_deref(), Some("garlic"));
+    let next = [("Kale".to_string(), "Garlic and kale".to_string()), ("garlic".to_string(), "-".to_string())];
+    assert!(still_there(still, &next, "Change garlic to onions").is_some());
     assert!(still_there("Onions: planted", &c, "Change garlic to onions").is_none());
 }
 
