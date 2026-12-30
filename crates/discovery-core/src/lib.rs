@@ -56,15 +56,19 @@ pub mod localai_read;
 pub mod localai_tools;
 #[cfg(test)]
 mod localai_tricks;
+#[cfg(test)]
+mod localai_jobs;
 pub mod localai_addons;
 pub mod localai_voice;
 pub mod localai_sound;
 pub mod localai_subtitles;
 pub mod localai_words;
 pub mod localai_doc;
+pub mod localai_lesson;
 pub mod localai_make;
 pub mod localai_apk;
 pub mod localai_apps;
+pub mod localai_check;
 pub mod localai_page;
 pub mod localai_poster;
 pub mod localai_drop;
@@ -83,6 +87,7 @@ pub mod localai_online;
 pub mod localai_today;
 pub mod localai_research;
 pub mod localai_actions;
+pub mod localai_show;
 pub mod localai_skills;
 pub mod localai_movies;
 pub mod localai_obsidian;
