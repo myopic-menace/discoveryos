@@ -1228,6 +1228,14 @@ const MOST_THOUGHT: usize = 32_000;
 /// The same over a plan: it is settled long before, and what follows weighs
 /// three pieces against four.
 const MOST_PLANNED: usize = 12_000;
+/// Words before the first file: the causes of the mistakes, a line for each.
+const MOST_TALK: usize = 5_000;
+
+/// An answer that has gone on for long without one file or test in it. Code
+/// it only talks about doesn't count.
+fn all_talk(t: &str) -> bool {
+    t.len() > MOST_TALK && !["###", "<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w))
+}
 
 /// The question again after all thought and no answer, with what was thought
 /// last: a plan worked out for minutes isn't thrown away.
@@ -1285,7 +1293,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) {
+            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1420,6 +1428,10 @@ impl Work<'_> {
         };
         let mut notes = String::new();
         let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
+        // The same thought aloud, where a line for each mistake was asked for.
+        if format.is_none() && cut && all_talk(&text) {
+            return talk(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
+        }
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
             return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
