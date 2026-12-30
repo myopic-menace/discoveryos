@@ -1,6 +1,18 @@
 {
-  "version": "5.166",
+  "version": "5.167",
   "history": [
+    {
+      "version": "5.167",
+      "date": "2026-12-30",
+      "changes": [
+        "Forge, new in Local AI, builds bigger apps. Say in a chat what you'd like. It asks a few questions, shows a short plan, then makes the app a piece at a time, tries each piece out and fixes what breaks. That takes minutes to hours, and you can stop it and carry on later",
+        "It makes apps for this computer and for Android phones. With the Rust kit it also makes COSMIC apps, and with the Android kit phone apps with widgets and the like. Both kits are optional downloads in Local AI's Settings, on the new Forge page",
+        "Three guides with examples, on the same page, help Forge build better apps. They are optional too",
+        "Forge can change Android apps you already have. Save my apps' code fetches them from your GitHub, and nothing is ever sent there. With an app's own key, the changed app installs over the one on your phone",
+        "Every piece that works is an undo point. What Forge makes is built and tried in a sealed box without internet or your files, and its COSMIC apps stay in one when you use them",
+        "Small apps from Local AI open in a window of their own when your browser is Brave or Chromium"
+      ]
+    },
     {
       "version": "5.166",
       "date": "2026-12-30",
