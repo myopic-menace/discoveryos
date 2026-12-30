@@ -351,6 +351,11 @@ fn an_edit_needs_no_code_block() {
     // The two words with a code block each.
     let w = read_answer("### EDIT: t.js\nSEARCH\n```\ntwo\n```\nREPLACE\n```\n2\n```\n", true);
     assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
+    // Both words in one code block, and the first in a block with the word.
+    let w = read_answer("### EDIT: t.js\n```\nSEARCH:\none\nREPLACE:\n1\n```\n\n```\nSEARCH:\ntwo\nthree\n```\nREPLACE:\n```rust\n2\n3\n```\n\n### TESTS\n```\ntest('a')\n```\n", true);
+    let (out, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None);
+    assert!(wrong.is_empty() && out["tests-01.js"].contains("test('a')"), "{wrong:?}");
+    assert_eq!(out["t.js"], "1\n2\n3\n");
 }
 
 #[test]

@@ -730,35 +730,41 @@ fn read_answer(text: &str, web: bool) -> Written {
     out
 }
 
-/// "SEARCH" and "REPLACE" as words of their own, each with a code block under
-/// it, written the usual way with the marks.
+/// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
+/// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
     let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`']).eq_ignore_ascii_case(w);
+    let fence = |l: &str| l.trim_start().starts_with("```");
     let l: Vec<&str> = text.lines().collect();
-    // The code block after line `i`: its lines, and where it ends.
-    let block = |i: usize| {
-        let a = (i + 1..l.len().min(i + 4)).find(|k| !l[*k].trim().is_empty())?;
-        let b = l[a].trim_start().starts_with("```").then(|| (a + 1..l.len()).find(|k| l[*k].trim_end() == "```"))??;
-        Some((l[a + 1..b].join("\n"), b))
-    };
-    let (mut out, mut i) = (String::new(), 0);
+    let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
     while i < l.len() {
-        if word(l[i], "SEARCH") {
-            let two = block(i).and_then(|(a, end)| {
-                let r = (end + 1..l.len().min(end + 4)).find(|k| word(l[*k], "REPLACE"))?;
-                block(r).map(|(b, end)| (a, b, end))
-            });
-            if let Some((a, b, end)) = two {
-                out.push_str(&format!("<<<<<<< SEARCH\n{a}\n=======\n{b}\n>>>>>>> REPLACE\n"));
-                i = end + 1;
-                continue;
-            }
+        let two = word(l[i], "SEARCH").then(|| (i + 1..l.len()).find(|k| l[*k].starts_with("### ") || word(l[*k], "SEARCH") || word(l[*k], "REPLACE"))).flatten().filter(|k| word(l[*k], "REPLACE"));
+        let Some(r) = two else {
+            out.push(l[i].into());
+            i += 1;
+            continue;
+        };
+        let find: Vec<&str> = l[i + 1..r].iter().copied().filter(|x| !fence(x)).collect();
+        // The new lines: up to the end of the code block they are in.
+        let mut a = r + 1;
+        while a < l.len() && l[a].trim().is_empty() {
+            a += 1;
         }
-        out.push_str(l[i]);
-        out.push('\n');
-        i += 1;
+        if a < l.len() && fence(l[a]) {
+            a += 1;
+        }
+        let b = (a..l.len()).find(|k| fence(l[*k]) || l[*k].starts_with("### ") || word(l[*k], "SEARCH")).unwrap_or(l.len());
+        while out.last().is_some_and(|x| x.trim().is_empty()) {
+            out.pop();
+        }
+        // Inside a code block already: its first line goes.
+        if i > 0 && fence(l[i - 1]) && out.last().is_some_and(|x| fence(x)) {
+            out.pop();
+        }
+        out.push(format!("<<<<<<< SEARCH\n{}\n=======\n{}\n>>>>>>> REPLACE", find.join("\n").trim_matches('\n'), l[a..b].join("\n").trim_end_matches('\n')));
+        i = if b < l.len() && fence(l[b]) { b + 1 } else { b };
     }
-    out
+    out.join("\n") + "\n"
 }
 
 /// The SEARCH/REPLACE parts of an edit.
