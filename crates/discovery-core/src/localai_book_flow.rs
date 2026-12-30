@@ -2301,3 +2301,113 @@ pub fn flow(doc: &Doc, skip: Option<usize>) -> Flow {
 pub fn file(n: usize) -> String {
     format!("part{:03}.xhtml", n + 1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f32, y: f32, size: f32, text: &str) -> Frag {
+        Frag { x0: x, x1: x + text.chars().count() as f32 * size * 0.5, y, size, text: text.into(), ..Default::default() }
+    }
+
+    fn page(frags: Vec<Frag>) -> Page {
+        Page { w: 400.0, h: 600.0, frags, shown: [0.0, 0.0, 400.0, 600.0], ..Default::default() }
+    }
+
+    fn all(d: &Doc) -> String {
+        flow(d, None).sections.concat()
+    }
+
+    /// A column of lines, each as wide as it goes but the last.
+    fn lines(x: f32, y: f32, l: &[&str]) -> Vec<Frag> {
+        l.iter().enumerate().map(|(i, t)| {
+            let mut f = at(x, y + i as f32 * 12.0, 10.0, t);
+            if i + 1 < l.len() {
+                f.x1 = x + 300.0;
+            }
+            f
+        }).collect()
+    }
+
+    #[test]
+    fn a_paragraph_goes_on_over_the_page_and_a_cut_word_is_one_again() {
+        let mut one = lines(50.0, 100.0, &["The orchard stood at the end of the long lane, and nobody had", "walked there since the winter in which the old gar\u{ad}"]);
+        one[1].x1 = 350.0;
+        let mut two = lines(50.0, 60.0, &["dener had left it to the wind and to the birds of the"]);
+        two.extend(lines(50.0, 72.0, &["valley."]));
+        two[0].x1 = 350.0;
+        let s = all(&Doc { pages: vec![page(one), page(two)], ..Default::default() });
+        let plain: String = s.split('<').map(|p| p.split_once('>').map_or(p, |x| x.1)).collect();
+        assert!(plain.contains("the old gardener had left it to the wind and to the birds of the valley."), "{s}");
+        assert_eq!(s.matches("<p").count(), 1, "{s}");
+        // Links to a page find the place where it begins, in the middle of the paragraph.
+        assert!(s.contains("id=\"pg2\""), "{s}");
+    }
+
+    #[test]
+    fn the_title_and_number_of_every_page_go_and_headings_stay() {
+        const T: [&str; 6] = ["rain", "bread", "a boat", "two dogs", "the clock", "snow"];
+        let pages: Vec<Page> = (0..6).map(|i| {
+            let mut f = vec![at(50.0, 30.0, 8.0, &format!("Chapter 1: The Glass Orchard {}", i + 1)), at(195.0, 580.0, 8.0, &(i + 1).to_string())];
+            if i % 3 == 0 {
+                f.push(at(50.0, 80.0, 18.0, &format!("About {}", T[i])));
+            }
+            f.extend(lines(50.0, 120.0, &[&format!("This page tells of {} and of what came of it in the end,", T[i]), "though not all of it is true."]));
+            page(f)
+        }).collect();
+        let f = flow(&Doc { pages, ..Default::default() }, None);
+        let s = f.sections.concat();
+        assert!(!s.contains("Glass Orchard"), "{s}");
+        assert!(s.contains("About rain</h") && s.contains("About two dogs</h"), "{s}");
+        assert_eq!(f.toc.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["About rain", "About two dogs"]);
+        assert_eq!(s.matches("This page tells").count(), 6);
+    }
+
+    #[test]
+    fn two_columns_are_read_one_after_the_other() {
+        let mut f = Vec::new();
+        for i in 0..14 {
+            for (x, side) in [(40.0, "left"), (215.0, "right")] {
+                let mut l = at(x, 80.0 + i as f32 * 12.0, 10.0, &format!("{side}{i} words that run on"));
+                l.x1 = x + 145.0;
+                f.push(l);
+            }
+        }
+        let s = all(&Doc { pages: vec![page(f)], ..Default::default() });
+        let pos = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w}: {s}"));
+        assert!(pos("left0 ") < pos("left13 ") && pos("left13 ") < pos("right0 ") && pos("right0 ") < pos("right13 "), "{s}");
+    }
+
+    #[test]
+    fn a_raised_number_leads_to_its_note_and_back() {
+        let mut f = lines(50.0, 100.0, &["Nobody knows who planted the first tree in this place, though", "some say it was the miller"]);
+        f.push(Frag { style: 0, ..at(f[1].x1, 108.0, 6.0, "1") });
+        f.extend(lines(50.0, 140.0, &["and others that it had always been there, older than the lane", "and older than the mill."]));
+        f.push(at(50.0, 520.0, 7.0, "1 So says the parish book of that year."));
+        let s = all(&Doc { pages: vec![page(f)], ..Default::default() });
+        assert!(s.contains("epub:type=\"noteref\" href=\"#fn1_1\"") && s.contains("<aside epub:type=\"footnote\" id=\"fn1_1\">") && s.contains("href=\"#rfn1_1\""), "{s}");
+    }
+
+    #[test]
+    fn a_chart_keeps_the_words_along_its_edge() {
+        let mut f = lines(50.0, 60.0, &["What each year brought is easy to see when it is drawn like this,", "one bar for each."]);
+        f.extend((0..4).map(|i| at(70.0 + i as f32 * 60.0, 260.0, 8.0, &format!("202{i}"))));
+        let mut p = page(f);
+        p.pics.push(Pic { x0: 60.0, y0: 120.0, x1: 300.0, y1: 250.0, ..Default::default() });
+        let got = flow(&Doc { pages: vec![p], ..Default::default() }, None);
+        assert!(!got.sections.concat().contains("2021"), "{}", got.sections.concat());
+        assert!(got.pics.len() == 1 && got.pics[0].y1 > 258.0, "{:?}", got.pics);
+    }
+
+    #[test]
+    fn words_of_a_pdf_are_words_and_no_markup() {
+        let s = all(&Doc { pages: vec![page(vec![at(50.0, 100.0, 10.0, "<script>alert(1)</script> & \u{1}7\u{1} \u{2}3\u{2}")])], ..Default::default() });
+        assert!(s.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp;") && !s.contains('\u{1}') && !s.contains('\u{2}'), "{s}");
+    }
+
+    #[test]
+    fn accents_printed_before_their_letter() {
+        let s = all(&Doc { pages: vec![page(vec![at(50.0, 100.0, 10.0, "a na\u{a8}\u{131}ve caf\u{b4}e")])], ..Default::default() });
+        assert!(s.contains("nai\u{308}ve cafe\u{301}"), "{s}");
+    }
+}

@@ -875,7 +875,12 @@ mod tests {
         model.vision &= std::env::var_os("DISCOVERY_TRY_BLIND").is_none();
         let mut chat = Chat::new("", &id, std::env::var("DISCOVERY_TRY_EFFORT").ok().and_then(|e| e.parse().ok()).unwrap_or(1));
         for ask in asks.split('|') {
-            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), ..Default::default() });
+            let mut m = localai::Msg { user: true, text: ask.trim().into(), ..Default::default() };
+            // DISCOVERY_TRY_FILE goes with the first ask, as if dropped in.
+            if let Some(f) = std::env::var_os("DISCOVERY_TRY_FILE").map(PathBuf::from).filter(|_| chat.msgs.is_empty()) {
+                m.attachments.push(localai::Attachment { path: f.display().to_string(), name: name_of(&f), ..Default::default() });
+            }
+            chat.msgs.push(m);
             let req = localai::Request { home: home.clone(), chat: chat.clone(), model: model.clone(), carry_on: false };
             let mut a = localai::Msg::default();
             let t = std::time::Instant::now();

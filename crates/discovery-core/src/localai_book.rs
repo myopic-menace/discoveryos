@@ -1289,3 +1289,184 @@ pub fn book_tool(ctx: &Ctx, asked: &str, say: &mut dyn FnMut(&str)) -> Outcome {
         Err(e) => no(&e, &format!("Couldn't make a book of {name}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small PDF, each page a list of (x, y from the bottom, size, words).
+    fn pdf(pages: &[Vec<(f32, f32, f32, String)>]) -> Vec<u8> {
+        let mut obj: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), String::new(), "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".into(), "<< /Title (The Glass Orchard) /Author (Mara Ellison) >>".into()];
+        let mut kids = String::new();
+        for p in pages {
+            let draw: String = p.iter().map(|(x, y, s, t)| format!("BT /F1 {s} Tf {x} {y} Td ({}) Tj ET\n", t.replace('(', "\\(").replace(')', "\\)"))).collect();
+            obj.push(format!("<< /Length {} >>\nstream\n{draw}endstream", draw.len()));
+            obj.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", obj.len()));
+            kids.push_str(&format!("{} 0 R ", obj.len()));
+        }
+        obj[1] = format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len());
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut at = Vec::new();
+        for (i, o) in obj.iter().enumerate() {
+            at.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let x = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", obj.len() + 1).bytes());
+        at.iter().for_each(|a| out.extend(format!("{a:010} 00000 n \n").bytes()));
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R /Info 4 0 R >>\nstartxref\n{x}\n%%EOF\n", obj.len() + 1).bytes());
+        out
+    }
+
+    fn story() -> Vec<u8> {
+        let page = |n: usize| {
+            let mut v = vec![(60.0, 520.0, 20.0, format!("Chapter {n}"))];
+            v.extend((0..20).map(|i| (60.0, 480.0 - i as f32 * 14.0, 11.0, format!("Line {i} of part {n} tells what the wind did to the old trees"))));
+            v
+        };
+        pdf(&[vec![(80.0, 400.0, 30.0, "The Glass Orchard".into())], page(1), page(2), page(3)])
+    }
+
+    fn folder(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("discovery-book-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The parts of a stored zip: their names, in order, and what is in them.
+    fn parts(b: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while b[at..].starts_with(b"PK\x03\x04") {
+            let n = |k: usize, l: usize| (0..l).fold(0usize, |v, i| v | (b[at + k + i] as usize) << (8 * i));
+            assert_eq!(n(8, 2), 0, "stored as it is");
+            let (name, extra, size) = (n(26, 2), n(28, 2), n(18, 4));
+            let from = at + 30 + name + extra;
+            out.push((String::from_utf8_lossy(&b[at + 30..at + 30 + name]).into_owned(), b[from..from + size].to_vec()));
+            at = from + size;
+        }
+        out
+    }
+
+    #[test]
+    fn a_pdf_becomes_a_book_with_its_own_cover_and_stays_as_it_is() {
+        if needs(Path::new("")).is_some() {
+            return;
+        }
+        let d = folder("make");
+        // A name that would mean something to a shell or as an option.
+        let (from, to) = (d.join("-r 5;$(x) & 'q'.pdf"), d.join("book.epub"));
+        fs::write(&from, story()).unwrap();
+        let mut said = Vec::new();
+        let b = make(&from, &to, &AtomicBool::new(false), &mut |s| said.push(s.to_string())).unwrap();
+        assert_eq!(fs::read(&from).unwrap(), story());
+        assert_eq!((b.pages, b.chapters, b.read, b.unread), (4, 4, 0, 0), "{b:?}");
+        assert!(!said.is_empty());
+        let p = parts(&fs::read(&to).unwrap());
+        assert_eq!((p[0].0.as_str(), p[0].1.as_slice()), ("mimetype", b"application/epub+zip".as_slice()));
+        let get = |n: &str| p.iter().find(|x| x.0 == n).map(|x| x.1.clone()).unwrap_or_else(|| panic!("no {n}"));
+        let text = |n: &str| String::from_utf8(get(n)).unwrap();
+        let opf = text("OEBPS/content.opf");
+        assert!(opf.contains("<dc:title>The Glass Orchard</dc:title>") && opf.contains("<dc:creator>Mara Ellison</dc:creator>"), "{opf}");
+        assert!(opf.contains("properties=\"cover-image\"") && opf.contains("<meta name=\"cover\" content=\"cover-image\"/>"), "{opf}");
+        assert!(get("OEBPS/cover.jpg").starts_with(&[0xff, 0xd8]));
+        let nav = text("OEBPS/nav.xhtml");
+        assert!(nav.contains("Chapter 1") && nav.contains("Chapter 3"), "{nav}");
+        let all: String = p.iter().filter(|x| x.0.contains("/part")).map(|x| String::from_utf8_lossy(&x.1).into_owned()).collect();
+        assert!(all.contains("Line 0 of part 1") && all.contains("Line 19 of part 3"), "{all}");
+        // Nothing half done is left beside it.
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_is_no_pdf_or_was_stopped_leaves_no_book() {
+        if needs(Path::new("")).is_some() {
+            return;
+        }
+        let d = folder("bad");
+        let to = d.join("book.epub");
+        let good = story();
+        for (n, bytes) in [("empty.pdf", Vec::new()), ("text.pdf", b"hello".to_vec()), ("junk.pdf", [b"%PDF-1.4\n".as_slice(), &[7u8; 3000]].concat()), ("half.pdf", good[..300].to_vec())] {
+            fs::write(d.join(n), bytes).unwrap();
+            let e = make(&d.join(n), &to, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+            assert!(e.ends_with('.') && !to.exists(), "{n}: {e}");
+        }
+        fs::write(d.join("good.pdf"), good).unwrap();
+        assert_eq!(make(&d.join("good.pdf"), &to, &AtomicBool::new(true), &mut |_| {}).unwrap_err(), STOPPED);
+        assert!(!to.exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_tool_takes_the_pdf_of_the_chat_and_names_only_the_file() {
+        if needs(Path::new("")).is_some() {
+            return;
+        }
+        let home = folder("tool");
+        let pdf = home.join("Orchard.pdf");
+        fs::write(&pdf, story()).unwrap();
+        let mut m = localai::Msg::ask("Make an epub of this");
+        m.attachments.push(localai::Attachment { path: pdf.display().to_string(), name: "Orchard.pdf".into(), ..Default::default() });
+        let chat = Chat { msgs: vec![m], ..Default::default() };
+        let (stop, prefs, cache) = (AtomicBool::new(false), localai::Prefs::default(), localai::ExtractionCache::default());
+        let ctx = |chat| Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        assert!(wanted(&chat) && offered(&ctx(&chat)));
+        let c = ctx(&chat);
+        let o = book_tool(&c, "", &mut |_| {});
+        assert_eq!(o.result["file"], "Orchard.epub", "{}", o.result);
+        assert!(o.file.as_ref().is_some_and(|f| Path::new(f).is_file()));
+        // What the PDF says never reaches the model from here.
+        assert!(!o.result.to_string().contains("wind"));
+        assert!(book_tool(&c, "Other.pdf", &mut |_| {}).result["error"].as_str().unwrap().contains("Orchard.pdf"));
+        // A folder that isn't shared stays shut.
+        assert!(book_tool(&c, &pdf.with_file_name("no.pdf").display().to_string(), &mut |_| {}).file.is_none());
+        let none = Chat { msgs: vec![localai::Msg::ask("What is an e-book?")], ..Default::default() };
+        assert!(!wanted(&none) && !offered(&ctx(&none)));
+        let ask = Chat { msgs: vec![localai::Msg::ask("Turn the PDF in my Books folder into an e-book")], ..Default::default() };
+        assert!(wanted(&ask) && book_tool(&ctx(&ask), "", &mut |_| {}).result["error"].is_string());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn popplers_words_are_read_with_their_places_links_and_contents() {
+        let mut d = Doc::default();
+        read_xml("<page number=\"1\" position=\"absolute\" top=\"0\" left=\"0\" height=\"1800\" width=\"1200\">\n<fontspec id=\"0\" size=\"30\" family=\"AAAAAA+Georgia\" color=\"#000000\"/>\n<text top=\"300\" left=\"150\" width=\"600\" height=\"33\" font=\"0\">Tom &amp; <i>Ann</i> <a href=\"https://a.example/x y\">here</a></text>\n<text top=\"340\" left=\"150\" width=\"60\" height=\"33\" font=\"0\"><a href=\"x.html#7\">p. 7</a></text>\n</page>\n<outline>\n<item page=\"3\">Beginnings</item>\n<outline>\n<item page=\"4\">More</item>\n</outline>\n</outline>", &mut d);
+        let f = &d.pages[0].frags;
+        assert_eq!((d.pages[0].w, d.pages[0].h), (400.0, 600.0));
+        assert_eq!(f.iter().map(|f| f.text.as_str()).collect::<String>(), "Tom & Ann herep. 7");
+        assert!(f[0].size == 10.0 && f[0].x0 == 50.0 && f.iter().any(|f| f.text == "Ann" && f.style == ITALIC));
+        assert!(matches!(&d.links[0], Link::Web(u) if u == "https://a.example/x%20y") && matches!(d.links[1], Link::Page(6)));
+        assert_eq!(d.outline.iter().map(|e| (e.title.as_str(), e.depth, e.page)).collect::<Vec<_>>(), [("Beginnings", 0, 2), ("More", 1, 3)]);
+    }
+
+    #[test]
+    fn web_addresses_hold_only_what_they_may() {
+        assert_eq!(address("https://a.b/\u{e9} \"x\"?q=1#p#q"), "https://a.b/%C3%A9%20%22x%22?q=1#p%23q");
+        assert_eq!(address("https://a.b/100%/%20"), "https://a.b/100%25/%20");
+    }
+
+    #[test]
+    fn a_line_of_a_scan_has_one_height_whatever_its_letters() {
+        let row = |l: u32, x: u32, y: u32, w: u32, h: u32, t: &str| format!("5\t1\t1\t1\t{l}\t1\t{x}\t{y}\t{w}\t{h}\t96\t{t}\n");
+        let line = |l: u32| format!("4\t1\t1\t1\t{l}\t0\t0\t0\t0\t0\t-1\t\n");
+        let t = format!("level\n{}{}{}{}{}{}{}{}", line(1), row(1, 100, 100, 90, 25, "Hold"), row(1, 200, 107, 60, 18, "|"), row(1, 200, 100, 90, 32, "fast"), row(1, 300, 107, 60, 18, "now"), line(2), row(2, 100, 150, 90, 25, "Then"), row(2, 200, 150, 60, 32, "jump"));
+        let f = read_tsv(&t, 250.0);
+        assert_eq!(f.iter().map(|f| f.text.as_str()).collect::<String>(), "Hold fast nowThen jump");
+        assert!(f.iter().all(|x| (x.size - f[0].size).abs() < 0.01) && (f[0].y - 125.0 * 72.0 / 250.0).abs() < 1.0, "{f:?}");
+    }
+
+    #[test]
+    fn signs_of_special_fonts_are_points_and_arabic_reads_from_its_start() {
+        let at = |x: f32, text: &str| Frag { x0: x, x1: x + 5.0 * text.chars().count() as f32, y: 100.0, size: 10.0, text: text.into(), ..Default::default() };
+        let mut p = Page { w: 400.0, h: 600.0, frags: vec![at(50.0, "\u{f0a7}"), at(70.0, "First")], shown: [0.0, 0.0, 400.0, 600.0], ..Default::default() };
+        points(&mut p);
+        assert_eq!(p.frags[0].text, "\u{2022} ");
+        // As it looks from the left: "12 ملس".
+        let mut p = Page { w: 400.0, frags: vec![at(300.0, "ملس 12")], shown: [0.0, 0.0, 400.0, 600.0], ..p };
+        mirror(&mut p);
+        assert_eq!(p.frags[0].text, "12 سلم");
+        assert!(p.mirrored && p.frags[0].x0 == 70.0);
+    }
+}
