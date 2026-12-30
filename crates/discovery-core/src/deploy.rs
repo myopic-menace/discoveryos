@@ -1851,6 +1851,12 @@ pub fn going_back(l: &Layout) -> bool {
     chosen.is_some() && util::read_opt(&going_back_note(l)).map(|t| t.trim().to_string()) == chosen
 }
 
+/// What is installed now would be missing after the next restart: another
+/// version is being prepared, waits for it, or was chosen to go back to.
+pub fn restart_first(l: &Layout) -> bool {
+    being_prepared(l) || State::load(l).staged.is_some() || going_back(l)
+}
+
 // ------------------------------------------------------------------ status
 
 #[derive(Debug, Clone)]
@@ -2062,9 +2068,10 @@ mod tests {
         assert!(!going_back(&l), "a choice from before this start is not waiting for a restart");
         note_going_back(&l, old);
         assert!(going_back(&l));
+        assert!(restart_first(&l), "an app installed now goes into the version being left");
         // An update switched to since (or another choice) ends it.
         State::default().save(&l).unwrap();
-        assert!(!going_back(&l));
+        assert!(!going_back(&l) && !restart_first(&l));
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
