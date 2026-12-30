@@ -210,6 +210,7 @@ fn make_ready(d: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
     // Only the crates are kept, not the starter's own pieces.
     let _ = fs::remove_dir_all(work.join("target/debug/incremental"));
     fs::rename(work.join("target"), &warm).map_err(bad)?;
+    crate::util::settle_all(); // a power cut can't leave it said to be made and empty
     fs::write(warm.join(MADE_AT), here).map_err(bad)?;
     let _ = fs::remove_dir_all(&work);
     Ok(())

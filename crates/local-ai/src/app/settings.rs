@@ -344,7 +344,7 @@ impl App {
                     let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
                     let stop = quiet("Stop sharing", Some(Msg::FolderShare(f.clone(), false)));
                     rows.push(if self.narrow() {
-                        column![body(f.clone()), row![choice, fill(), stop].align_y(Alignment::Center)].spacing(8).into()
+                        column![body(f.clone()), ui::buttons(vec![choice.into(), stop])].spacing(8).into()
                     } else {
                         row![row![symbol("folder-symbolic", 16, Tone::Accent), body(f.clone())].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).into()
                     });
@@ -363,6 +363,9 @@ impl App {
                 c = c.push(add.wrap());
                 c = c.push(body("With \u{201c}Read and edit\u{201d} it can change files there. It asks you each time and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
                 c = c.push(self.index_rows());
+            }
+            "fix" => {
+                c = c.push(body("Say what's wrong, like \u{201c}there's no sound\u{201d} or \u{201c}my computer is slow\u{201d}. It looks for the cause by itself and changes nothing. A fix shows on a card and is done when you press Do it."));
             }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
@@ -435,7 +438,7 @@ impl App {
                     let ctl: Element<Msg> = if is_shared && !own {
                         Space::new().into()
                     } else if own {
-                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).into()
+                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).wrap().into()
                     } else {
                         btn("Share it", Some(Msg::FolderShare(key.clone(), true)))
                     };
@@ -883,10 +886,8 @@ impl App {
             small(format!("{help} The address is kept on this computer only.")),
             row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
         ].spacing(8);
-        if a.has_mail() {
-            if let Some(e) = &self.mail.error {
-                add = add.push(body(e.clone()).tone(Tone::Warn));
-            }
+        if let Some(e) = &self.mail.cal_error {
+            add = add.push(body(e.clone()).tone(Tone::Warn));
         }
         rows.push(add.into());
         c = c.push(section("Calendars", rows));

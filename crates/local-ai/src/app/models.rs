@@ -99,7 +99,7 @@ impl App {
         }
         if let Some(m) = fetch {
             c = c.push(section("", vec![self.item(format!("Get \u{201c}{typed}\u{201d}"), if nothing { "It isn't on this list. Fetch it by that name from ollama.com." } else { "Fetch it by that name from ollama.com." }, Some(go("Get", Some(m))))]));
-        } else if nothing {
+        } else if nothing && !self.pulling.as_ref().is_some_and(|p| p.0 == typed) {
             c = c.push(body(if typed.is_empty() { "Nothing of this kind." } else { "Nothing here by that name." }));
         }
 

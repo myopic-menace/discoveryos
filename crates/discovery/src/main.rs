@@ -16,6 +16,9 @@ use std::time::Duration;
 
 
 fn main() -> ExitCode {
+    // Local AI's work (`ai`: the phone's service, jobs) outlives a fault in
+    // one of its threads; everything else ends at the first one.
+    util::end_at_a_fault(std::env::args().nth(1).as_deref() == Some("ai"));
     quiet_when_output_is_cut_short();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Run inside Ground Control: questions go to it, not to a terminal.
@@ -7787,6 +7790,27 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 }
             }
             Ok(0)
+        }
+        // The book maker (5.162): PDFs into EPUBs, each beside its PDF.
+        "book" => {
+            use discovery_core::localai_book as book;
+            if rest.len() < 2 {
+                bail!("say which: discovery ai book FILE.pdf");
+            }
+            let mut failed = 0;
+            for f in &rest[1..] {
+                let pdf = Path::new(f.as_str());
+                let to = discovery_core::localai_tools::unique(&pdf.with_extension("epub"));
+                let tty = stdin_is_tty();
+                match book::make(pdf, &to, &std::sync::atomic::AtomicBool::new(false), &mut |w| if tty { eprint!("\r\x1b[K{w}") }) {
+                    Ok(b) => println!("{}{}\n  {}", if tty { "\r\x1b[K" } else { "" }, to.display(), b.words()),
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("{}{f}: {e}", if tty { "\r\x1b[K" } else { "" });
+                    }
+                }
+            }
+            Ok(if failed == 0 { 0 } else { 1 })
         }
         "phone" => ai_phone(&home, rest),
         "kit" => ai_kit(&home, rest),
