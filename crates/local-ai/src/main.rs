@@ -15,6 +15,7 @@ mod near;
 mod bar;
 mod panel;
 mod rich;
+mod sight;
 mod ui;
 mod window;
 mod words;

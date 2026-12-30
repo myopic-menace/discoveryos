@@ -2068,7 +2068,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         }
     }
     if prefs.tool_on("skills") {
-        s.push_str(&crate::localai_skills::prompt_lines(&crate::localai_skills::on(home, prefs)));
+        s.push_str(&crate::localai_show::prompt_lines(home, prefs));
     }
     if let Some(p) = project {
         s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
@@ -2771,7 +2771,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         o
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
-        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), args["skill"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
     } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))

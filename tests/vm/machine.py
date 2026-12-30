@@ -237,6 +237,19 @@ class Machine:
         self.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", dx), ("y", dy))])
         time.sleep(0.05)
 
+    def press(self, x, y):
+        """The person's own mouse goes to a place on the screen and presses there
+        (with acceleration switched off, and from a corner)."""
+        for _ in range(40):
+            self.nudge(-100, -100)
+        for i in range(max(x, y) // 50 + 1):
+            step = [min(50, max(0, v - 50 * i)) for v in (x, y)]
+            self.nudge(*step)
+        time.sleep(0.4)
+        for down in (True, False):
+            self.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(0.12)
+
     # ------------------------------------------------------------ talking to the system inside
 
     def _line(self, until):

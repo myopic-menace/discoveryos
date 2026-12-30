@@ -1168,6 +1168,36 @@ fn a_skill_is_only_kept_when_the_person_saves_it() {
 }
 
 #[test]
+fn a_shown_job_is_looked_over_saved_and_done_again() {
+    let mut a = app("shown");
+    // Without "Use the computer" there is nothing to repeat it with: say so.
+    let _ = a.update(Msg::ShowOnce);
+    assert!(a.showing.is_none() && a.sheet == Sheet::Settings && a.notice.as_ref().is_some_and(|n| n.contains("Use the computer")));
+    let new = || Showing { over: Default::default(), stop: Default::default(), writing: false, words: String::new() };
+    let mine = |a: &App| show::shown(&a.home, &a.prefs).len();
+    a.showing = Some(new());
+    let _ = a.update(Msg::ShowSeen);
+    assert!(a.showing.as_ref().is_some_and(|s| s.writing));
+    let draft = sk::Draft { name: "Monthly report".into(), when: "When I ask for my report".into(), steps: "1. Open Files.\n2. Click Reports.".into() };
+    let _ = a.update(Msg::ShowWritten(Ok(draft.clone())));
+    assert!(a.showing.is_none() && a.skill_form.as_ref().is_some_and(|f| f.shown) && mine(&a) == 0, "nothing is kept before Save");
+    let _ = a.update(Msg::SkillSave);
+    assert!(mine(&a) == 1 && a.skill_note.as_ref().is_some_and(|n| n.contains("Do it")));
+    // Changed by the person it is still theirs, under a new name too.
+    let _ = a.update(Msg::SkillEdit("monthly-report".into()));
+    let _ = a.update(Msg::SkillName("Month end".into()));
+    let _ = a.update(Msg::SkillSave);
+    assert_eq!(show::shown(&a.home, &a.prefs).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["month-end"]);
+    // Stopped, or the window closed: nothing comes of it later.
+    a.showing = Some(new());
+    let over = a.showing.as_ref().unwrap().over.clone();
+    let _ = a.update(Msg::ShowStop);
+    let _ = a.update(Msg::ShowWritten(Ok(draft)));
+    assert!(over.load(Ordering::Relaxed) && a.skill_form.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_job_is_set_changed_and_removed_in_settings() {
     let mut a = app("schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));

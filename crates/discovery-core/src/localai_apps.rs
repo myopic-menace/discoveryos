@@ -116,7 +116,7 @@ pub fn apps(home: &Path) -> Vec<App> {
 /// Is this a job for the person's own apps?
 pub fn wants(home: &Path, text: &str) -> bool {
     // Long texts are to be worked on, not done.
-    text.len() < 2000 && asks_for_computer(text, &apps(home))
+    text.len() < 2000 && (crate::localai_show::asks_to_repeat(home, text) || asks_for_computer(text, &apps(home)))
 }
 
 /// The person's app for a kind of file.

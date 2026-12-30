@@ -48,6 +48,9 @@ pub trait Names: Send + Sync {
     fn under(&self, _x: f64, _y: f64) -> Option<(Vec<Named>, (i32, i32))> {
         None
     }
+    /// This window is in front now, and `under` will be asked about it. Makes
+    /// no list, so it is quick.
+    fn follow(&self, _title: &str) {}
     /// The job is over: apps needn't tell any more.
     fn rest(&self);
 }
@@ -62,6 +65,13 @@ pub fn told_by(n: Box<dyn Names>) {
 pub fn rest() {
     if let Some(n) = HERE.get() {
         n.rest();
+    }
+}
+
+/// This window is in front now: `under` can be asked about it soon.
+pub fn follow(w: &Win) {
+    if let Some(n) = HERE.get().filter(|_| !w.terminal && !w.down) {
+        n.follow(&w.title);
     }
 }
 

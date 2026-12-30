@@ -33,6 +33,7 @@ use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
 use discovery_core::localai_schedule as jobs;
+use discovery_core::localai_show as show;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
 use discovery_core::localai_sound as sound;
@@ -586,6 +587,17 @@ pub enum Msg {
     SkillSteps(text_editor::Action),
     SkillSave,
     SkillCancel,
+    /// Do a job that was shown once.
+    SkillRun(String),
+    // Show it once (localai_show.rs): start, what it says, the window can
+    // go, the watching is over, and the steps are written.
+    ShowOnce,
+    ShowSays(String),
+    ShowReady,
+    ShowOver(Option<String>),
+    ShowSeen,
+    ShowWritten(Result<sk::Draft, String>),
+    ShowStop,
     SkillRemove(String),
     SkillAdd,
     SkillPicked(Option<PathBuf>),
@@ -694,6 +706,18 @@ struct SkillForm {
     error: Option<String>,
     /// Written down from this chat's job (5.151): Save and Cancel lead back there.
     from: Option<String>,
+    /// The person showed it on the screen (localai_show.rs).
+    shown: bool,
+}
+
+/// Somebody is showing something once, or it is being written down.
+struct Showing {
+    /// The watching is to end; what was seen counts.
+    over: Arc<AtomicBool>,
+    /// Nothing is to come of it.
+    stop: Arc<AtomicBool>,
+    writing: bool,
+    words: String,
 }
 
 /// How often a job runs.
@@ -845,6 +869,7 @@ pub struct App {
     proj_name: String,
     proj_text: text_editor::Content,
     skill_form: Option<SkillForm>,
+    showing: Option<Showing>,
     /// The chat whose job is being written down as a skill, and what came of it.
     skill_writing: Option<String>,
     skill_draft: Option<(String, sk::Draft)>,
@@ -1047,6 +1072,7 @@ impl App {
             skill_form: None,
             skill_writing: None,
             skill_draft: None,
+            showing: None,
             plan_form: None,
             plan_note: None,
             skill_note: None,
@@ -1890,8 +1916,17 @@ impl App {
         }
     }
 
+    /// The person called the window up while it was out of the way: a job on
+    /// the screen pauses, and watching them ends as with Done.
+    fn called_up(&self) {
+        match &self.showing {
+            Some(s) => s.over.store(true, Ordering::Relaxed),
+            None => pc::pause_now(),
+        }
+    }
+
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some() || self.moving.is_some());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -1916,6 +1951,11 @@ impl App {
     /// Close the window and carry on without it.
     fn go_away(&mut self) -> Task<Msg> {
         self.end_voice();
+        // Nothing is watched, or made of what was, without the window.
+        if let Some(s) = self.showing.take() {
+            s.stop.store(true, Ordering::Relaxed);
+            s.over.store(true, Ordering::Relaxed);
+        }
         (self.tray, self.tray_ask) = (false, None);
         self.queued = None;
         self.notice = None;
@@ -2150,7 +2190,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::ShowOnce) {
             self.popup = Popup::None;
         }
         match msg {
@@ -3057,7 +3097,7 @@ impl App {
             }
             // Called up while it works on the screen: it pauses, with its card.
             Msg::Raise if self.stepped_aside => {
-                pc::pause_now();
+                self.called_up();
                 self.stepped_aside = false;
                 let files = take_raised();
                 let front = self.show_window();
@@ -3451,7 +3491,7 @@ impl App {
                 } else if !down && self.stepped_aside {
                     // Brought back by the person, from the panel or the
                     // dock: the same as calling it up.
-                    pc::pause_now();
+                    self.called_up();
                     self.stepped_aside = false;
                     return self.show_window();
                 }
@@ -3935,12 +3975,12 @@ impl App {
             }
             Msg::SkillNew => {
                 self.skill_note = None;
-                self.skill_form = Some(SkillForm { was: None, name: String::new(), when: String::new(), steps: text_editor::Content::new(), error: None, from: None });
+                self.skill_form = Some(SkillForm { was: None, name: String::new(), when: String::new(), steps: text_editor::Content::new(), error: None, from: None, shown: false });
             }
             Msg::SkillEdit(name) => {
                 self.skill_note = None;
                 if let Some(k) = sk::find(&self.home, &name) {
-                    self.skill_form = Some(SkillForm { was: Some(k.name.clone()), name: sk::title(&k.name), when: k.description.clone(), steps: text_editor::Content::with_text(&k.body), error: None, from: None });
+                    self.skill_form = Some(SkillForm { was: Some(k.name.clone()), name: sk::title(&k.name), when: k.description.clone(), steps: text_editor::Content::with_text(&k.body), error: None, from: None, shown: show::is_shown(&self.home, &k) });
                 }
             }
             Msg::SkillName(v) => if let Some(f) = self.skill_form.as_mut() { f.name = v },
@@ -3963,11 +4003,18 @@ impl App {
                     }
                     match sk::save(&self.home, &f.name, &f.when, &f.steps.text()) {
                         Ok(k) => {
+                            // What the person looked over is their own word from now on.
+                            if f.shown {
+                                if let Err(e) = show::looked_over(&self.home, &k) {
+                                    f.error = Some(e);
+                                    return Task::none();
+                                }
+                            }
                             // Renamed: the old folder goes (their copy only; a built-in one stays).
                             if let Some(old) = f.was.clone().filter(|o| *o != k.name) {
                                 let _ = sk::remove(&self.home, &old);
                             }
-                            let said = format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name));
+                            let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press Do it here, or ask for it in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
                             let from = f.from.clone();
                             self.skill_form = None;
                             if let Some(chat) = from {
@@ -3980,6 +4027,95 @@ impl App {
                         }
                         Err(e) => f.error = Some(e),
                     }
+                }
+            }
+            Msg::SkillRun(name) => {
+                let Some(k) = sk::find(&self.home, &name) else { return Task::none() };
+                if !self.may_leave() || self.showing.is_some() {
+                    self.notice = Some(WAIT_FIRST.into());
+                    return Task::none();
+                }
+                self.sheet = Sheet::None;
+                let new = if self.chat.msgs.is_empty() && !self.chat.temporary { Task::none() } else { self.update(Msg::NewChat) };
+                return Task::batch([new, self.ask_from_panel(show::ask_for(&k))]);
+            }
+            Msg::ShowOnce => {
+                self.popup = Popup::None;
+                if self.showing.is_some() || self.stepped_aside || self.computer_running || self.answering() || self.recording.is_some() {
+                    self.notice = Some(WAIT_FIRST.into());
+                    return Task::none();
+                }
+                let lacking = if self.prefs.computer { show::missing(&self.home) } else { Some("Switch on Use the computer first: that is how Local AI repeats what you show it.".into()) };
+                if let Some(why) = lacking {
+                    let open = self.update(Msg::OpenSettingsAt(Tab::Tools));
+                    let page = self.update(Msg::ToolPage(Some("computer")));
+                    self.notice = Some(why);
+                    return Task::batch([open, page]);
+                }
+                self.end_voice();
+                self.notice = None;
+                let (over, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+                self.showing = Some(Showing { over: over.clone(), stop: stop.clone(), writing: false, words: String::new() });
+                let (home, model) = (self.home.clone(), self.chat.model.clone());
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                std::thread::spawn(move || {
+                    let say = |m| {
+                        let _ = tx.unbounded_send(m);
+                    };
+                    match show::watch(&home, &over, &mut |w| say(w.map_or(Msg::ShowReady, |w| Msg::ShowSays(w.into())))) {
+                        show::Watched::Done(acts) => {
+                            say(Msg::ShowSeen);
+                            say(Msg::ShowWritten(show::write_down(&home, &model, acts, &stop, &mut |w| say(Msg::ShowSays(w.into())))));
+                        }
+                        show::Watched::Cancelled => say(Msg::ShowOver(None)),
+                        show::Watched::Failed(e) => say(Msg::ShowOver(Some(e))),
+                    }
+                });
+                return Task::run(rx, |m| m);
+            }
+            Msg::ShowSays(w) => match self.showing.as_mut() {
+                Some(s) if s.writing => s.words = w,
+                Some(_) => self.notice = Some(w),
+                None => {}
+            },
+            Msg::ShowReady => {
+                self.notice = None;
+                return if self.showing.is_some() && !self.away { self.step_aside(true) } else { Task::none() };
+            }
+            Msg::ShowOver(why) => {
+                self.showing = None;
+                let back = self.step_aside(false);
+                self.notice = why;
+                return back;
+            }
+            Msg::ShowSeen => {
+                let back = self.step_aside(false);
+                let Some(s) = self.showing.as_mut() else { return back };
+                (s.writing, s.words) = (true, "Looking at what you did".into());
+                self.skill_note = None;
+                return Task::batch([back, self.update(Msg::OpenSettingsAt(Tab::Skills))]);
+            }
+            Msg::ShowWritten(draft) => {
+                let Some(s) = self.showing.take() else { return Task::none() };
+                if s.stop.load(Ordering::Relaxed) {
+                    return Task::none();
+                }
+                match draft {
+                    Ok(d) => {
+                        let open = self.update(Msg::OpenSettingsAt(Tab::Skills));
+                        self.skill_form = Some(SkillForm { was: None, name: d.name, when: d.when, steps: text_editor::Content::with_text(&d.steps), error: None, from: None, shown: true });
+                        if !self.focused {
+                            self.tell("The steps are written down", "Look them over in Local AI, then press Save.");
+                        }
+                        return open;
+                    }
+                    Err(e) => self.skill_note = (!e.is_empty()).then_some(e),
+                }
+            }
+            Msg::ShowStop => {
+                if let Some(s) = self.showing.take() {
+                    s.stop.store(true, Ordering::Relaxed);
+                    s.over.store(true, Ordering::Relaxed);
                 }
             }
             Msg::SkillRemove(name) => {
@@ -4037,7 +4173,7 @@ impl App {
             Msg::SkillLook => {
                 let Some((chat, d)) = self.skill_draft.clone().filter(|d| d.0 == self.chat.id) else { return Task::none() };
                 let open = self.update(Msg::OpenSettingsAt(Tab::Skills));
-                self.skill_form = Some(SkillForm { was: None, name: d.name, when: d.when, steps: text_editor::Content::with_text(&d.steps), error: None, from: Some(chat) });
+                self.skill_form = Some(SkillForm { was: None, name: d.name, when: d.when, steps: text_editor::Content::with_text(&d.steps), error: None, from: Some(chat), shown: false });
                 return open;
             }
             Msg::SkillNotNow => {

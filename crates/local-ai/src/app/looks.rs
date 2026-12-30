@@ -431,6 +431,14 @@ fn skills_and_schedules_look_right() {
     a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
     let _ = a.update(Msg::SkillLook);
     look("skill form", a, &mut out);
+    let mut a = used("look-shown");
+    let k = sk::save(&a.home, "Monthly report", "When I ask for my monthly report", "1. Open Files.").unwrap();
+    show::looked_over(&a.home, &k).unwrap();
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Skills));
+    a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() });
+    a = look("shown skills", a, &mut out);
+    let _ = a.update(Msg::ShowWritten(Ok(sk::Draft { name: "Job in Files".into(), when: "When I ask for it".into(), steps: "1. Open Files.\n2. Type the month (this time it was March).".into() })));
+    look("shown form", a, &mut out);
     let mut a = used("look-schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
     a = look("no schedules", a, &mut out);
@@ -559,10 +567,14 @@ fn draw_every_screen() {
     ] {
         all.push((name.into(), Box::new(|| talked("draw")), Some(m)));
     }
+    let shown = || { let mut a = used("draw"); let k = sk::save(&a.home, "Monthly report", "When I ask for my monthly report", "1. Open Files.").unwrap(); show::looked_over(&a.home, &k).unwrap(); let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); a };
+    all.push(("shown-list".into(), Box::new(shown), None));
+    all.push(("shown-writing".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() }); a }), None));
+    all.push(("shown-form".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: String::new() }); a }), Some(Msg::ShowWritten(Ok(sk::Draft { name: "Household costs".into(), when: "When I ask to add this month to the household costs".into(), steps: "1. Open Firefox and type the month (this time it was December 2026) into the box Month.\n2. Click Download statement.\n3. Open Calc and click Insert row.\n4. Type the month, the rent and the food into the new row (this time it was December, 900 and 431).\n5. Click Save.".into() })))));
     // PART=2/4 draws every fourth screen, to share the work between several runs.
     let (part, of) = std::env::var("PART").ok().and_then(|p| p.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))).unwrap_or((0, 1));
     for (_, (name, make, then)) in all.iter().filter(|x| x.0.contains(&only)).enumerate().filter(|(n, _)| n % of == part) {
-        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
+        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (1100.0, 760.0, 1.0, false), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
             let mut a = make();
             a.prefs.text_scale = scale;
             ui::set_text_size(scale);
