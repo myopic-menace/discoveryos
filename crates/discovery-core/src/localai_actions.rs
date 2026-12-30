@@ -99,6 +99,7 @@ fn plain_words(s: &Step) -> String {
             let name = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             format!("Name \u{201c}{}\u{201d} what is now \u{201c}{}\u{201d}", name(&s.to), name(&s.path))
         },
+        crate::localai_fix::STEP => crate::localai_fix::words(s),
         USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
     }
@@ -307,6 +308,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                 let to = Path::new(&s.to).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 crate::localai_movies::name_it(home, &format!("plan-{chat}-{}", p.made), &m, &to).map(|_| ())
             })(),
+            crate::localai_fix::STEP => crate::localai_fix::repair(home, s).map(|said| outputs.push(said)),
             USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
                 Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
                 None => Err("that tool isn't there any more".into()),
@@ -325,6 +327,10 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
             _ => Err("not something Local AI can do".into()),
         };
         match r {
+            Ok(()) if s.action == crate::localai_fix::STEP => {
+                let said = outputs.pop().unwrap_or_default();
+                out.push((if said.is_empty() { w } else { format!("{w}\n\n  {said}") }, true, String::new()))
+            }
             Ok(()) if s.action == "run_command" => {
                 let o = outputs.pop().unwrap_or_default();
                 out.push((if o.trim().is_empty() { w } else { format!("{w}\n\n```\n{}\n```", o.trim()) }, true, String::new()))

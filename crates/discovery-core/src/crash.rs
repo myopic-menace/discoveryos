@@ -134,6 +134,13 @@ pub struct App {
 
 /// Only letters and numbers, without what packages add to a program's name:
 /// "gimp-3.0" is gimp, "zen-bin" is zen, "soffice.bin" is soffice.
+impl App {
+    /// From the app store, which can update it on its own.
+    pub(crate) fn from_store(&self) -> bool {
+        self.flatpak
+    }
+}
+
 fn plain(name: &str) -> String {
     let mut n = name.to_lowercase();
     for end in [".sh", ".py", ".bin", "-bin", "-stable", "-wrapped", ".desktop"] {
@@ -266,6 +273,11 @@ fn names_in_unit(unit: &str) -> Vec<String> {
     out
 }
 
+/// The app a session unit was started for.
+pub(crate) fn app_of_unit<'a>(unit: &str, apps: &'a [App]) -> Option<&'a App> {
+    names_in_unit(unit).iter().find_map(|n| apps.iter().find(|a| unit_id(&a.id) == *n))
+}
+
 fn unit_id(id: &str) -> String {
     id.replace('-', "_").to_lowercase()
 }
@@ -318,9 +330,8 @@ pub fn which(c: &Crash, apps: &[App]) -> Option<Found> {
     if ![4, 5, 6, 7, 8, 11, 31].contains(&c.signal) || not_an_app(c) || !installed(&c.exe) {
         return None;
     }
-    let names = names_in_unit(&c.unit);
     // No app's unit: a service, a build, something from another session.
-    let from = names.iter().find_map(|n| apps.iter().find(|a| unit_id(&a.id) == *n))?;
+    let from = app_of_unit(&c.unit, apps)?;
     let word = plain(base(&c.exe));
     let runs_code = interpreter(&word) && c.exe.starts_with("/usr/");
     if from.flatpak {

@@ -3196,7 +3196,7 @@ pub fn steady_pointer(home: &Path) -> std::io::Result<()> {
 
 /// Tools whose results are text someone else wrote (web pages, mail, files):
 /// once one was read, nothing starts on the computer without a fresh OK.
-pub const OUTSIDE_TOOLS: [&str; 17] = ["open_web_page", "web_search", "read_offline_page", "look_up_offline", "search_mail", "read_calendar", "today_list", "read_file", "search_my_files", "search_files", "read_project_file", "read_document", "read_note", "find_notes", "use_skill", "research", "run_command"];
+pub const OUTSIDE_TOOLS: [&str; 18] = ["open_web_page", "web_search", "read_offline_page", "look_up_offline", "search_mail", "read_calendar", "today_list", "read_file", "search_my_files", "search_files", "read_project_file", "read_document", "read_note", "find_notes", "use_skill", "research", "run_command", "check_computer"];
 
 /// Has this chat read outside text, in an earlier answer or this one?
 pub fn chat_read_outside(chat: &localai::Chat, now: bool) -> bool {

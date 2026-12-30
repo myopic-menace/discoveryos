@@ -73,6 +73,7 @@ pub mod localai_shell;
 pub mod localai_slides;
 pub mod localai_pictures;
 pub mod localai_extras;
+pub mod localai_fix;
 pub mod localai_import;
 pub mod localai_index;
 pub mod localai_kit;
