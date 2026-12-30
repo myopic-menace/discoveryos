@@ -569,6 +569,21 @@ fn chart_xml(c: &Chart) -> String {
     format!("{XML}<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{R_NS}\"><c:roundedCorners val=\"0\"/><c:chart>{title}<c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart><c:externalData r:id=\"rId1\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>")
 }
 
+/// "$1,340.00" as which sign it has, and its number.
+fn money(t: &str) -> Option<(usize, f64)> {
+    let sign = ['$', '\u{20ac}', '\u{a3}'].iter().position(|s| t.starts_with(*s))?;
+    let rest = t.chars().skip(1).collect::<String>();
+    // Three digits after the point aren't money, and mustn't be lost.
+    rest.starts_with(|c: char| c.is_ascii_digit()).then_some(())?;
+    (rest.split_once('.').map_or(0, |(_, d)| d.len()) < 3 && !rest.ends_with(['$', '\u{20ac}', '\u{a3}', '%'])).then_some(())?;
+    Some((sign, crate::localai_read::number(&rest)?))
+}
+
+#[test]
+fn money_in_a_sheet_is_a_number() {
+    assert_eq!((money("$1,340.00"), money("\u{20ac}25"), money("$0.125"), money("$x"), money("$3,50"), money("25")), (Some((0, 1340.0)), Some((1, 25.0)), None, None, None, None));
+}
+
 /// A spreadsheet out of rows of cells: numbers as numbers, =SUM(A1:A3) as a
 /// sum that Excel and LibreOffice work out, the rest as words.
 pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
@@ -594,6 +609,9 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
             let is_number = digits.starts_with(|c: char| c.is_ascii_digit()) && t.parse::<f64>().is_ok_and(f64::is_finite) && !(digits.len() > 1 && digits.starts_with('0') && !digits.starts_with("0.")) && digits.len() <= 15;
             x.push_str(&if let Some(f) = t.strip_prefix('=').filter(|f| !f.is_empty()) {
                 format!("<c r=\"{at}\"{bold}><f>{}</f></c>", esc(f))
+            } else if let Some((sign, n)) = money(t).filter(|_| r > 0) {
+                // As words, "$25.00" counts as nothing in a sum.
+                format!("<c r=\"{at}\" s=\"{}\"><v>{n}</v></c>", 2 + sign)
             } else if is_number {
                 format!("<c r=\"{at}\"{bold}><v>{t}</v></c>")
             } else {
@@ -614,7 +632,7 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
             f("xl/workbook.xml", format!("{XML}<workbook xmlns=\"{ns}\" xmlns:r=\"{R_NS}\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>")),
             f("xl/_rels/workbook.xml.rels", format!("{XML}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R_NS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{R_NS}/styles\" Target=\"styles.xml\"/></Relationships>")),
             f("xl/worksheets/sheet1.xml", format!("{XML}<worksheet xmlns=\"{ns}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>{}<sheetData>{x}</sheetData></worksheet>", if n > 0 { format!("<cols>{widths}</cols>") } else { String::new() })),
-            f("xl/styles.xml", format!("{XML}<styleSheet xmlns=\"{ns}\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" applyFont=\"1\"/></cellXfs></styleSheet>")),
+            f("xl/styles.xml", format!("{XML}<styleSheet xmlns=\"{ns}\"><numFmts count=\"3\"><numFmt numFmtId=\"164\" formatCode=\"&quot;$&quot;#,##0.00\"/><numFmt numFmtId=\"165\" formatCode=\"&quot;\u{20ac}&quot;#,##0.00\"/><numFmt numFmtId=\"166\" formatCode=\"&quot;\u{a3}&quot;#,##0.00\"/></numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"5\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" applyFont=\"1\"/><xf xfId=\"0\" numFmtId=\"164\" applyNumberFormat=\"1\"/><xf xfId=\"0\" numFmtId=\"165\" applyNumberFormat=\"1\"/><xf xfId=\"0\" numFmtId=\"166\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>")),
         ],
         false,
     )
@@ -1021,16 +1039,16 @@ mod tests {
         assert_eq!(sheet_rows("All,=SUM(B2,B3,B4),ok")[0], ["All", "=SUM(B2,B3,B4)", "ok"]);
         assert_eq!(sheet_rows("x = about ten\nE=mc2")[0], ["x = about ten"]);
         assert_eq!(sheet_rows("x\nE=mc2")[1], ["E=mc2"]);
-        let rows = read_csv("Item,Cost\n\"Milk, 2%\",3.50\nZip,00501\nTotal,=SUM(B2:B2)\n");
+        let rows = read_csv("Item,Cost\n\"Milk, 2%\",3.50\nZip,00501\nTotal,=SUM(B2:B2)\nRent,\"$1,340.00\"\nBoth,=SUM(B4:B5)\n");
         assert_eq!(rows[1], ["Milk, 2%", "3.50"]);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 6);
         let d = std::env::temp_dir().join(format!("discovery-sheet-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("list.xlsx");
         std::fs::write(&f, xlsx(&rows)).unwrap();
         if crate::office::available() {
             let t = crate::office::text(&f).expect("the office app reads it");
-            assert!(t.contains("\"Milk, 2%\",3.5") && t.contains("Zip,00501") && t.contains("Total,3.5"), "{t}");
+            assert!(t.contains("\"Milk, 2%\",3.5") && t.contains("Zip,00501") && t.contains("Total,3.5") && t.contains("1,340.00") && t.contains("1343.5"), "{t}");
         }
         let _ = std::fs::remove_dir_all(&d);
     }
