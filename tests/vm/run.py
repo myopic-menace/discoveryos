@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from machine import Machine, Trouble  # noqa: E402
 
 PW = "tree-hill9"
+# The buttons to press first, in the usual dark look.
+ACCENT = (180, 192, 255)
 WEB = "http://10.0.2.2:8099"
 # The helper answers before the network is up.
 CURL = "curl -fsS --retry 60 --retry-delay 1 --retry-all-errors"
@@ -1039,11 +1041,8 @@ def s_models_windows(r):
     r.check(names() == mine, "and back again")
 
 
-def s_computer(r):
-    """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
-    import fake_model
-    model = fake_model.Model()
-    model.keep = r.dir
+def computer_ready(r, fake_model):
+    """This build on a desktop, set up to use the computer, with the stand-in model."""
     r.install(autologin=True)
     r.boot()
     # The stick carries the released build: this one's come with its upgrade.
@@ -1064,6 +1063,15 @@ def s_computer(r):
     r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    return ai
+
+
+def s_computer(r):
+    """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
+    import fake_model
+    model = fake_model.Model()
+    model.keep = r.dir
+    ai = computer_ready(r, fake_model)
     # A person with a left-handed mouse and natural scrolling, as COSMIC's own
     # Settings writes it: neither is for the helper's mouse (5.159).
     desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
@@ -1428,7 +1436,105 @@ def s_android_kit(r):
     r.healthy("at the desktop")
 
 
+def s_show(r):
+    """A person shows Local AI a job once: it sees what they press and write, never their password, and does it again."""
+    import fake_model
+    model = fake_model.Model(f"http://10.0.2.2:{fake_model.PORT}/show")
+    model.keep, model.job = r.dir, "show"
+    ai = computer_ready(r, fake_model)
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
+            "printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default")
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    time.sleep(12)
+
+    def until(done, seconds):
+        end = time.time() + seconds * r.m.slow
+        while time.time() < end and not done():
+            time.sleep(1)
+        return done()
+
+    def find(name, color, part=(0, 0, 1, 1)):
+        """The middle of this color on the screen, in that part of it."""
+        for _ in range(20):
+            shot = r.m.shot(name)
+            w, h = (int(n) for n in subprocess.run(["identify", "-format", "%w %h", shot], capture_output=True, text=True).stdout.split())
+            l, t, pw, ph = int(part[0] * w), int(part[1] * h), int((part[2] - part[0]) * w), int((part[3] - part[1]) * h)
+            raw = subprocess.run(["convert", shot, "-crop", f"{pw}x{ph}+{l}+{t}", "+repage", "-depth", "8", "rgb:-"], capture_output=True).stdout
+            at = fake_model.middle(raw, pw, ph, color)
+            if at:
+                return int(l + at[0]), int(t + at[1])
+            time.sleep(1)
+        r.check(False, f"{name} can be found on the screen")
+
+    def bar():
+        return "--bar" in r.m.run("pgrep -a local-ai")[1]
+    # With the keyboard: +, and its third line.
+    r.m.key("tab")
+    r.m.key("ret")
+    time.sleep(1)
+    for _ in range(3):
+        r.m.key("down")
+    r.m.shot("menu")
+    r.m.key("ret")
+    r.check(until(bar, 30), "it watches, and the bar says so")
+    time.sleep(3)
+    r.m.shot("watching")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
+    if not until(lambda: any("open" in t for t in model.told), 90):
+        print(r.m.run("cat /tmp/browser.log; pgrep -a firefox; command -v firefox xdg-open")[1])
+        r.check(False, "the page is open")
+    time.sleep(5)
+    r.m.press(*find("page", (0, 255, 0)))
+    time.sleep(2)
+    r.m.type("may 2026")
+    time.sleep(2)
+    r.m.press(*find("month", (0, 255, 255)))
+    time.sleep(2)
+    r.m.type("swordfish9")
+    time.sleep(4)
+    r.m.press(*find("password", (255, 0, 255)))
+    r.expect(until(lambda: any(t.get("got") == "may 2026" and t.get("secret") == "swordfish9" for t in model.told), 15), f"the page has it all: {model.told}")
+    time.sleep(5)
+    # Done, on the bar.
+    r.m.press(*find("done", ACCENT, (0.67, 0.01, 0.73, 0.1)))
+    r.check(until(lambda: any("did a job on their computer once" in q for q in model.said), 90), "it writes the steps down")
+    # Alone on the screen, its window has room for the whole form.
+    r.m.run("pkill -u test -f '[z]en|[f]irefox'")
+    time.sleep(6)
+    said = "\n".join(model.said)
+    asked = next(q for q in model.said if "did a job on their computer once" in q)
+    print("what it saw:\n" + asked[:3000])
+    r.expect("Open Zen Browser" in asked and "may 2026" in asked, "it saw the app and what was written")
+    r.expect("\u201cMonth\u201d" in asked and "\u201cGet it\u201d" in asked, "and the names of the box and the button")
+    r.expect("ask me to type my password myself" in asked, "a repeat will stop for the password")
+    r.expect("swordfish" not in said, "the password was told to no model")
+    r.expect(r.m.run(f"ls {ai}/skills")[0] != 0 or "statement" not in r.m.run(f"ls {ai}/skills")[1], "nothing is kept before Save")
+    r.m.press(*find("steps", ACCENT, (0.79, 0.78, 0.88, 0.88)))
+    time.sleep(3)
+    r.m.shot("saved")
+    kept = r.m.run(f"cat {ai}/skills/*/SKILL.md; cat {ai}/shown.json")[1]
+    print(kept)
+    r.check("Type the month (this time it was \u201cmay 2026\u201d)" in kept, "the steps are saved")
+    r.expect(r.m.run("grep -rl swordfish /home/test/.local/share/discovery /home/test/.cache/discovery* /run/user/1000/discovery* 2>/dev/null")[1].strip() == "", "the password is in no file of it")
+    # And again, by itself.
+    model.steps.clear()
+    before = len(model.said)
+    # Do it, the arrow beside the skill's name.
+    r.m.press(952, 308)
+    time.sleep(4)
+    r.m.shot("asked")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
+    until(lambda: model.steps and model.steps[-1]["action"] == "done", 240)
+    time.sleep(8)
+    r.m.shot("again")
+    print("told:", model.told, "\nsteps:", model.steps)
+    r.expect("parts" not in model.asked, "no model had to split the job")
+    r.expect(any("Type the month (this time it was" in q for q in model.said[before:]), "its steps are on the notepad")
+    r.expect(any("June 2026" in str(t.get("got")) for t in model.told), "it did it again, with the new month")
+
+
 SCENARIOS = {
+    "show": s_show,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,

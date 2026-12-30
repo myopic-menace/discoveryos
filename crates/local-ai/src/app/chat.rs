@@ -282,9 +282,11 @@ impl App {
                 c = c.push(way("mail-attachment-symbolic", "Add files", "Documents, pictures, sound", false, Some(Msg::Attach)));
                 c = c.push(way("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see", false, Some(Msg::Snap)));
                 c = c.push(way("video-x-generic-symbolic", "Tidy movies", "Clear names, and subtitles", false, Some(Msg::Sheet(Sheet::Movies))));
+                c = c.push(way("camera-video-symbolic", "Show it once", "Do a job while it watches, and it can repeat it", false, Some(Msg::ShowOnce)));
                 if self.can_research() {
                     c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }
+                c = c.push(way("accessories-dictionary-symbolic", "Lesson", "Short, from your library", self.chat.learning, Some(Msg::Lesson(super::lesson::Do::Mode))));
             }
             Popup::Voice => {
                 let recording = self.recording.is_some() || self.recording_kept || self.recorded.is_some();
@@ -483,7 +485,7 @@ impl App {
             top += h + 18.0;
         }
         drop(heights);
-        for card in [self.helpers_card(), self.plan_card(), self.computer_card(), self.offer_card(), self.skill_card()].into_iter().flatten() {
+        for card in [self.lesson_card(), self.helpers_card(), self.plan_card(), self.computer_card(), self.offer_card(), self.skill_card()].into_iter().flatten() {
             c = c.push(card);
         }
         scrollable(container(c).center_x(Length::Fill)).id(Id::new("chat")).height(Length::Fill)
@@ -908,7 +910,7 @@ impl App {
             }
         }
         let editor = text_editor(&self.draft)
-            .placeholder(if heard { "Ask about it, or send it as it is for notes" } else if self.chat.msgs.is_empty() { "Ask anything" } else { "Reply" })
+            .placeholder(if heard { "Ask about it, or send it as it is for notes" } else if self.chat.learning { "What do you want to learn about?" } else if self.chat.lesson.as_ref().is_some_and(|l| l.open.is_some()) { "Ask about this lesson" } else if self.chat.msgs.is_empty() { "Ask anything" } else { "Reply" })
             .on_action(Msg::Draft)
             .size(ui::px(READ))
             .padding(6)
@@ -923,6 +925,9 @@ impl App {
         // While it is on it stands beside the +, to be seen and switched off.
         if self.chat.research && self.can_research() {
             r = r.push(with_icon("system-search-symbolic", "Research", true, Some(Msg::Research)));
+        }
+        if self.chat.learning {
+            r = r.push(with_icon("accessories-dictionary-symbolic", "Lesson", true, Some(Msg::Lesson(super::lesson::Do::Mode))));
         }
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         let hint = match self.voice.as_ref().map(|v| v.phase) {

@@ -653,7 +653,9 @@ impl App {
             }
             let mut form = Column::new().spacing(14);
             form = form.push(bold(if f.was.is_some() { "Change the skill" } else { "A new skill" }));
-            if f.from.is_some() {
+            if f.shown && f.was.is_none() {
+                form = form.push(body("Written down from what you just did. Read the steps through and change what isn't right. What is in brackets was so this time, and can be something else next time. Passwords aren't in it. It's kept only when you press Save."));
+            } else if f.from.is_some() {
                 form = form.push(body("Written down from your chat. Change anything you like; it's kept only when you press Save."));
             }
             form = form.push(boxed("Name", "Like Plain letter", &f.name, Msg::SkillName));
@@ -665,15 +667,20 @@ impl App {
             if let Some(e) = &f.error {
                 form = form.push(body(e.clone()).tone(Tone::Warn));
             }
-            form = form.push(row![fill(), btn("Cancel", Some(Msg::SkillCancel)), go("Save", Some(Msg::SkillSave))].spacing(8).align_y(Alignment::Center));
+            form = form.push(row![fill(), btn("Cancel", Some(if f.shown && f.was.is_none() { sure("Throw these steps away?", "To get them back you'd have to show the job again.", "Throw away", Msg::SkillCancel) } else { Msg::SkillCancel })), go("Save", Some(Msg::SkillSave))].spacing(8).align_y(Alignment::Center));
             c = c.push(section("", vec![form.into()]));
             return c.into();
+        }
+        if let Some(s) = self.showing.as_ref().filter(|s| s.writing) {
+            let words = column![bold("Writing down what you did"), small(format!("{}. The pictures are looked at on this computer only, and aren't kept.", s.words))].spacing(4);
+            c = c.push(section("", vec![ui::beside(self.narrow(), words.width(Length::Fill).into(), Some(btn("Stop", Some(Msg::ShowStop)))).into()]));
         }
         c = c.push(body("Your own way of doing a kind of job, like what goes in your weekly review. When a request fits a skill, Local AI follows its steps. You can also say \u{201c}save this as a skill\u{201d} in a chat."));
         if let Some(n) = &self.skill_note {
             c = c.push(body(n.clone()).tone(Tone::Accent));
         }
         let skills = sk::all(&self.home);
+        let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if skills.is_empty() {
             rows.push(self.item("No skills yet", "Make one below, or add a skill folder you got from somewhere else.", None));
@@ -682,16 +689,20 @@ impl App {
             let on = !self.prefs.skills_off.contains(&k.name);
             let name = k.name.clone();
             let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
+            let shown = shown.iter().any(|s| s.name == k.name);
+            if shown {
+                btns = btns.push(icon_btn("media-playback-start-symbolic", "Do it", false, Some(Msg::SkillRun(k.name.clone()))));
+            }
             btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::SkillEdit(k.name.clone()))));
             if !k.builtin {
                 btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", sk::title(&k.name)), "Its steps are gone for good.", "Remove", Msg::SkillRemove(k.name.clone())))));
             }
             btns = btns.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
-            let who = if k.builtin { "Came with DiscoveryOS. " } else { "" };
+            let who = if k.builtin { "Came with DiscoveryOS. " } else if shown { "You showed this. " } else { "" };
             rows.push(self.item(&sk::title(&k.name), format!("{who}{}", k.description), Some(btns.into())));
         }
         c = c.push(section("", rows));
-        c = c.push(row![btn("New skill", Some(Msg::SkillNew)), btn("Add a skill folder\u{2026}", Some(Msg::SkillAdd)), quiet("Open the skills folder", Some(Msg::SkillFolder))].spacing(8).align_y(Alignment::Center).wrap());
+        c = c.push(row![go("Show it once", self.showing.is_none().then_some(Msg::ShowOnce)), btn("New skill", Some(Msg::SkillNew)), btn("Add a skill folder\u{2026}", Some(Msg::SkillAdd)), quiet("Open the skills folder", Some(Msg::SkillFolder))].spacing(8).align_y(Alignment::Center).wrap());
         c = c.push(section("", vec![switch("Offer to save a skill", "After a job that took many steps, a card asks whether to write down how it was done", !self.prefs.skill_offers_off, Some(Msg::SkillOffers))]));
         if !self.prefs.tool_on("skills") {
             c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));
