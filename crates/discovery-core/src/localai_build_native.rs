@@ -34,7 +34,7 @@ pub fn ready(home: &Path, kind: Kind) -> bool {
 pub fn how(home: &Path, kind: Kind) -> String {
     match kind {
         Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\nDates, months and days between are chrono's work (add `chrono` to Cargo.toml), never worked out by hand.\n", // The first kit says to change main.rs, which is laid down here.
-            k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + &STEPS.replace(IN_IT, BESIDE_IT),
+            k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + &STEPS.replace(IN_IT, BESIDE_IT) + "\n" + NO_LISTS,
         _ => droid::ready(home).map(|k| format!("{}\n\n{}\n", k.howto().split("\n## The commands").next().unwrap_or("").trim(), k.limits())).unwrap_or_default() + &steps(),
     }
 }
@@ -42,6 +42,9 @@ pub fn how(home: &Path, kind: Kind) -> String {
 /// How a test finds a field: Android's kit knows it by its hint as well.
 const IN_IT: &str = "the words beside or in the field";
 const BESIDE_IT: &str = "the words beside or over the field, so give each field such words and not only a placeholder (`settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it); only a search field goes by the words in it";
+
+/// The kit's `look` neither sees nor opens a dropdown.
+const NO_LISTS: &str = "A test can't see or open a `dropdown`. For up to five choices use buttons in a row, the chosen one `button::suggested` and the others `button::standard`: quicker for the person, and a test can press them. Leave a dropdown's choice out of the tests.";
 
 /// A step that fills in the search field by the words in it, which is all
 /// that such a field has. When it's the only field in the window, that's it.
@@ -755,7 +758,8 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
                     // types. Said once, however many tests trip over it.
                     let said = t.failed.iter().any(|(_, w)| w.contains(FIELDS));
                     let label = if e.contains("no field \"") && !e.contains("no field \"1") && !said { " (A field goes by the words beside or over it, not by its placeholder. A person needs those words too once it's filled in: `settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it.)" } else { "" };
-                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}")))
+                    let list = if e.contains("\": nothing says \"") && f.iter().any(|(n, x)| n != "src/main.rs" && n.ends_with(".rs") && x.contains("dropdown(")) && !t.failed.iter().any(|(_, w)| w.contains(NO_LISTS)) { format!(" ({NO_LISTS})") } else { String::new() };
+                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}{list}")))
                 }
             }
             picture(&mut t);
