@@ -5,6 +5,7 @@ use cosmic::iced::widget::{column, row};
 
 /// What the Rust kit is for, and what it can't do, on its card.
 const RUST_KIT: &str = "Everything to build COSMIC apps in Rust without internet: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
+const ANDROID_KIT: &str = "Everything to build Android apps without internet, in Java with Android's own parts. It makes new apps, changes ones you already have, and opens them without a phone to see how they look.";
 
 impl App {
     /// A row with what it is and its control, beside or under it.
@@ -408,6 +409,7 @@ impl App {
                 ]));
                 c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
                 c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
+                c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;

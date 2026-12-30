@@ -327,12 +327,24 @@ public class Kit {
         List<String> cmd = new ArrayList<>(List.of(java(), "-Xmx2g", "-XX:TieredStopAtLevel=1", "-Djava.awt.headless=true",
             "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED", "--add-opens=java.base/java.net=ALL-UNNAMED",
             "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED",
-            "-Drobolectric.offline=true", "-Drobolectric.dependency.dir=" + ROOT.resolve("android-all"), "-Drobolectric.logging=stderr", "-Dlook.pack=" + p.pack, "-cp", cp, "LookMain"));
+            "-Drobolectric.offline=true", "-Drobolectric.dependency.dir=" + ROOT.resolve("android-all"), "-Drobolectric.logging=stderr", "-Dlook.pack=" + p.pack, "-Djava.io.tmpdir=" + drawing(p), "-cp", cp, "LookMain"));
         cmd.addAll(args);
         var r = run(cmd, p.dir, Map.of(), 240);
         String said = r.said.lines().filter(l -> l.startsWith("LOOK ")).map(l -> l.substring(5)).collect(Collectors.joining("\n"));
         System.out.println(said.isEmpty() ? "It couldn't be opened here:\n" + r.said.lines().limit(30).collect(Collectors.joining("\n")) : said);
         return r.code == 0 && !said.isEmpty() ? 0 : 1;
+    }
+
+    /**
+     * What Android draws with (fonts and such, 190 MB) was unpacked once, as
+     * the last step of getting the kit. Without this it is written anew for
+     * every picture.
+     */
+    static Path drawing(Project p) throws IOException {
+        String name = "robolectric-nativeruntime-assets";
+        Path tmp = p.out.resolve("tmp"), to = Files.createDirectories(tmp.resolve(name)), had = ROOT.resolve("drawing").resolve(name);
+        if (Files.isDirectory(had)) try (Stream<Path> s = Files.list(had)) { for (Path f : s.filter(Files::isDirectory).toList()) Files.createSymbolicLink(to.resolve(f.getFileName()), f); }
+        return tmp;
     }
 
     // ---- small helpers ----
