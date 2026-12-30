@@ -393,13 +393,16 @@ pub fn read_pin(root: &Path) -> Option<Day> {
     util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s))
 }
 
-/// The running version's package date. When its own note is gone, the record
-/// of versions has it too, and the version prepared from it gets a new note:
-/// without that no update could ever be prepared again.
+/// The package date of a system in `root`: a version, or a copy of it taken
+/// for undo. When its own note is gone, the record of versions has it too,
+/// and what is prepared from it gets a new note: without that no update could
+/// ever be prepared again.
+pub fn pin_of(l: &Layout, root: &Path, version: &str) -> Option<Day> {
+    read_pin(root).or_else(|| State::load(l).meta(version).and_then(|m| Day::parse(&m.pin)))
+}
+
 fn pin_of_running(l: &Layout, booted: &str) -> Result<Day> {
-    read_pin(&l.version_root(booted))
-        .or_else(|| State::load(l).meta(booted).and_then(|m| Day::parse(&m.pin)))
-        .ok_or_else(|| Error("the running system has no package date recorded (/etc/discovery/pin)".into()))
+    pin_of(l, &l.version_root(booted), booted).ok_or_else(|| Error("the running system has no package date recorded (/etc/discovery/pin)".into()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
