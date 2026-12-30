@@ -899,6 +899,8 @@ fn parts(text: &str) -> Vec<(String, usize, usize)> {
         let name = if line.starts_with("addScreen(") {
             // One screen from another by its id.
             l[i..].iter().take(4).find_map(|x| x.split_once("id:")).and_then(|x| x.1.split(['\'', '"', '`']).nth(1)).map(|n| format!("screen {n}"))
+        } else if line.starts_with("impl") && line.ends_with('{') {
+            Some(line.to_string())
         } else {
             words.iter().position(|w| ["function", "const", "let", "var", "class", "fn", "struct", "enum", "trait", "static", "type"].contains(w)).filter(|k| *k < 4).and_then(|k| words.get(k + 1)).map(|n| n.to_string())
         };
@@ -920,11 +922,25 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
     let lines: Vec<&str> = body.lines().collect();
     let mut t: Vec<String> = file.lines().map(String::from).collect();
     let mut hit = 0;
+    // "The rest stays" inside of one: put in, the rest would be gone.
+    let cut = |l: &str| {
+        let l = l.trim().to_lowercase();
+        ["//", "/*", "#"].iter().any(|c| l.starts_with(c)) && (l.contains("...") || l.contains('\u{2026}')) && ["existing", "rest", "unchanged", "same", "as before"].iter().any(|w| l.contains(w))
+    };
+    if new.iter().any(|(_, a, b)| lines[*a..*b].iter().any(|l| cut(l))) {
+        return None;
+    }
+    let does = |l: &[String]| -> Vec<String> { l.iter().filter_map(|x| x.trim_start().trim_start_matches("pub ").strip_prefix("fn ")?.split(['(', '<']).next().map(String::from)).collect() };
     for (name, a, b) in &new {
         let with: Vec<String> = lines[*a..*b].iter().map(|s| s.to_string()).collect();
         let at: Vec<(String, usize, usize)> = parts(&t.join("\n")).into_iter().filter(|p| p.0 == *name).collect();
         match at.as_slice() {
             [(_, x, y)] => {
+                // Only some of what a type can do, so not all of it again.
+                let now = does(&with);
+                if name.starts_with("impl") && does(&t[*x..*y]).iter().any(|f| !now.contains(f)) {
+                    return None;
+                }
                 t.splice(*x..*y, with);
                 hit += 1;
             }
