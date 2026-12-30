@@ -5267,7 +5267,7 @@ mod tests {
         let find = |w: &str| search_list(&home, w, list_chats(&home), 60, &AtomicBool::new(false)).pop().map(|x| x.1);
         assert_eq!(find("daily").as_deref(), Some("What to do Water the basil daily"));
         // The words from the chat, not its name once more.
-        assert_eq!(find("basil").as_deref(), Some("now? What to do Water the basil daily"));
+        assert_eq!(find("basil").as_deref(), Some("What now? What to do Water the basil daily"));
         assert_eq!(find("balcony").as_deref(), Some(""));
         assert_eq!(pull_words("Couldn't connect (7): curl: (7) Failed to connect", "m").matches("curl").count(), 0);
         let _ = fs::remove_dir_all(&home);
