@@ -28,6 +28,9 @@ fastfetch
 plymouth
 zram-generator
 networkmanager
+# Hands out addresses on a hotspot this computer makes (5.168); without it
+# NetworkManager can't start one
+dnsmasq
 wireless-regdb
 bluez
 firewalld

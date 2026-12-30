@@ -4,7 +4,7 @@
 # (the test "tab_completion_knows_every_command"): keep one word per choice.
 _discovery() {
     local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-} sub=${COMP_WORDS[2]:-} words=""
-    local commands="status update back undo history restore apps app-drive backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon library report mic keyring"
+    local commands="status update back undo history restore apps app-drive backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon library report mic keyring tv"
     local fixes="usb-wait boot-entry desktop-session steam-twice steam app-store apps android-store mouse sleep drive-names drive-open bring-back old-versions sign-startup power-saver"
     local designs="orbit horizon koi"
     if ((COMP_CWORD == 1)); then
@@ -37,6 +37,7 @@ _discovery() {
             about) words="--all" ;;
             report) words="--open" ;;
             mic) words="test fix use" ;;
+            tv) words="on off status name password band" ;;
             dictate) words="start stop status setup" ;;
             keyring) words="reset" ;;
             apps) words="--retry" ;;
@@ -51,6 +52,7 @@ _discovery() {
             "mouse set") words="mx3 mx4 pebble" ;;
             "space free") words="--trash" ;;
             "undo settings") words="--list" ;;
+            "tv band") words="older faster" ;;
         esac
     fi
     # Words that take a file or a folder: let Tab finish its name.

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone target="ACCEPT">
+  <short>TV hotspot</short>
+  <description>The Wi-Fi this computer makes for a TV (discovery tv). Devices on it may get an address, look up names, find Jellyfin and play from it. Nothing else on this computer can be reached. A network cable's internet is passed on, as NetworkManager does for every hotspot.</description>
+  <rule priority="32767">
+    <reject/>
+  </rule>
+  <protocol value="icmp"/>
+  <service name="dhcp"/>
+  <service name="dns"/>
+  <port port="8096" protocol="tcp"/>
+  <port port="7359" protocol="udp"/>
+</zone>

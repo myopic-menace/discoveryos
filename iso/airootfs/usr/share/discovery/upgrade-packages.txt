@@ -6,3 +6,4 @@ wl-clipboard
 orca
 espeak-ng
 xorg-xrdb
+dnsmasq
