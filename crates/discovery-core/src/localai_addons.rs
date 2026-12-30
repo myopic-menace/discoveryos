@@ -13,6 +13,7 @@
 //!              the text reader and picture decoder it needs
 //!   phone/     SimpleX's library, for messages from the person's phone
 //!   rust/      Forge's offline Rust kit (localai_kit)
+//!   android/   Forge's offline Android kit (localai_kit_android)
 
 use crate::util;
 use std::fs;
@@ -69,16 +70,21 @@ pub fn left(home: &Path, a: &Addon) -> u64 {
 }
 
 pub(crate) fn left_in(d: &Path, a: &Addon) -> u64 {
-    a.parts.iter().filter(|p| !stamp(d, p).is_some_and(|s| s.exists())).map(|p| p.bytes).sum()
+    let here = |p: &Part| match p.unpack {
+        Unpack::Keep(n) => fs::metadata(d.join(n)).is_ok_and(|m| m.len() == p.bytes),
+        _ => stamp(d, p).is_some_and(|s| s.exists()),
+    };
+    a.parts.iter().filter(|p| !here(p)).map(|p| p.bytes).sum()
 }
 
 /// The keys of Forge's kits.
-pub const KITS: [&str; 1] = ["rust"];
+pub const KITS: [&str; 2] = ["rust", "android"];
 
 /// One of Forge's kits by its key: what an app is built with, without internet.
 pub fn kit(key: &str) -> Option<Addon> {
     match key {
         "rust" => Some(crate::localai_kit::addon()),
+        "android" => Some(crate::localai_kit_android::addon()),
         _ => None,
     }
 }
@@ -555,6 +561,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
             "pictures" => picture_model_here(home, &picture_model(home)) && picture_engine(home).exists(),
             "phone" => phone_library(home).exists(),
             "rust" => crate::localai_kit::whole(&dir(home, key)),
+            "android" => crate::localai_kit_android::whole(&dir(home, key)),
             _ => true,
         }
 }
@@ -654,6 +661,12 @@ fn part_name(p: &Part) -> String {
     p.url.rsplit('/').next().unwrap_or("part").to_string()
 }
 
+/// The same file from another official place. Maven Central turns people away
+/// for some minutes after many files; Google keeps a copy of all of it.
+fn mirror(url: &str) -> Option<String> {
+    url.strip_prefix("https://repo1.maven.org/maven2/").map(|p| format!("https://maven-central.storage-download.googleapis.com/maven2/{p}"))
+}
+
 /// Fetch, check and unpack an add-on. `progress(done, total)` in bytes.
 /// A download that was cut short carries on from where it stopped next time.
 pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
@@ -707,7 +720,14 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             Unpack::Merge { .. } => merged(p),
         };
         if !done_already {
-            let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
+            // All of it may be here already, when it was unpacking that broke
+            // off. Asking for "the rest" of a whole file is an error to some.
+            let whole = fs::metadata(&file).is_ok_and(|m| m.len() == p.bytes);
+            let mut get = |url: &str| util::download_carrying_on(&file, 5, true, || fetch(url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0);
+            let mut code = if whole { 0 } else { get(&p.url)? };
+            if let Some(other) = mirror(&p.url).filter(|_| code != 0 && code != 23 && !stop.load(Ordering::Relaxed)) {
+                code = get(&other)?;
+            }
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }

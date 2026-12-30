@@ -76,6 +76,7 @@ pub mod localai_extras;
 pub mod localai_import;
 pub mod localai_index;
 pub mod localai_kit;
+pub mod localai_kit_android;
 pub mod localai_mcp;
 pub mod localai_online;
 pub mod localai_today;
@@ -189,7 +190,7 @@ Extras:
   discovery ai schedule          List the jobs Local AI does at set times
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery ai models move FOLDER  Move the models to another folder; new ones go there too
-  discovery ai kit               Whether Forge's offline Rust kit is here (add: rust get, or rust remove)
+  discovery ai kit [rust|android] [get|remove]  What building apps without internet takes
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model

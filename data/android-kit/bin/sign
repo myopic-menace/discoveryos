@@ -1,0 +1,5 @@
+#!/bin/sh
+# Signs an app with a key it is given (tool/Sign.java).
+kit="$(dirname "$(dirname "$(readlink -f "$0")")")"
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS CLASSPATH
+exec "$kit/jdk/bin/java" -Xmx1g -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -cp "$kit/tool/sign:$kit/apksig.jar" Sign "$@"
