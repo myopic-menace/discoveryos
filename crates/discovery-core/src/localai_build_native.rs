@@ -359,7 +359,7 @@ fn proposed(json: &str, f: &Files) -> (usize, Files) {
         errors += 1;
         let one = m["children"].as_array().into_iter().flatten().find_map(|c| {
             let words = c["message"].as_str()?.to_lowercase();
-            let safe = ["lifetime", "consider importing", "consider borrowing", "consider mutably borrowing", "to be mutable", "consider cloning", "dereferenc"].iter().any(|w| words.contains(w)) && !words.contains("similar name");
+            let safe = ["lifetime", "consider importing", "consider borrowing", "consider mutably borrowing", "to be mutable", "consider cloning", "dereferenc", "longer lived value"].iter().any(|w| words.contains(w)) && !words.contains("similar name");
             let mut all: Vec<(String, usize, usize, String)> = Vec::new();
             for s in c["spans"].as_array()?.iter().filter(|s| s["suggested_replacement"].is_string()) {
                 if s["suggestion_applicability"] != "MachineApplicable" && !(safe && s["suggestion_applicability"] == "MaybeIncorrect") {
@@ -391,6 +391,18 @@ fn proposed(json: &str, f: &Files) -> (usize, Files) {
     (errors, out)
 }
 
+/// Crates the code uses and Cargo.toml doesn't name: Cargo.toml with the
+/// kit's own line for each.
+fn with_crates(json: &str, cargo: &str, line: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut lines: Vec<String> = json.split("unlinked crate `").skip(1).filter_map(|r| r.split('`').next()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_')).filter_map(line).collect();
+    lines.sort();
+    lines.dedup();
+    // Named there already: something else is wrong with it.
+    lines.retain(|l| !cargo.lines().any(|c| c.split(['=', '.']).next().map(str::trim) == l.split(" =").next()));
+    let at = cargo.find("[dependencies]\n").map(|i| i + "[dependencies]\n".len()).filter(|_| !lines.is_empty())?;
+    Some(format!("{}{}\n{}", &cargo[..at], lines.join("\n"), &cargo[at..]))
+}
+
 /// An app that doesn't build, with what the compiler proposes put in, when
 /// fewer mistakes are left then. A model can think for half an hour about
 /// what the compiler has written out already.
@@ -402,7 +414,7 @@ pub(crate) fn put_right(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) 
     const JSON: &str = "cargo build --offline --quiet --message-format json > said.json; s=$?; grep -F '\"reason\":\"compiler-message\"' said.json; rm -f said.json; exit $s";
     let Some(kit) = localai_kit::ready(home) else { return Ok(None) };
     let (mut now, mut first, mut best) = (f.clone(), None, None);
-    for _ in 0..5 {
+    for _ in 0..6 {
         let w = lay_out(home, p, &now)?;
         let r = compiler(&kit, &w).run(&["sh", "-c", JSON], "", stop)?;
         if r.timed_out || stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -410,6 +422,12 @@ pub(crate) fn put_right(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) 
         }
         if r.ok {
             return Ok((now != *f).then_some(now));
+        }
+        // Always right to have, whatever comes to light behind it.
+        if let Some(c) = with_crates(&r.printed, &now["Cargo.toml"], &|n| kit.crate_line(n)).filter(|c| cargo_ok(home, p, c).is_ok()) {
+            now.insert("Cargo.toml".into(), c);
+            (first, best) = (None, Some((usize::MAX, now.clone())));
+            continue;
         }
         let (errors, next) = proposed(&r.printed, &now);
         // Broken off, or not the code's fault: nothing to count.
@@ -763,6 +781,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_crate_the_code_uses_is_named_in_cargo_toml() {
+        let line = |n: &str| (n == "chrono" || n == "serde").then(|| format!("{n} = \"1\""));
+        let said = "use of unresolved module or unlinked crate `chrono` … unlinked crate `chrono` … unlinked crate `rules` … unlinked crate `serde`";
+        let cargo = "[package]\nname = \"x\"\n\n[dependencies]\nserde = { version = \"1\" }\n\n[workspace]\n";
+        assert_eq!(with_crates(said, cargo, &line).unwrap(), cargo.replace("[dependencies]\n", "[dependencies]\nchrono = \"1\"\n"));
+        assert_eq!(with_crates("unlinked crate `rules`", cargo, &line), None);
+    }
+
     /// With the real kit, on a copy of an app that doesn't build:
     /// DISCOVERY_TRY_HOME=folder cargo test … put_right_for_real -- --ignored
     #[test]
@@ -775,12 +802,15 @@ mod tests {
         let t = std::time::Instant::now();
         let out = put_right(&home, &p, &f, &AtomicBool::new(false)).unwrap();
         println!("{:?}", t.elapsed());
-        let out = out.expect("nothing better");
+        let out = out.unwrap_or_else(|| f.clone());
         for (n, x) in out.iter().filter(|(n, x)| f.get(*n) != Some(*x)) {
-            for (a, b) in f[n].lines().zip(x.lines()).filter(|(a, b)| a != b) {
-                println!("{n}\n- {a}\n+ {b}");
+            for l in x.lines().filter(|l| !f[n].lines().any(|o| o == *l)) {
+                println!("{n} + {l}");
             }
         }
-        println!("{:?}", compile(&home, &p, &out, &AtomicBool::new(false)).unwrap());
+        match compile(&home, &p, &out, &AtomicBool::new(false)).unwrap() {
+            Ok(b) => println!("It builds: {}", b.display()),
+            Err(e) => println!("{e}"),
+        }
     }
 }
