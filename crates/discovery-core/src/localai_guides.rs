@@ -27,7 +27,7 @@ pub const KEYS: [&str; 3] = ["guide-web", "guide-cosmic", "guide-android"];
 const VERSION: &str = "1";
 const PACKED: [(&str, u64); 3] = [
     ("d93c6c4a8f383417507ce902919437f0a09ac10ce5eb5d6c287e659d63fe44ef", 153_600),
-    ("7d10960536228889935ac561286ea773698a767aa8092e45ab55d3ea26c89761", 51_200),
+    ("5fbd664d561199f32ed92cb8719ef7abbe4e5cedbf7cbfe75262bad3bf5c1a66", 51_200),
     ("15079e4eb868b737848514d36ed0291f1847d11373a9a48d226c85f5a7a40c98", 358_400),
 ];
 
