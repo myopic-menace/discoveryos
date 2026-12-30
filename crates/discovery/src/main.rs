@@ -7416,54 +7416,6 @@ fn ai_phone(home: &Path, rest: &[String]) -> Result<u8> {
     Ok(0)
 }
 
-/// Forge's kits without Local AI's window: `discovery ai kit [NAME get|remove]`.
-fn ai_kit(home: &Path, rest: &[String]) -> Result<u8> {
-    use discovery_core::localai_addons as addons;
-    let word = |i: usize| rest.get(i).map(|s| s.as_str());
-    let name = word(1).unwrap_or("rust");
-    let Some(a) = addons::kit(name) else { bail!("there is no kit called {name}: the kits are {}", addons::KITS.join(", ")) };
-    match word(2) {
-        None => {
-            let (left, takes) = (addons::left(home, &a), util::human_size(a.takes));
-            if addons::ready(home, a.key) {
-                println!("{}: ready, in {} (about {takes})", a.name, addons::dir(home, a.key).display());
-            } else if left == 0 {
-                println!("{}: downloaded, not made ready yet: discovery ai kit {name} get", a.name);
-            } else {
-                println!("{}: not here. {} to download, about {takes} on the drive: discovery ai kit {name} get", a.name, util::human_size(left));
-            }
-        }
-        Some("get") => {
-            if let Some(t) = a.terms.filter(|_| addons::left(home, &a) > 0) {
-                println!("{t}\n");
-                if !yes_no("Do you agree?", "Agree", "Not now")? {
-                    bail!("nothing was downloaded");
-                }
-            }
-            let mut said = u64::MAX;
-            addons::install(home, &a, &std::sync::atomic::AtomicBool::new(false), &mut |done, all| {
-                let pct = done * 100 / all.max(1);
-                if pct != said {
-                    said = pct;
-                    if pct < 100 {
-                        println!("  {pct}% of {}", util::human_size(all));
-                    } else {
-                        println!("Making it ready: this computer builds a first app with it. That can take some minutes, once.");
-                    }
-                }
-            })
-            .map_err(util::Error)?;
-            println!("{}: ready.", a.name);
-        }
-        Some("remove") => {
-            addons::remove(home, a.key);
-            println!("{}: removed.", a.name);
-        }
-        _ => bail!("use: discovery ai kit {name}, discovery ai kit {name} get, or discovery ai kit {name} remove"),
-    }
-    Ok(0)
-}
-
 /// The account behind sudo or pkexec, as numbers.
 fn calling_ids() -> Option<(u32, u32)> {
     let e = util::run_ok(&["getent", "passwd", &calling_user()?]).ok()?;
@@ -7599,6 +7551,54 @@ fn folder_in_waiting_update(at: &str) {
     }
 }
 
+/// Forge's kits without Local AI's window: `discovery ai kit [NAME get|remove]`.
+fn ai_kit(home: &Path, rest: &[String]) -> Result<u8> {
+    use discovery_core::localai_addons as addons;
+    let word = |i: usize| rest.get(i).map(|s| s.as_str());
+    let name = word(1).unwrap_or("rust");
+    let Some(a) = addons::kit(name) else { bail!("there is no kit called {name}: the kits are {}", addons::KITS.join(", ")) };
+    match word(2) {
+        None => {
+            let (left, takes) = (addons::left(home, &a), util::human_size(a.takes.max(a.bytes())));
+            if addons::ready(home, a.key) {
+                println!("{}: ready, in {} (about {takes})", a.name, addons::dir(home, a.key).display());
+            } else if left == 0 {
+                println!("{}: downloaded, not made ready yet: discovery ai kit {name} get", a.name);
+            } else {
+                println!("{}: not here. {} to download, about {takes} on the drive: discovery ai kit {name} get", a.name, util::human_size(left));
+            }
+        }
+        Some("get") => {
+            if let Some(t) = a.terms.filter(|_| addons::left(home, &a) > 0) {
+                println!("{t}\n");
+                if !yes_no("Do you agree?", "Agree", "Not now")? {
+                    bail!("nothing was downloaded");
+                }
+            }
+            let mut said = u64::MAX;
+            addons::install(home, &a, &std::sync::atomic::AtomicBool::new(false), &mut |done, all| {
+                let pct = done * 100 / all.max(1);
+                if pct != said {
+                    said = pct;
+                    if pct < 100 {
+                        println!("  {pct}% of {}", util::human_size(all));
+                    } else {
+                        println!("Making it ready: this computer builds a first app with it. That can take some minutes, once.");
+                    }
+                }
+            })
+            .map_err(util::Error)?;
+            println!("{}: ready.", a.name);
+        }
+        Some("remove") => {
+            addons::remove(home, a.key);
+            println!("{}: removed.", a.name);
+        }
+        _ => bail!("use: discovery ai kit {name}, discovery ai kit {name} get, or discovery ai kit {name} remove"),
+    }
+    Ok(0)
+}
+
 fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::ai::{self, Settings};
     // Local AI is Ollama plus DiscoveryOS's own chat app (5.83); Open WebUI only where it was set up before.
@@ -7670,7 +7670,9 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Some("npm") => "npm",
             // Proton Mail's Bridge, for Local AI's check-ins (5.130).
             Some("bridge") => "protonmail-bridge",
-            _ => bail!("say which: discovery ai tool-helper uv (or npm, or bridge)"),
+            // GitHub's own sign-in, for saving private apps' code (Forge).
+            Some("gh") => "github-cli",
+            _ => bail!("say which: discovery ai tool-helper uv (or npm, bridge or gh)"),
         };
         return as_root(args, || {
             let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", pkg])?;

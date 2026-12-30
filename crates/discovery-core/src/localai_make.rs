@@ -727,7 +727,7 @@ fn changed_lines(before: &str, after: &str) -> String {
 
 /// Swap one passage. It must be there exactly once; spaces at the ends of
 /// lines and how far lines are set in don't have to match.
-fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
+pub(crate) fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
     if find.trim().is_empty() {
         return Err("the text to find is empty.".into());
     }

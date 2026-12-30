@@ -1,0 +1,95 @@
+# Forge's guides (data/forge): every example is built, opened and used as a
+# person would, then the guides are packed. When data/forge/VERSION names one
+# that isn't out yet, main puts it in a release of its own, forge-guides-N,
+# which `discovery upgrade` ignores. One that is out is never replaced.
+name: Forge guides
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['data/forge/**', 'data/rust-kit/starter/**', 'data/android-kit/**', 'crates/discovery-core/assets/build/**', 'crates/discovery-core/src/localai_guides.rs', 'tools/try-*-guide.py', 'tools/pack-forge-guides.py', '.github/workflows/forge-guides.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-guides-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/try-web-guide.py --pictures pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: web, path: pictures, retention-days: 7 }
+
+  cosmic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/forge-guide
+          key: forge-cosmic-${{ hashFiles('data/rust-kit/Cargo.lock', 'data/rust-kit/RUST') }}-${{ hashFiles('data/forge/cosmic/**') }}
+          restore-keys: forge-cosmic-${{ hashFiles('data/rust-kit/Cargo.lock', 'data/rust-kit/RUST') }}-
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev libasound2-dev >/dev/null
+          v="$(cat data/rust-kit/RUST)"; rustup toolchain install "$v" --profile minimal
+          CARGO="cargo +$v" python3 tools/try-cosmic-guide.py --pictures pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: cosmic, path: pictures, retention-days: 7 }
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      # The very kit Forge uses, fetched and made ready the way Local AI does.
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends bubblewrap libarchive-tools >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo build -q -p discovery
+          echo y | target/debug/discovery ai kit android get
+          KIT="$HOME/.local/share/discovery/local-ai-addons/android" python3 tools/try-android-guide.py --pictures pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android, path: pictures, retention-days: 7 }
+
+  pack:
+    needs: [web, cosmic, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack them, the same as localai_guides.rs says
+        run: python3 tools/pack-forge-guides.py out --check | tee summary.txt; exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Publish a new version
+        if: github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          v="$(cat data/forge/VERSION)"; tag="forge-guides-$v"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is out already"; exit 0; fi
+          {
+            echo "Examples and ready pieces that help Forge, the part of Local AI that builds apps."
+            echo
+            echo "DiscoveryOS gets these by itself: Local AI, Settings. There is nothing to download by hand. The font Jost in them is under the SIL Open Font License, which is in them."
+            echo
+            echo '```'; cat summary.txt; echo '```'
+          } > notes.md
+          gh release create "$tag" --latest=false --target "$GITHUB_SHA" --title "Forge's guides $v" --notes-file notes.md out/forge-guide-*.tar

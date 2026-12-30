@@ -10,6 +10,7 @@ mod keys;
 mod lesson;
 mod marks;
 mod models;
+mod forge;
 mod movies;
 mod place;
 mod settings;
@@ -87,6 +88,7 @@ pub enum Tab {
     General,
     Models,
     Tools,
+    Forge,
     Skills,
     Schedules,
     Drop,
@@ -98,10 +100,11 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, &str); 12] = [
+const TABS: [(Tab, &str, &str); 13] = [
     (Tab::General, "General", "emblem-system-symbolic"),
     (Tab::Models, "Models", "package-x-generic-symbolic"),
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
+    (Tab::Forge, "Forge", "applications-engineering-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
     (Tab::Drop, "Drop folder", "folder-download-symbolic"),
@@ -463,6 +466,7 @@ pub enum Msg {
     Pulled(PullEvent),
     PullStop,
     Place(place::PlaceMsg),
+    Forge(forge::ForgeMsg),
     Movies(movies::MoviesMsg),
     RemoveModel(String),
     Removed(Result<(), String>),
@@ -921,6 +925,7 @@ pub struct App {
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     place: place::Place,
+    forge: forge::Forge,
     movies: movies::Movies,
     /// A folder picked for the models, and what it would mean.
     place_ask: Option<(PathBuf, discovery_core::localai_place::Look)>,
@@ -1130,6 +1135,7 @@ impl App {
             pull_name: String::new(),
             pulling: None,
             place: Default::default(),
+            forge: Default::default(),
             movies: Default::default(),
             place_ask: None,
             moving: None,
@@ -1271,6 +1277,10 @@ impl App {
             // Pictures got with an older build: the newer picture maker (small) by itself (5.104).
             t = Task::batch([t, Task::done(Msg::PicGet(addons::picture_model(&a.home).key))]);
         }
+        if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            let h = a.home.clone();
+            std::thread::spawn(move || addons::mend_kits(&h));
+        }
         a.first_icon();
         a.today = td::load(&a.home);
         a.account = td::account(&a.home);
@@ -1311,6 +1321,7 @@ impl App {
                         "settings-checkins" => Tab::Checkins,
                         "settings-phone" => Tab::Phone,
                         "settings-skills" => Tab::Skills,
+                        "settings-forge" => Tab::Forge,
                         "settings-schedules" => Tab::Schedules,
                         "settings-drop" => Tab::Drop,
                         "settings-data" => Tab::Data,
@@ -2876,7 +2887,11 @@ impl App {
             Msg::Link(u) if link_opens(u.as_str()) => open(u.as_str()),
             Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
             Msg::OpenFile(f) if !Path::new(&f).exists() => self.notice = Some("That file isn't there any more. It may have been moved or deleted.".into()),
-            Msg::OpenFile(f) => open(&f),
+            Msg::OpenFile(f) => match discovery_core::localai_build::made_as(&self.home, Path::new(&f)) {
+                Some(id) => crate::run_app::start(&id),
+                None if discovery_core::localai_extras::is_kept_app(&self.home, Path::new(&f)) => crate::run_app::page(&f),
+                None => open(&f),
+            },
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| match r {
                 Ok(to) => Msg::FileSaved(f.clone(), to),
                 Err(e) => Msg::Exported(Err(e)),
@@ -3249,6 +3264,7 @@ impl App {
                 return self.load_models();
             }
             Msg::Place(m) => return self.update_place(m),
+            Msg::Forge(m) => return self.update_forge(m),
             Msg::Movies(m) => return self.update_movies(m),
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
@@ -4543,6 +4559,9 @@ impl App {
                 }
                 self.plan_form.take_if(|f| !f.touched);
                 self.plan_note = None;
+                if t == Tab::Forge {
+                    return self.read_forge();
+                }
                 if t == Tab::Tools {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);

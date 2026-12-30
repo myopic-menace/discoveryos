@@ -99,6 +99,11 @@ pub struct Trail {
     /// Addresses the model gave to a tool that it may not open: handed back
     /// by that tool or read back from a file, they are still its own.
     made_up: Vec<String>,
+    /// The model that answers, for a tool that goes on with it.
+    pub model: Option<localai::Model>,
+    /// The end of this answer, said by the app itself: nothing is left for
+    /// the model to add.
+    pub last_words: Option<String>,
     /// What the model was sent, kept for a look over the answer (localai_check).
     pub keep_prompt: bool,
     pub prompt: Vec<Value>,
@@ -513,6 +518,9 @@ pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     // (5.143).
     let to_change = wanted.contains(&"changing") || crate::localai_make::any_to_change(ctx) || crate::localai_make::guide(ctx.chat).is_some();
     let all: Vec<Tool> = all.into_iter().filter(|x| x.name != "tidy_movies" || wanted.contains(&"movies")).filter(|x| to_change || !matches!(x.name.as_str(), "edit_file" | "page_to_android_app" | "look_in_file")).collect();
+    // The builder where an app comes up, or one was made here before.
+    let app = crate::localai_build::offered(ctx);
+    let all: Vec<Tool> = all.into_iter().filter(|x| app || x.name != "build_app").collect();
     // The meaning search is always at hand (5.122): questions about one's
     // own papers rarely use the words the router listens for.
     let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group) || x.name == "search_my_files").cloned().collect();
@@ -639,6 +647,10 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("make_book", "save", "Turn a PDF into an EPUB, a book for an e-reader app, with the PDF's own cover, its chapters and its pictures. The only way to make an EPUB. For a PDF in this chat, or one in the person's shared folders by its full path (search_files finds it).", obj(json!({ "pdf": s("The PDF's file name, or its full path; empty for the newest in this chat") }), &[]));
     }
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
+    {
+        let (what, params) = crate::localai_build::describe(ctx.home);
+        add("build_app", "save", &what, params);
+    }
     if ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image)) {
         add("read_document", "project", "Read more of a document attached in this chat: the parts about some words, or on from a character.", obj(json!({ "name": s("The document's name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
     }
@@ -1302,7 +1314,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "use_computer" => "computer",
         "run_command" => "terminal",
         "check_computer" | "fix_computer" => "fix",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" => "save",
+        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",
         "open_web_page" => "web",

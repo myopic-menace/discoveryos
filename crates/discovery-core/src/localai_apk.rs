@@ -563,7 +563,7 @@ fn manifest(b: &[u8], id: &str, name: &str, code: u32, needs: &[&str]) -> Option
 // ---------------------------------------------------------------- signing
 
 /// This computer's own key for apps, made the first time: (key, certificate).
-fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn key(home: &Path) -> Result<(PathBuf, PathBuf), String> {
     let d = localai::data_dir(home).join("android-key");
     let (k, c) = (d.join("key.pem"), d.join("cert.der"));
     if !util::have("openssl") {
@@ -640,6 +640,23 @@ fn sign(apk: &[u8], key: &(PathBuf, PathBuf)) -> Result<Vec<u8>, String> {
     let at = out.len() - 6;
     out[at..at + 4].copy_from_slice(&((list + block.len()) as u32).to_le_bytes());
     Ok(out)
+}
+
+/// Sign an app that may be signed already, with this key.
+pub(crate) fn sign_again(apk: &[u8], key: &(PathBuf, PathBuf)) -> Result<Vec<u8>, String> {
+    let end = apk.len().checked_sub(22).filter(|e| apk[*e..].starts_with(&[0x50, 0x4b, 5, 6])).ok_or("This isn't a whole app.")?;
+    let list = u32_at(apk, end + 16).filter(|l| *l <= end).ok_or("no list in the app")?;
+    let had = if list >= 24 && &apk[list - 16..list] == b"APK Sig Block 42" { u32_at(apk, list - 24).ok_or("a broken signature")? + 8 } else { 0 };
+    let from = list.checked_sub(had).ok_or("a broken signature")?;
+    let mut bare = [&apk[..from], &apk[list..]].concat();
+    let at = bare.len() - 6;
+    bare[at..at + 4].copy_from_slice(&(from as u32).to_le_bytes());
+    sign(&bare, key)
+}
+
+/// A sum as 64 small hex digits.
+pub(crate) fn sum_of(b: &[u8]) -> String {
+    sha256(&[b]).iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {

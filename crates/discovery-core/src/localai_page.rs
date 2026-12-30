@@ -445,6 +445,125 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
     Ok(l)
 }
 
+/// What came of trying an app out (see `try_out`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tried {
+    /// Script errors, and the line of the page each came from (from 0).
+    pub errors: Vec<(String, Option<usize>)>,
+    /// Scripts that can't be read at all: the script's name, and why.
+    pub unread: Vec<String>,
+    /// Tests that didn't pass: the test, why, and lines of the page it came by.
+    pub failed: Vec<(String, String, Vec<usize>)>,
+    pub passed: Vec<String>,
+    /// What a person would trip over, in plain words.
+    pub looks: Vec<String>,
+    /// Each main screen (a PNG), as it is after the last test.
+    pub pictures: Vec<Vec<u8>>,
+    /// A button that never comes back, or a page that stopped answering.
+    pub stuck: Option<String>,
+}
+
+/// Which scripts can't be read, by the name in data-file.
+const UNREAD: &str = r#"(() => {
+  const out = [];
+  for (const s of document.scripts) {
+    if (s.src || (s.type && !/javascript/.test(s.type))) continue;
+    try { new Function(s.textContent); } catch (e) {
+      const l = s.textContent.split('\n')[e.lineNumber - 3];
+      out.push((s.dataset.file || 'a script') + ', line ' + Math.max(1, e.lineNumber - 3) + ': ' + e.message + (l === undefined ? '' : ', at ' + l.trim().slice(0, 200)));
+    }
+  }
+  return JSON.stringify(out);
+})()"#;
+
+/// Go to the next main screen of an app made with the kit: its name.
+fn to_screen(n: usize) -> String {
+    format!("(() => {{ for (const d of document.querySelectorAll('dialog[open]')) d.close(); const b = document.querySelectorAll('#nav button')[{n}]; if (!b) return '[]'; b.click(); return JSON.stringify([b.innerText.trim()]); }})()")
+}
+
+/// Try an app out the way a person would: every test on a fresh page with
+/// nothing kept, then opened again with what the last test left, then a look
+/// at every main screen on a wide window and on a phone, then every button.
+pub fn try_out(html: &str, phone: bool, stop: &std::sync::atomic::AtomicBool) -> Result<Tried, String> {
+    let mut s = Session::start(html)?;
+    s.until = Instant::now() + Duration::from_secs(40);
+    let mut t = Tried::default();
+    let wide = |s: &mut Session| if phone { s.view(412, 860, 1.0) } else { s.view(1200, 800, 0.8) };
+    wide(&mut s)?;
+    s.open()?;
+    t.unread = s.list(UNREAD)?;
+    if !t.unread.is_empty() {
+        return Ok(t);
+    }
+    t.errors = std::mem::take(&mut s.errors);
+    if !t.errors.is_empty() {
+        return Ok(t);
+    }
+    let clear = "(async () => { localStorage.clear(); await new Promise(y => { const r = indexedDB.deleteDatabase('files'); r.onsuccess = r.onerror = r.onblocked = y; }); return '[]'; })()";
+    let names = s.list("window.TRY ? TRY.names() : '[]'")?;
+    for (i, name) in names.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        s.until = Instant::now() + Duration::from_secs(20);
+        s.list(clear)?;
+        s.open()?;
+        match s.list(&format!("TRY.run({i})")) {
+            Ok(f) if f.len() == 3 => {
+                let lines = f[2].split(' ').filter_map(|l| l.parse::<usize>().ok()).map(|l| l.saturating_sub(1)).collect();
+                t.failed.push((name.clone(), f[1].clone(), lines));
+            }
+            Ok(_) => t.passed.push(name.clone()),
+            Err(e) if e == "took too long" => {
+                t.stuck = Some(format!("During the test \u{201c}{name}\u{201d} the page stopped answering (a loop that never ends)."));
+                return Ok(t);
+            }
+            Err(e) => return Err(e),
+        }
+        // Errors a test itself reported aren't told twice.
+        let mut errs = std::mem::take(&mut s.errors);
+        errs.retain(|e| !t.failed.iter().any(|f| e.0.contains(&f.1) || f.1.contains(&e.0)) && !t.errors.contains(e));
+        t.errors.extend(errs);
+    }
+    // Opened again with what was kept: what breaks only the second time.
+    s.until = Instant::now() + Duration::from_secs(45);
+    s.open()?;
+    let mut again = std::mem::take(&mut s.errors);
+    again.retain(|e| !t.errors.contains(e));
+    t.errors.extend(again.into_iter().map(|(e, l)| (format!("{e} (when the app is opened again with entries kept)"), l)));
+    let mut n = 0;
+    loop {
+        let name = s.list(&to_screen(n))?;
+        if name.is_empty() && n > 0 || n > 7 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        let on = name.first().map(|x| format!("On the screen \u{201c}{x}\u{201d}: ")).unwrap_or_default();
+        let mut l = s.list(READ)?;
+        t.pictures.push(s.shot(false).unwrap_or_default());
+        s.view(390, 780, 1.0)?;
+        std::thread::sleep(Duration::from_millis(120));
+        l.extend(s.list(PHONE)?);
+        wide(&mut s)?;
+        t.looks.extend(l.into_iter().map(|p| format!("{on}{p}")));
+        if name.is_empty() {
+            break;
+        }
+        n += 1;
+    }
+    for k in 0..n.max(1) {
+        s.until = Instant::now() + Duration::from_secs(12);
+        s.list(&to_screen(k))?;
+        if matches!(s.list(PRESS), Err(e) if e == "took too long") {
+            t.stuck = Some("Pressing one of the buttons makes the page stop answering (a loop that never ends).".into());
+            break;
+        }
+    }
+    let late = std::mem::take(&mut s.errors);
+    t.errors.extend(late.into_iter().filter(|e| !e.0.contains("showModal")).map(|(e, l)| (format!("{e} (when every button is pressed in turn)"), l)));
+    Ok(t)
+}
+
 /// A square of a page, for an icon (a PNG twice as many dots across).
 pub fn icon(html: &str, width: u32) -> Result<Vec<u8>, String> {
     let mut s = Session::start(html)?;

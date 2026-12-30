@@ -15,6 +15,7 @@ mod near;
 mod bar;
 mod panel;
 mod rich;
+mod run_app;
 mod sight;
 mod ui;
 mod window;
@@ -27,6 +28,11 @@ fn main() {
         Some("--words") => words::run(),
         Some("--panel") => panel::run(),
         Some("--bar") => bar::run(),
+        Some("--open-page") => {
+            run_app::page(args.get(1).map(String::as_str).unwrap_or(""));
+            Ok(())
+        }
+        Some("--run-app") => run_app::run(args.get(1).map(String::as_str).unwrap_or("")),
         _ => app::run(&args),
     };
     if let Err(e) = done {

@@ -1,0 +1,175 @@
+'use strict';
+// The parts every app made by Local AI starts with. Each one is a property of
+// window that may be replaced, so an app's own name for something never clashes.
+(() => {
+  const K = window, D = document;
+  const put = (e, kids) => { for (const k of kids.flat(9)) if (k !== null && k !== undefined && k !== false && k !== true) e.append(k instanceof Node ? k : String(k)); return e; };
+  const h = (tag, props, ...kids) => {
+    const e = D.createElement(tag);
+    if (props !== null && props !== undefined && (typeof props !== 'object' || props instanceof Node || Array.isArray(props))) { kids.unshift(props); props = null; }
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'class' || k === 'className') e.className = v;
+      else if (k === 'style' && typeof v === 'object') for (const [a, b] of Object.entries(v)) a.startsWith('--') ? e.style.setProperty(a, b) : e.style[a] = b;
+      else if (k === 'html') e.innerHTML = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k === 'value' || k === 'checked' || k === 'selected' || k === 'disabled') e[k] = v;
+      else if (k === 'dataset') Object.assign(e.dataset, v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    put(e, kids);
+    if (tag === 'select' && props && props.value !== undefined) e.value = props.value;
+    return e;
+  };
+
+  // ---- pictures for buttons
+  const I = {
+    home: 'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z', add: 'M12 5v14M5 12h14', back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', close: 'M6 6l12 12M18 6L6 18', check: 'M5 13l4 4L19 7',
+    list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01', chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2', calendar: 'M4 6h16v15H4zM4 11h16M8 3v5M16 3v5', clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
+    settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2', search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', edit: 'M4 20l1-5L16 4l4 4L9 19z', trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',
+    heart: 'M12 20S4 15 4 9a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 6-8 11-8 11z', star: 'M12 3l2.8 5.8 6.2.9-4.5 4.4 1 6.3L12 17.5 6.500 20.400l1-6.300L3 9.700l6.200-.9z', book: 'M5 4h13a1 1 0 0 1 1 1v15H6a2 2 0 0 1-2-2V5a1 1 0 0 1 1-1zM4 18a2 2 0 0 1 2-2h13', music: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    play: 'M7 4l13 8-13 8z', pause: 'M8 5v14M16 5v14', forward: 'M5 5l9 7-9 7zM18 5v14', rewind: 'M19 5l-9 7 9 7zM6 5v14', photo: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01', folder: 'M3 6h7l2 2h9v11H3z', file: 'M6 3h8l4 4v14H6zM14 3v5h4', download: 'M12 4v11M7 11l5 5 5-5M4 20h16', upload: 'M12 16V5M7 9l5-5 5 5M4 20h16',
+    bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4', person: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c0-4 4-6 8-6s8 2 8 6', people: 'M9 5a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7zM2 20c0-4 3-6 7-6s7 2 7 6M16 5a3.500 3.500 0 0 1 0 7M18 14c3 .5 4 3 4 6', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', more: 'M12 5h.01M12 12h.01M12 19h.01',
+    drop: 'M12 3s7 8 7 12a7 7 0 0 1-14 0c0-4 7-12 7-12z', food: 'M6 3v8a2 2 0 0 0 4 0V3M8 13v8M17 3c-2 1-3 4-3 7h3zM17 3v18', walk: 'M13 4h.01M10 21l2-6-2-3 1-5 4 3 3 1M8 12l1-4 2-1M12 15l3 2 1 4', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1', moon: 'M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z', money: 'M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', pin: 'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', undo: 'M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-4', phone: 'M7 2h10v20H7zM11 19h2', tag: 'M3 3h9l9 9-9 9-9-9zM8 8h.01', help: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.8.4-1 1-1 1.700M12 17h.01',
+  };
+  const icon = name => { const s = D.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = D.createElementNS('http://www.w3.org/2000/svg', 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'icon'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', I[name] || I.grid); s.append(p); return s; };
+
+  // ---- what is kept
+  // Pages opened from a folder can share one store in a browser, so each app
+  // keeps its things under its own name.
+  const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
+  const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
+  const save = (key, value) => { try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
+  const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
+  const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
+  const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const keepFile = async (file, info) => { const f = { id: id(), name: file.name || 'file', type: file.type || '', size: file.size || 0, added: Date.now(), ...(info || {}), blob: file }; await inDb('readwrite', s => s.put(f)); const { blob, ...rest } = f; return rest; };
+  const keptFiles = async () => (await inDb('readonly', s => s.getAll())).map(({ blob, ...rest }) => rest).sort((a, b) => b.added - a.added);
+  const fileBlob = async i => ((await inDb('readonly', s => s.get(i))) || {}).blob || null;
+  const urls = new Map();
+  const fileUrl = async i => { if (!urls.has(i)) { const b = await fileBlob(i); if (!b) return ''; urls.set(i, URL.createObjectURL(b)); } return urls.get(i); };
+  const forgetFile = async i => { if (urls.has(i)) { URL.revokeObjectURL(urls.get(i)); urls.delete(i); } await inDb('readwrite', s => s.delete(i)); };
+  const pickFiles = (accept, many) => new Promise(yes => { const i = h('input', { type: 'file', accept: accept || null, multiple: !!many, style: { display: 'none' } }); i.onchange = () => { yes([...i.files]); i.remove(); }; i.oncancel = () => { yes([]); i.remove(); }; D.body.append(i); i.click(); });
+  const saveAs = (name, content) => {
+    if (typeof content === 'string' && K.Phone && K.Phone.saveFile) return K.Phone.saveFile(name, content);
+    const u = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type: 'text/plain' })), a = h('a', { href: u, download: name }); D.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 9000);
+  };
+
+  // ---- small parts
+  const button = (text, onclick, look, pic) => h('button', { type: 'button', class: 'btn ' + (look || ''), onclick }, pic ? icon(pic) : null, text);
+  const iconButton = (pic, label, onclick) => h('button', { type: 'button', class: 'round', 'aria-label': label, title: label, dataset: { sign: pic }, onclick: e => { e.stopPropagation(); onclick(e); } }, icon(pic));
+  const buttons = (...b) => h('div', { class: 'buttons' }, ...b);
+  const card = (title, ...kids) => {
+    const c = h('section', { class: 'card' }, title ? h('h2', null, title) : null, ...kids);
+    // A chart named like its card doesn't say its name twice.
+    for (const f of c.querySelectorAll('.drawn figcaption')) if (f.textContent === title) f.remove();
+    return c;
+  };
+  const row = o => { const e = h('div', { class: 'item' + (o.onclick ? ' tap' : ''), ...(o.onclick ? { role: 'button', tabindex: 0, onclick: o.onclick, onkeydown: k => { if ((k.key === 'Enter' || k.key === ' ') && k.target === e) { k.preventDefault(); o.onclick(k); } } } : {}) }, o.left ? h('div', { class: 'left' }, o.left) : null, h('div', { class: 'words' }, h('div', null, o.title), o.detail ? h('div', { class: 'soft' }, o.detail) : null), o.right ? h('div', { class: 'right' }, o.right) : null); return e; };
+  const list = (items, draw) => h('div', { class: 'list' }, items.map((x, i) => { const r = draw ? draw(x, i) : x; return r instanceof Node ? r : row(typeof r === 'object' && r ? r : { title: String(r) }); }));
+  const empty = (text, act, pic) => h('div', { class: 'empty' }, icon(pic || 'list'), h('p', null, text), act || null);
+  const stat = (number, label) => h('div', { class: 'stat' }, h('b', null, number), h('span', { class: 'soft' }, label));
+  const stats = (...s) => h('div', { class: 'stats' }, ...s);
+  const grid = (...s) => h('div', { class: 'grid' }, ...s);
+  const progress = (now, most) => h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': now, 'aria-valuemax': most }, h('i', { style: { width: Math.max(0, Math.min(100, most ? 100 * now / most : 0)) + '%' } }));
+  const chips = (choices, chosen, onpick) => h('div', { class: 'chips' }, choices.map(c => { const [v, t] = Array.isArray(c) ? c : [c, c]; return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(v === chosen), onclick: () => onpick(v) }, t); }));
+  const checkbox = (label, on, onchange) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!on, onchange: e => onchange(e.target.checked) }), label);
+  const chart = o => {
+    const pts = (o.points || []).filter(p => p.value !== null && p.value !== undefined && p.value !== '' && Number.isFinite(+p.value)), W = K.innerWidth && K.innerWidth < 560 ? 360 : 640, H = o.height || 220, L = 44, B = 26, T = 12, R = 12;
+    if (!pts.length) return empty(o.empty || 'Nothing to show yet.', null, 'chart');
+    const line = o.type !== 'bar', vs = pts.map(p => +p.value).concat(Number.isFinite(o.goal) ? [o.goal] : []);
+    let hi = Math.max(...vs), lo = line ? Math.min(...vs) : Math.min(0, ...vs); if (hi === lo) { hi += 1; if (line) lo -= 1; }
+    // Round numbers along the side, and never below nothing when nothing is.
+    const least = Math.min(...vs), rough = (hi - lo) / 3, ten = 10 ** Math.floor(Math.log10(rough)), step = [1, 2, 2.5, 5, 10].map(m => m * ten).find(m => m >= rough && (m >= 1 ? m % 1 === 0 : true)) || 10 * ten;
+    lo = Math.floor(lo / step + 1e-9) * step; hi = Math.ceil(hi / step - 1e-9) * step; if (least >= 0) lo = Math.max(0, lo);
+    const x = i => line ? L + (pts.length === 1 ? (W - L - R) / 2 : i * (W - L - R) / (pts.length - 1)) : L + (i + .5) * (W - L - R) / pts.length, y = v => T + (hi - v) * (H - T - B) / (hi - lo), n = v => Math.abs(v) >= 100 ? Math.round(v) : +v.toFixed(step < .1 ? 2 : 1), q = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+    let s = ''; for (let k = 0; lo + k * step <= hi + step / 1e6; k++) { const v = lo + k * step; s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${n(v)}</text>`; }
+    if (Number.isFinite(o.goal)) s += `<line x1="${L}" x2="${W - R}" y1="${y(o.goal)}" y2="${y(o.goal)}" stroke="var(--good)" stroke-width="2" stroke-dasharray="6 5"/>`;
+    if (line) s += `<polyline fill="none" stroke="var(--mark)" stroke-width="2.500" stroke-linejoin="round" points="${pts.map((p, i) => x(i) + ',' + y(+p.value)).join(' ')}"/>` + pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(+p.value)}" r="${pts.length > 40 ? 2 : 4}" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></circle>`).join('');
+    else { const w = Math.min(46, (W - L - R) / pts.length * .7); s += pts.map((p, i) => `<rect x="${x(i) - w / 2}" y="${Math.min(y(0), y(+p.value))}" width="${w}" height="${Math.abs(y(0) - y(+p.value))}" rx="4" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></rect>`).join(''); }
+    const each = Math.ceil(pts.length / Math.max(1, Math.min(8, Math.floor((W - L - R) / (Math.max(...pts.map(p => String(p.label ?? '').length)) * 7 + 10))))); s += pts.map((p, i) => i % each ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${q(p.label)}</text>`).join('');
+    const drawn = h('div', { html: `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${q(o.title || 'Chart')}">${s}</svg>` }).firstChild;
+    // Its name is seen too (card() leaves it out where it says the same).
+    return o.title ? h('figure', { class: 'drawn', style: { margin: 0 } }, h('figcaption', { class: 'soft' }, o.title), drawn) : drawn;
+  };
+
+  // ---- days, as 'YYYY-MM-DD'
+  const two = n => String(n).padStart(2, '0'), ymd = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()), asDate = d => d instanceof Date ? d : typeof d === 'number' ? new Date(d) : /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00:00') : new Date(d);
+  const today = () => ymd(new Date()), addDays = (d, n) => { const x = asDate(d); x.setDate(x.getDate() + n); return ymd(x); }, daysBetween = (a, b) => Math.round((asDate(ymd(asDate(b))) - asDate(ymd(asDate(a)))) / 864e5);
+  const niceDate = d => { const x = asDate(d); if (isNaN(x)) return ''; const n = daysBetween(today(), ymd(x)); return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(x.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+  const niceTime = d => asDate(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const lastDays = n => Array.from({ length: n }, (_, i) => addDays(today(), i - n + 1));
+  const mmss = s => { s = Math.max(0, Math.floor(s || 0)); const m = Math.floor(s / 60); return m >= 60 ? Math.floor(m / 60) + ':' + two(m % 60) + ':' + two(s % 60) : m + ':' + two(s % 60); };
+
+  // ---- questions and notes
+  const dialog = (...kids) => { const d = h('dialog', null, ...kids); d.addEventListener('close', () => d.remove()); d.addEventListener('click', e => { if (e.target === d) d.close(); }); D.body.append(d); d.showModal(); return d; };
+  let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); undo(); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
+  const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); onYes(); }, 'main')))); };
+  const form = (title, fields, values, onsave, more) => {
+    values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
+    const make = f => {
+      const v = values[f.name] ?? f.value ?? (f.type === 'checkbox' ? false : ''); let b;
+      if (f.type === 'checkbox') { b = h('input', { type: 'checkbox', name: f.name, checked: !!v }); boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'check' }, b, f.label); }
+      const p = { name: f.name, placeholder: f.placeholder || null };
+      if (f.type === 'select' || f.options) { b = h('select', p, (f.options || []).map(o => { const [a, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: a, selected: String(a) === String(v) }, t); })); }
+      else if (f.type === 'textarea') b = h('textarea', { ...p, value: v });
+      else b = h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
+      boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'field' }, f.label, b);
+    };
+    // Boxes with a `when` are there only while it holds.
+    const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
+    const done = e => {
+      e.preventDefault(); const out = { ...values };
+      for (const [n, [f, b]] of Object.entries(boxes)) {
+        if (whole[n].hidden) { out[n] = null; continue; }
+        const raw = f.type === 'checkbox' ? b.checked : typeof b.value === 'string' ? b.value.trim() : b.value;
+        if (f.required && raw === '') { wrong.textContent = f.label + ' is missing.'; b.focus(); return; }
+        if (f.type === 'number' && raw !== '') { const x = +raw; if (!Number.isFinite(x) || (f.min !== undefined && x < f.min) || (f.max !== undefined && x > f.max)) { wrong.textContent = f.label + (Number.isFinite(x) ? (f.min !== undefined && x < f.min ? ' must be at least ' + f.min + '.' : ' must be at most ' + f.max + '.') : ' must be a number.'); b.focus(); return; } out[n] = x; }
+        else out[n] = f.type === 'number' ? null : raw;
+      }
+      const no = onsave(out); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
+    };
+    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: sort, onchange: sort }, h('h2', null, title), fields.map(make), wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); more.remove(); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    sort(); return d;
+  };
+
+  // ---- screens
+  let all = [], now = null, given, past = [], after = [];
+  const say = e => { console.error(e); throw e; };
+  const draw = () => {
+    for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
+    const s = all.find(x => x.id === now); if (!s) return;
+    const old = D.getElementById('screen'), el = h('div', { id: 'screen' }), head = D.getElementById('head');
+    old.replaceWith(el); head.replaceChildren();
+    if (past.length) head.append(iconButton('back', 'Back', back));
+    const t = h('h1', null, typeof s.title === 'function' ? s.title(given) : s.title || s.name); head.append(t);
+    if (s.actions) {
+      const l = [s.actions(given)].flat().filter(Boolean), sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
+      head.append(...l.filter(b => !same(b)));
+      // Several with one sign can't be told apart: those get their words, in a row below.
+      const alike = l.filter(same); for (const b of alike) { b.className = 'btn'; b.replaceChildren(b.title); }
+      if (alike.length) el.append(h('div', { class: 'buttons', style: 'justify-content:flex-start' }, alike));
+    }
+    if (!past.length) head.append(iconButton('more', 'More', menu));
+    for (const b of D.querySelectorAll('#nav button')) b.dataset.id === (s.under || s.id) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+    try { const r = s.draw(el, given); if (r instanceof Node) el.append(r); else if (Array.isArray(r)) put(el, r); else if (r && r.then) r.then(x => { if (el.isConnected && x instanceof Node) el.append(x); else if (el.isConnected && Array.isArray(x)) put(el, x); }).catch(say); } catch (e) { say(e); }
+  };
+  const go = (to, data) => { const s = all.find(x => x.id === to); if (!s) throw new Error('There is no screen "' + to + '". There are: ' + all.map(x => x.id).join(', ')); if (s.hidden || s.under) past.push([now, given]); else past = []; now = to; given = data; draw(); D.getElementById('main').scrollTop = 0; };
+  const back = () => { const p = past.pop(); if (p) { [now, given] = p; draw(); } };
+  const redraw = () => { const m = D.getElementById('main'), y = m ? m.scrollTop : 0; draw(); if (m) m.scrollTop = y; };
+  const leaving = f => after.push(f);
+  const addScreen = s => { const i = all.findIndex(x => x.id === s.id); if (i >= 0) all[i] = s; else all.push(s); };
+  const start = first => {
+    const name = D.title;
+    D.getElementById('app')?.remove();
+    const tabs = all.filter(s => !s.hidden && !s.under);
+    const nav = h('nav', { id: 'nav' }, h('div', { class: 'name' }, name), tabs.map(s => h('button', { type: 'button', dataset: { id: s.id }, onclick: () => go(s.id) }, icon(s.icon), h('span', null, s.name))));
+    D.body.prepend(h('div', { id: 'app' }, tabs.length > 1 ? nav : null, h('main', { id: 'main' }, h('header', { id: 'head' }), h('div', { id: 'screen' }))));
+    past = []; go(first && all.some(s => s.id === first) ? first : (tabs[0] || all[0]).id);
+  };
+  const backup = () => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(PRE)) o[k.slice(PRE.length)] = localStorage.getItem(k); } saveAs(D.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-backup-' + today() + '.json', JSON.stringify({ app: D.title, kept: o })); toast('A copy of what you entered was saved.'); };
+  const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { for (const [k, x] of Object.entries(v.kept)) localStorage.setItem(PRE + k, x); location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
+  const menu = () => { const d = dialog(h('div', { class: 'in' }, h('h2', null, D.title), h('p', { class: 'soft' }, 'What you enter stays on this device.'), button('Save a copy of my entries', () => { d.close(); backup(); }, '', 'download'), button('Bring back a copy', () => { d.close(); restore(); }, '', 'upload'), buttons(button('Close', () => d.close(), 'quiet')))); };
+  Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
+})();
