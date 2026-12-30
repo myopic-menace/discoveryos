@@ -43,7 +43,6 @@ fn consider(c: &Chat, upto: usize, ask: &str, wanted: &BTreeSet<String>, hits: &
         // helper prompts or documents attached to the original question.
         if !m.user || m.not_theirs || m.text.len() > remaining || m.text.trim().is_empty() { continue; }
         remaining -= m.text.len();
-        if remaining == 0 { break; }
         let excerpt = if m.text.len() > MAX_QUOTE { about(&m.text, ask, MAX_QUOTE) } else { m.text.trim().to_string() };
         if excerpt.is_empty() { continue; }
         let score = terms(&excerpt).intersection(wanted).count();
@@ -114,7 +113,7 @@ pub(super) fn for_request(req: &Request, prefs: &Prefs, room: usize, stop: &Atom
     if !prefs.recall_chats || !prefs.offline || !prefs.tool_on("memory") || !prefs.extra_tools.is_empty() || req.model.online || req.model.id.starts_with(crate::localai_online::PREFIX) || req.chat.temporary || req.chat.exact || req.chat.phone || req.chat.spoken || !req.chat.parent.is_empty() || req.carry_on || stop.load(Ordering::Relaxed) {
         return String::new();
     }
-    let Some(q) = req.chat.msgs.last().filter(|m| m.user && !m.not_theirs) else { return String::new(); };
+    let Some(q) = req.chat.msgs.last().filter(|m| m.user && !m.not_theirs && m.attachments.is_empty()) else { return String::new(); };
     // Leave direct task execution to its usual path. Recall is for answering a
     // question, not for silently reviving an instruction from another chat.
     let actions = crate::localai_tools::route(&q.text);
