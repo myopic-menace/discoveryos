@@ -149,10 +149,10 @@ final class Parts {
         LinearLayout column = new LinearLayout(a);
         column.setOrientation(LinearLayout.VERTICAL);
         int side = Ui.dp(a, 20);
-        column.setPadding(side, side, side, 0);
+        column.setPadding(side, side, side, Ui.dp(a, 12));
         column.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-            v.setPadding(side + i.left, side + i.top, side + i.right, i.bottom);
+            v.setPadding(side + i.left, side + i.top, side + i.right, Ui.dp(a, 12) + i.bottom);
             return WindowInsets.CONSUMED;
         });
         a.setContentView(column);
