@@ -359,12 +359,37 @@ pub fn pam_with_fingerprint(text: &str, on: bool) -> String {
     s
 }
 
+/// Heads a sign-in rule file that is a copy of its program's own.
+const FINGER_COPY: &str = "# DiscoveryOS: a copy of /usr/lib/pam.d/";
+
 /// Turn fingerprint sign-in on or off. Returns the services changed.
+///
+/// polkit (the desktop's administrator prompt) keeps its rules in
+/// /usr/lib/pam.d, where one in /etc goes before it. It was skipped until
+/// 5.164, so that prompt never took a finger. It gets a copy in /etc with the
+/// line added, which goes again when this is turned off.
 pub fn set_fingerprint(root: &Path, on: bool) -> Result<Vec<String>> {
     let mut changed = Vec::new();
     for svc in FINGER_SERVICES {
         let p = root.join("etc/pam.d").join(svc);
-        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let copied = |t: &str| t.starts_with(FINGER_COPY);
+        let own = fs::read_to_string(&p).ok();
+        if !on && own.as_deref().is_some_and(copied) {
+            fs::remove_file(&p)?;
+            changed.push(svc.to_string());
+            continue;
+        }
+        let vendor = || fs::read_to_string(root.join("usr/lib/pam.d").join(svc)).ok();
+        let text = match own {
+            // Copied afresh, in case the program's own changed since.
+            Some(t) if copied(&t) => vendor().map(|v| format!("{FINGER_COPY}{svc}\n{v}")).unwrap_or(t),
+            Some(t) => t,
+            None if on => match vendor() {
+                Some(v) => format!("{FINGER_COPY}{svc}\n{v}"),
+                None => continue,
+            },
+            None => continue,
+        };
         let new = pam_with_fingerprint(&text, on);
         if new != text {
             util::write_atomic(&p, new.as_bytes(), 0o644)?;
@@ -441,6 +466,32 @@ mod tests {
         // "authentication" in a comment is not an auth rule.
         let odd = "# authentication rules\naccount required pam_unix.so\n";
         assert!(pam_with_fingerprint(odd, true).ends_with("# discovery-fingerprint\n"));
+    }
+
+    #[test]
+    fn a_finger_works_at_the_administrator_prompt_too() {
+        let r = std::env::temp_dir().join(format!("discovery-finger-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&r);
+        fs::create_dir_all(r.join("etc/pam.d")).unwrap();
+        fs::create_dir_all(r.join("usr/lib/pam.d")).unwrap();
+        let polkit = "#%PAM-1.0\n\nauth       include      system-auth\naccount    include      system-auth\n";
+        fs::write(r.join("usr/lib/pam.d/polkit-1"), polkit).unwrap();
+        fs::write(r.join("etc/pam.d/sudo"), "auth include system-auth\n").unwrap();
+        let here = r.join("etc/pam.d/polkit-1");
+        // Off with nothing on: no file appears.
+        assert_eq!(set_fingerprint(&r, false).unwrap(), ["sudo"]);
+        assert!(!here.exists());
+        for _ in 0..2 {
+            assert_eq!(set_fingerprint(&r, true).unwrap(), ["sudo", "polkit-1"]);
+            let t = fs::read_to_string(&here).unwrap();
+            assert_eq!(t.matches("pam_fprintd.so").count(), 1);
+            assert!(t.find("pam_fprintd.so") < t.find("system-auth"), "{t}");
+            assert!(t.ends_with(polkit.split_once("\n\n").unwrap().1));
+        }
+        assert_eq!(set_fingerprint(&r, false).unwrap(), ["sudo", "polkit-1"]);
+        assert!(!here.exists(), "the program's own rules count again");
+        assert_eq!(fs::read_to_string(r.join("etc/pam.d/sudo")).unwrap(), "auth include system-auth\n");
+        let _ = fs::remove_dir_all(&r);
     }
 
     #[test]
