@@ -33,7 +33,8 @@ pub fn ready(home: &Path, kind: Kind) -> bool {
 /// How to write one: goes with every piece.
 pub fn how(home: &Path, kind: Kind) -> String {
     match kind {
-        Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\n", k.howto(), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + STEPS,
+        Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\n", // The first kit says to change main.rs, which is laid down here.
+            k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + STEPS,
         _ => droid::ready(home).map(|k| format!("{}\n\n{}\n", k.howto().split("\n## The commands").next().unwrap_or("").trim(), k.limits())).unwrap_or_default() + &steps(),
     }
 }
