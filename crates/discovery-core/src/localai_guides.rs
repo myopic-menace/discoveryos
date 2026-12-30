@@ -221,10 +221,14 @@ fn stems(text: &str) -> impl Iterator<Item = String> {
 mod tests {
     use super::*;
 
-    /// The guides as they are packed, or None without Python.
+    /// The guides as they are packed, or None without Python or the tools.
     fn packed(guide: Guide) -> Option<(tempdir::Dir, Guides)> {
         let d = tempdir::Dir::new();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // The ISO build has no tools folder.
+        if !repo.join("tools/pack-forge-guides.py").exists() {
+            return None;
+        }
         let ok = std::process::Command::new("python3").arg(repo.join("tools/pack-forge-guides.py")).arg(d.path()).output().is_ok_and(|o| o.status.success());
         let name = guide.key().strip_prefix("guide-").unwrap();
         let to = d.path().join("guide");
