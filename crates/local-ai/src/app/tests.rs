@@ -710,6 +710,7 @@ fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");
     a.prefs = Prefs::default();
     a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+    a.chat.updated = 1000;
     let updated = a.chat.updated;
     let stop = Arc::new(AtomicBool::new(false));
     a.busy = Some(stop.clone());

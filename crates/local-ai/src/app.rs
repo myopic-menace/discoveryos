@@ -2065,12 +2065,17 @@ impl App {
     /// the window, a crash or a power cut loses only the last few words. On
     /// the drive the unfinished answer reads as stopped (Continue carries on).
     fn keep_unfinished(&mut self) {
+        self.chat.updated = discovery_core::util::now_unix();
+        self.keep_unfinished_there();
+    }
+
+    /// The same, and the chat keeps its place in the list.
+    fn keep_unfinished_there(&mut self) {
         self.kept_at = Some(std::time::Instant::now());
         if self.chat.temporary {
             return;
         }
         self.take_in_jobs();
-        self.chat.updated = discovery_core::util::now_unix();
         // Only the on-disk tail is stopped. Restore it before handling either result.
         let tail = self.chat.msgs.last_mut().filter(|m| !m.user).map(|m| {
             let whitespace = m.text.split_off(m.text.trim_end().len());
@@ -2144,7 +2149,7 @@ impl App {
             return true;
         }
         if self.busy.is_some() {
-            self.keep_unfinished();
+            self.keep_unfinished_there();
             return !self.checkpoint_dirty;
         }
         self.take_in_jobs();
