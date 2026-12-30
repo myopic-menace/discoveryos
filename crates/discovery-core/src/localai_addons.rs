@@ -72,6 +72,9 @@ pub(crate) fn left_in(d: &Path, a: &Addon) -> u64 {
     a.parts.iter().filter(|p| !stamp(d, p).is_some_and(|s| s.exists())).map(|p| p.bytes).sum()
 }
 
+/// The keys of Forge's kits.
+pub const KITS: [&str; 1] = ["rust"];
+
 /// One of Forge's kits by its key: what an app is built with, without internet.
 pub fn kit(key: &str) -> Option<Addon> {
     match key {
@@ -907,7 +910,27 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
 
 /// Take an add-on away again.
 pub fn remove(home: &Path, key: &str) {
-    let _ = fs::remove_dir_all(dir(home, key));
+    let d = dir(home, key);
+    let Some(a) = kit(key) else {
+        let _ = fs::remove_dir_all(d);
+        return;
+    };
+    // A kit is tens of thousands of files: gone from sight at once, then
+    // from the drive. Whatever a switched-off computer left goes too.
+    let gone = root(home).join(format!(".removing-{key}"));
+    let _ = fs::remove_dir_all(&gone);
+    if fs::rename(&d, &gone).is_err() {
+        let _ = fs::remove_dir_all(&d);
+    }
+    for p in &a.parts {
+        let _ = fs::remove_file(root(home).join(".parts").join(part_name(p)));
+    }
+    let _ = fs::remove_dir_all(gone);
+}
+
+/// Is any of a kit here: unpacked, or a download that was stopped?
+pub fn begun(home: &Path, a: &Addon) -> bool {
+    left(home, a) < a.bytes() || a.parts.iter().any(|p| root(home).join(".parts").join(part_name(p)).exists())
 }
 
 #[cfg(test)]
