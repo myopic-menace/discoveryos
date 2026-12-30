@@ -14,6 +14,14 @@ use crate::localai_code as code;
 
 /// Rounds of looking before the plan, and lines opened in one go.
 const LOOKS: usize = 10;
+/// Lines that are open as one part at most.
+const MOST_OPEN: usize = 260;
+
+/// How much of what the model can keep in mind goes to open lines while it
+/// looks for the right place: the rest is the list of files and its answer.
+fn open_room(room: usize) -> usize {
+    (room * 60 / 100).min(room.saturating_sub(9000)).max(room * 40 / 100)
+}
 const LINES: usize = 200;
 /// A line longer than this is shown up to here.
 const WIDE: usize = 700;
@@ -203,7 +211,18 @@ impl Code {
             }
         }
         some.sort_by(|a, b| (&a.0.file, a.0.from).cmp(&(&b.0.file, b.0.from)));
-        some.into_iter().map(|x| x.1).collect()
+        let mut out: String = some.iter().map(|x| x.1.as_str()).collect();
+        // What there is no room for is named, so that it isn't looked for again.
+        let mut gone: Vec<String> = Vec::new();
+        for s in spots.iter().filter(|s| !some.iter().any(|x| x.0 == *s)) {
+            let Some(t) = self.text(f, &s.file) else { continue };
+            let made: Vec<String> = t.lines().enumerate().skip(s.from.saturating_sub(1)).take((s.to + 1).saturating_sub(s.from)).filter_map(|(i, l)| makes(l).map(|n| format!("{n} ({})", i + 1))).take(12).collect();
+            gone.push(format!("{} {}-{}{}{}", s.file, s.from, s.to, if made.is_empty() { "" } else { ": " }, made.join(", ")));
+        }
+        if !gone.is_empty() {
+            out.push_str(&format!("Read before, closed to make room: {}\n", gone.join("; ")));
+        }
+        out
     }
 }
 
@@ -228,6 +247,20 @@ fn defines(l: &str, name: &str) -> bool {
         // Java: a type before it, and more than a call.
         _ => before.ends_with(' ') && (after.starts_with('(') && l.trim_end().ends_with('{') || after.starts_with('=')),
     }
+}
+
+/// The name a line makes, if it makes a function or a class.
+fn makes(l: &str) -> Option<&str> {
+    let l = l.trim_start();
+    let l = l.strip_prefix("async ").unwrap_or(l);
+    let rest = l.strip_prefix("function ").or_else(|| l.strip_prefix("class "));
+    let rest = rest.or_else(|| {
+        let java = ["private ", "public ", "static ", "protected "].iter().any(|w| l.starts_with(w)) && l.trim_end().ends_with('{');
+        let head = l.split('(').next().filter(|h| java && h.len() < l.len())?;
+        head.rsplit(' ').next()
+    })?;
+    let n = rest.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next()?;
+    (!n.is_empty()).then_some(n)
 }
 
 /// The first words a file says about itself.
@@ -258,10 +291,23 @@ fn add(spots: &mut Vec<Spot>, code: &Code, f: &Files, mut s: Spot) -> Result<(),
     if s.to - s.from < 12 {
         (s.from, s.to) = (s.from.saturating_sub(12).max(1), (s.to + 20).min(n));
     }
+    let mut parts = Vec::new();
     while let Some(i) = spots.iter().position(|o| o.file == s.file && o.from <= s.to + 10 && s.from <= o.to + 10) {
         let o = spots.remove(i);
+        if s.to.max(o.to) - s.from.min(o.from) > MOST_OPEN {
+            // Too much for one: what was open before stays in parts of its
+            // own, so that it can make room without the new lines going too.
+            if o.from < s.from {
+                parts.push(Spot { file: o.file.clone(), from: o.from, to: s.from - 1 });
+            }
+            if o.to > s.to {
+                parts.push(Spot { file: o.file, from: s.to + 1, to: o.to });
+            }
+            continue;
+        }
         (s.from, s.to) = (s.from.min(o.from), s.to.max(o.to));
     }
+    spots.append(&mut parts);
     spots.push(s);
     Ok(())
 }
@@ -369,17 +415,17 @@ impl Work<'_> {
         let (mut spots, mut results, mut so_far) = (Vec::<Spot>::new(), String::new(), String::new());
         let text = |n: usize| json!({ "type": "string", "maxLength": n });
         let shape = json!({ "type": "object", "properties": {
-            "so_far": text(700),
+            "so_far": text(1100),
             "find": { "type": "array", "maxItems": 4, "items": text(60) },
             "open": { "type": "array", "maxItems": 4, "items": { "type": "object", "properties": { "file": text(120), "from": { "type": "integer" }, "to": { "type": "integer" } }, "required": ["file", "from", "to"] } },
             "enough": { "type": "boolean" }
         }, "required": ["so_far", "find", "open", "enough"] });
         for round in 0..LOOKS {
-            let seen = code.shown(f, &spots, room * 40 / 100);
-            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, and what still has to be found.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else { "" });
+            let seen = code.shown(f, &spots, open_room(room));
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else { "" });
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
             let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
-            so_far = clean(v["so_far"].as_str().unwrap_or(""), 700);
+            so_far = clean(v["so_far"].as_str().unwrap_or(""), 1100);
             results.clear();
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
@@ -406,7 +452,7 @@ impl Work<'_> {
         if spots.is_empty() {
             return Err(format!("I couldn't find where in {} this belongs. Say it with the words that are on the screen there.", p.name));
         }
-        let open = code.shown(f, &spots, room * 45 / 100);
+        let open = code.shown(f, &spots, open_room(room));
         let q = format!("{head}\nWhat you found out: {so_far}\nOpen now:\n{open}\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each leaving an app that works. Only what they ask: everything else stays as it is, and what they have saved must still be there. If they say something doesn't work, name the cause in \"does\".\n- \"title\": the change in a few words the person understands.\n- \"does\": what is different for the person then, exact enough to test, and where it goes in the code.\n- \"files\": the files it changes or adds, with their folders.\nAnswer with JSON only.");
         let mut shape = plan_shape(MOST_CHANGES, false);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
@@ -696,6 +742,13 @@ mod tests {
         assert!(add(&mut s, &c, &f, Spot { file: "../x.js".into(), from: 1, to: 2 }).is_err());
         let shown = c.shown(&f, &s, 4000);
         assert!(shown.contains("lines 188 to 260 of 400") && shown.contains("function sleepCard"));
+        // A long stretch stays in parts, and what has no room is named.
+        let mut far = vec![Spot { file: "assets/web/js/app.js".into(), from: 100, to: 290 }];
+        add(&mut far, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 250, to: 400 }).unwrap();
+        assert_eq!(far.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(), [(100, 249), (250, 400)]);
+        let few = c.shown(&f, &far, 900);
+        assert!(few.contains("lines 250 to 400") && few.contains("Read before, closed to make room: assets/web/js/app.js 100-249: sleepCard (200)"), "{few}");
+        assert_eq!((makes("  private static void save(String a) {"), makes("  async function b() {"), makes("  save(a);")), (Some("save"), Some("b"), None));
         // Five lines more above it: the open part moves with them.
         let was = c.text(&f, "assets/web/js/app.js").unwrap();
         let now = was.replacen("// line 10\n", &"new\n".repeat(6), 1);
