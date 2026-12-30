@@ -1,5 +1,6 @@
 :root{color-scheme:light dark;--accent:#2f6f8f;--bg:light-dark(#f6f5f2,#17191d);--card:light-dark(#fff,#212429);--ink:light-dark(#1e2226,#eceef0);--soft:light-dark(#5b636b,#a7afb7);--line:light-dark(#e2e0db,#33383f);--fill:light-dark(#eceae5,#2c3036);--good:light-dark(#22703f,#7fd19b);--bad:light-dark(#b3261e,#ff9d94);--on:#fff;--r:14px;--tint:color-mix(in srgb,var(--accent) 14%,var(--card));--mark:light-dark(var(--accent),color-mix(in srgb,var(--accent) 55%,#fff))}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0}
 body{font:16px/1.5 system-ui,"Noto Sans",sans-serif;background:var(--bg);color:var(--ink);-webkit-tap-highlight-color:transparent}
 h1,h2,h3,p{margin:0}

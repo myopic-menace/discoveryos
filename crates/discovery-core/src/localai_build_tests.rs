@@ -133,6 +133,21 @@ fn the_example_works_and_mistakes_are_found() {
     assert!(t.failed[0].1.contains("On the screen:"), "{t:?}");
 }
 
+/// A form asks only for what fits what was picked, and forgets the rest.
+#[test]
+fn a_box_with_a_when_comes_and_goes() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'home', draw(el) { el.append(button('Log', () => form('Log', [{ name: 'kind', label: 'Kind', type: 'select', options: ['Weight', 'Water'] }, { name: 'kg', label: 'Kilograms', type: 'number', required: true, when: v => v.kind === 'Weight' }, { name: 'n', label: 'Glasses', type: 'number', required: true, when: v => v.kind === 'Water' }], {}, v => { save('got', v); redraw(); }), 'main'), h('p', null, JSON.stringify(load('got', null)))); } });".into());
+    f.insert("tests-01.js".into(), "test('only what fits is asked', async t => { await t.tap('Log', 0); await t.gone('Glasses'); await t.fill('Kind', 'Water'); await t.gone('Kilograms'); await t.fill('Glasses', 2); await t.tap('Save'); t.same(load('got', null), { kind: 'Water', kg: null, n: 2 }); });".into());
+    let p = Project { id: "app-when".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 1, "{t:?}");
+}
+
 /// Pages opened from a folder share what a browser keeps: two apps with the
 /// same words for things must not read each other's.
 #[test]

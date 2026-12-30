@@ -97,19 +97,22 @@
   let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); undo(); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); onYes(); }, 'main')))); };
   const form = (title, fields, values, onsave, more) => {
-    values = values || {}; const boxes = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
+    values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const make = f => {
       const v = values[f.name] ?? f.value ?? (f.type === 'checkbox' ? false : ''); let b;
-      if (f.type === 'checkbox') { b = h('input', { type: 'checkbox', name: f.name, checked: !!v }); boxes[f.name] = [f, b]; return h('label', { class: 'check' }, b, f.label); }
+      if (f.type === 'checkbox') { b = h('input', { type: 'checkbox', name: f.name, checked: !!v }); boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'check' }, b, f.label); }
       const p = { name: f.name, placeholder: f.placeholder || null };
       if (f.type === 'select' || f.options) { b = h('select', p, (f.options || []).map(o => { const [a, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: a, selected: String(a) === String(v) }, t); })); }
       else if (f.type === 'textarea') b = h('textarea', { ...p, value: v });
       else b = h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
-      boxes[f.name] = [f, b]; return h('label', { class: 'field' }, f.label, b);
+      boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'field' }, f.label, b);
     };
+    // Boxes with a `when` are there only while it holds.
+    const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
     const done = e => {
       e.preventDefault(); const out = { ...values };
       for (const [n, [f, b]] of Object.entries(boxes)) {
+        if (whole[n].hidden) { out[n] = null; continue; }
         const raw = f.type === 'checkbox' ? b.checked : typeof b.value === 'string' ? b.value.trim() : b.value;
         if (f.required && raw === '') { wrong.textContent = f.label + ' is missing.'; b.focus(); return; }
         if (f.type === 'number' && raw !== '') { const x = +raw; if (!Number.isFinite(x) || (f.min !== undefined && x < f.min) || (f.max !== undefined && x > f.max)) { wrong.textContent = f.label + (Number.isFinite(x) ? (f.min !== undefined && x < f.min ? ' must be at least ' + f.min + '.' : ' must be at most ' + f.max + '.') : ' must be a number.'); b.focus(); return; } out[n] = x; }
@@ -117,8 +120,8 @@
       }
       const no = onsave(out); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
     };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done }, h('h2', null, title), fields.map(make), wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); more.remove(); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
-    return d;
+    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: sort, onchange: sort }, h('h2', null, title), fields.map(make), wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); more.remove(); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    sort(); return d;
   };
 
   // ---- screens

@@ -15,7 +15,7 @@ card(title, ...children)   list(items, x => ({title, detail, left, right, onclic
 button('Add', fn, 'main' or 'quiet' or 'danger' or '')   iconButton('edit','Edit',fn)   buttons(b1, b2)   checkbox('Done', true, on => {...})
 chips([['all','All'],['today','Today']], chosen, value => {...})   stats(stat('72','Beats a minute'), stat('3','Meals'))   progress(3, 8)   grid(...)
 form('Add a meal', [{name:'food', label:'Food', required:true}, {name:'kcal', label:'Calories', type:'number', min:0}, {name:'day', label:'Day', type:'date'}, {name:'kind', label:'Kind', type:'select', options:['Lunch','Dinner']}, {name:'note', label:'Note', type:'textarea'}, {name:'fav', label:'Favorite', type:'checkbox'}], {day: today()}, v => { ...save v...; redraw(); }, {remove(){ ... }})
-  opens a window with Save and Cancel. v has a value for every name (a number is a number, or null when left empty). Return a sentence from the save function to refuse it with that message. The last part is optional and adds Delete.
+  opens a window with Save and Cancel. v has a value for every name (a number is a number, or null when left empty). Return a sentence from the save function to refuse it with that message. The last part is optional and adds Delete. A field may have when: v => v.kind === 'Lunch', so it is asked only then.
 sure('Delete this meal?', () => {...}, 'Delete')   toast('Saved')   toast('Deleted', () => {...undo...})
 chart({type:'line' or 'bar', points:[{label:'Mon', value:3}], goal:5, unit:' g', title:'Weight'})
 Days are text like '2026-12-29': today(), addDays(day, -7), daysBetween(a, b), lastDays(7) (oldest first), niceDate(day) ('Today', 'Fri, Dec 25'), niceTime(ms). mmss(seconds) gives '3:05'.
@@ -23,6 +23,9 @@ Big files (books, songs, pictures) are not for save(): const [f] = await pickFil
 saveAs('list.txt', text) hands the person a file. dialog(...elements) is a bare pop-up window; call .close() on what it returns.
 icon('name'): home add back next close check list chart calendar clock settings search edit trash heart star book music play pause forward rewind photo folder file download upload bell person people grid more drop food walk sun moon money pin undo phone tag help.
 A menu to back up and bring back everything the person entered is there already.
+
+HOW IT SHOULD FEEL
+What is done every day takes one or two presses: a button of its own for each kind of thing (Weight, Water), each with a short form that asks only for that, already filled in with today or the last value. Never one long form for everything. The first screen shows at a glance what matters now, not just a list. An empty screen says what to do first. Deleting can be undone.
 
 AN EXAMPLE OF GOOD FILES
 ### FILE: plants.js
