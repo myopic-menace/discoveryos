@@ -551,3 +551,12 @@ fn what_the_app_does_not_need_can_go() {
     // Not from one of the person's own apps.
     assert_eq!(put_in(Kind::Own, &f, &w, "", &|_| None).0.len(), 4);
 }
+
+#[test]
+fn a_color_written_anew_takes_the_old_ones_place() {
+    let old = "<resources>\n    <color name=\"ink\">#111</color>\n    <color name=\"card\">#222</color>\n    <style name=\"App\">\n        <item name=\"ink\">x</item>\n    </style>\n</resources>\n";
+    let f: Files = [("res/values/styles.xml".to_string(), old.to_string()), ("res/values-night/styles.xml".to_string(), old.to_string())].into_iter().collect();
+    let w = read_answer("### FILE: res/values/colors.xml\n```xml\n<resources>\n    <color name=\"ink\">#333</color>\n    <string name=\"card\">Card</string>\n</resources>\n```\n", false);
+    let (out, wrong) = put_in(Kind::Native, &f, &w, "", &|_| None);
+    assert!(wrong.is_empty() && out["res/values/styles.xml"] == old.replace("    <color name=\"ink\">#111</color>\n", "") && out["res/values-night/styles.xml"] == old, "{out:?}");
+}

@@ -966,6 +966,27 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
     (hit > 0 || lines.iter().any(|l| l.starts_with("function ") || l.starts_with("async function "))).then(|| t.join("\n") + "\n")
 }
 
+/// A color or words that an Android app has in two files of `res/values`:
+/// Android builds nothing then. What was written just now holds.
+fn said_twice(f: &mut Files, w: &Written) {
+    // `<color name="ink">…</color>` on a line of its own.
+    let what = |l: &str| -> Option<String> {
+        let l = l.trim();
+        let kind = l.strip_prefix('<')?.split_whitespace().next()?;
+        (l.ends_with(&format!("</{kind}>")) && kind != "item").then(|| format!("{kind} {}", l.split("name=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("")))
+    };
+    let of = |n: &str| n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0.to_string());
+    let new: Vec<String> = w.whole.iter().map(|x| x.0.clone()).chain(w.edits.iter().map(|x| x.0.clone())).filter(|n| of(n).is_some() && f.contains_key(n)).collect();
+    for n in &new {
+        let has: Vec<String> = f[n].lines().filter_map(what).collect();
+        for (_, t) in f.iter_mut().filter(|(o, _)| !new.contains(o) && of(o) == of(n)) {
+            if t.lines().any(|l| what(l).is_some_and(|x| has.contains(&x))) {
+                *t = t.lines().filter(|l| what(l).is_none_or(|x| !has.contains(&x))).map(|l| format!("{l}\n")).collect();
+            }
+        }
+    }
+}
+
 /// The only other file of code that has these lines, word for word.
 fn in_another(f: &Files, not: &str, find: &str) -> Option<String> {
     let mut at = f.iter().filter(|(n, t)| *n != not && !is_test(n) && find.trim().len() > 12 && t.matches(find.trim_end()).count() == 1).map(|x| x.0.clone());
@@ -1084,6 +1105,9 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             None if w.tests.is_none() => drop(out.insert(own_tests.to_string(), body.clone())),
             None => {}
         }
+    }
+    if kind == Kind::Native {
+        said_twice(&mut out, w);
     }
     (out, wrong)
 }
