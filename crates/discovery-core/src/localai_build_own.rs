@@ -179,6 +179,14 @@ impl Code {
         found
     }
 
+    fn open_home(&self, f: &Files, spots: &mut Vec<Spot>, name: &str) -> &'static str {
+        let had = spots.clone();
+        match self.home_of(f, name).map(|at| add(spots, self, f, at)) {
+            Some(Ok(())) if *spots != had => "  Where it is made is open now.\n",
+            _ => "",
+        }
+    }
+
     /// The open lines, as many as there's room for; the ones opened last count most.
     pub(super) fn shown(&self, f: &Files, spots: &[Spot], room: usize) -> String {
         let mut left = room;
@@ -318,6 +326,7 @@ impl Code {
                 }
             } else {
                 s.push_str(&self.find(f, a));
+                s.push_str(self.open_home(f, spots, a));
             }
         }
         s
@@ -375,13 +384,9 @@ impl Work<'_> {
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
                 results.push_str(&code.find(f, w));
-                if let Some(at) = code.home_of(f, w) {
-                    let had = spots.clone();
-                    if add(&mut spots, &code, f, at).is_ok() {
-                        news |= spots != had;
-                        results.push_str("  Where it is made is open now.\n");
-                    }
-                }
+                let opened = code.open_home(f, &mut spots, w);
+                news |= !opened.is_empty();
+                results.push_str(opened);
             }
             for o in v["open"].as_array().into_iter().flatten() {
                 let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
