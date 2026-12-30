@@ -359,25 +359,15 @@ fn file(home: &Path) -> PathBuf {
 }
 
 pub fn all(home: &Path) -> Vec<Schedule> {
-    fs::read(file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::list(&file(home))
 }
 
 /// Change the list. The window and the timer's program both do, so each
-/// waits for the other. A list that is there but can't be read is left as
-/// it is rather than written over.
+/// waits for the other. Of a damaged list every job that can be read stays
+/// (5.161: it was left alone, so nothing could be set any more).
 fn change<T>(home: &Path, f: impl FnOnce(&mut Vec<Schedule>) -> Result<T, String>) -> Result<T, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
-    let dir = localai::data_dir(home);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let turn = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join("schedules.lock")).map_err(|e| e.to_string())?;
-    // SAFETY: flock on a descriptor this function owns; closing it lets go.
-    unsafe { libc::flock(turn.as_raw_fd(), libc::LOCK_EX) };
-    let mut list: Vec<Schedule> = match fs::read(file(home)) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|_| "The list of scheduled jobs can't be read, so it was left as it is.".to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.to_string()),
-    };
+    let _turn = crate::localai_mend::turn(&localai::data_dir(home).join("schedules.lock")).map_err(|e| e.to_string())?;
+    let mut list: Vec<Schedule> = crate::localai_mend::read_list(&file(home)).map_err(|e| e.to_string())?;
     let before = list.clone();
     let out = f(&mut list)?;
     if list != before {
@@ -552,26 +542,58 @@ pub fn set_timer(home: &Path) -> Result<(), String> {
 
 /// Put every job whose time has come on the jobs list. Gives how many.
 pub fn queue_due(home: &Path, now: i64) -> usize {
+    put_due(home, now).0
+}
+
+/// The same, and whether that went well: a full drive leaves jobs whose
+/// time has come where they are, to be tried again (5.161: they counted as
+/// done, and one for a single day never came).
+fn put_due(home: &Path, now: i64) -> (usize, bool) {
     let waiting: Vec<String> = extras::jobs(home).into_iter().filter(|j| !j.done).map(|j| j.schedule).collect();
+    // Or is it the clock of now that is wrong (an empty clock battery)?
+    let right = cfg!(test) || Path::new("/run/systemd/timesync/synchronized").exists();
     let due = change(home, |list| {
         // One that ran once stays a week, so its answer can be found from the list.
         list.retain(|s| s.when.date.is_empty() || s.on || s.ran == 0 || s.ran > now - 7 * 86400);
         let mut due = Vec::new();
         for s in list.iter_mut().filter(|s| s.on) {
+            // Noted by a clock that was years ahead: from now on it counts again.
+            for t in [&mut s.since, &mut s.ran_for] {
+                if right && *t > now + 86400 {
+                    *t = now;
+                }
+            }
             let Some(slot) = s.when.last(now).filter(|t| *t > s.since && *t > s.ran_for) else { continue };
+            let before = s.ran_for;
             s.ran_for = slot;
             if !s.when.date.is_empty() {
                 s.on = false;
             }
             // Last time's is still waiting for its turn: that one will do.
             if !waiting.contains(&s.id) {
-                due.push((s.clone(), slot));
+                due.push((s.clone(), slot, before));
             }
         }
         Ok(due)
-    })
-    .unwrap_or_default();
-    due.iter().filter(|(s, slot)| queue(home, s, *slot).is_ok()).count()
+    });
+    let Ok(due) = due else { return (0, false) };
+    let mut n = 0;
+    let mut well = true;
+    for (s, slot, before) in due {
+        if queue(home, &s, slot).is_ok() {
+            n += 1;
+            continue;
+        }
+        well = false;
+        let _ = change(home, |list| {
+            for x in list.iter_mut().filter(|x| x.id == s.id && x.ran_for == slot) {
+                x.ran_for = before;
+                x.on = true;
+            }
+            Ok(())
+        });
+    }
+    (n, well)
 }
 
 /// Do a job now, whatever its time.
@@ -616,7 +638,7 @@ fn queue(home: &Path, s: &Schedule, slot: i64) -> Result<(), String> {
 /// is still waiting (the engine didn't answer), so it is tried again soon.
 pub fn run_due(home: &Path) -> (usize, bool) {
     let now = util::now_unix();
-    queue_due(home, now);
+    let mut well = put_due(home, now).1;
     let waits = |j: &extras::Job| !j.done && !j.schedule.is_empty();
     if extras::jobs(home).iter().any(waits) && real(home) && !localai::load_prefs(home).offline {
         // Just awake, or just signed in: the internet takes a moment longer,
@@ -628,7 +650,12 @@ pub fn run_due(home: &Path) -> (usize, bool) {
     }
     let mut n = extras::run_scheduled(home);
     // The timer is deaf while this runs: what came due meanwhile is next.
-    while n > 0 && queue_due(home, util::now_unix()) > 0 {
+    while n > 0 {
+        let (more, all_put) = put_due(home, util::now_unix());
+        well = all_put;
+        if more == 0 {
+            break;
+        }
         let more = extras::run_scheduled(home);
         if more == 0 {
             break;
@@ -655,7 +682,7 @@ pub fn run_due(home: &Path) -> (usize, bool) {
     }
     // The next one-off may have been the last of them.
     let _ = set_timer(home);
-    (n, !extras::jobs(home).iter().any(|j| !j.done && !j.schedule.is_empty()))
+    (n, well && !extras::jobs(home).iter().any(|j| !j.done && !j.schedule.is_empty()))
 }
 
 /// A scheduled job is done, or couldn't be: the list says when and what went
@@ -866,10 +893,45 @@ mod tests {
         assert!(there && n.id == s.id && n.on && all(&h).len() == 1);
         assert_eq!(find(&h, "price").unwrap().id, s.id);
         assert!(save(&h, "", "Old", "x", When { time: 0, date: "2020-01-01".into(), ..Default::default() }, "").unwrap_err().contains("passed"));
-        // A list that can't be read is left alone.
+        // A list nothing can be read of is kept beside the new one.
         fs::write(file(&h), "{ not a list").unwrap();
-        assert!(save(&h, "", "New", "x", When { time: 0, days: vec![0], ..Default::default() }, "").is_err());
-        assert_eq!(fs::read_to_string(file(&h)).unwrap(), "{ not a list");
+        save(&h, "", "New", "x", When { time: 0, days: vec![0], ..Default::default() }, "").unwrap();
+        assert_eq!(fs::read_to_string(file(&h).with_extension("json.damaged")).unwrap(), "{ not a list");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_job_that_could_not_be_put_on_the_list_is_not_taken_for_done() {
+        let h = home("full");
+        let now = util::now_unix();
+        let (s, _) = save(&h, "", "Once", "look", When { time: 720, date: util::fmt_time(now + 86400, "%Y-%m-%d", true), ..Default::default() }, "").unwrap();
+        let at = s.when.next(now).unwrap() + 5;
+        // Its chat can't be written, as on a full drive.
+        let chats = localai::data_dir(&h).join("chats");
+        let _ = fs::remove_dir_all(&chats);
+        fs::write(&chats, "").unwrap();
+        assert_eq!(queue_due(&h, at), 0);
+        assert!(all(&h)[0].on, "still to be done");
+        fs::remove_file(&chats).unwrap();
+        assert_eq!(queue_due(&h, at + 600), 1);
+        assert_eq!(queue_due(&h, at + 700), 0);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_clock_that_was_wrong_once_does_not_stop_a_job_for_years() {
+        let h = home("clock");
+        let now = util::now_unix();
+        save(&h, "", "News", "news", When { time: 480, days: vec![0, 1, 2, 3, 4, 5, 6], ..Default::default() }, "").unwrap();
+        change(&h, |l| {
+            l[0].since = now + 5 * 365 * 86400;
+            l[0].ran_for = now + 6 * 365 * 86400;
+            Ok(())
+        })
+        .unwrap();
+        // Right again: not done at once for a time that has passed, then every day.
+        assert_eq!(queue_due(&h, now), 0);
+        assert_eq!(queue_due(&h, now + 86400), 1);
         let _ = fs::remove_dir_all(&h);
     }
 
