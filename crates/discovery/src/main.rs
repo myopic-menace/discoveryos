@@ -1513,6 +1513,13 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             println!("  {}: skipped (an update is using them)", i.title);
             continue;
         }
+        // Apps that are being installed now need what they just downloaded
+        // and what is being built. Setting up apps waits while this is cleared.
+        let setting_up = matches!(i.key, "packages" | "aur").then(|| Lock::take(&l.run.join("setup.lock")));
+        if matches!(setting_up, Some(Err(_))) || (i.key == "packages" && discovery_core::pkg::busy()) {
+            println!("  {}: skipped (apps are being installed; try again when that is done)", i.title);
+            continue;
+        }
         let title = i.title.trim_end_matches(" (only with --trash)");
         let c = space::clear(i.key, trash.as_deref());
         match (c.bytes, &c.problem) {
