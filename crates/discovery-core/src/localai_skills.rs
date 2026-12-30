@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn a_hard_job_is_offered_once_and_an_easy_one_never() {
         use crate::localai::{Chat, Msg, Prefs, ToolNote};
-        let tool = |n: &str| ToolNote { name: n.into(), words: format!("Did {n}") };
+        let tool = |n: &str| ToolNote { name: n.into(), words: format!("Did {n}"), ..Default::default() };
         let answer = |tools: &[&str]| Msg { text: "Here it is.".into(), tools: tools.iter().map(|t| tool(t)).collect(), ..Default::default() };
         let p = Prefs::default();
         let mut c = Chat { msgs: vec![Msg::ask("Compare my bills"), answer(&["search_my_files", "read_file", "read_file", "calculate"])], ..Default::default() };
@@ -510,7 +510,7 @@ mod tests {
         c.msgs[1].tools.push(tool("save_file"));
         assert!(worth_saving(&c, &p));
         // Never when it failed, was stopped, disliked, private or followed a skill.
-        for spoil in [|m: &mut Msg| m.error = "x".into(), |m: &mut Msg| m.stopped = true, |m: &mut Msg| m.liked = Some(false), |m: &mut Msg| m.tools.push(ToolNote { name: "use_skill".into(), words: String::new() }), |m: &mut Msg| m.by = format!("M 7B{}", crate::localai_schedule::SIGN)] {
+        for spoil in [|m: &mut Msg| m.error = "x".into(), |m: &mut Msg| m.stopped = true, |m: &mut Msg| m.liked = Some(false), |m: &mut Msg| m.tools.push(ToolNote { name: "use_skill".into(), words: String::new(), ..Default::default() }), |m: &mut Msg| m.by = format!("M 7B{}", crate::localai_schedule::SIGN)] {
             let mut x = c.clone();
             spoil(&mut x.msgs[1]);
             assert!(!worth_saving(&x, &p));

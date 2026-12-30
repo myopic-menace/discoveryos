@@ -1,5 +1,5 @@
 # Packs the offline Rust kit's crates and starter app (tools/make-rust-kit.sh).
-# When data/rust-kit/VERSION changes, the file goes into a release of its own,
+# When data/rust-kit/VERSION names one that isn't out yet, the file goes into a release of its own,
 # rust-kit-N, which `discovery upgrade` ignores. A kit that is out is never
 # replaced: raise VERSION instead. localai_kit.rs then names its checksum.
 name: Rust kit
@@ -23,7 +23,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }
       - name: Pack it
         run: |
           set -euo pipefail
@@ -47,7 +46,6 @@ jobs:
           set -euo pipefail
           v="$(cat data/rust-kit/VERSION)"; tag="rust-kit-$v"
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is out already"; exit 0; fi
-          git diff --quiet HEAD^ -- data/rust-kit/VERSION && { echo "VERSION didn't change: nothing is published"; exit 0; }
           {
             echo "The crates and starter app of Local AI's offline Rust kit, for building apps without internet."
             echo

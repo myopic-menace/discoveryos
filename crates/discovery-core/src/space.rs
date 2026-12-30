@@ -171,6 +171,22 @@ pub struct Item {
     pub bytes: Option<u64>,
 }
 
+impl Item {
+    /// What it is, in the middle of a sentence.
+    pub fn short(&self) -> &'static str {
+        match self.key {
+            "versions" => "old system versions",
+            "packages" => "downloaded packages",
+            "logs" => "old system logs",
+            "crashes" => "crash reports",
+            "aur" => "left-over AUR build files",
+            "app-parts" => "parts of store apps",
+            "trash" => "the wastebasket",
+            _ => self.title,
+        }
+    }
+}
+
 pub const PKG_CACHE: &str = "/var/cache/pacman/pkg";
 pub const COREDUMPS: &str = "/var/lib/systemd/coredump";
 pub const AUR_WORK: &str = "/var/cache/discovery-aur";

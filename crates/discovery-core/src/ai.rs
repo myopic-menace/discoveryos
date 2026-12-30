@@ -39,7 +39,7 @@ pub fn models_folder_refused(dir: &Path) -> Option<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => return Some(format!("{d} could not be opened ({e})")),
     };
-    if files > 0 && !real.join("blobs").is_dir() && !real.join("manifests").is_dir() {
+    if files > 0 && !real.join("blobs").is_dir() && !real.join("manifests").is_dir() && !real.join("manifests-v2").is_dir() {
         return Some(format!("{d} already has other things in it, and it would be handed to the AI service. Choose an empty or new folder, for example {}/AI-models", d.to_string().trim_end_matches('/')));
     }
     None

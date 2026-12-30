@@ -1292,10 +1292,12 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             // Models go where the installer was told, if that place can be used.
             if let Some(ai) = crate::ai::Settings::load(Path::new(crate::ai::SYSTEM_SETTINGS)) {
                 let dir = ai.models.trim().to_string();
-                if dir.starts_with('/') && !dir.contains("..") && !dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
+                // Moved since, or on a drive that isn't connected now: left as it is.
+                let chosen = Path::new(crate::localai_place::CONF).exists() || crate::localai_place::waits_for_drive(Path::new(&dir)).is_some();
+                if !chosen && dir.starts_with('/') && !dir.contains("..") && !dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
                     let made = std::fs::create_dir_all(&dir).is_ok() && util::run(&["chown", "ollama:ollama", &dir]).map(|o| o.code == 0).unwrap_or(false);
                     if made {
-                        let conf = crate::claude::models_conf(&dir);
+                        let conf = crate::localai_place::conf(&dir, None);
                         util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"), conf.as_bytes(), 0o644)?;
                         let _ = util::run(&["systemctl", "daemon-reload"]);
                     } else {

@@ -79,6 +79,33 @@ fn the_chat_is_found_by_its_name() {
     }
 }
 
+/// Where the models are kept: before, asked, and on the way.
+#[test]
+fn where_models_are_kept_looks_right() {
+    use super::place::{Place, PlaceMsg};
+    use super::tests::{found, picked};
+    use discovery_core::localai_place::Reinstall;
+    let mut out = Vec::new();
+    let go = |name: &str, steps: Vec<PlaceMsg>, out: &mut Vec<String>| {
+        let mut a = used("look-place");
+        a.pull_name = "Mistral 5".into();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
+        for s in steps {
+            let _ = a.update(Msg::Place(s));
+        }
+        look(name, a, out);
+    };
+    let kept = |shown: &str, reinstall| Place { shown: shown.into(), models: 7, bytes: 143_000_000_000, free: 812_000_000_000, reinstall: Some(reinstall), ..Default::default() };
+    go("place usual", vec![PlaceMsg::Read(kept("/var/lib/ollama", Reinstall::Gone))], &mut out);
+    go("place moved", vec![PlaceMsg::Read(kept("/mnt/Big/AI Models", Reinstall::Kept))], &mut out);
+    go("place fresh", vec![PlaceMsg::Read(Place { models: 0, bytes: 0, others: vec![found(6)], left: Some(("/mnt/Old/Ollama".into(), 4_000_000_000)), ..kept("/var/lib/ollama", Reinstall::Gone) })], &mut out);
+    go("place gone", vec![PlaceMsg::Read(Place { missing: Some("Your models are on the drive \u{201c}Big\u{201d}, which isn't connected. Connect it and they're back, or pick another folder below.".into()), ..kept("/mnt/Big/AI Models", Reinstall::Kept) })], &mut out);
+    go("place ask", vec![PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(5, 2, 900_000_000_000)))], &mut out);
+    go("place full", vec![PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(0, 7, 9_000_000_000)))], &mut out);
+    go("place moving", vec![PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(0, 7, u64::MAX))), PlaceMsg::Go, PlaceMsg::Progress(40_000_000_000, 140_000_000_000, "Copying".into())], &mut out);
+    looks::none(out);
+}
+
 /// Every part and every menu, on a new computer and on one in use.
 #[test]
 fn every_part_looks_right() {
@@ -525,6 +552,26 @@ fn draw_every_screen() {
     for g in discovery_core::localai_tools::SWITCHES.iter().map(|t| t.0) {
         all.push((format!("tool-{g}"), Box::new(move || { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); a }), Some(Msg::ToolPage(Some(g)))));
     }
+    // A kit's card: on its way, being made ready, and with only that left.
+    let kit = |set: fn(&mut App)| -> Make {
+        Box::new(move || {
+            let mut a = used("draw");
+            let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+            set(&mut a);
+            a
+        })
+    };
+    all.push(("kit-getting".into(), kit(|a| a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
+    all.push(("kit-making".into(), kit(|a| a.addon = Some(("rust", 290_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
+    all.push(("kit-begun".into(), kit(|a| {
+        for p in discovery_core::localai_addons::kit("rust").unwrap().parts {
+            let n = p.url.rsplit('/').next().unwrap().to_string();
+            let into = match p.unpack { discovery_core::localai_addons::Unpack::Merge { into, .. } => into, _ => unreachable!() };
+            let d = discovery_core::localai_addons::dir(&a.home, "rust").join(".got");
+            std::fs::create_dir_all(&d).unwrap();
+            if into != "app" { std::fs::write(d.join(format!("{into}@{n}")), b"").unwrap(); }
+        }
+    }), Some(Msg::ToolPage(Some("code")))));
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
         ("m-model", Msg::Popup(Popup::Model)), ("m-add", Msg::Popup(Popup::Add)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),

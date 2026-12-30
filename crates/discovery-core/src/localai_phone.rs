@@ -75,6 +75,10 @@ pub struct Phone {
     /// ever mean the plan that was shown there last.
     #[serde(default)]
     pub plan: i64,
+    /// That plan, once something else was sent there after it: a "yes" may be
+    /// meant for that, so the plan is shown again before it is done (5.160).
+    #[serde(default)]
+    pub plan_before: i64,
     /// What was sent there since its last question (a job's result, a timer):
     /// its name and its words, so "do the second one" is understood (5.159).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +91,10 @@ pub struct State {
     pub link: Option<Link>,
     #[serde(default)]
     pub phones: Vec<Phone>,
+    /// Phones that were removed (SimpleX's numbers): what still comes from
+    /// one, because SimpleX couldn't let go of it, is never answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<i64>,
     #[serde(default)]
     pub error: String,
     /// The person's own SimpleX servers (none = the ones SimpleX comes with).
@@ -524,6 +532,9 @@ impl Desk {
                         self.say(id, &for_phone(&text));
                         files.iter().for_each(|f| self.hand_over(id, f));
                         self.change_phone(id, |p| {
+                            if p.plan != 0 {
+                                (p.plan_before, p.plan) = (p.plan, 0);
+                            }
                             p.told.push((title.clone(), crate::library::clip(&text, 8000).0));
                             let more = p.told.len().saturating_sub(MOST_TOLD);
                             p.told.drain(..more);
@@ -566,10 +577,13 @@ impl Desk {
 
     fn forget(&self, id: i64) {
         let r = self.line.cmd(&format!("/_delete @{id} full"));
+        let mut inner = self.inner();
         if let Err(e) = r {
             eprintln!("couldn't remove phone {id}: {e}");
+            if !inner.state.removed.contains(&id) {
+                inner.state.removed.push(id);
+            }
         }
-        let mut inner = self.inner();
         inner.waiting.retain(|w| w.phone != id);
         inner.coming.retain(|c| c.0 != id);
         if let Some((_, stop)) = inner.answering.as_ref().filter(|a| a.0 == id) {
@@ -616,7 +630,12 @@ impl Desk {
         match e["type"].as_str().unwrap_or_default() {
             "contactConnecting" => {
                 // The code was scanned: it is spent.
-                self.change(|s| s.link = None);
+                // Its number may be one that was used before.
+                let id = phone(&e["contact"]);
+                self.change(|s| {
+                    s.link = None;
+                    s.removed.retain(|r| Some(*r) != id);
+                });
             }
             "contactConnected" => {
                 if let Some(id) = phone(&e["contact"]) {
@@ -678,7 +697,7 @@ impl Desk {
     /// A phone writes: it is one of ours, since nobody gets this far without
     /// an invitation made here.
     fn known(&self, contact: &Value) {
-        let Some(id) = contact["contactId"].as_i64() else { return };
+        let Some(id) = contact["contactId"].as_i64().filter(|id| !self.inner().state.removed.contains(id)) else { return };
         let name: String = contact["profile"]["displayName"].as_str().unwrap_or("Phone").chars().filter(|c| !c.is_control()).take(40).collect();
         let same = self.inner().state.phones.iter().any(|p| p.id == id && p.name == name);
         if !same {
@@ -696,6 +715,9 @@ impl Desk {
             return;
         }
         let (Some(phone), Some(item)) = (contact["contactId"].as_i64(), it["meta"]["itemId"].as_i64()) else { return };
+        if self.inner().state.removed.contains(&phone) {
+            return;
+        }
         self.known(contact);
         let said = &it["content"]["msgContent"];
         let text = said["text"].as_str().unwrap_or_default().trim().to_string();
@@ -876,16 +898,23 @@ impl Desk {
         }
         // Yes or no to the plan that was shown here last, and to no other.
         let plan = act::pending(home, &phone.chat).filter(|p| phone.plan != 0 && p.made == phone.plan);
-        if phone.plan != 0 {
-            self.change_phone(id, |p| p.plan = 0);
+        let before = act::pending(home, &phone.chat).filter(|p| phone.plan == 0 && phone.plan_before != 0 && p.made == phone.plan_before && from_afar(p));
+        if phone.plan != 0 || phone.plan_before != 0 {
+            self.change_phone(id, |p| (p.plan, p.plan_before) = (0, 0));
         }
-        if let (Some(_), Some(yes)) = (&plan, yes_or_no(&words).filter(|_| asked.len() == 1 && (asked[0].file.is_none() || asked[0].voice))) {
+        // Something else was sent there after the plan: which of the two the
+        // yes is for can't be known, so the plan is shown once more.
+        if let (Some(p), Some(true)) = (&before, yes_or_no(&words)) {
+            self.change_phone(id, |ph| ph.plan = p.made);
+            return self.say(id, &plan_words(p));
+        }
+        if let (Some(shown), Some(yes)) = (&plan, yes_or_no(&words).filter(|_| asked.len() == 1 && (asked[0].file.is_none() || asked[0].voice))) {
             if !yes {
                 act::drop_plan(home, &phone.chat);
                 return self.say(id, "Alright, nothing was done.");
             }
             let _awake = util::KeepAwake::new("Local AI", "Doing what you asked from your phone");
-            let done = act::report(&act::carry_out(home, &phone.chat));
+            let done = act::report(&act::carry_out(home, &phone.chat, shown));
             self.join(&phone.chat, vec![Msg { user: false, text: done.clone(), by: format!("Done after your OK{SIGN}"), ..Default::default() }], None);
             return self.say(id, &for_phone(&done));
         }
@@ -895,7 +924,7 @@ impl Desk {
         let before = Some(&phone.chat).filter(|c| !c.is_empty()).and_then(|c| localai::load_chat(home, c));
         let mut chat = before.clone().unwrap_or_else(|| Chat::new("", "", prefs.default_effort));
         // What was sent there on its own since then belongs to the talk.
-        let told: Vec<Msg> = phone.told.iter().flat_map(|(title, text)| [Msg::ask(if title.is_empty() { "What's new?" } else { title.as_str() }), Msg { user: false, text: text.clone(), by: format!("Sent to your phone{SIGN}"), ..Default::default() }]).collect();
+        let told: Vec<Msg> = phone.told.iter().flat_map(|(title, text)| [Msg { not_theirs: true, ..Msg::ask(if title.is_empty() { "What's new?" } else { title.as_str() }) }, Msg { user: false, text: text.clone(), by: format!("Sent to your phone{SIGN}"), ..Default::default() }]).collect();
         chat.msgs.extend(told.iter().cloned());
         let mut q = Msg::ask(words);
         for w in asked {
@@ -915,7 +944,7 @@ impl Desk {
             };
         }
         if chat.title.is_empty() {
-            chat.title = localai::title_for(&q.text);
+            chat.title = localai::title_of(&q);
         }
         // A reply to one message in particular says which.
         if let Some(quote) = asked.iter().map(|w| w.quote.as_str()).find(|t| !t.is_empty()) {
@@ -1120,7 +1149,13 @@ fn from_afar(p: &act::Plan) -> bool {
 }
 
 fn plan_words(p: &act::Plan) -> String {
-    let steps: String = p.steps.iter().map(|s| format!("\n\u{2022} {}", act::words(s))).collect();
+    // With what a step holds: a yes is for that too.
+    let within = |s: &act::Step| act::inside(s).map(|t| {
+        let all = t.chars().count();
+        let start: String = t.chars().take(700).map(|c| if act::hidden(c) { '\u{fffd}' } else { c }).collect();
+        format!("\n\u{201c}{start}\u{201d}{}", if all > 700 { format!(" \u{2026} and {} more letters, to read on your computer", all - 700) } else { String::new() })
+    });
+    let steps: String = p.steps.iter().map(|s| format!("\n\u{2022} {}{}", act::words(s), within(s).unwrap_or_default())).collect();
     let end = if from_afar(p) { "Shall I do it? Answer *yes* or *no*." } else { "It runs a command, so it needs your OK at the computer, in this chat." };
     format!("*Here is what I would do:*{steps}\n\n{end}")
 }
@@ -1462,6 +1497,13 @@ mod tests {
         remove(&d.home, 9).unwrap();
         d.look_around();
         assert_eq!(state(&d.home).phones.len(), 1);
+        // One that SimpleX couldn't let go of is not answered any more, until
+        // its number belongs to a phone that scanned a new code.
+        d.change(|s| s.removed.push(9));
+        d.happened(&json!({"type": "newChatItems", "chatItems": [message(9, 50, json!({"type": "text", "text": "hi"}), Value::Null)]}));
+        assert!(state(&d.home).phones.iter().all(|p| p.id != 9) && d.inner().waiting.is_empty());
+        d.happened(&json!({"type": "contactConnecting", "contact": {"contactId": 9}}));
+        assert!(state(&d.home).removed.is_empty());
         let _ = fs::remove_dir_all(&d.home);
     }
 
@@ -1527,13 +1569,21 @@ mod tests {
         assert!(plan_words(&act::Plan { steps: vec![step("make_folder")], ..Default::default() }).ends_with("*yes* or *no*."));
         // A yes with no plan shown here is a question like any other, so it
         // never carries out one that was made at the computer.
-        let (d, _) = desk("yes");
+        let (d, said_to) = desk("yes");
         let mut c = Chat::new("", "", 1);
         c.msgs.push(Msg::ask("make a folder"));
         localai::save_chat(&d.home, &c).unwrap();
         act::propose(&d.home, &c.id, &act::Plan { summary: "x".into(), steps: vec![step("add_todo")], made: 5 }).unwrap();
         d.change_phone(3, |p| (p.chat, p.plan) = (c.id.clone(), 4));
         let w = |t: &str| Waiting { phone: 3, item: 1, text: t.into(), ..Default::default() };
+        // A job's result came after the plan: the yes may be for that, so
+        // the plan is shown again, and only the next yes does it.
+        d.change_phone(3, |p| p.plan = 5);
+        ask(&d.home, &Ask::Say { title: "News".into(), text: "Shall I look for more?".into(), files: Vec::new() }).unwrap();
+        d.look_around();
+        d.turn(3, &[w("yes")], &Arc::default());
+        assert!(act::pending(&d.home, &c.id).is_some() && said_to.lock().unwrap().last().unwrap().contains("what I would do"));
+        assert_eq!(d.phone(3).unwrap().plan, 5);
         d.change_phone(3, |p| p.plan = 5);
         d.turn(3, &[w("no")], &Arc::default());
         assert!(act::pending(&d.home, &c.id).is_none(), "no drops it");

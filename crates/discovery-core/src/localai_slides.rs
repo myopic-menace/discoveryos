@@ -41,7 +41,7 @@ pub struct Deck {
 }
 
 /// How to write a deck, for the model.
-pub const HOW: &str = "Call save_file with a name ending in .pptx and the whole deck as its content, in Markdown: slides separated by a line with only ---. The first line may be `style: clean` (or dark, warm, forest). Each slide starts with `# Title` (say the point, not just the topic). First slide: the title and one line under it. After the title use ONE of these: up to 6 short `- bullets`; two or three `### Heading` parts with bullets under each (they become columns); up to 4 lines like `Number: 42% | fewer calls`; a Markdown table (up to 7 rows); `> a quote` then a line `\u{2014} who`; or a chart: ```chart column (or bar, line, pie), then `title: ...`, optional `unit: %`, optional `series: 2025, 2026`, then one line for each bar with its own name, like `Tools: 250` (or `Tools: 250, 310` with two series), then ```. One table or one chart on a slide, always with a `# Title` too. A chart or a picture may stand beside 2 to 4 bullets. A slide with only a title opens a new part. `![what it shows](name.png)` puts in a picture made in this chat. End a slide with `Notes: ...` for what to say. Vary the slides; keep words few.";
+pub const HOW: &str = "Call save_file with a name ending in .pptx and the whole deck as its content, in Markdown: slides separated by a line with only ---. The first line may be `style: clean` (or dark, warm, forest). Each slide starts with `# Title` (say the point, not just the topic). First slide: the title and one line under it. After the title use ONE of these: up to 6 short `- bullets`; two or three `### Heading` parts with bullets under each (they become columns); up to 4 lines like `Number: 42% | fewer calls`; a Markdown table (up to 7 rows); `> a quote` then a line `\u{2014} who`; or a chart: ```chart column (or bar, line, pie), then `title: ...`, optional `unit: %`, optional `series: 2025, 2026`, then one line for each bar with its own name, like `Tools: 250` (or `Tools: 250, 310` with two series), then ```. One table or one chart on a slide, always with a `# Title` too. A chart or a picture may stand beside 2 to 4 bullets. A slide with only a title opens a new part. `![what it shows](name.png)` puts in a picture made in this chat. End a slide with `Notes: ...` for what to say. Vary the slides; keep words few. Quotes, sources and figures only from the person or what you know for certain: never make one up.";
 
 pub const STYLES: [(&str, [&str; 11]); 4] = [
     // background, words, card, quiet words, six accents, title-slide background
@@ -621,6 +621,39 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
 }
 
 /// Rows out of comma-separated text, quotes and all.
+/// The rows of a sheet a model wrote, with what small models get wrong put
+/// right: "Total: =SUM(B2:B4)" in one cell, and a formula cut in two at its commas.
+pub fn sheet_rows(t: &str) -> Vec<Vec<String>> {
+    let mut rows = read_csv(t);
+    for r in &mut rows {
+        let mut out: Vec<String> = Vec::new();
+        for c in r.drain(..) {
+            match out.last_mut().filter(|l| l.trim_start().starts_with('=') && l.matches('(').count() > l.matches(')').count()) {
+                Some(l) => {
+                    l.push(',');
+                    l.push_str(&c);
+                }
+                None => out.push(c),
+            }
+        }
+        if let [one] = out.as_slice() {
+            let split = one.find('=').filter(|i| *i > 0).map(|i| (one[..i].trim().trim_end_matches(':').trim_end().to_string(), one[i..].trim().to_string()));
+            if let Some((label, sum)) = split.filter(|(l, f)| !l.is_empty() && is_formula(f)) {
+                out = vec![label, sum];
+            }
+        }
+        *r = out;
+    }
+    rows
+}
+
+/// "=SUM(B2:B4)" or "=B2*3", not "= about ten".
+fn is_formula(f: &str) -> bool {
+    let b = &f.as_bytes()[1..];
+    let letters = b.iter().take_while(|c| c.is_ascii_uppercase()).count();
+    (1..=12).contains(&letters) && b.get(letters).is_some_and(|c| *c == b'(' || c.is_ascii_digit()) && (b[letters] != b'(' || f.ends_with(')') || f.contains(')'))
+}
+
 pub fn read_csv(t: &str) -> Vec<Vec<String>> {
     let mut rows = vec![vec![String::new()]];
     let mut quoted = false;
@@ -980,6 +1013,10 @@ mod tests {
 
     #[test]
     fn a_table_becomes_a_spreadsheet() {
+        assert_eq!(sheet_rows("Item,Cost\nRent,900\nTotal formula: =SUM(B2:B4)")[2], ["Total formula", "=SUM(B2:B4)"]);
+        assert_eq!(sheet_rows("All,=SUM(B2,B3,B4),ok")[0], ["All", "=SUM(B2,B3,B4)", "ok"]);
+        assert_eq!(sheet_rows("x = about ten\nE=mc2")[0], ["x = about ten"]);
+        assert_eq!(sheet_rows("x\nE=mc2")[1], ["E=mc2"]);
         let rows = read_csv("Item,Cost\n\"Milk, 2%\",3.50\nZip,00501\nTotal,=SUM(B2:B2)\n");
         assert_eq!(rows[1], ["Milk, 2%", "3.50"]);
         assert_eq!(rows.len(), 4);
