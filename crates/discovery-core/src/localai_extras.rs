@@ -187,7 +187,7 @@ fn taste_file(home: &Path) -> PathBuf {
 }
 
 pub fn ratings(home: &Path) -> Vec<Rating> {
-    fs::read(taste_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::list(&taste_file(home))
 }
 
 /// Thumbs up (true), down (false) or neither (None) on an answer.
@@ -205,6 +205,7 @@ pub fn rate(home: &Path, chat: &str, index: usize, text: &str, liked: Option<boo
 
 pub fn forget_taste(home: &Path) {
     let _ = fs::remove_file(taste_file(home));
+    crate::localai_mend::drop_copy(&taste_file(home));
 }
 
 /// What the thumbs say, as an instruction, once there are enough of them.
@@ -387,20 +388,15 @@ fn jobs_file(home: &Path) -> PathBuf {
 }
 
 pub fn jobs(home: &Path) -> Vec<Job> {
-    fs::read(jobs_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::list(&jobs_file(home))
 }
 
 /// Change the list of jobs. The window and the night's runner are separate
 /// programs that both do this, so each waits for the other's change instead
 /// of writing over it (a job added while another finished could be lost).
 pub fn change_jobs<T>(home: &Path, change: impl FnOnce(&mut Vec<Job>) -> T) -> util::Result<T> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
-    fs::create_dir_all(localai::data_dir(home))?;
-    let turn = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(localai::data_dir(home).join("jobs-list.lock"))?;
-    // SAFETY: flock on a descriptor this function owns; closing it lets go.
-    unsafe { libc::flock(turn.as_raw_fd(), libc::LOCK_EX) };
-    let mut js = jobs(home);
+    let _turn = crate::localai_mend::turn(&localai::data_dir(home).join("jobs-list.lock"))?;
+    let mut js: Vec<Job> = crate::localai_mend::read_list(&jobs_file(home))?;
     let before = js.clone();
     let out = change(&mut js);
     if js != before {
@@ -655,7 +651,7 @@ fn timers_file(home: &Path) -> PathBuf {
 
 pub fn timers(home: &Path) -> Vec<Timer> {
     let now = util::now_unix();
-    let mut all: Vec<Timer> = fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all = timers_kept(home);
     all.retain(|t| t.id == "stopwatch" || t.ends > now.saturating_sub(60));
     all
 }
@@ -675,11 +671,26 @@ fn clock_is_idle_after_timers_expire_or_stopwatch_pauses() {
     assert!(clock_needed(&[expired, sw], 160));
 }
 
-fn save_timers(home: &Path, t: &[Timer]) -> util::Result<()> {
+/// Change the list of timers. The window, the phone's service and a timer
+/// that rings each do, so each waits its turn (5.161: two set at once kept
+/// one, and setting any forgot one that ran out while the computer was off
+/// before it could be told).
+fn change_timers<T>(home: &Path, change: impl FnOnce(&mut Vec<Timer>) -> T) -> util::Result<T> {
+    let _turn = crate::localai_mend::turn(&localai::data_dir(home).join("timers.lock"))?;
+    let mut all: Vec<Timer> = crate::localai_mend::read_list(&timers_file(home))?;
+    let before = all.clone();
+    let out = change(&mut all);
     let now = util::now_unix();
-    let keep: Vec<&Timer> = t.iter().filter(|x| x.id == "stopwatch" || x.ends > now - 60).collect();
-    fs::create_dir_all(localai::data_dir(home))?;
-    util::write_atomic(&timers_file(home), serde_json::to_string(&keep)?.as_bytes(), 0o600)
+    all.retain(|t| t.id == "stopwatch" || t.ends > now - 60 || untold(t, now));
+    if all != before {
+        util::write_atomic(&timers_file(home), serde_json::to_string(&all)?.as_bytes(), 0o600)?;
+    }
+    Ok(out)
+}
+
+/// Its time is over and nobody was told: for a week, that is still to come.
+fn untold(t: &Timer, now: i64) -> bool {
+    t.id != "stopwatch" && t.rang == Some(false) && t.ends > now - 7 * 86400
 }
 
 pub fn mmss(secs: i64) -> String {
@@ -708,19 +719,26 @@ fn ring_at(t: &Timer) -> util::Result<bool> {
 
 /// Every timer in the file, also the ones whose time is over.
 fn timers_kept(home: &Path) -> Vec<Timer> {
-    fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::list(&timers_file(home))
 }
 
 /// A timer has rung (what `ring_at` runs says so): on the phone it was asked
 /// from too, where the notice on this computer is no use.
 pub fn rang(home: &Path, id: &str) {
-    let mut all = timers_kept(home);
-    let Some(t) = all.iter_mut().find(|t| t.id == id && t.rang == Some(false)) else { return };
-    t.rang = Some(true);
-    let t = t.clone();
-    if let Ok(text) = serde_json::to_string(&all) {
-        let _ = util::write_atomic(&timers_file(home), text.as_bytes(), 0o600);
-    }
+    let told = change_timers(home, |all| {
+        let t = all.iter_mut().find(|t| t.id == id && t.rang == Some(false))?;
+        t.rang = Some(true);
+        Some(t.clone())
+    });
+    let t = match told {
+        Ok(Some(t)) => t,
+        Ok(None) => return,
+        // No room to note it down is no reason to keep quiet about it.
+        Err(_) => match timers_kept(home).into_iter().find(|t| t.id == id && t.rang == Some(false)) {
+            Some(t) => t,
+            None => return,
+        },
+    };
     if t.phone {
         let now = util::now_unix();
         let late = if t.ends < now - 60 { format!(" (it ran out {}, while the computer was off)", crate::localai_schedule::moment(t.ends, now)) } else { String::new() };
@@ -731,7 +749,7 @@ pub fn rang(home: &Path, id: &str) {
 /// Timers whose time came while the computer was off: said when it is back,
 /// where they used to be dropped without a word (5.159).
 fn missed(home: &Path, now: i64) -> Vec<Timer> {
-    timers_kept(home).into_iter().filter(|t| t.id != "stopwatch" && t.rang == Some(false) && t.ends < now - 5 && t.ends > now - 7 * 86400).collect()
+    timers_kept(home).into_iter().filter(|t| untold(t, now) && t.ends < now - 5).collect()
 }
 
 /// Timers still running when the computer was restarted (or the person signed
@@ -755,12 +773,10 @@ pub fn set_timer(home: &Path, secs: i64, label: &str, phone: bool) -> util::Resu
     let id = localai::new_id("t");
     let label = if label.trim().is_empty() { format!("{} timer", mmss(secs)) } else { label.trim().to_string() };
     let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, phone, rang: Some(false), ..Default::default() };
-    let mut all = timers(home);
-    all.push(t.clone());
     if !cfg!(test) && !ring_at(&t)? {
         crate::bail!("The timer couldn't be started. Try again after signing in to the desktop.");
     }
-    if let Err(e) = save_timers(home, &all) {
+    if let Err(e) = change_timers(home, |all| all.push(t.clone())) {
         if !cfg!(test) {
             let _ = Command::new("systemctl").args(["--user", "stop", &format!("discovery-ai-{id}.timer")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
@@ -771,35 +787,35 @@ pub fn set_timer(home: &Path, secs: i64, label: &str, phone: bool) -> util::Resu
 
 pub fn cancel_timer(home: &Path, id: &str) {
     let _ = Command::new("systemctl").args(["--user", "stop", &format!("discovery-ai-{id}.timer")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let all: Vec<Timer> = timers(home).into_iter().filter(|t| t.id != id).collect();
-    let _ = save_timers(home, &all);
+    let _ = change_timers(home, |all| all.retain(|t| t.id != id));
 }
 
 /// The stopwatch: "start", "stop", "reset" or "read". Gives how long it shows.
 pub fn stopwatch(home: &Path, action: &str) -> (i64, bool) {
     let now = util::now_unix();
-    let mut all = timers(home);
-    let mut sw = all.iter().find(|t| t.id == "stopwatch").cloned().unwrap_or(Timer { id: "stopwatch".into(), label: "Stopwatch".into(), ..Default::default() });
-    match action {
-        "start" if sw.started == 0 => sw.started = now,
-        "stop" if sw.started > 0 => {
-            sw.banked += now - sw.started;
-            sw.started = 0;
+    let act = |all: &mut Vec<Timer>| {
+        let mut sw = all.iter().find(|t| t.id == "stopwatch").cloned().unwrap_or(Timer { id: "stopwatch".into(), label: "Stopwatch".into(), ..Default::default() });
+        match action {
+            "start" if sw.started == 0 => sw.started = now,
+            "stop" if sw.started > 0 => {
+                sw.banked += now - sw.started;
+                sw.started = 0;
+            }
+            "reset" => {
+                sw.banked = 0;
+                sw.started = 0;
+            }
+            _ => {}
         }
-        "reset" => {
-            sw.banked = 0;
-            sw.started = 0;
+        let shown = sw.banked + if sw.started > 0 { now - sw.started } else { 0 };
+        let running = sw.started > 0;
+        all.retain(|t| t.id != "stopwatch");
+        if running || sw.banked > 0 {
+            all.push(sw);
         }
-        _ => {}
-    }
-    let shown = sw.banked + if sw.started > 0 { now - sw.started } else { 0 };
-    let running = sw.started > 0;
-    all.retain(|t| t.id != "stopwatch");
-    if running || sw.banked > 0 {
-        all.push(sw);
-    }
-    let _ = save_timers(home, &all);
-    (shown, running)
+        (shown, running)
+    };
+    change_timers(home, act).unwrap_or_else(|_| act(&mut timers(home)))
 }
 
 #[cfg(test)]
@@ -984,7 +1000,14 @@ fn app_title(stem: &str) -> String {
 }
 
 fn app_slug(name: &str) -> String {
-    crate::localai_tools::slug(name).replace('_', "-")
+    // The plain letters as ever, so apps added before are still found; any
+    // other alphabet keeps its own (5.161).
+    if name.is_ascii() {
+        return crate::localai_tools::slug(name).replace('_', "-");
+    }
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || !c.is_ascii() && !c.is_whitespace() && !c.is_control() { c } else { '-' }).take(40).collect();
+    let s = s.trim_matches('-');
+    if s.is_empty() { "tool".into() } else { s.into() }
 }
 
 /// Add a made page to the app menu. Returns its name.
@@ -1062,6 +1085,18 @@ mod app_tests {
         add_app(&h, &f).unwrap();
         assert_eq!(apps(&h)[0].0, "2048");
         remove_app(&h, "2048");
+        // Names in other letters stay apart (5.161: each took the last one's place).
+        for n in ["\u{441}\u{447}\u{435}\u{442}", "\u{5c0f}\u{8d39}", "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}"] {
+            let f = h.join(format!("{n}.html"));
+            assert!(!is_app(&h, &f));
+            std::fs::write(&f, n).unwrap();
+            let name = add_app(&h, &f).unwrap();
+            assert!(is_app(&h, &f) && apps(&h).iter().any(|a| a.0 == name && std::fs::read_to_string(&a.1).unwrap() == n));
+        }
+        assert_eq!(apps(&h).len(), 3);
+        for (n, _) in apps(&h) {
+            remove_app(&h, &n);
+        }
         assert!(apps(&h).is_empty());
         let _ = std::fs::remove_dir_all(&h);
     }
