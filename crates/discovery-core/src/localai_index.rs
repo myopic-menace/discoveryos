@@ -840,7 +840,7 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
     let meta = dir(home).join("meta.json");
     let m = fs::metadata(&meta).ok()?;
     let stamp = (mtime_of(&m), m.len());
-    let mut c = CACHE.lock().ok()?;
+    let mut c = util::held(&CACHE);
     if let Some((h, t, l, s)) = c.as_ref() {
         if h == home && (*t, *l) == stamp {
             return Some(s.clone());

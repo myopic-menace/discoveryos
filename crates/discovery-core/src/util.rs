@@ -345,6 +345,12 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
+/// A lock, whatever happened to whoever held it last: work that tripped with
+/// it in hand must not keep everyone after it out.
+pub fn held<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The same for work the main thread waits for: done on a thread of its own,
 /// since a fault on the main one ends the program (`end_at_a_fault`).
 pub fn caught_apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {

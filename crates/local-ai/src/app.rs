@@ -40,7 +40,7 @@ use discovery_core::localai_words as words;
 use discovery_core::localai_phone as phone;
 use discovery_core::localai_panel as panel;
 use discovery_core::localai_voice::{self as voice, Heard};
-use discovery_core::util::caught;
+use discovery_core::util::{caught, held};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

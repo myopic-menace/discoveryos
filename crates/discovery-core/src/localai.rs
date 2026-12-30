@@ -1642,7 +1642,7 @@ fn read_whole(ram: u64, bytes: u64) -> bool {
 /// A model's size on disk, from Ollama's list (kept for the session).
 fn model_bytes(model: &str) -> Option<u64> {
     static SIZES: std::sync::Mutex<Option<Vec<(String, u64)>>> = std::sync::Mutex::new(None);
-    let mut g = SIZES.lock().ok()?;
+    let mut g = util::held(&SIZES);
     if !g.as_ref().is_some_and(|v| v.iter().any(|(n, _)| n == model)) {
         let v = ollama_get("/api/tags")?;
         *g = Some(v["models"].as_array()?.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["size"].as_u64()?))).collect());
@@ -1717,7 +1717,7 @@ pub struct ModelCache(std::sync::Mutex<std::collections::HashMap<String, Traits>
 impl ModelCache {
     fn traits(&self, digest: &str, fetch: impl FnOnce() -> Value) -> Traits {
         if !digest.is_empty() {
-            if let Some(hit) = self.0.lock().unwrap().get(digest) { return hit.clone(); }
+            if let Some(hit) = util::held(&self.0).get(digest) { return hit.clone(); }
         }
         let show = fetch();
         let caps: Vec<_> = show["capabilities"].as_array().into_iter().flatten()
@@ -1729,7 +1729,7 @@ impl ModelCache {
             experts: info.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with(".expert_count") && v.as_u64().unwrap_or(0) > 1)),
         };
         if !digest.is_empty() && !t.caps.is_empty() {
-            let mut map = self.0.lock().unwrap();
+            let mut map = util::held(&self.0);
             if map.len() >= 256 { map.clear(); }
             map.insert(digest.to_owned(), t.clone());
         }
@@ -2348,7 +2348,7 @@ impl ImageCache {
         if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
         let file = stamp.open(path)?;
         {
-            let mut entries = self.0.lock().unwrap();
+            let mut entries = util::held(&self.0);
             if let Some(i) = entries.iter().position(|(p, _, _)| p == path) {
                 let old = entries.remove(i).unwrap();
                 if old.1 == stamp {
@@ -2363,7 +2363,7 @@ impl ImageCache {
         if FileStamp::at(path)? != stamp { return Err(ExtractError::Changed); }
         let data = base64(&crate::localai_pictures::to_look_at(bytes));
         if data.len() <= LIMIT {
-            let mut entries = self.0.lock().unwrap();
+            let mut entries = util::held(&self.0);
             let mut used: usize = entries.iter().map(|e| e.2.len()).sum();
             while used + data.len() > LIMIT || entries.len() >= 64 {
                 if let Some(old) = entries.pop_front() { used -= old.2.len(); } else { break; }
@@ -2389,6 +2389,22 @@ fn images_of(m: &Msg, cache: &ImageCache, stop: &AtomicBool, historical: bool) -
         }
     }
     Ok(images)
+}
+
+/// An answer that trips while it holds the pictures or the list of models:
+/// the next one still gets at both.
+#[test]
+fn a_lock_held_at_a_fault_opens_again() {
+    let home = std::env::temp_dir().join(new_id("held-lock"));
+    fs::create_dir_all(&home).unwrap();
+    let path = home.join("sample.png");
+    fs::write(&path, b"foo").unwrap();
+    let (pictures, models) = (ImageCache::default(), ModelCache::default());
+    util::caught(|| { let _p = pictures.0.lock().unwrap(); let _m = models.0.lock().unwrap(); panic!("a test") });
+    assert!(pictures.0.is_poisoned() && models.0.is_poisoned());
+    assert_eq!(pictures.encoded(&path, &AtomicBool::new(false)).unwrap(), "Zm9v");
+    assert_eq!(models.traits("a", || json!({"capabilities": ["vision"]})).caps, ["vision"]);
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]
