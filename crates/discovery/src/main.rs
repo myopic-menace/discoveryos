@@ -288,6 +288,7 @@ fn run(args: &[String]) -> Result<u8> {
         "report" | "hardware" => report_cmd(rest),
         "dictate" => dictate(args, rest),
         "mic" | "microphone" => mic_cmd(rest),
+        "tv" => tv_cmd(rest),
         "keyring" => keyring_cmd(rest),
         "mouse" => mouse_cmd(args, rest),
         "icons" => {
@@ -649,7 +650,7 @@ const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "app-drive", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring",
+    "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring", "tv",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -6880,6 +6881,74 @@ fn keyring_sign_in_once() {
         let _ = c.wait();
     }
     keyring::wipe(&mut pw);
+}
+
+/// Jellyfin on a TV without a router (tv.rs). Runs as the person: the hotspot
+/// is theirs, and no password is asked for.
+fn tv_cmd(rest: &[String]) -> Result<u8> {
+    use discovery_core::tv::{self, Jellyfin};
+    let me = std::env::var("SUDO_USER").or_else(|_| std::env::var("USER")).ok().filter(|u| !u.is_empty() && u != "root");
+    let me = me.as_deref();
+    let word = rest.first().map(|s| s.as_str());
+    let more = rest.get(1..).unwrap_or_default().join(" ");
+    let st = match (word, more.as_str()) {
+        (None | Some("status"), "") => tv::state(),
+        (Some("on"), "") => tv::on(me, |s| println!("{s}\u{2026}"))?,
+        (Some("off"), "") => {
+            tv::off()?;
+            println!("The Wi-Fi for the TV is off.");
+            return Ok(0);
+        }
+        // Started by the hotspot itself.
+        (Some("watch"), m) if m.parse::<u64>().is_ok() => {
+            tv::watch(m.parse().unwrap_or(60))?;
+            return Ok(0);
+        }
+        (Some("name"), n) if !n.is_empty() => {
+            tv::change(me, Some(n), None, None)?;
+            tv::state()
+        }
+        (Some("password"), p) if !p.is_empty() => {
+            tv::change(me, None, Some(p), None)?;
+            tv::state()
+        }
+        (Some("band"), b @ ("older" | "faster")) => {
+            tv::change(me, None, None, Some(b == "older"))?;
+            tv::state()
+        }
+        _ => bail!("Use: discovery tv, discovery tv on, discovery tv off, discovery tv name NAME, discovery tv password PASSWORD, or discovery tv band older|faster"),
+    };
+    println!("Wi-Fi for the TV: {}", if st.on { "on" } else { "off" });
+    if let Some(h) = &st.hotspot {
+        println!("  Wi-Fi name:  {}", h.name);
+        println!("  Password:    {}", h.password);
+        println!("  In the TV's Jellyfin app, if it isn't found by itself: {}", tv::typed_address());
+    }
+    println!(
+        "Jellyfin: {}",
+        match &st.jellyfin {
+            Jellyfin::Running(n) => format!("running ({n})"),
+            Jellyfin::Stopped => "not running; it is started with the Wi-Fi".into(),
+            Jellyfin::Missing => "not on this computer".into(),
+        }
+    );
+    if st.on {
+        println!(
+            "On it now: {}",
+            match (st.watching, st.devices) {
+                (true, _) => "a TV has Jellyfin open".into(),
+                (_, 0) => "nothing yet".into(),
+                (_, 1) => "one device".into(),
+                (_, n) => format!("{n} devices"),
+            }
+        );
+    } else if let Some(p) = st.problem() {
+        println!("{}", p.say());
+        return Ok(1);
+    } else if let Some(w) = st.radio.as_ref().and_then(|r| r.on_wifi.as_ref()) {
+        println!("While it is on, this computer leaves the Wi-Fi \"{w}\". It joins again afterwards.");
+    }
+    Ok(0)
 }
 
 fn mic_cmd(rest: &[String]) -> Result<u8> {

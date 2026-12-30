@@ -98,6 +98,31 @@ impl MicUi {
     }
 }
 
+/// Settings › TV hotspot (5.168): this computer's own Wi-Fi, for watching
+/// Jellyfin on a TV without a router. Everett picked one switch (Dec 30 2026).
+#[derive(Default)]
+struct TvUi {
+    open: bool,
+    state: Option<discovery_core::tv::State>,
+    /// Switching it on or off now.
+    busy: Option<&'static str>,
+    reading: bool,
+    fault: Option<String>,
+    /// The code for phones is shown, and what it was drawn from.
+    show_code: bool,
+    code: Option<(String, widget::svg::Handle)>,
+}
+
+impl TvUi {
+    fn take(&mut self, s: discovery_core::tv::State) {
+        let text = s.hotspot.as_ref().map(discovery_core::tv::code).unwrap_or_default();
+        if self.code.as_ref().map(|(t, _)| t.as_str()) != Some(text.as_str()) {
+            self.code = discovery_core::qr::encode(&text).filter(|_| !text.is_empty()).map(|q| (text, widget::svg::Handle::from_memory(q.svg().into_bytes())));
+        }
+        self.state = Some(s);
+    }
+}
+
 /// The side bar: page, name, icon, and whether a line goes above it.
 const NAV: &[(Page, &str, &str, bool)] = &[
     (Page::Home, "Home", "user-home-symbolic", false),
@@ -357,6 +382,11 @@ pub enum Msg {
     MicHeard(Vec<(discovery_core::mic::Heard, f32)>),
     MicFix(discovery_core::mic::Problem),
     MicUse(String),
+    TvSwitch(bool),
+    TvLook,
+    TvRead(discovery_core::tv::State),
+    TvDone(Result<discovery_core::tv::State, String>),
+    TvCode,
     /// Settings › App permissions: allow or not (5.47).
     PermSet(String, discovery_core::perms::Kind, bool),
     /// Open or close an app's folder chooser (5.67).
@@ -1131,6 +1161,7 @@ pub struct App {
     perms: Vec<discovery_core::perms::AppView>,
     /// Settings › Microphone (5.108).
     mic: MicUi,
+    tv: TvUi,
     /// The Android page (5.28).
     android: AndroidUi,
     android_reset_ask: bool,
@@ -1500,6 +1531,7 @@ impl App {
             perm_folders: None,
             perms: Vec::new(),
             mic: MicUi::default(),
+            tv: TvUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
@@ -1557,10 +1589,11 @@ impl App {
         let boxes = work(|| { read_boxes() }, Msg::BoxesRead);
         let online = self.check_online();
         let weekly = work(|| { Updates::next_weekly_day() }, Msg::NextWeekly);
+        let tv = if self.tv.open { Task::done(Msg::TvLook) } else { Task::none() };
         if stale {
-            Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly])
+            Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly, tv])
         } else {
-            Task::batch([boxes, online, weekly])
+            Task::batch([boxes, online, weekly, tv])
         }
     }
 
@@ -2138,6 +2171,52 @@ impl App {
                     self.mic.read();
                 }
             }
+            Msg::Fold(11) => {
+                self.tv.open = !self.tv.open;
+                self.tv.show_code = false;
+                if self.tv.open {
+                    return Task::done(Msg::TvLook);
+                }
+            }
+            Msg::TvLook => {
+                if !self.tv.reading && self.tv.busy.is_none() {
+                    self.tv.reading = true;
+                    return work(discovery_core::tv::state, Msg::TvRead);
+                }
+            }
+            Msg::TvRead(s) => {
+                self.tv.reading = false;
+                // Read before a switch that is on its way: out of date.
+                if self.tv.busy.is_none() {
+                    self.tv.take(s);
+                }
+            }
+            Msg::TvSwitch(on) => {
+                if self.tv.busy.is_some() {
+                    return Task::none();
+                }
+                self.tv.busy = Some(if on { "Starting\u{2026}" } else { "Stopping\u{2026}" });
+                self.tv.fault = None;
+                return work(
+                    move || {
+                        let me = std::env::var("USER").ok().filter(|u| !u.is_empty());
+                        let done = if on { discovery_core::tv::on(me.as_deref(), |_| {}) } else { discovery_core::tv::off().map(|_| discovery_core::tv::state()) };
+                        done.map_err(|e| e.to_string())
+                    },
+                    Msg::TvDone,
+                );
+            }
+            Msg::TvDone(r) => {
+                self.tv.busy = None;
+                match r {
+                    Ok(s) => self.tv.take(s),
+                    Err(e) => {
+                        self.tv.fault = Some(sentence_case(&e));
+                        return Task::done(Msg::TvLook);
+                    }
+                }
+            }
+            Msg::TvCode => self.tv.show_code = !self.tv.show_code,
             Msg::MicTest => {
                 if self.mic.testing {
                     return Task::none();
@@ -2806,6 +2885,10 @@ impl App {
         if self.page == Page::Backup && self.focused && !self.job_running() {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Msg::Look));
         }
+        // Who joins or leaves the TV hotspot.
+        if self.page == Page::Settings && self.tv.open && self.focused && self.tv.busy.is_none() {
+            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| Msg::TvLook));
+        }
         if self.upd.running {
             subs.push(Subscription::run_with((self.upd.run, self.upd.anyway), |(_, anyway)| {
                 let anyway = *anyway;
@@ -2886,7 +2969,8 @@ fn page_named(name: &str) -> Option<Page> {
     Some(match name {
         "ai" => Page::Ai,
         "updates" => Page::Updates,
-        "settings" => Page::Settings,
+        // "tv" with the TV hotspot unfolded.
+        "settings" | "tv" => Page::Settings,
         "tools" | "fix" => Page::Tools,
         "personalization" | "personal" => Page::Personal,
         "help" | "bug" | "crash" => Page::Help,
@@ -2921,6 +3005,7 @@ impl cosmic::Application for App {
             if p == Page::Android {
                 w.android = AndroidUi::read();
             }
+            w.tv.open = flags.page.as_deref() == Some("tv");
             if flags.page.as_deref() == Some("crash") {
                 w.bug = std::mem::take(&mut w.bug).for_crash();
             }
@@ -3033,6 +3118,7 @@ mod tests {
             perm_folders: None,
             perms: Vec::new(),
             mic: MicUi::default(),
+            tv: TvUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,

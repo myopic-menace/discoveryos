@@ -115,6 +115,7 @@ pub mod settings;
 pub mod setup;
 pub mod space;
 pub mod steam;
+pub mod tv;
 pub mod typing;
 pub mod undo;
 pub mod unlock;
@@ -211,6 +212,8 @@ Extras:
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model
   discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
+  discovery tv                   Watch Jellyfin on a TV without a router: this computer makes its own Wi-Fi (on, off)
+  discovery tv name|password TEXT    Change that Wi-Fi's name or password; 'discovery tv band older' for a TV that can't see it
   discovery keyring              Whether signing in opens the keyring apps keep passwords in
   discovery keyring reset        Start a new keyring that opens with your password (the old one is kept aside)
   discovery permissions          What App Store apps may use: internet, camera, microphone, files

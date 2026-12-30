@@ -110,7 +110,7 @@ fn describe(argv: &[&str]) -> String {
     let mut hide = false;
     for a in argv {
         out.push(if hide { "[hidden]" } else { a });
-        hide = matches!(*a, "password" | "--password" | "passphrase" | "--passphrase");
+        hide = matches!(*a, "password" | "--password" | "passphrase" | "--passphrase" | "802-11-wireless-security.psk");
     }
     out.join(" ")
 }

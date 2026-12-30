@@ -1933,7 +1933,96 @@ def s_show(r):
     r.expect(any("June 2026" in str(t.get("got")) for t in model.told), "it did it again, with the new month")
 
 
+def s_tv(r):
+    """Jellyfin on a TV without a router: two pretend Wi-Fi chips, one makes the hotspot, the other is the TV."""
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    r.m.ok("pacman -Sy", wait=200)
+    new = r.stage()
+    got, said = r.m.run("/var/tmp/up/discovery stage-packages dnsmasq iw dhcpcd jellyfin-server jellyfin-web 2>&1", wait=900)
+    r.check(got == 0, f"the hotspot's parts and Jellyfin are added: {said.strip()[-300:]}")
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+
+    def person(cmd, wait=200):
+        """As an app in the desktop would: from the person's own session, with nobody there to type a password."""
+        return desk(r, f"timeout {wait} systemd-run --user --quiet --collect --wait --pipe -- {cmd} < /dev/null 2>&1", wait + 20)
+
+    got, said = person("discovery tv")
+    print(said)
+    r.expect(got == 1 and "No Wi-Fi" in said, "without Wi-Fi it says so")
+    r.m.ok("modprobe mac80211_hwsim radios=2; udevadm settle; sleep 6")
+    print(r.m.run("ls /sys/class/net; nmcli dev; nmcli -f WIFI-PROPERTIES dev show wlan0; iw reg get; firewall-cmd --get-zones; aa-status 2>/dev/null | grep -A3 enforce")[1])
+    r.m.ok("nmcli dev set wlan1 managed no; ip netns add tv; iw phy $(cat /sys/class/net/wlan1/phy80211/name) set netns name tv; sleep 2; ip netns exec tv ip link set lo up")
+    tv = "ip netns exec tv "
+    r.m.run("systemctl disable --now jellyfin.service", wait=120)
+    # No internet, as in a cabin.
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(6)
+    got, said = person("discovery tv on")
+    print(said)
+    print(r.m.run("nmcli dev; nmcli -f all con show 'TV hotspot' | grep -E '^(connection|802|ipv4|IP4)'; firewall-cmd --get-active-zones; iw dev; journalctl -b -u NetworkManager --no-pager -o cat | tail -40")[1])
+    r.check(got == 0 and "Wi-Fi for the TV: on" in said, "it starts, with no password asked and no internet")
+    name = re.search(r"Wi-Fi name: +(.*)", said)[1].strip()
+    psk = re.search(r"Password: +(.*)", said)[1].strip()
+    print(r.m.run("ps -u test -o args= | grep -v grep | grep systemd-inhibit; systemd-inhibit --list --no-pager | grep -i tv")[1])
+
+    def join(name, psk):
+        r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")
+        r.m.ok("printf 'network={\\n ssid=\"%s\"\\n psk=\"%s\"\\n key_mgmt=WPA-PSK\\n}\\n' " + f"{shlex.quote(name)} {shlex.quote(psk)} > /tmp/tv.conf")
+        r.m.run(tv + "wpa_supplicant -B -i wlan1 -c /tmp/tv.conf -f /tmp/tv.log; sleep 12")
+        said = r.m.run(tv + "dhcpcd -4 -1 -t 25 --nohook resolv.conf wlan1 2>&1; " + tv + "ip -4 addr show wlan1; tail -5 /tmp/tv.log", wait=60)[1]
+        print(said)
+        return "inet 10.42.0." in said
+
+    r.check(join(name, psk), "the TV joins with that name and password and gets an address")
+    got, said = r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")
+    r.expect(got == 0 and "ServerName" in said, f"the TV reaches Jellyfin: {said[:200]}")
+    find = ("import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1); s.settimeout(8); "
+            "s.sendto(b'who is JellyfinServer?', ('10.42.0.255', 7359)); print(s.recv(2000).decode())")
+    got, said = r.m.run(tv + f"python3 -c {shlex.quote(find)} 2>&1")
+    r.expect("10.42.0.1" in said, f"and finds it by itself, at the hotspot's address: {said.strip()[-300:]}")
+    r.m.run("(setsid python3 -m http.server 9000 >/dev/null 2>&1 &); sleep 1")
+    r.expect(r.m.run("curl -s -m 5 -o /dev/null http://127.0.0.1:9000")[0] == 0 and r.m.run(tv + "curl -s -m 5 -o /dev/null http://10.42.0.1:9000")[0] != 0, "but nothing else on this computer")
+    # The TV holds Jellyfin open.
+    hold = "import socket, time; s = socket.create_connection(('10.42.0.1', 8096)); time.sleep(25)"
+    r.m.run(f"(setsid {tv} python3 -c {shlex.quote(hold)} >/dev/null 2>&1 &); sleep 2")
+    said = person("discovery tv")[1]
+    print(said, r.m.run("ss -Htn state established; ip -4 neigh")[1])
+    r.expect("a TV has Jellyfin open" in said, "it knows a TV is watching")
+    # A new name and password, and the older band.
+    print(person("discovery tv password popcorn and pickles")[1], person("discovery tv name Den TV")[1], person("discovery tv band older")[1])
+    r.expect(join("Den TV", "popcorn and pickles"), "the TV joins again after they were changed")
+    r.expect(r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")[0] == 0, "and plays")
+    window(r, "ground-control --page tv", "gc-tv", 14)
+    # Left alone, it switches itself off (an hour as shipped, a minute here).
+    r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")
+    said = person("discovery tv watch 1", wait=240)[1]
+    print(said)
+    r.expect("TV hotspot" not in r.m.run("nmcli -t con show --active")[1], "it switches itself off when nothing is on it")
+    r.expect(person("discovery tv on")[0] == 0, "and on again")
+    got, said = person("discovery tv off")
+    print(said, r.m.run("nmcli dev; systemd-inhibit --list --no-pager | grep -i 'tv hotspot'")[1])
+    r.expect(got == 0 and "TV hotspot" not in r.m.run("nmcli -t con show --active; systemd-inhibit --list --no-pager")[1], "it switches off and sleep is allowed again")
+    # Back online: a cable's internet is passed on to the TV.
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(12)
+    r.expect(person("discovery tv on")[0] == 0 and join("Den TV", "popcorn and pickles"), "it starts again, the same as before")
+    r.expect(r.m.run(tv + "curl -s -m 20 -o /dev/null http://1.1.1.1")[0] == 0, "with a cable, the TV has internet too")
+    # Its profile keeps it from the log and from systemd's list of accounts.
+    # It does without both: the TV got its address above. Anything else is new.
+    denied = sorted(set(re.findall(r'apparmor="DENIED" operation="(\S+)".* profile="(\S+)" name="(\S+)"', r.m.run("journalctl -b -k --no-pager -o cat")[1])))
+    print("AppArmor refused:", denied)
+    denied = [d for d in denied if d[1] != "dnsmasq" or d[2] not in ("/systemd/journal/dev-log", "/systemd/userdb/io.systemd.DynamicUser")]
+    r.expect(not denied, f"AppArmor lets the address service work {denied}")
+    person("discovery tv off")
+    r.healthy("after the hotspot")
+
+
 SCENARIOS = {
+    "tv": s_tv,
     "show": s_show, "everyday": s_everyday, "evening": s_evening,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
