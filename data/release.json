@@ -1,6 +1,36 @@
 {
-  "version": "5.162",
+  "version": "5.164",
   "history": [
+    {
+      "version": "5.164",
+      "date": "2026-12-30",
+      "changes": [
+        "A chat could stay at \"...\" and answer nothing more until a restart: the program that runs the models had got stuck. Local AI now notices within half a minute, frees it and asks again by itself",
+        "Going back to an earlier version keeps your newest password, and waits for a restart where one is needed first. Packages can't be installed into a version that is about to go away",
+        "Installing beside Windows works on cloned drives, and Repair no longer picks a version that never started",
+        "Backups never shrink without asking, and they take folders with odd names. Bringing files back carries on after many interruptions instead of giving up",
+        "The terminal and Local AI ask before more commands that could do harm, and passwords are hidden in bug reports however they are written. Asking what a discovery command does no longer starts it",
+        "Ground Control says why a button can't start right now, and keeps a finished job's result until you've seen it. Change your apps says why an app could not be added",
+        "Changing the look or icons no longer crashes parts of the panel. The sound goes first when the computer is busy, so music and calls crackle less",
+        "Local AI doesn't claim what it didn't do: a promise without a plan, or a file it said it changed, is noticed and put right. An answer that is broken off or garbled says so",
+        "Local AI on your computer doesn't press the same button twice by mistake, and does every step you showed it",
+        "Lessons: a question like \"How volcanoes work\" finds the page on volcanoes, and a question whose answer isn't in its source is left out",
+        "Jobs at set times come right on the nights the clocks change, and \"every day except Sunday\" means that",
+        "Long newsletters and older subtitles in Russian, Polish and others are read right, and moving Local AI's models takes every one of them. AppArmor stays off after a power cut when you turned it off"
+      ]
+    },
+    {
+      "version": "5.163",
+      "date": "2026-12-30",
+      "changes": [
+        "Lessons: press + then Lesson, or ask \"teach me about volcanoes\". You get up to six short lessons made from your offline library, with small questions, and every step shows the page it comes from. It works without internet",
+        "Show it once: press + then Show it once and do a job on your computer while a bar says it is watching. Look over the steps it wrote down, press Save, and it can do the job again when you ask or press play in Settings, Skills. It never reads your passwords, and a repeat asks before risky steps as always. This one is new, so watch it the first times",
+        "Local AI checks its own math and code before it answers. Math is worked out a second way, Python code is run in a sealed box, and what's wrong is put right. If something couldn't be checked, one line says so",
+        "Everyday jobs come out right more often: totals from a spreadsheet, a change to one line of a file, all the files of a folder, and answers from web pages. In a test of 36 jobs with a small model, 32 came out right, where it was 26 before",
+        "The last notice of a job at night, a schedule or the drop folder always arrives, files you pick for a project are kept when its panel is closed, and a research step that failed gets a cross",
+        "Sturdier drop folder and Tidy movies: very long file names work, half a download is told to you instead of waited for without end, a damaged list or Undo note no longer stops everything, and Undo waits for a drive that is unplugged. Moving models to another drive is safe against a power cut"
+      ]
+    },
     {
       "version": "5.162",
       "date": "2026-12-30",

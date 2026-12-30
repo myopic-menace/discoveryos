@@ -223,6 +223,8 @@ check "still five versions" '[ "$(versions)" = "$V2 $V3 $V6 $V8 $V9 " ] && [ "$(
 check "going back further than there are versions is refused" '! "$BIN" back 9 > /dev/null 2>&1'
 "$BIN" back 2 > /dev/null || fail "back 2 ran"
 check "back 2 chooses the version two before this one" '[ "$(field chosen)" = "$V6" ]'
+check "until the restart, installing is refused: the version being left goes away" '! "$BIN" guard 2> "$T/out11" && grep -q "goes back" "$T/out11"'
+rm "$T/run/going-back"                                    # a restart empties /run
 export DISCOVERY_BOOTED="$V6"; "$BIN" cleanup --after-boot
 R6="$T/top/@sys/$V6"
 
@@ -409,6 +411,12 @@ check "from then on the same note holds nothing" '"$BIN" update > "$T/out21e" 2>
 check "without a readable feed and nothing found before, updating is as ever" 'DISCOVERY_NEWS_URL="file://$T/no-news.xml" "$BIN" update > "$T/out21f" 2>&1 && [ -n "$(staged)" ]'
 "$BIN" update --cancel > /dev/null
 unset DISCOVERY_NEWS_URL
+
+echo "22. The running version lost its note of the package date"
+mv "$RUNNING/etc/discovery/pin" "$T/pin.kept"; sleep 1
+check "an update still comes, and the new version has its note again" '"$BIN" update --force > "$T/out22" 2>&1 && F=$(staged) && [ -n "$F" ] && grep -Eqx "[0-9]{4}/[0-9]{2}/[0-9]{2}" "$T/top/@sys/$F/etc/discovery/pin"'
+"$BIN" update --cancel > /dev/null
+mv "$T/pin.kept" "$RUNNING/etc/discovery/pin"
 
 echo
 echo "All $pass checks passed."

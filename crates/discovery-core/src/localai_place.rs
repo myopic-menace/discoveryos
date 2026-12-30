@@ -961,6 +961,10 @@ pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
         let _ = fs::remove_file(&link);
         return Err(fail(&e));
     }
+    // The link on its drive for good before the copy on the other one goes.
+    // The two drives write in their own time: a power cut could bring back
+    // the old link while what it leads to was gone already.
+    util::settle_all();
     if let Some(e) = earlier {
         let _ = fs::remove_dir_all(e);
     }

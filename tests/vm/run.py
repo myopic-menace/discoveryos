@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from machine import Machine, Trouble  # noqa: E402
 
 PW = "tree-hill9"
+# The buttons to press first, in the usual dark look.
+ACCENT = (180, 192, 255)
 WEB = "http://10.0.2.2:8099"
 # The helper answers before the network is up.
 CURL = "curl -fsS --retry 60 --retry-delay 1 --retry-all-errors"
@@ -221,9 +223,13 @@ def s_upgrade(r):
     loops = r.m.run("journalctl -b --no-pager | grep -i 'ordering cycle'")[1].strip()
     r.expect(not loops, f"no services wait for each other in a circle {loops}")
     r.check(any(new in e and "+" not in e for e in r.entries()), "the new version counts as good")
+    # The sign-in password changes on the new version: the earlier one, kept from before, has to take it too.
+    r.m.ok("echo 'test:newest-pass7' | chpasswd")
+    mine = r.m.ok("grep ^test: /etc/shadow").strip()
     r.m.ok("discovery back")
     r.restart()
     r.check(r.version() == old, "going back works")
+    r.check(r.m.ok("grep ^test: /etc/shadow").strip() == mine, "the newest sign-in password works after going back")
     r.files_ok("after going back")
     r.healthy("after going back")
     # And an update from there starts, although "go back" told the boot loader to prefer the old one.
@@ -1039,11 +1045,8 @@ def s_models_windows(r):
     r.check(names() == mine, "and back again")
 
 
-def s_computer(r):
-    """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
-    import fake_model
-    model = fake_model.Model()
-    model.keep = r.dir
+def computer_ready(r, fake_model):
+    """This build on a desktop, set up to use the computer, with the stand-in model."""
     r.install(autologin=True)
     r.boot()
     # The stick carries the released build: this one's come with its upgrade.
@@ -1064,6 +1067,15 @@ def s_computer(r):
     r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    return ai
+
+
+def s_computer(r):
+    """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
+    import fake_model
+    model = fake_model.Model()
+    model.keep = r.dir
+    ai = computer_ready(r, fake_model)
     # A person with a left-handed mouse and natural scrolling, as COSMIC's own
     # Settings writes it: neither is for the helper's mouse (5.159).
     desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
@@ -1428,7 +1440,237 @@ def s_android_kit(r):
     r.healthy("at the desktop")
 
 
+# Written by the desktop's programs however well they are.
+NOISE = re.compile(r"libEGL|MESA|dri2|Vulkan|vulkan|zink|GLES|llvmpipe|bluetooth|bluez|upower|UPower|ModemManager|iio-sensor", re.I)
+
+
+def s_everyday(r):
+    """At the real desktop, as a person uses it: every switch both ways, files, a backup, printing, the microphone, and every app in the app list."""
+    r.m.others = [("stick", 4)]
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+
+    def does(cmd, note="", person=False, code=0, wait=300, says=None):
+        """One discovery command; everything it says goes in the log."""
+        full = f"discovery {cmd} < /dev/null 2>&1"
+        got, said = desk(r, full, wait) if person else r.m.run(full, wait=wait)
+        print(f"$ {'' if person else 'sudo '}discovery {cmd}  [{got}]\n{said.rstrip()}")
+        good = (code is None or got == code) and "panicked" not in said and (says is None or says in said)
+        r.expect(good, f"{note or cmd}" + ("" if good else f": [{got}] {said.strip()[-300:]}"))
+        return said
+
+    # Looking, as the person.
+    for cmd in ("", "apps", "backup", "power", "permissions", "drives", "library", "mouse", "about", "keyring", "deck-steam", "scheduler", "power-saver", "sign-in-once",
+                "read-only", "apparmor", "hotspot-updates", "weekly-updates", "unlock-screen", "version", "added --list", "boxes", "dictate status", "android", "windows --list", "mic", "ai", "fix", "report"):
+        does(cmd, person=True, code=None)
+    # Every switch, and back to how it was.
+    for word in ("off", "on", "off", "on"):
+        said = r.m.run(f"SUDO_USER=test discovery sign-in-once {word} < /dev/null 2>&1")
+        r.expect(said[0] == 0, f"sign-in-once {word}: {said[1].strip()}")
+    for cmd in ("hotspot-updates", "weekly-updates", "scheduler", "read-only", "apparmor", "power-saver"):
+        for word in ("off", "on", "off", "on"):
+            does(f"{cmd} {word}")
+    does("hotspot-updates off")
+    for name in ("horizon", "koi", "orbit"):
+        does(f"unlock-screen {name}", wait=600)
+    # The USB stick's Firefox is gone, and so is its place in the panel.
+    desk(r, "systemctl --user start discovery-notify.service")
+    pinned = desk(r, "cat ~/.config/cosmic/com.system76.CosmicAppList/v1/favorites")[1]
+    r.expect("firefox" not in pinned or r.m.run("test -e /usr/share/applications/firefox.desktop")[0] == 0, f"nothing is pinned that isn't there: {pinned.split()}")
+    parts = "ps -u test -o comm= | grep -E '^cosmic-(panel|app|launcher)' | sort | uniq -c"
+    before = desk(r, parts)[1]
+    for name in ("nebula", "cosmic", "starlight"):
+        said = does(f"icons {name}", person=True)
+        r.expect("pkill" not in said, "without a complaint")
+        time.sleep(3)
+    for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
+        does(f"look {name}", person=True)
+        time.sleep(2)
+        r.m.shot(f"look-{name}")
+    time.sleep(8)
+    after = desk(r, parts)[1]
+    r.expect(after == before, "the panel and all its parts are back" + ("" if after == before else f": {before} then {after}"))
+    dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
+    r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
+    # An earlier copy of a file.
+    desk(r, "mkdir -p ~/Documents; echo one > ~/Documents/plan.txt; echo keep > '~odd' ; echo x > ~/Documents/'a b, c.txt'")
+    does("home-snapshot", code=None)
+    desk(r, "echo two > ~/Documents/plan.txt")
+    does("history /home/test/Documents/plan.txt", says="plan.txt", code=None)
+    r.m.run("systemctl start discovery-home-snapshot.service")
+    print(r.m.run("echo 1 | discovery restore /home/test/Documents/plan.txt; ls -la /home/test/Documents; head /home/test/Documents/*")[1])
+    # A backup drive, chosen, used, and stopped.
+    r.m.ok("printf 'label: gpt\\n,,L\\n' | sfdisk -q /dev/disk/by-id/virtio-stick && udevadm settle && mkfs.ext4 -q -L Stick /dev/disk/by-id/virtio-stick-part1 && udevadm settle && sleep 3")
+    print(r.m.run("lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS")[1])
+    does("backup choose Stick", code=None)
+    print(r.m.run("bash -c 'discovery --window backup choose < <(echo 0; echo true; sleep 60) 2>&1'", wait=200)[1])
+    does("backup now", code=None, wait=400)
+    does("backup", code=None)
+    r.m.run("mkdir -p /tmp/look; mount -o ro /dev/disk/by-label/Stick /tmp/look && find /tmp/look -maxdepth 6 | head -40; umount /tmp/look")
+    does("backup off", code=None)
+    # A printer: one that writes to a file, and a page printed as the person.
+    print(r.m.run("systemctl is-active cups.socket cups.service cups-browsed.service avahi-daemon; lpstat -r; lpinfo -m 2>/dev/null | head -5; "
+                  "echo 'FileDevice Yes' >> /etc/cups/cups-files.conf; systemctl restart cups; lpadmin -p Test -E -v file:/tmp/printed -m raw; lpstat -p")[1])
+    print(desk(r, "lpadmin -d Test 2>&1; echo hello | lp -d Test 2>&1; sleep 3; lpstat -o; lpstat -d")[1])
+    # Sound: a microphone and speakers there would be on any computer.
+    desk(r, "pactl load-module module-null-sink sink_name=out; pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=mymic channel_map=mono; sleep 1")
+    print(desk(r, "wpctl status | head -40")[1])
+    first = desk(r, "for p in $(pgrep -u test -x pipewire); do ps -L -p $p -o cls=,rtprio=,comm=; done")[1]
+    r.expect(re.search(r"^\s*(RR|FF)\s", first, re.M), f"the sound server goes first when the computer is busy: {first.split()}")
+    for cmd in ("mic", "mic use 1", "mic fix", "mic test"):
+        does(cmd, person=True, code=None)
+    # Networks: a hotspot, and none at all.
+    print(r.m.run("nmcli -t dev; nmcli -t con show --active; c=$(nmcli -t -f NAME con show --active | head -1); nmcli con mod \"$c\" connection.metered yes; nmcli con up \"$c\"; discovery background-ok; echo background-ok: $?; "
+                  "nmcli con mod \"$c\" connection.metered unknown; nmcli con up \"$c\"; discovery background-ok; echo background-ok: $?")[1])
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(8)
+    for cmd in ("upgrade --check", "library update", "firmware update"):
+        does(cmd, code=None, note=f"{cmd} without a network", wait=200)
+    window(r, "ground-control --page updates", "offline-updates")
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(12)
+    # Every app in the app list opens, and is still there a while later.
+    since = r.m.run("date +%s")[1].strip()
+    apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
+    seen = set()
+    for path in filter(None, map(str.strip, apps)):
+        name = os.path.basename(path)
+        if name in seen:
+            continue
+        seen.add(name)
+        text = r.m.run(f"sed -n '/^\\[Desktop Entry\\]/,/^\\[Desktop Action/p' {shlex.quote(path)}")[1]
+        if re.search(r"^(NoDisplay|Hidden)=true", text, re.M) or "Type=Application" not in text:
+            continue
+        only = re.search(r"^OnlyShowIn=(.*)", text, re.M)
+        if only and "COSMIC" not in only[1]:
+            continue
+        unit = "try-" + re.sub(r"[^A-Za-z0-9]", "-", name)[:40]
+        title = (re.search(r"^Name=(.*)", text, re.M) or ["", name])[1]
+        before = set(desk(r, "ps -u test -o pid= ")[1].split())
+        desk(r, f"(setsid gio launch {shlex.quote(path)} > /tmp/{unit}.log 2>&1 &)")
+        time.sleep(12)
+        r.m.shot("app-" + re.sub(r"[^A-Za-z0-9]", "", title)[:20])
+        now = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before]
+        log = desk(r, f"tail -n 8 /tmp/{unit}.log | cut -c1-200")[1].strip()
+        print(f"-- {title} ({name}): {sorted({i.split(None, 1)[1] for i in now if len(i.split()) > 1})}\n{log}")
+        own = [i for i in now if i.split()[-1] not in ("ps", "bash", "runuser", "sleep")]
+        r.expect(own, f"{title} opens")
+        desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 2")
+    print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
+    # What the logs hold after all of that.
+    print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print("\n== the person's log\n" + "\n".join(i for i in desk(r, "journalctl --user -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print(desk(r, "systemctl --user --failed --no-pager; systemctl --failed --no-pager; tail -40 /var/log/discovery/discovery.log")[1])
+    r.healthy("after an everyday round")
+
+
+
+
+def s_show(r):
+    """A person shows Local AI a job once: it sees what they press and write, never their password, and does it again."""
+    import fake_model
+    model = fake_model.Model(f"http://10.0.2.2:{fake_model.PORT}/show")
+    model.keep, model.job = r.dir, "show"
+    ai = computer_ready(r, fake_model)
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
+            "printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default")
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    time.sleep(12)
+
+    def until(done, seconds):
+        end = time.time() + seconds * r.m.slow
+        while time.time() < end and not done():
+            time.sleep(1)
+        return done()
+
+    def find(name, color, part=(0, 0, 1, 1)):
+        """The middle of this color on the screen, in that part of it."""
+        for _ in range(20):
+            shot = r.m.shot(name)
+            w, h = (int(n) for n in subprocess.run(["identify", "-format", "%w %h", shot], capture_output=True, text=True).stdout.split())
+            l, t, pw, ph = int(part[0] * w), int(part[1] * h), int((part[2] - part[0]) * w), int((part[3] - part[1]) * h)
+            raw = subprocess.run(["convert", shot, "-crop", f"{pw}x{ph}+{l}+{t}", "+repage", "-depth", "8", "rgb:-"], capture_output=True).stdout
+            at = fake_model.middle(raw, pw, ph, color)
+            if at:
+                return int(l + at[0]), int(t + at[1])
+            time.sleep(1)
+        r.check(False, f"{name} can be found on the screen")
+
+    def bar():
+        return "--bar" in r.m.run("pgrep -a local-ai")[1]
+    # With the keyboard: +, and its fourth line.
+    r.m.key("tab")
+    r.m.key("ret")
+    time.sleep(1)
+    for _ in range(4):
+        r.m.key("down")
+    r.m.shot("menu")
+    r.m.key("ret")
+    r.check(until(bar, 30), "it watches, and the bar says so")
+    time.sleep(3)
+    r.m.shot("watching")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
+    if not until(lambda: any("open" in t for t in model.told), 90):
+        print(r.m.run("cat /tmp/browser.log; pgrep -a firefox; command -v firefox xdg-open")[1])
+        r.check(False, "the page is open")
+    time.sleep(5)
+    r.m.press(*find("page", (0, 255, 0)))
+    time.sleep(2)
+    r.m.type("may 2026")
+    time.sleep(2)
+    r.m.press(*find("month", (0, 255, 255)))
+    time.sleep(2)
+    r.m.type("swordfish9")
+    time.sleep(4)
+    r.m.press(*find("password", (255, 0, 255)))
+    r.expect(until(lambda: any(t.get("got") == "may 2026" and t.get("secret") == "swordfish9" for t in model.told), 15), f"the page has it all: {model.told}")
+    time.sleep(5)
+    # Done, on the bar.
+    r.m.press(*find("done", ACCENT, (0.67, 0.01, 0.73, 0.1)))
+    r.check(until(lambda: any("did a job on their computer once" in q for q in model.said), 90), "it writes the steps down")
+    # Alone on the screen, its window has room for the whole form.
+    r.m.run("pkill -u test -f '[z]en|[f]irefox'")
+    time.sleep(6)
+    said = "\n".join(model.said)
+    asked = next(q for q in model.said if "did a job on their computer once" in q)
+    print("what it saw:\n" + asked[:3000])
+    r.expect("Open Zen Browser" in asked and "may 2026" in asked, "it saw the app and what was written")
+    r.expect("\u201cMonth\u201d" in asked and "\u201cGet it\u201d" in asked, "and the names of the box and the button")
+    r.expect("ask me to type my password myself" in asked, "a repeat will stop for the password")
+    r.expect("swordfish" not in said, "the password was told to no model")
+    r.expect(r.m.run(f"ls {ai}/skills")[0] != 0 or "statement" not in r.m.run(f"ls {ai}/skills")[1], "nothing is kept before Save")
+    r.m.press(*find("steps", ACCENT, (0.79, 0.78, 0.88, 0.88)))
+    time.sleep(3)
+    r.m.shot("saved")
+    kept = r.m.run(f"cat {ai}/skills/*/SKILL.md; cat {ai}/shown.json")[1]
+    print(kept)
+    r.check("Type the month (this time it was \u201cmay 2026\u201d)" in kept, "the steps are saved")
+    r.expect(r.m.run("grep -rl swordfish /home/test/.local/share/discovery /home/test/.cache/discovery* /run/user/1000/discovery* 2>/dev/null")[1].strip() == "", "the password is in no file of it")
+    # And again, by itself.
+    model.steps.clear()
+    before = len(model.said)
+    # Do it, the arrow beside the skill's name.
+    r.m.press(952, 308)
+    time.sleep(4)
+    r.m.shot("asked")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
+    until(lambda: model.steps and model.steps[-1]["action"] == "done", 240)
+    time.sleep(8)
+    r.m.shot("again")
+    print("told:", model.told, "\nsteps:", model.steps)
+    r.expect("parts" not in model.asked, "no model had to split the job")
+    r.expect(any("Type the month (this time it was" in q for q in model.said[before:]), "its steps are on the notepad")
+    r.expect(any("June 2026" in str(t.get("got")) for t in model.told), "it did it again, with the new month")
+
+
 SCENARIOS = {
+    "show": s_show, "everyday": s_everyday,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,

@@ -22,6 +22,8 @@ enum Msg {
     Say(&'static str),
     Pause,
     Stop,
+    /// While it watches: say this to Local AI, and show that it was pressed.
+    Tell(&'static str, &'static str),
 }
 
 struct Bar {
@@ -41,6 +43,9 @@ impl Bar {
 
     fn page(&self) -> Element<'_, Msg> {
         let l = &self.line;
+        if l.watching {
+            return self.watching();
+        }
         let dot = ui::dot(10.0, |t| Tone::Accent.color(t).unwrap_or_default());
         let top = format!("Step {} \u{00b7} {}", l.step.max(1), clip(&l.task, 52));
         let now = self.pressed.map(str::to_string).unwrap_or_else(|| clip(&l.doing, 46));
@@ -48,6 +53,23 @@ impl Bar {
         let free = self.pressed.is_none();
         let stop = cosmic::widget::button::custom(row![icon::from_name("media-playback-stop-symbolic").size(16).symbolic(true).icon(), ui::body("Stop")].spacing(8).align_y(Alignment::Center)).class(cosmic::theme::Button::Destructive).padding([8, 22]).on_press(Msg::Stop);
         let bar = row![dot, words, quiet("Pause", free.then_some(Msg::Pause)), stop].spacing(14).align_y(Alignment::Center);
+        container(container(bar).padding([10, 12, 10, 20]).width(Length::Fill).class(crate::panel::solid())).padding(2).into()
+    }
+}
+
+impl Bar {
+    /// While the person shows something once (localai_show.rs): that it
+    /// watches, and the way to end it.
+    fn watching(&self) -> Element<'_, Msg> {
+        let dot = ui::dot(10.0, |t| Tone::Bad.color(t).unwrap_or_default());
+        let top = match self.line.step {
+            0 => "Do the job now. Your keyboard isn't read".to_string(),
+            1 => "1 thing seen \u{00b7} your keyboard isn't read".to_string(),
+            n => format!("{n} things seen \u{00b7} your keyboard isn't read"),
+        };
+        let words = column![small(top).wrapping(iced::core::text::Wrapping::None), bold(self.pressed.unwrap_or("Watching what you do")).wrapping(iced::core::text::Wrapping::None)].spacing(2).width(Length::Fill).clip(true);
+        let free = self.pressed.is_none();
+        let bar = row![dot, words, quiet("Cancel", free.then_some(Msg::Tell("cancel", "Stopping\u{2026}"))), ui::go("Done", free.then_some(Msg::Tell("done", "Thank you")))].spacing(14).align_y(Alignment::Center);
         container(container(bar).padding([10, 12, 10, 20]).width(Length::Fill).class(crate::panel::solid())).padding(2).into()
     }
 }
@@ -130,6 +152,10 @@ impl cosmic::Application for Bar {
                 }
             }
             Msg::Say(what) => println!("{what}"),
+            Msg::Tell(what, words) => {
+                self.pressed = Some(words);
+                println!("{what}");
+            }
             Msg::Pause => {
                 self.pressed = Some("Pausing\u{2026}");
                 pc::pause_now();
@@ -175,9 +201,9 @@ mod tests {
         let size = iced::Size::new(SIZE.0 as f32 + 16.0, SIZE.1 as f32 + 72.0);
         let long = "Open the calculator and work out what forty-eight comics cost at 3.99 each, then type the answer in the text editor";
         let mut out = Vec::new();
-        for (name, task, doing, pressed) in [("short", "Open Steam", "Open Steam", None), ("long", long, long, None), ("pausing", long, "Click OK", Some("Pausing\u{2026}"))] {
+        for (name, task, doing, pressed) in [("short", "Open Steam", "Open Steam", None), ("long", long, long, None), ("pausing", long, "Click OK", Some("Pausing\u{2026}")), ("watching", "", "", None), ("watched", "", "", Some("Thank you"))] {
             let mut b = Bar::new(Core::default());
-            b.line = BarLine { hidden: false, step: 188, task: task.into(), doing: doing.into() };
+            b.line = BarLine { hidden: false, step: 188, task: task.into(), doing: doing.into(), watching: task.is_empty() };
             b.pressed = pressed;
             let c = looks::in_window(b, size);
             out.extend(looks::faults(&format!("The bar, {name}"), &c, size));

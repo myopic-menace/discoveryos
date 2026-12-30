@@ -16,6 +16,7 @@ mod bar;
 mod panel;
 mod rich;
 mod run_app;
+mod sight;
 mod ui;
 mod window;
 mod words;

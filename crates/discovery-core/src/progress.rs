@@ -528,7 +528,8 @@ fn counted(line: &str) -> Option<(usize, usize, &str)> {
 
 fn size_in_bytes(text: &str) -> Option<u64> {
     let mut it = text.split_whitespace();
-    let n: f64 = it.next()?.parse().ok()?;
+    // "812,34 MiB" where a comma marks the decimals: numbers stay as the person's language writes them.
+    let n: f64 = it.next()?.replace(',', ".").parse().ok()?;
     let mult = match it.next()? {
         "B" => 1.0,
         "KiB" => 1024.0,
@@ -667,5 +668,8 @@ mod tests {
         let (f, d) = w.downloaded(50 * 1024 * 1024).unwrap();
         assert!((f - span(P_DOWNLOAD, 0.5)).abs() < 1e-9);
         assert_eq!(d, "52 MB of 105 MB");
+        // As pacman writes it in German, French or Spanish.
+        w.line("Total Download Size:    100,00 MiB");
+        assert_eq!(w.download_bytes, 100 * 1024 * 1024);
     }
 }

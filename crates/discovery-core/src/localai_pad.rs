@@ -29,6 +29,24 @@ pub struct Part {
     /// What showed that it is done.
     #[serde(default)]
     pub seen: String,
+    /// A step of the person's own that was taken, whether or not it worked:
+    /// only a check says that.
+    #[serde(default)]
+    pub taken: bool,
+}
+
+/// The name of the thing a shown step is about: \u{201c}Click the button "Save"\u{201d}.
+pub fn thing(part: &str) -> Option<(&'static str, String)> {
+    let (kind, rest) = [("click", "Click "), ("double_click", "Double-click "), ("right_click", "Right-click "), ("open", "Open "), ("type", "Type ")].into_iter().find_map(|(k, w)| part.strip_prefix(w).map(|r| (k, r)))?;
+    let rest = if kind == "type" { rest.rsplit_once(" into ").map_or("", |r| r.1) } else { rest };
+    let quoted = || rest.split_once('\u{201c}')?.1.split_once('\u{201d}').map(|q| q.0);
+    let plain = || {
+        let p = rest.split(" (").next().unwrap_or(rest).trim_end_matches('.');
+        let p = p.strip_prefix("the ").unwrap_or(p);
+        ["button ", "file ", "folder ", "link ", "icon ", "tab "].iter().find_map(|k| p.strip_prefix(k)).unwrap_or(p)
+    };
+    let name = if kind == "open" { plain() } else { quoted().unwrap_or_else(plain) };
+    Some((kind, name.trim().to_lowercase()))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -107,16 +125,40 @@ impl Pad {
         if !self.in_use() {
             return String::new();
         }
-        let at = self.parts.iter().position(|p| !p.done);
+        // After the last of the person's steps that was taken, where they
+        // showed the job; what is before that isn't gone back to.
+        let last = self.parts.iter().rposition(|p| p.taken);
+        let at = self.parts.iter().enumerate().skip(last.map_or(0, |l| l + 1)).find(|(_, p)| !p.done).map(|(i, _)| i);
         let mut s = String::from("\nYour notepad for this job:\n");
         for (i, p) in self.parts.iter().enumerate() {
             s.push_str(&format!("[{}] {}. {}{}\n", if p.done { "x" } else { " " }, i + 1, p.what, match (Some(i) == at, p.was && !p.done) {
                 (_, true) => "   <- this was done before: look first whether it still is, and don't do it twice",
                 (true, _) => "   <- go on here",
+                _ if p.taken && !p.done => "   (taken)",
                 _ => "",
             }));
         }
+        if last.is_some() && at.is_none() {
+            s.push_str("The last step was taken. Look whether the job is done now. Begin these steps again only if the job is for more than one thing.\n");
+        }
         s
+    }
+
+    /// A step was taken in a job the person showed: which of theirs was it?
+    /// The first that fits after the last one taken, else one left out before.
+    pub fn took(&mut self, kind: &str, target: &str) {
+        let target = target.trim().to_lowercase();
+        let from = self.parts.iter().rposition(|p| p.taken).map_or(0, |l| l + 1);
+        let fits = |i: usize, p: &Part| {
+            !p.taken && thing(&p.what).is_some_and(|(k, name)| {
+                // Words mostly go where the cursor is, without saying where.
+                k == kind && (!name.is_empty() && !target.is_empty() && (target.contains(&name) || name.contains(&target)) || k == "type" && i == from && target.is_empty())
+            })
+        };
+        let n = self.parts.len();
+        if let Some(i) = (from..n).chain(0..from).find(|i| fits(*i, &self.parts[*i])) {
+            self.parts[i].taken = true;
+        }
     }
 
     /// Asks which parts are done. `did` is what was done, as Local AI noted it.
@@ -160,6 +202,7 @@ impl Pad {
                 Some("no") => {
                     p.was |= p.done;
                     p.done = false;
+                    p.taken = false;
                     f.not.push((p.what.clone(), seen));
                 }
                 _ if !p.done => f.unsure.push(p.what.clone()),
@@ -202,6 +245,32 @@ pub struct Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_job_goes_on_after_the_last_step_taken() {
+        let mut p = Pad::default();
+        let steps = ["Open Firefox (its window says \u{201c}Statements\u{201d})", "Type the month (this time it was \u{201c}May 2026\u{201d}) into the box \u{201c}Month\u{201d}", "Click the button \u{201c}Get it\u{201d} (then the page \u{201c}Statement ready\u{201d} comes up)", "Click the button \u{201c}Save a copy\u{201d}"];
+        p.take(steps.map(|w| Part { what: w.into(), ..Default::default() }).to_vec(), 0);
+        let here = |p: &Pad| p.told().lines().position(|l| l.contains("go on here"));
+        assert_eq!(here(&p), Some(2));
+        p.took("open", "Firefox");
+        assert_eq!(here(&p), Some(3));
+        p.took("type", "Month input box");
+        p.took("click", "Help");
+        assert_eq!(here(&p), Some(4));
+        p.took("click", "Get it button");
+        assert_eq!(here(&p), Some(5));
+        assert!(p.parts.iter().all(|x| !x.done), "taken isn't done: only a check says that");
+        p.took("click", "Save a copy button");
+        assert!(here(&p).is_none() && p.told().contains("The last step was taken"));
+        // The check says one didn't work: it is no longer taken, and the
+        // model hears of it from what was done.
+        p.note(&json!({ "parts": [{ "n": 4, "done": "no", "seen": "no file" }] }), "j", 4);
+        assert_eq!(here(&p), Some(5));
+        assert_eq!(thing("Click Month"), Some(("click", "month".into())));
+        assert_eq!(thing("Click the button Save"), Some(("click", "save".into())));
+        assert_eq!(thing("Stop there and ask me"), None);
+    }
 
     fn pad(p: &[&str]) -> Pad {
         let mut x = Pad::default();

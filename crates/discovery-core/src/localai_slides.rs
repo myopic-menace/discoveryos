@@ -655,6 +655,10 @@ fn is_formula(f: &str) -> bool {
 }
 
 pub fn read_csv(t: &str) -> Vec<Vec<String>> {
+    read_cells(t, ',')
+}
+
+pub fn read_cells(t: &str, between: char) -> Vec<Vec<String>> {
     let mut rows = vec![vec![String::new()]];
     let mut quoted = false;
     let mut it = t.trim_end().chars().peekable();
@@ -666,7 +670,7 @@ pub fn read_csv(t: &str) -> Vec<Vec<String>> {
                 row.last_mut().expect("a cell").push('"');
             }
             '"' if quoted || row.last().is_some_and(|s| s.is_empty()) => quoted = !quoted,
-            ',' if !quoted => row.push(String::new()),
+            c if c == between && !quoted => row.push(String::new()),
             '\r' if !quoted => {}
             '\n' if !quoted => rows.push(vec![String::new()]),
             c => row.last_mut().expect("a cell").push(c),
@@ -1026,6 +1030,8 @@ mod tests {
         std::fs::write(&f, xlsx(&rows)).unwrap();
         if crate::office::available() {
             let t = crate::office::text(&f).expect("the office app reads it");
+            // Decimals come back as this computer's language writes them.
+            let t = t.replace("\"3,5\"", "3.5");
             assert!(t.contains("\"Milk, 2%\",3.5") && t.contains("Zip,00501") && t.contains("Total,3.5"), "{t}");
         }
         let _ = std::fs::remove_dir_all(&d);

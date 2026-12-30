@@ -732,18 +732,15 @@ fn notes_file(home: &Path) -> PathBuf {
 fn hold(home: &Path) -> Res<util::Lock> {
     util::Lock::take_wait(&notes_dir(home).join("lock"), 10).map_err(|_| "Movies are being tidied already. Try again when that has finished.".into())
 }
-/// Everything that can still be undone, the newest last. An error when the
-/// notes are there and can't be read: then nothing is changed.
+/// Everything that can still be undone, the newest last; of damaged notes,
+/// what can be read of them (localai_mend.rs). An error when they are there
+/// and can't be opened: then nothing is changed.
 fn notes(home: &Path) -> Res<Vec<Batch>> {
-    match fs::read(notes_file(home)) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|_| format!("The notes for Undo ({}) can't be read, so nothing was changed.", notes_file(home).display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("The notes for Undo can't be read ({e}), so nothing was changed.")),
-    }
+    crate::localai_mend::read_list(&notes_file(home)).map_err(|e| format!("The notes for Undo can't be read ({e}), so nothing was changed."))
 }
 fn save_notes(home: &Path, all: &[Batch]) -> Res<()> {
     let keep = &all[all.len().saturating_sub(20)..];
-    fs::create_dir_all(notes_dir(home)).and_then(|()| util::write_atomic(&notes_file(home), &serde_json::to_vec(keep).unwrap_or_default(), 0o600).map_err(|e| std::io::Error::other(e.to_string()))).map_err(|e| format!("What would be needed for Undo couldn't be kept ({e}), so nothing was changed."))
+    fs::create_dir_all(notes_dir(home)).and_then(|()| util::write_atomic(&notes_file(home), &serde_json::to_vec_pretty(keep).unwrap_or_default(), 0o600).map_err(|e| std::io::Error::other(e.to_string()))).map_err(|e| format!("What would be needed for Undo couldn't be kept ({e}), so nothing was changed."))
 }
 fn note(home: &Path, id: &str, new: &[Change]) -> Res<()> {
     let mut all = notes(home)?;
@@ -885,7 +882,12 @@ pub fn undo(home: &Path, id: &str) -> Res<(usize, Vec<String>)> {
                     }
                 },
                 Ok(_) => left.push(format!("{}: it was changed since, so it stays.", file(&c.to))),
-                Err(_) => {}
+                // Taken away by the person: nothing left to undo.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && c.to.parent().is_some_and(Path::is_dir) => {}
+                Err(_) => {
+                    left.push(format!("{}: it can't be reached. Is its drive connected?", file(&c.to)));
+                    continue;
+                }
             }
         } else {
             let here = fs::symlink_metadata(&c.to);
@@ -1332,11 +1334,51 @@ mod tests {
         fs::write(&s, "1 and mine").unwrap();
         let (n, left) = undo(&h, "y").unwrap();
         assert!(n == 0 && left[0].contains("changed since") && s.exists());
-        // Notes that can't be read: nothing is changed.
-        fs::write(notes_file(&h), "{").unwrap();
+        // Notes that can't be opened: nothing is changed.
+        let _ = fs::remove_file(notes_file(&h));
+        fs::create_dir(notes_file(&h)).unwrap();
         let m = look_at(&a).unwrap();
         assert!(name_it(&h, "z", &m, "Heat (1995)").is_err() && a.exists());
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn damaged_notes_keep_what_can_be_undone_and_block_nothing() {
+        let h = scratch("damaged");
+        let d = h.join("Movies");
+        for (id, n) in [("one", "Heat.1995.1080p.mkv"), ("two", "Alien.1979.1080p.mkv")] {
+            put(&d.join(n), n);
+            name_it(&h, id, &look_at(&d.join(n)).unwrap(), &look_at(&d.join(n)).unwrap().name.stem()).unwrap();
+        }
+        let t = fs::read_to_string(notes_file(&h)).unwrap();
+        fs::write(notes_file(&h), &t[..t.len() - 20]).unwrap();
+        assert_eq!(undo(&h, "one").unwrap().0, 1);
+        assert!(d.join("Heat.1995.1080p.mkv").exists());
+        put(&d.join("Jaws.1975.1080p.mkv"), "x");
+        let m = look_at(&d.join("Jaws.1975.1080p.mkv")).unwrap();
+        name_it(&h, "three", &m, &m.name.stem()).unwrap();
+        assert_eq!(undo(&h, "three").unwrap().0, 1);
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn added_subtitles_on_a_drive_that_is_away_can_be_undone_later() {
+        let h = scratch("away");
+        let (d, away) = (h.join("Stick/Movies"), h.join("away"));
+        put(&d.join("Heat (1995).mkv"), "film");
+        let to = add_subtitles(&h, "x", &d.join("Heat (1995).mkv"), "en", "words").unwrap();
+        fs::rename(h.join("Stick"), &away).unwrap();
+        let (n, left) = undo(&h, "x").unwrap();
+        assert!(n == 0 && left.len() == 1 && left[0].contains("drive"), "{left:?}");
+        fs::rename(&away, h.join("Stick")).unwrap();
+        assert_eq!(undo(&h, "x").unwrap(), (1, vec![]));
+        assert!(!to.exists());
+        // One the person took away is simply gone.
+        let to = add_subtitles(&h, "y", &d.join("Heat (1995).mkv"), "en", "words").unwrap();
+        fs::remove_file(to).unwrap();
+        assert_eq!(undo(&h, "y").unwrap(), (0, vec![]));
+        assert!(last(&h).is_none());
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]

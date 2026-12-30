@@ -349,7 +349,9 @@ pub fn validate(d: &Disk, plan: &DiskPlan) -> Result<()> {
         if !p.is_windows() || p.bitlocker() {
             bail!("only an unlocked Windows partition can be made smaller");
         }
-        if s.new_size == 0 || s.new_size >= p.size || s.new_size % MIB != 0 {
+        if s.new_size == 0 || s.new_size >= p.size || s.new_size % 512 != 0 {
+            // (Not whole mebibytes: a partition from a cloned drive may start
+            // between two, and then ends where the new space starts.)
             bail!("the new size for Windows is not valid");
         }
         if p.ntfs_min > 0 && s.new_size < p.ntfs_min {
@@ -1229,6 +1231,23 @@ mod tests {
         // Only slivers are unused.
         assert!(d.free().iter().all(|f| f.1 < 4 * MIB), "{:?}", d.free());
         assert!(plan_free(&d).is_none());
+    }
+
+    /// Cloned and converted drives have partitions that start between two
+    /// whole mebibytes. The installer offered the room and then refused.
+    #[test]
+    fn next_to_windows_on_a_cloned_drive() {
+        let mut d = windows_disk();
+        let p = d.parts.iter_mut().find(|p| p.number == 3).unwrap();
+        p.start += 63 * 512;
+        p.size -= 63 * 512;
+        let p = p.clone();
+        let plan = plan_alongside(&d, 3, 100 * GIB).unwrap();
+        validate(&d, &plan).unwrap();
+        let (s, esp) = (plan.shrink.as_ref().unwrap(), plan.new_with("esp").unwrap());
+        assert_ne!(s.new_size % MIB, 0);
+        assert_eq!(esp.start % MIB, 0);
+        assert_eq!(p.start + s.new_size, esp.start);
     }
 
     #[test]

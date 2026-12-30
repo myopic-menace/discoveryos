@@ -13,17 +13,24 @@ fi
 if [ "${2:-}" != "--yes" ] && [ -x /usr/bin/discovery-installer ]; then
     /usr/bin/discovery-installer --apk-confirm "$1" || exit 0
 fi
-if ! waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+running() { waydroid status 2>/dev/null | grep "Session:.*RUNNING" >/dev/null; }
+if ! running; then
     note "Starting Android" "$(basename "$1") goes in as soon as Android is running."
     (waydroid session start >/dev/null 2>&1 &)
     for _ in $(seq 1 90); do
-        waydroid status 2>/dev/null | grep -q "Session:.*RUNNING" && break
+        running && break
         sleep 1
     done
+    if ! running; then
+        note "Android didn't start" "$(basename "$1") was not installed. Try again in a minute, or restart the computer first."
+        exit 1
+    fi
 fi
-if waydroid app install "$1"; then
+# Waydroid can print an error and still end as if all went well.
+if out=$(waydroid app install "$1" 2>&1) && ! grep "ERROR" <<<"$out" >/dev/null; then
     note "Installed into Android" "$(basename "$1") is in Android's app list. To add it to your own app list, switch it on in Ground Control › Android."
 else
+    echo "$out" >&2
     note "The Android app could not be installed" "$(basename "$1") could not go into Android. Is it an app for phones (an .apk)?"
     exit 1
 fi

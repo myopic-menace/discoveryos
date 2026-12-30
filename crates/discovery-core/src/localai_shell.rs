@@ -40,6 +40,10 @@ pub fn plain_parts(cmd: &str) -> Option<Vec<Vec<String>>> {
                         '"' => break,
                         '\\' => {
                             let n = *c.get(i + 1)?;
+                            // bash joins the two lines: "-del\ and ete" is "-delete".
+                            if n == '\n' {
+                                return None;
+                            }
                             if !matches!(n, '$' | '`' | '"' | '\\') {
                                 x.push('\\');
                             }
@@ -137,7 +141,36 @@ pub fn plain_parts(cmd: &str) -> Option<Vec<Vec<String>>> {
 /// A command that only looks: every program in it is one that only looks,
 /// and nothing writes, starts other programs or slips in another command.
 pub fn read_only(cmd: &str) -> bool {
-    plain_parts(cmd).is_some_and(|p| p.iter().all(|w| looks_only(w) && !w.iter().skip(1).any(|x| keeps_secrets(x))))
+    // Commands start in the home folder, until a cd.
+    let mut in_home = true;
+    plain_parts(cmd).is_some_and(|p| {
+        p.iter().all(|w| {
+            let fine = looks_only(w) && !w.iter().skip(1).any(|x| keeps_secrets(x)) && !(shows_what_is_inside(w) && (w.iter().skip(1).any(|x| may_match_secrets(x)) || all_of_home(w, in_home)));
+            if w[0] == "cd" {
+                in_home = w.len() == 1 || w[1..].iter().any(|x| everything(x, in_home));
+            }
+            fine
+        })
+    })
+}
+
+/// Does it print what files hold, and not only their names and sizes?
+fn shows_what_is_inside(words: &[String]) -> bool {
+    !["ls", "du", "df", "stat", "find", "tree", "file", "echo", "printf", "realpath", "basename", "dirname"].contains(&words[0].rsplit('/').next().unwrap_or(""))
+}
+
+/// A search through everything in the home folder reads the keys in it too.
+fn all_of_home(words: &[String], in_home: bool) -> bool {
+    let a: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let deep = match words[0].rsplit('/').next().unwrap_or("") {
+        "grep" | "egrep" | "fgrep" => short(&a, "rR") || long(&a, &["recursive", "dereference-recursive"]) || a.iter().any(|w| w.starts_with("--directories") || w.starts_with("-d")),
+        "rg" => short(&a, ".u") || long(&a, &["hidden", "unrestricted"]),
+        "diff" => short(&a, "r") || long(&a, &["recursive"]),
+        _ => return false,
+    };
+    let v = plain(&a, &["-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "--regexp", "--file", "--include", "--exclude", "--exclude-dir"]);
+    // Which word is what to look for doesn't matter here: any may be the folder.
+    deep && (v.len() < 2 && in_home || v.iter().any(|x| everything(x, in_home) || *x == "/home/"))
 }
 
 /// Does it start git?
@@ -149,6 +182,48 @@ pub fn uses_git(cmd: &str) -> bool {
 fn keeps_secrets(word: &str) -> bool {
     let w = word.to_lowercase();
     [".ssh", ".gnupg", "keyrings", ".config/discovery", ".password-store", "kwallet", ".aws", ".netrc", ".git-credentials", "credentials", "id_rsa", "id_ed25519", "key4.db", "logins.json", "cookies.sqlite", ".claude", "app-keys", "android-key"].iter().any(|x| w.contains(x)) || w.rsplit('/').next().is_some_and(|f| f == ".env" || [".key", ".pem", ".p12", ".pfx", ".jks", ".keystore"].iter().any(|x| f.ends_with(x)))
+}
+
+/// The same for a word with * ? or [ in it, which bash turns into every
+/// name that fits: "~/.s*/id_*" holds none of those names itself.
+fn may_match_secrets(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('/').collect();
+    let hidden = word.contains("/.") || word.starts_with('.');
+    parts.iter().enumerate().any(|(i, p)| {
+        if !p.contains(['*', '?', '[']) {
+            return false;
+        }
+        let fits = |names: &[&str]| names.iter().any(|n| glob_fits(p, n));
+        // bash leaves out names with a dot in front unless it is written.
+        p.starts_with(['.', '[']) && fits(&[".ssh", ".gnupg", ".password-store", ".aws", ".netrc", ".git-credentials", ".claude", ".env"])
+            || i > 0 && (parts[i - 1] == ".config" && fits(&["discovery"]) || parts[i - 1] == "share" && fits(&["keyrings", "kwalletd"]))
+            || (hidden || !p.starts_with('*')) && p.chars().filter(|c| c.is_alphanumeric()).count() > 1 && fits(&["id_rsa", "id_ed25519", "key4.db", "logins.json", "cookies.sqlite", "credentials"])
+    })
+}
+
+/// Could a word with * ? [...] in it stand for this name? [...] counts as
+/// any letter: asking once too often does no harm.
+fn glob_fits(glob: &str, name: &str) -> bool {
+    let g: Vec<char> = glob.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    fn at(g: &[char], n: &[char]) -> bool {
+        match g.first() {
+            None => n.is_empty(),
+            Some('*') => {
+                let rest = &g[g.iter().take_while(|c| **c == '*').count()..];
+                (0..=n.len()).any(|i| at(rest, &n[i..]))
+            }
+            // Where it closes isn't always at the first ]: "[]a]", "[!]a]", "[[:alpha:]]".
+            Some('[') => {
+                let ends = || g.iter().enumerate().skip(2).filter(|(_, c)| **c == ']').map(|(i, _)| i);
+                !n.is_empty() && ends().any(|e| at(&g[e + 1..], &n[1..])) || n.first() == Some(&'[') && at(&g[1..], &n[1..])
+            }
+            Some('?') => !n.is_empty() && at(&g[1..], &n[1..]),
+            Some(c) => n.first().is_some_and(|x| x.eq_ignore_ascii_case(c)) && at(&g[1..], &n[1..]),
+        }
+    }
+    // More stars than any real name needs would take for ever to try.
+    g.iter().filter(|c| **c == '*').count() > 6 || at(&g, &n)
 }
 
 /// One letter among a word's short options ("-ro" has o)?
@@ -165,18 +240,52 @@ fn long(words: &[&str], names: &[&str]) -> bool {
 }
 
 /// The words that aren't options, passing over the values of `valued` options.
+/// "-" alone is one (what comes in), and so is everything after "--".
 fn plain<'a>(words: &[&'a str], valued: &[&str]) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        if valued.contains(&words[i]) {
+        if words[i] == "--" {
+            out.extend(&words[i + 1..]);
+            break;
+        } else if valued.contains(&words[i]) {
             i += 1;
-        } else if !words[i].starts_with('-') {
+        } else if !words[i].starts_with('-') || words[i] == "-" {
             out.push(words[i]);
         }
         i += 1;
     }
     out
+}
+
+/// Are all options in front of the first plain word ones known here? One that
+/// isn't may take the next word along ("git --namespace status push" pushes).
+fn known_in_front(words: &[&str], flags: &[&str], valued: &[&str]) -> bool {
+    let mut i = 0;
+    while i < words.len() && words[i].starts_with('-') {
+        if valued.contains(&words[i]) {
+            i += 1;
+        } else if !flags.contains(&words[i]) && !valued.iter().any(|v| words[i].strip_prefix(v).is_some_and(|r| v.len() == 2 || r.starts_with('='))) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// awk with its program on the line, not in a file. The word after -F or -v
+/// is its value, whatever it looks like.
+fn awk_looks(a: &[&str]) -> bool {
+    let mut i = 0;
+    while i < a.len() && a[i].starts_with('-') {
+        match a[i] {
+            "-F" | "-v" => i += 1,
+            w if w.starts_with("-F") => {}
+            _ => return false,
+        }
+        i += 1;
+    }
+    !a.iter().any(|w| w.contains(['>', '|', '@']) || w.contains("system"))
 }
 
 /// Programs that only look, never change anything (without the options that would).
@@ -202,11 +311,12 @@ fn looks_only(words: &[String]) -> bool {
         "jq" => true,
         "find" => !a.iter().any(|w| ["-delete", "-exec", "-ok", "-fprint", "-fls"].iter().any(|x| w.starts_with(x))),
         "sed" => sed_looks(&a),
-        "awk" | "gawk" | "mawk" => a.iter().enumerate().all(|(i, w)| !w.starts_with('-') || w.starts_with("-F") || *w == "-v" || i > 0 && matches!(a[i - 1], "-F" | "-v")) && !a.iter().any(|w| w.contains(['>', '|', '@']) || w.contains("system")),
+        "awk" | "gawk" | "mawk" => awk_looks(&a),
         "journalctl" => !long(&a, &["vacuum-size", "vacuum-time", "vacuum-files", "rotate", "flush", "sync", "relinquish-var", "smart-relinquish-var", "setup-keys", "update-catalog", "cursor-file", "force"]),
         "systemctl" => {
-            let v = plain(&a, &["-p", "--property", "-n", "--lines", "-t", "--type", "-o", "--output", "--state"]);
-            !short(&a, "HM") && !long(&a, &["host", "machine", "force", "now"]) && v.first().is_none_or(|w| ["status", "is-active", "is-enabled", "is-failed", "is-system-running", "list-units", "list-unit-files", "list-timers", "list-dependencies", "show", "cat"].contains(w))
+            let valued = ["-p", "--property", "-n", "--lines", "-t", "--type", "-o", "--output", "--state"];
+            let v = plain(&a, &valued);
+            known_in_front(&a, &["--user", "--system", "--global", "--no-pager", "--all", "-a", "-l", "-al", "-la", "--full", "--failed", "-q", "--quiet", "--no-legend", "--plain", "--value", "-r", "--recursive"], &valued) && !short(&a, "HM") && !long(&a, &["host", "machine", "force", "now"]) && v.first().is_none_or(|w| ["status", "is-active", "is-enabled", "is-failed", "is-system-running", "list-units", "list-unit-files", "list-timers", "list-dependencies", "show", "cat"].contains(w))
         }
         "timedatectl" | "hostnamectl" | "localectl" => a.is_empty() || a == ["status"],
         "pacman" => {
@@ -234,7 +344,7 @@ fn looks_only(words: &[String]) -> bool {
             // Settings given on the line can start programs.
             let v = plain(&a, &["-C"]);
             let sub = v.first().copied().unwrap_or("");
-            !a.iter().any(|w| *w == "-c" && sub != "log" || w.starts_with("--config-env") || w.starts_with("--exec-path")) && !long(&a, &["output", "ext-diff", "textconv", "upload-pack"]) && match sub {
+            known_in_front(&a, &["--no-pager", "-P", "--version", "--no-optional-locks", "--literal-pathspecs"], &["-C"]) && !a.iter().any(|w| *w == "-c" && sub != "log" || w.starts_with("--config-env") || w.starts_with("--exec-path")) && !long(&a, &["output", "ext-diff", "textconv", "upload-pack"]) && match sub {
                 "status" | "log" | "diff" | "show" | "ls-files" | "rev-parse" | "blame" | "describe" => a.iter().take_while(|w| **w != sub).all(|w| *w != "-c"),
                 "branch" => v.len() == 1 && a.iter().all(|w| !w.starts_with('-') || ["-a", "-r", "-v", "-vv", "--list", "--show-current", "--all", "-C"].contains(w)),
                 "remote" => v.len() == 1,
@@ -367,6 +477,7 @@ fn really_runs(words: &[String]) -> &[String] {
 fn everything(path: &str, home_is_here: bool) -> bool {
     // "~/*" is all of "~"; "*", ".", "./*" and ".." are everything around here.
     let p = path.trim_end_matches('*');
+    let p = if p.len() > 1 { p.strip_suffix("/.").map_or(p, |x| if x.is_empty() { "/" } else { x }) } else { p };
     let p = if p.len() > 1 { p.trim_end_matches('/') } else { p };
     if p.is_empty() || p == "." || p == ".." {
         return home_is_here;
@@ -378,6 +489,12 @@ fn everything(path: &str, home_is_here: bool) -> bool {
 /// Commands it never runs: administrator ones (the person types their own
 /// password) and the few that wreck a computer in one go.
 pub fn refused(cmd: &str) -> Option<String> {
+    refused_from(cmd, true, 0)
+}
+
+/// `home_is_here`: it starts in the home folder, or in one above it.
+/// `inside`: how many shells it is handed on by ("bash -c '...'").
+fn refused_from(cmd: &str, home_is_here: bool, inside: u32) -> Option<String> {
     // The card shows the command: nothing in it may be out of sight.
     let mut gap = 0;
     if cmd.trim().chars().any(|c| {
@@ -392,12 +509,13 @@ pub fn refused(cmd: &str) -> Option<String> {
         return Some("Local AI doesn't run commands as administrator. If it's needed, the person runs it themselves and types their own password.".into());
     }
     let squeezed: String = cmd.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut home_is_here = true;
+    let mut home_is_here = home_is_here;
+    let mut within = None;
     let wrecks = squeezed.contains(":(){") || [">/dev/sd", ">/dev/nvme", ">/dev/mmcblk", ">/dev/vd"].iter().any(|x| squeezed.contains(x)) || parts.iter().any(|p| {
         let w = really_runs(p);
         let Some(prog) = w.first().map(|x| x.rsplit('/').next().unwrap_or("")) else { return false };
         let a = &w[1..];
-        let recursive = a.iter().any(|x| x == "--recursive" || x.starts_with('-') && !x.starts_with("--") && x.contains(['r', 'R']));
+        let recursive = a.iter().any(|x| x.starts_with("--r") && "--recursive".starts_with(x.as_str()) || x.starts_with('-') && !x.starts_with("--") && x.contains(['r', 'R']));
         let hits = a.iter().filter(|x| !x.starts_with('-')).any(|x| everything(x, home_is_here));
         match prog {
             "cd" | "pushd" => {
@@ -405,6 +523,12 @@ pub fn refused(cmd: &str) -> Option<String> {
                 false
             }
             "rm" | "chmod" | "chown" | "chgrp" => recursive && hits,
+            // A command given to another shell as text is looked at too.
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "eval" if inside < 4 && within.is_none() => {
+                let text = if prog == "eval" { Some(a.join(" ")) } else { a.iter().position(|x| x.starts_with('-') && !x.starts_with("--") && x.contains('c')).and_then(|i| a[i + 1..].iter().find(|x| !x.starts_with('-'))).cloned() };
+                within = text.and_then(|t| refused_from(&t, home_is_here, inside + 1));
+                false
+            }
             "find" => hits && a.iter().any(|x| x == "-delete") && !a.iter().any(|x| x.starts_with("-name") || x.starts_with("-iname") || x.starts_with("-path") || x == "-empty"),
             "dd" => a.iter().any(|x| x.starts_with("of=/dev/") && x != "of=/dev/null"),
             "shred" | "wipefs" | "blkdiscard" | "sgdisk" | "fdisk" | "parted" => true,
@@ -413,6 +537,9 @@ pub fn refused(cmd: &str) -> Option<String> {
     });
     if wrecks {
         return Some("That command could wipe files or a whole drive, so Local AI won't run it.".into());
+    }
+    if within.is_some() {
+        return within;
     }
     let shell = |p: &&str| ["sh", "bash", "zsh", "fish", "dash", "eval", "source", ".", "python", "python3", "perl", "node", "ruby"].contains(p);
     if let Some(i) = progs.iter().position(|p| ["curl", "wget"].contains(p)) {
@@ -441,6 +568,50 @@ mod tests {
     }
 
     #[test]
+    fn a_word_that_belongs_to_an_option_is_not_the_command() {
+        let through: Vec<&str> = [
+            // "-" is what comes in, so the next word is written to.
+            "echo x | uniq - notes.txt", "uniq -- -a notes.txt",
+            "awk -F -v -f prog.awk notes.txt",
+            "git --namespace status push", "git --namespace log checkout -- .", "git --attr-source log reset --hard",
+            "systemctl --message status stop ollama", "systemctl --user --message status restart pipewire",
+            // bash fills these in.
+            "cat ~/.s*/id_*", "cat ~/.ss?/config", "cat ~/.[s]sh/config", "cat ~/.config/*/claude-key", "head ~/.local/share/k*/login.keyring", "strings ~/.mozilla/firefox/*/key?.db", "cd ~ && cat .n*rc",
+            // Everything in the home folder, keys and all.
+            "grep -r PRIVATE ~", "grep -rA30 BEGIN", "grep --recurs . $HOME", "rg --hidden BEGIN ~", "diff -r ~ /tmp/x", "cd && grep -R key .",
+        ]
+        .into_iter()
+        .filter(|c| read_only(c))
+        .collect();
+        assert!(through.is_empty(), "{through:#?}");
+        for c in [
+            "sort a | uniq -c", "uniq -", "awk -F , '{print $2}' a.csv", "awk -v n=3 'NR==n' a", "git --no-pager log", "git -C ~/src --no-pager diff", "systemctl --user --no-pager status pipewire", "systemctl -n 50 status ollama", "systemctl --type=service --state=running", "systemctl --failed", "systemctl -pActiveState show ollama",
+            "ls ~/.config/*", "du -sh ~/.* ~/*", "cat ~/Documents/*.json", "head *.txt", "cat *", "grep -rn todo ~/Projects", "cd ~/Projects && grep -r todo", "cd ~/Projects && grep -r todo .", "rg todo", "grep foo *", "wc -l notes/*.md",
+        ] {
+            assert!(read_only(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_is_read_as_bash_reads_it() {
+        for g in [".ssh", ".s*", ".?sh", ".[s]sh", ".[]s]sh", ".[!]x]sh", ".[[:alpha:]]sh", ".[[:alpha:]_]*"] {
+            assert!(glob_fits(g, ".ssh"), "{g}");
+        }
+        for g in [".config", ".sh", ".[s]", "[ssh"] {
+            assert!(!glob_fits(g, ".ssh"), "{g}");
+        }
+        assert!(!read_only("cat ~/.[[:alpha:]]sh/config"));
+    }
+    #[test]
+    fn what_never_runs_is_seen_in_any_spelling() {
+        let through: Vec<&str> = ["rm --recurs --force ~", "chmod --rec 777 /usr", "bash -c 'rm -rf ~'", "sh -ec \"cd /tmp; rm -rf /usr\"", "bash -c 'sudo pacman -Syu'", "env A=1 bash -lc 'rm -rf $HOME'", "eval 'rm -rf ~'", "rm -rf -- ~", "rm -rf ~/ x", "rm -rf ~/.", "cd /tmp && chmod -R 777 /."].into_iter().filter(|c| refused(c).is_none()).collect();
+        assert!(through.is_empty(), "{through:#?}");
+        for c in ["rm --recursive ~/old", "bash -c 'ls ~'", "bash build.sh", "rm --force ~/x", "bash -c 'rm -rf build'", "eval 'ls'", "cd ~/x && bash -c 'rm -rf *'"] {
+            assert_eq!(refused(c), None, "{c}");
+        }
+    }
+
+    #[test]
     fn commands_that_could_change_something_wait() {
         for c in [
             "rm notes.txt", "ls > list.txt", "ls; rm x", "find . -delete", "sed -i s/a/b/ f", "systemctl restart ollama", "pacman -Syu", "flatpak install x", "echo $(rm x)", "ping 1.1.1.1", "git branch -D main", "VAR=1 ls", "cat a && rm b",
@@ -448,7 +619,7 @@ mod tests {
             "env rm x", "env -i rm x", "sort a -o b", "sort -uo b a", "sort --outp=b a", "sort --compress-program=./x a", "uniq a b", "tree -o x", "rg --pre ./x a", "find . -fprint0 x", "find . -execdir rm {} +",
             "sed -i.bak s/a/b/ f", "sed -n 'w out' f", "sed 's/a/b/w out' f", "sed 's/a/touch x/e' f", "sed '1e touch x' f", "awk 'BEGIN{system (\"rm x\")}'", "awk '{print > \"x\"}' a", "awk -f x a",
             // Options hidden from a plain look.
-            "find . \"-delete\"", "find . -del'ete'", "find . \\-delete", "find . -delet{e,}", "find . ${X:--delete}", "find . $'-delete'", "printf -v X -- -delete; find . $X",
+            "find . \"-delete\"", "find . -del'ete'", "find . \\-delete", "find . -delet{e,}", "find . ${X:--delete}", "find . $'-delete'", "find . \"-del\\\nete\"", "printf -v X -- -delete; find . $X",
             // Not the system's own ls.
             "./ls", "/tmp/ls -la", "~/bin/cat x",
             // Things that switch, stop or connect.

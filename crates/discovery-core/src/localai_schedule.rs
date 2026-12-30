@@ -122,7 +122,12 @@ impl When {
     }
 
     fn at(&self, day: i64) -> i64 {
-        local_unix(day * 86400 + self.time as i64 * 60)
+        let t = local_unix(day * 86400 + self.time as i64 * 60);
+        // The night the clocks go back this time comes twice, and which one
+        // the system gives changes from one asking to the next: the job ran
+        // twice, or not at all. The first is the timer's.
+        let wall = |t: i64| util::fmt_time(t, "%F %H:%M", true);
+        if wall(t - 3600) == wall(t) { t - 3600 } else { t }
     }
 
     /// The next of its times after `now`.
@@ -255,6 +260,15 @@ pub fn read_time(s: &str) -> Result<u32, String> {
 /// "mon, wed", "Monday to Thursday".
 pub fn read_days(s: &str) -> Vec<u8> {
     let t = s.to_lowercase();
+    // "every day except Sunday": without this it came on Sundays too.
+    for but in [" except", " excluding", " apart from", " but"] {
+        let Some((all, rest)) = t.split_once(but) else { continue };
+        let named = rest.split(|c: char| !c.is_alphabetic()).find(|w| !matches!(*w, "" | "not" | "for" | "on"));
+        if named.is_some_and(|w| !read_days(w).is_empty()) {
+            let not = read_days(rest);
+            return read_days(all).into_iter().filter(|d| !not.contains(d)).collect();
+        }
+    }
     let has = |w: &[&str]| w.iter().any(|x| t.contains(x));
     if has(&["every day", "everyday", "daily", "all days", "each day", "every morning", "every evening", "every night"]) {
         return (0..7).collect();
@@ -341,6 +355,11 @@ pub fn read_date(s: &str, now: i64) -> Result<String, String> {
         return Ok(t.into());
     }
     let bad = |_| "Write the date like January 15 or 2027-01-15.".to_string();
+    // `date` reads "15" as three in the afternoon, and one letter as a time
+    // zone: both would quietly be today.
+    if t.len() == 1 || t.len() <= 4 && t.chars().all(|c| c.is_ascii_digit()) {
+        return Err(bad(String::new()));
+    }
     let got = date_cmd(&date_words(t).map_err(bad)?, "%Y-%m-%d").map_err(bad)?;
     let day = day_of(&got).ok_or_else(|| bad(String::new()))?;
     let year_said = t.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() == 4) || t.matches(['/', '-', '.']).count() >= 2;
@@ -487,11 +506,15 @@ pub fn moment(t: i64, now: i64) -> String {
 
 // ---------------------------------------------------------------- the timer
 
-fn timer_text(list: &[Schedule]) -> Option<String> {
+fn timer_text(list: &[Schedule], now: i64) -> Option<String> {
     let mut times: Vec<String> = list.iter().filter(|s| s.on).map(|s| format!("OnCalendar={}\n", s.when.calendar())).collect();
     if times.is_empty() {
         return None;
     }
+    // The night the clocks go forward an hour is missing, and the system's
+    // timer passes over a time in it: a job for that day alone never came.
+    let missing = list.iter().filter(|s| s.on).filter_map(|s| s.when.next(now).filter(|t| util::fmt_time(*t, "%H:%M", true) != format!("{:02}:{:02}", s.when.time / 60, s.when.time % 60)));
+    times.extend(missing.map(|t| format!("OnCalendar={}\n", util::fmt_time(t, "%Y-%m-%d %H:%M:%S UTC", false))));
     times.sort();
     times.dedup();
     Some(format!(
@@ -513,7 +536,7 @@ fn systemctl(args: &[&str]) -> bool {
 /// Make the timer match the list: every time that is set, or no timer at all.
 pub fn set_timer(home: &Path) -> Result<(), String> {
     let f = home.join(".config/systemd/user").join(TIMER);
-    let want = timer_text(&all(home));
+    let want = timer_text(&all(home), util::now_unix());
     let there = fs::read_to_string(&f).ok();
     if want == there {
         return Ok(());
@@ -832,12 +855,28 @@ mod tests {
         for s in ["every Friday", "every other day", "every two days", "every other month", "the other week", "every other thing"] {
             assert!(every_other_days(s).is_empty(), "{s}");
         }
+        for (said, days) in [
+            ("every day except Sunday", vec![0, 1, 2, 3, 4, 5]),
+            ("weekdays, but not on Fridays", vec![0, 1, 2, 3]),
+            ("daily except weekends", vec![0, 1, 2, 3, 4]),
+            ("Monday to Friday except Tuesday and Thursday", vec![0, 2, 4]),
+            ("every day but Monday", vec![1, 2, 3, 4, 5, 6]),
+            ("every Friday, all news except sports on Sunday", vec![4, 6]),
+            ("every Monday, but short", vec![0]),
+        ] {
+            assert_eq!(read_days(said), days, "{said}");
+        }
         assert_eq!(read_date("2027-01-15", noon).unwrap(), "2027-01-15");
         assert_eq!(read_date("January 15 2028", noon).unwrap(), "2028-01-15");
         let (y, m, d) = civil_from_days(local_days(util::now_unix()) - 40);
         let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1];
         let next = read_date(&format!("{month} {d}"), util::now_unix()).unwrap();
         assert!(next > util::fmt_time(util::now_unix(), "%Y-%m-%d", true), "{y}: {next}");
+        // `date` takes "15" for three in the afternoon today.
+        for odd in ["15", "2027", " 3 ", "a"] {
+            assert!(read_date(odd, noon).is_err(), "{odd}");
+        }
+        assert!(read_date("20270115", noon).is_ok());
         assert!(read_date("whenever", noon).is_err() && read_date("", noon).is_err());
         assert!(When { date: "2027-02-30".into(), ..Default::default() }.check().is_err() && When::default().check().is_err());
         assert_eq!(When { time: 480, days: vec![4, 0, 2], ..Default::default() }.words(), "Every Monday, Wednesday and Friday at 8:00 AM");
@@ -1009,5 +1048,41 @@ mod tests {
         let d = crate::localai_skills::draft(&h, &model, &job, &false.into()).unwrap();
         println!("{}\n{}\n{}", d.name, d.when, d.steps);
         let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The nights the clocks change, in the zone `clocks_that_change` sets.
+    #[test]
+    #[ignore = "started by clocks_that_change, in a zone of its own"]
+    fn clocks_that_change_there() {
+        assert_eq!(util::fmt_time(1_825_565_400, "%H:%M", true), "01:30");
+        // 1:30 comes twice on November 7: the first one is meant, as the
+        // timer has it, whatever was asked about before.
+        let night = When { time: 90, date: "2027-11-07".into(), ..Default::default() };
+        for before in ["2027-01-01", "2027-07-01"] {
+            for _ in 0..3 {
+                When { time: 0, date: before.into(), ..Default::default() }.last(i64::MAX);
+                assert_eq!(night.next(1_825_400_000), Some(1_825_565_400), "after {before}");
+            }
+        }
+        // 2:30 doesn't come on March 14: the timer is told the moment itself.
+        let job = |when: When| Schedule { on: true, when, ..Default::default() };
+        let gap = When { time: 150, date: "2027-03-14".into(), ..Default::default() };
+        let t = gap.next(1_804_900_000).unwrap();
+        let line = format!("OnCalendar={}\n", util::fmt_time(t, "%Y-%m-%d %H:%M:%S UTC", false));
+        assert!(timer_text(&[job(gap)], 1_804_900_000).unwrap().contains(&line), "{line}");
+        let daily = When { time: 150, days: (0..7).collect(), ..Default::default() };
+        assert!(timer_text(&[job(daily.clone())], t - 20 * 3600).unwrap().contains(&line));
+        assert!(!timer_text(&[job(daily)], t).unwrap().contains("UTC"));
+    }
+
+    #[test]
+    fn clocks_that_change() {
+        if !Path::new("/usr/share/zoneinfo/America/New_York").exists() {
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        let o = Command::new(me).args(["--ignored", "--exact", "localai_schedule::tests::clocks_that_change_there"]).env("TZ", "America/New_York").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(o.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&o.stderr));
     }
 }

@@ -52,6 +52,18 @@ rm "$HOME/fail-export"
 aur install good
 grep -Fxq 'distrobox-export --app /usr/share/applications/New App.desktop' "$HOME/exports"
 grep -Fxq 'New App.desktop' "$state/arch.apps"
+# An app removed inside the box leaves the app list; one still there stays.
+entries="$HOME/.local/share/applications"
+printf 'Base.desktop\nNew App.desktop\nGone App.desktop\n' > "$state/arch.apps"
+touch "$entries/arch-Gone App.desktop" "$entries/arch-New App.desktop" "$entries/arch.desktop"
+touch "$HOME/offline"
+aur install good
+test -e "$entries/arch-Gone App.desktop" # the box could not be asked
+rm "$HOME/offline"
+aur install good
+test ! -e "$entries/arch-Gone App.desktop"
+test -e "$entries/arch-New App.desktop"
+printf 'Base.desktop\nNew App.desktop\n' > "$state/arch.apps"
 touch "$HOME/offline"
 aur install good
 grep -Fxq 'New App.desktop' "$state/arch.apps"
