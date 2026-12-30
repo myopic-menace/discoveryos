@@ -345,7 +345,7 @@ public class LookMain {
                     if (words.isBlank()) throw new Stuck("say which words");
                     String on = seen().stream().map(Seen::words).collect(Collectors.joining("\n"));
                     boolean there = flat(w[0].equals("see") ? on + "\n" + String.join("\n", messages()) : on).contains(flat(words));
-                    if (there != w[0].equals("see")) throw new Stuck((there ? "it is still there" : "it isn't there") + ". On the screen: " + said(seen()));
+                    if (there != w[0].equals("see")) throw new Stuck((there ? "it is still there, in \"" + seen().stream().map(Seen::words).filter(x -> flat(x).contains(flat(words))).findFirst().orElse(words) + "\"" : "it isn't there") + ". On the screen: " + said(seen()));
                 }
                 default -> throw new Stuck("a step starts with press, fill, see, gone, key or wait, or is \"home screen\" or is \"open again\"");
             }
