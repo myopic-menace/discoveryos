@@ -3273,6 +3273,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut made_file, mut file_failed) = (false, false);
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
+    let mut told_undone = false;
     let mut fixing = false;
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
@@ -3456,6 +3457,23 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "assistant", "content": text }));
             msgs.push(json!({ "role": "user", "content": JOB_NUDGE }));
             continue;
+        }
+        // Said, but not done (seen with Qwen 4 35B too): asked for the real
+        // thing once, and told plainly when it still doesn't come.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
+            let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool()) && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+                if !told_undone {
+                    told_undone = true;
+                    emit(Event::TakeBack(text.clone()));
+                    msgs.push(json!({ "role": "assistant", "content": text }));
+                    msgs.push(json!({ "role": "user", "content": n.nudge() }));
+                    continue;
+                }
+                if let Some(w) = n.words() {
+                    emit(Event::Text(format!("\n\n*{w}*")));
+                }
+            }
         }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.
@@ -3806,6 +3824,76 @@ pub fn claims_saved(text: &str) -> bool {
         "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
     ];
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
+}
+
+/// What an answer says it did when no tool was asked for it.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum NotDone {
+    Plan,
+    Change,
+    File,
+    Search,
+}
+
+impl NotDone {
+    fn tool(self) -> &'static str {
+        match self {
+            NotDone::Plan => "propose_plan",
+            NotDone::Change => "edit_file",
+            NotDone::File => "save_file",
+            NotDone::Search => "web_search",
+        }
+    }
+
+    fn nudge(self) -> &'static str {
+        match self {
+            NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
+            NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
+            NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Call save_file now with its name and whole content.",
+            NotDone::Search => "(From the app, not the person.) The person asked you to look this up, and nothing was searched. Call web_search now, then answer from what it finds.",
+        }
+    }
+
+    fn words(self) -> Option<&'static str> {
+        match self {
+            NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
+            NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
+            // Said well enough by an answer that has the table in it.
+            NotDone::File | NotDone::Search => None,
+        }
+    }
+}
+
+fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<NotDone> {
+    let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
+    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file"]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+        return Some(NotDone::Plan);
+    }
+    let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    let asks_back = t.trim_end().ends_with('?');
+    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    // "I'll move all three for you", and then nothing.
+    if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
+        return Some(NotDone::Plan);
+    }
+    // "Make me a spreadsheet", not "write a summary of this PDF".
+    let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
+        ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(6).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
+    });
+    if wants_file && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+        return Some(NotDone::File);
+    }
+    let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
+    let did = ["added", "updated", "changed", "removed", "replaced"].iter().any(|w| t.trim_start().starts_with(w) || t.contains(&format!("done. {w}")) || t.contains(&format!("i've {w}")) || t.contains(&format!("i have {w}")));
+    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
+        return Some(NotDone::Change);
+    }
+    let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
+    (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
 }
 
 /// Does this answer hand over a file by name that was never made? ("I've
@@ -5823,6 +5911,35 @@ mod tests {
         assert_eq!(pull_words("pull model manifest: file does not exist", "x:1b"), "There's no model called x:1b.");
         assert!(pull_words("Get \"https://registry.ollama.ai/v2/\": dial tcp: lookup registry.ollama.ai: no such host", "x").contains("carries on"));
         assert!(pull_words("write /var/lib/ollama/blobs/x: no space left on device", "x").contains("drive is full"));
+    }
+
+    #[test]
+    fn what_was_said_but_not_done_is_noticed() {
+        let ask = |q: &str, files: &[&str]| { let mut c = Chat::new("", "m", 1); c.msgs = vec![Msg { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() }, Msg::ask(q)]; c };
+        let mail = ask("Email Dana that I'm late", &[]);
+        let said = "I\u{2019}ve set up a draft. The plan is ready, press **Do it** to send it.";
+        assert_eq!(not_done(said, &mail, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
+        assert_eq!(not_done(said, &mail, &[], true), None);
+        let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
+        let mut list = ask("Change the price of the oak shelf and give me the changed file.", &[]);
+        list.msgs[1].attachments.push(Attachment { name: "price-list.csv".into(), ..Default::default() });
+        assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
+        let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
+        assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
+        assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
+        let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
+        assert_eq!(not_done("| Invoice | Amount |\n|---|---|\n| 102 | 486 |", &sheet, &["read_file {}".into()], false), Some(NotDone::File));
+        assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
+        assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
+        assert_eq!(not_done("Open the menu.", &ask("How do I make a CSV of my contacts?", &[]), &[], false), None);
+        let museum = ask("Is the museum open? Please look it up.", &[]);
+        assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));
+        assert_eq!(not_done("It is closed.", &museum, &["web_search {}".into()], false), None);
     }
 
     #[test]
