@@ -2430,6 +2430,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut doubted = String::new();
     // The step taken last in this run.
     let mut took: Option<Step> = None;
+    // Was it asked already about a step it left out?
+    let mut asked = false;
+    // A click it was told it had just made, so that it can still mean it.
+    let mut meant: Option<Step> = None;
     let here = desk.apps();
     // The steps of this run, with the screen each was taken from.
     let mut been: std::collections::VecDeque<(String, Vec<u8>)> = Default::default();
@@ -2655,6 +2659,15 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     }
                     None => return End::Done(format!("{text} (It couldn't check afterwards that this worked.)")),
                     Some(f) if f.not.is_empty() && f.unsure.is_empty() => return End::Done(text),
+                    // A button the person showed, that it never pressed and that
+                    // the check can't tell about: it mostly skipped it.
+                    Some(f) if f.not.is_empty() && !asked && f.unsure.iter().any(|p| never_pressed(s, p)) => {
+                        asked = true;
+                        before = None;
+                        let what: Vec<String> = f.unsure.iter().filter(|p| never_pressed(s, p)).map(|p| clip(p, 120)).collect();
+                        s.done.push(format!("(not done: this step the person showed wasn't taken yet: {}. Take it now, unless the screen shows that it isn't needed)", what.join("; ")));
+                        continue;
+                    }
                     Some(f) if f.not.is_empty() => return End::Done(if s.pad.in_use() { format!("{text} {}", s.pad.sum(&f)) } else { format!("{text} (It couldn't see for sure that this worked.)") }),
                     Some(f) if s.doubts >= MOST_DOUBTS => return End::Failed(format!("The job isn't all done. {}", s.pad.sum(&f))),
                     Some(f) => {
@@ -2678,6 +2691,19 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             }
             s.done.push(format!("(not done: {why})"));
             continue;
+        }
+        // The same click right after one that changed the screen: often it only
+        // missed that the first one worked, and a second would add or send
+        // something twice. It is told so once; a click it still wants then
+        // ("Next", a plus) goes through, and so do more of the same.
+        if matches!(step.action.as_str(), "click" | "double_click") && approved.is_none() && idle == 0 {
+            let same = |last: &Step| same_step(last, &step) && matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
+            if seen.is_some() && before.as_ref().is_some_and(|(_, last)| same(last)) && !meant.as_ref().is_some_and(same) {
+                before = None;
+                s.done.push(format!("(not done: \u{201c}{}\u{201d} was just done and the screen changed after it, so it worked. Look at what came of it and go on with the next part. Only if the job needs it more than once, do it again)", words(&step)));
+                meant = Some(step);
+                continue;
+            }
         }
         // The same step from the same screen, over and over.
         if step.action == "wait" {
@@ -2891,6 +2917,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
         took = Some(step.clone());
+        if meant.as_ref().is_some_and(|m| !same_step(m, &step)) {
+            meant = None;
+        }
         before = seen.map(|g| (g, step));
         s.steps += 1;
         s.waiting = None;
@@ -3054,6 +3083,14 @@ fn go_over(s: &mut Session, now: bool, shot: &Shot, desk: &dyn Desk, eyes: &mut 
 fn really_done(s: &mut Session, shot: &Shot, desk: &dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> Option<Found> {
     say("Checking that it is really done");
     check(s, shot, desk, eyes, stop)
+}
+
+/// Is this step, one the person showed, a click on something by its name that
+/// none of the steps taken so far names?
+fn never_pressed(s: &Session, part: &str) -> bool {
+    let name = part.strip_prefix("Click ").and_then(|p| p.split_once('\u{201c}')).and_then(|(_, r)| r.split_once('\u{201d}')).map(|(n, _)| n.trim().to_lowercase());
+    s.shown.iter().any(|x| x.starts_with(part.trim_end_matches('\u{2026}')))
+        && name.is_some_and(|n| !n.is_empty() && !s.done.iter().any(|d| !d.starts_with("(not done") && d.to_lowercase().contains(&n)))
 }
 
 /// The person's own files that were made or changed since then, newest
@@ -4366,6 +4403,67 @@ mod tests {
         let (end, _) = long(&mut d, &mut Turns(0), "x");
         assert!(matches!(&end, End::Failed(w) if w.contains("circles")), "{end:?}");
         assert!(d.0.did.len() < 12, "{}", d.0.did.len());
+    }
+
+    #[test]
+    fn a_button_that_worked_is_not_pressed_again_by_mistake() {
+        // A page that shows something new after every click, or never.
+        struct Page(Named1, bool);
+        impl Desk for Page {
+            fn look(&mut self) -> Result<Shot, String> {
+                let img = image::RgbImage::from_pixel(1000, 500, image::Rgb([if self.1 { 10 + 40 * self.0.did.len() as u8 } else { 10 }; 3]));
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
+            }
+            fn act(&mut self, s: &Step, x: i32, y: i32) -> Result<(), String> {
+                self.0.act(s, x, y)
+            }
+        }
+        let click = |t: &str, y: i32| -> &'static str { Box::leak(format!(r#"{{"action":"click","x":101,"y":{y},"target":"{t}","left":"save a copy","undoable":true}}"#).into_boxed_str()) };
+        let done = r#"{"action":"done","text":"ok"}"#;
+        let go = |changes: bool, steps: Vec<&'static str>| {
+            let mut d = Page(Named1::new(), changes);
+            let (_, s) = long(&mut d, &mut Script(steps, vec![]), "x");
+            (d.0.did.len(), s.done.iter().filter(|l| l.contains("was just done")).count())
+        };
+        // It worked, and the model gives it again: told so, and it goes on.
+        assert_eq!(go(true, vec![click("Get it", 329), click("Get it", 333), click("Save", 700), done]), (2, 1));
+        // It means it ("Next", a plus): one word about it, no more.
+        assert_eq!(go(true, vec![click("Next", 329); 5].into_iter().chain([done]).collect()), (4, 1));
+        // Another button that goes by the same words, further down.
+        assert_eq!(go(true, vec![click("Add", 329), click("Add", 400), done]), (2, 0));
+        // Nothing changed: that is said in its own way, and it may try again.
+        assert_eq!(go(false, vec![click("Get it", 329), click("Get it", 329), done]), (2, 0));
+    }
+
+    #[test]
+    fn a_shown_button_that_was_skipped_is_pressed_after_all() {
+        let form = json!({ "parts": [{ "n": 1, "done": "yes", "seen": "" }, { "n": 2, "done": "can't tell", "seen": "" }] });
+        let get = r#"{"action":"click","x":100,"y":300,"target":"Get it button","left":"","undoable":true}"#;
+        let save = r#"{"action":"click","x":100,"y":700,"target":"Save a copy button","left":"","undoable":true}"#;
+        let done = r#"{"action":"done","text":"ok"}"#;
+        let go = |steps: Vec<&'static str>, shown: bool| {
+            let mut s = Session { task: "Get the statement".into(), ..Default::default() };
+            let parts = ["Click the button \u{201c}Get it\u{201d}", "Click the button \u{201c}Save a copy\u{201d}"];
+            s.pad.take(parts.iter().map(|p| crate::localai_pad::Part { what: p.to_string(), ..Default::default() }).collect(), 0);
+            if shown {
+                s.shown = parts.map(String::from).to_vec();
+            }
+            let mut d = Named1::new();
+            let mut e = Thinker(steps, vec![form.clone(); 3], vec![], vec![]);
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut e, &AtomicBool::new(false), &mut |_| {});
+            (end, d.did.len(), s.done)
+        };
+        let (end, n, told) = go(vec![get, done, save, done], true);
+        assert!(matches!(end, End::Done(_)) && n == 2, "{end:?} {n} {told:?}");
+        assert!(told.iter().any(|l| l.contains("wasn't taken yet: Click the button \u{201c}Save a copy\u{201d}")), "{told:?}");
+        // It says it isn't needed: asked once, no more.
+        let (end, n, _) = go(vec![get, done, done], true);
+        assert!(matches!(end, End::Done(_)) && n == 1, "{end:?}");
+        // Pressed, or not a step the person showed: as before.
+        assert!(!go(vec![get, save, done], true).2.iter().any(|l| l.contains("wasn't taken")));
+        assert!(!go(vec![get, done], false).2.iter().any(|l| l.contains("wasn't taken")));
     }
 
     #[test]
