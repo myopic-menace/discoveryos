@@ -66,8 +66,9 @@ class Setup:
         self.right, self.missed, self.quality_secs, self.error, self.note = None, [], 0, "", ""
 
     def turn(self):
-        """Seconds for an ordinary answer: 2,000 tokens read, 500 written."""
-        return 2000 / self.read + 500 / self.write if self.read and self.write else 1e9
+        """Seconds for an ordinary answer in a chat: 1,000 new tokens read, 500
+        written, and the wait for the next question."""
+        return 1000 / self.read + 500 / self.write + self.follow if self.read and self.write else 1e9
 
 
 def ask(s, messages, think=False, tools=None, most=400, timeout=900):
@@ -82,7 +83,7 @@ def ask(s, messages, think=False, tools=None, most=400, timeout=900):
             if m.get("tool_calls"):
                 m["tool_calls"] = [{"id": c["id"], "function": c["function"]} for c in m["tool_calls"]]
             msgs.append(m)
-        body = {"model": args.model, "messages": msgs, "stream": True, "think": think, "keep_alive": "30m",
+        body = {"model": args.model if s.base == OLLAMA else "speedtest", "messages": msgs, "stream": True, "think": think, "keep_alive": "30m",
                 "options": dict(s.options, temperature=0, seed=7, num_predict=most)}
         if tools:
             body["tools"] = tools
@@ -198,8 +199,9 @@ def fence(cmd):
         return cmd
     f = ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent"]
     for d in ("/home", "/root"):
-        if os.path.isdir(d) and not str(store).startswith(d + "/") and not str(work).startswith(d + "/"):
+        if os.path.isdir(d):
             f += ["--tmpfs", d]
+    f += ["--ro-bind", str(store), str(store)]  # wherever it is, the models can be read
     f += ["--bind", str(work), str(work)]
     return f + ["--"] + cmd
 
@@ -208,7 +210,8 @@ def launch(cmd, env, log, fenced=True):
     env = dict({k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, HOME=str(work / "home"), XDG_CACHE_HOME=str(work / "home/cache"),
                XDG_DATA_HOME=str(work / "home/data"), MESA_SHADER_CACHE_DIR=str(work / "home/mesa"), **env)
     cmd = runner + ["env"] + [f"{k}={v}" for k, v in env.items()] + (fence(cmd) if fenced else cmd)
-    p = subprocess.Popen(cmd, stdout=open(log, "wb"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(work))
+    # A group of its own, not a session: sudo remembers the password per terminal.
+    p = subprocess.Popen(cmd, stdout=open(log, "wb"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, process_group=0, cwd=str(work))
     running.append(p)
     return p
 
@@ -252,6 +255,7 @@ def wait_ready(p, url, secs, log):
 def reason(log):
     text = Path(log).read_text(errors="replace").splitlines() if os.path.exists(log) else []
     marks = [t for t in text if re.search(r"error|fail|refus|abort|out of memory|unsupported", t, re.I)]
+    marks = [t for t in marks if "exiting due to" not in t] or marks
     return (marks or text or ["no reason given"])[-1].strip()[:200]
 
 
@@ -498,7 +502,7 @@ def quality(s):
     s.right, s.missed = 0, []
     for name, msgs, think, tools, most, check in qs:
         if args.quick and think:
-            most = 800
+            most = 80
         try:
             a = ask(s, msgs, think, tools, most)
             good = bool(check(a))
@@ -562,9 +566,17 @@ def start_llama(extra, env=None):
         cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", str(p), "-c", str(ctx), "-np", "1", "--jinja", "--offline", "--no-webui", "-lv", "4"] + extra
         if eyes:
             cmd += ["--mmproj", str(eyes)]
-        proc = launch(cmd, env or {}, s.log)
-        s.proc = proc
-        wait_ready(proc, s.base + "/health", 600, s.log)
+        s.proc = proc = launch(cmd, env or {}, s.log)
+        try:
+            wait_ready(proc, s.base + "/health", 600, s.log)
+        except RuntimeError as e:
+            if "MTP" not in str(e):
+                raise
+            # This model can't guess ahead: without, then.
+            stop(proc)
+            i = cmd.index("--spec-type")
+            s.proc = proc = launch(cmd[:i] + cmd[i + 4:], env or {}, s.log)
+            wait_ready(proc, s.base + "/health", 600, s.log)
         return proc
     return go
 
@@ -687,7 +699,7 @@ def main():
     (work / "home").mkdir()
     model, eyes = lay_out(read_manifest())
     if runner:
-        for d in [work] + [p for p in work.rglob("*") if p.is_dir() and not p.is_symlink()]:
+        for d in [work] + [p for p in work.rglob("*") if not p.is_symlink() and p.is_dir()]:
             d.chmod(0o777)
 
     service_env = service()
@@ -698,8 +710,9 @@ def main():
     if "OLLAMA_CONTEXT_LENGTH" not in service_env:
         ours["num_ctx"] = ctx
     c = card()
+    size_of_card = int((c / "mem_info_vram_total").read_text()) / 2**30 if c else 0
     drivers = subprocess.run(["pacman", "-Q", "mesa", "ollama-vulkan", "linux"], capture_output=True, text=True).stdout.split("\n") if shutil.which("pacman") else []
-    facts = f"ollama {version}, llama.cpp {LLAMA[0].split('/')[-2]}, rustingstrata {STRATA[0].split('/')[-2]}; {' '.join(drivers).strip()}; card {int((c / 'mem_info_vram_total').read_text()) / 2**30:.0f} GB ({vram():.1f} in use before), memory {meminfo('MemTotal'):.0f} GB; context {ctx}"
+    facts = f"ollama {version}, llama.cpp {LLAMA[0].split('/')[-2]}, rustingstrata {STRATA[0].split('/')[-2]}; {' '.join(drivers).strip()}; card {size_of_card:.0f} GB ({vram():.1f} in use before), memory {meminfo('MemTotal'):.0f} GB; context {ctx}"
 
     fit = {"LLAMA_ARG_MOE_CACHE_FIT": "1"}
     big = dict(ours, num_batch=2048)
