@@ -3,8 +3,6 @@
 use super::*;
 use cosmic::iced::widget::{column, row};
 
-/// What the Rust kit is for, and what it can't do, on its card.
-
 impl App {
     /// A row with what it is and its control, beside or under it.
     pub(super) fn item<'a>(&self, title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Item<'a, Msg> {

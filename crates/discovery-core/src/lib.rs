@@ -74,6 +74,7 @@ pub mod localai_extras;
 pub mod localai_import;
 pub mod localai_index;
 pub mod localai_kit;
+pub mod localai_kit_android;
 pub mod localai_mcp;
 pub mod localai_online;
 pub mod localai_today;

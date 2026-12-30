@@ -1,0 +1,33 @@
+#!/bin/sh
+# The last step of getting the kit (localai_kit_android.rs runs it sealed off
+# and without internet): ready KIT WORK. It makes the kit's own tools, then
+# builds the starter app, opens it and uses it, which shows that the kit works
+# here. KIT/bin, tool/src and starter are there already.
+set -eu
+kit="$1" work="$2"
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS CLASSPATH
+java="$kit/jdk/bin"
+chmod +x "$kit/aapt2/aapt2"
+if [ ! -e "$kit/system/lib/jrt-fs.jar" ]; then
+    "$java/java" "-Djava.io.tmpdir=$work" "$kit/tool/src/Setup.java" "$kit"
+fi
+new="$work/tool"
+mkdir -p "$new/classes" "$new/look" "$new/sign"
+"$java/javac" -nowarn -proc:none -cp "$kit/r8.jar" -d "$new/classes" "$kit/tool/src/Kit.java" "$kit/tool/src/Tests.java" "$kit/tool/src/Docs.java"
+"$java/javac" -nowarn -proc:none -cp "$kit/look/*:$kit/platform/android.jar" -d "$new/look" "$kit/tool/src/LookMain.java"
+"$java/javac" -nowarn -proc:none -Xlint:-deprecation -cp "$kit/apksig.jar" -d "$new/sign" "$kit/tool/src/Sign.java"
+for part in classes look sign; do
+    rm -rf "$kit/tool/$part"
+    mv "$new/$part" "$kit/tool/$part"
+done
+"$kit/bin/android" build "$kit/starter" "$work/out"
+"$kit/bin/android" test "$kit/starter" "$work/out"
+"$kit/bin/android" look "$kit/starter" "$work/look.png" --out "$work/out" -- "press New note" "fill Title = Milk" "press Save" >"$work/seen"
+grep -qx Milk "$work/seen" || { cat "$work/seen"; exit 1; }
+# What Android draws with, unpacked once for every later picture.
+if [ ! -d "$kit/drawing" ]; then
+    rm -rf "$kit/drawing.part"
+    mkdir "$kit/drawing.part"
+    cp -r "$work/out/work/tmp/robolectric-nativeruntime-assets" "$kit/drawing.part/"
+    mv "$kit/drawing.part" "$kit/drawing"
+fi

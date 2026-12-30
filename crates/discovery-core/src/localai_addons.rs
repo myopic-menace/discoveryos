@@ -13,6 +13,7 @@
 //!              the text reader and picture decoder it needs
 //!   phone/     SimpleX's library, for messages from the person's phone
 //!   rust/      Forge's offline Rust kit (localai_kit)
+//!   android/   Forge's offline Android kit (localai_kit_android)
 
 use crate::util;
 use std::fs;
@@ -69,16 +70,21 @@ pub fn left(home: &Path, a: &Addon) -> u64 {
 }
 
 pub(crate) fn left_in(d: &Path, a: &Addon) -> u64 {
-    a.parts.iter().filter(|p| !stamp(d, p).is_some_and(|s| s.exists())).map(|p| p.bytes).sum()
+    let here = |p: &Part| match p.unpack {
+        Unpack::Keep(n) => fs::metadata(d.join(n)).is_ok_and(|m| m.len() == p.bytes),
+        _ => stamp(d, p).is_some_and(|s| s.exists()),
+    };
+    a.parts.iter().filter(|p| !here(p)).map(|p| p.bytes).sum()
 }
 
 /// The keys of Forge's kits.
-pub const KITS: [&str; 1] = ["rust"];
+pub const KITS: [&str; 2] = ["rust", "android"];
 
 /// One of Forge's kits by its key: what an app is built with, without internet.
 pub fn kit(key: &str) -> Option<Addon> {
     match key {
         "rust" => Some(crate::localai_kit::addon()),
+        "android" => Some(crate::localai_kit_android::addon()),
         _ => None,
     }
 }
@@ -555,6 +561,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
             "pictures" => picture_model_here(home, &picture_model(home)) && picture_engine(home).exists(),
             "phone" => phone_library(home).exists(),
             "rust" => crate::localai_kit::whole(&dir(home, key)),
+            "android" => crate::localai_kit_android::whole(&dir(home, key)),
             _ => true,
         }
 }

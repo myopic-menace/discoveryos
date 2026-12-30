@@ -307,11 +307,8 @@ impl App {
         // What can be fetched for it.
         c = c.push(title("Extras for Forge"));
         c = c.push(body("Forge makes apps without any of these. Each one is your choice, works without internet once it's here, and can be removed again."));
-        for (key, name, what) in EXTRAS {
-            if let Some(a) = addons::kit(key) {
-                c = c.push(self.addon_card(key, name, what, a.bytes()));
-            }
-        }
+        c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
+        c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
 
         // Their own code.
         let mut mine: Vec<Item<Msg>> = Vec::new();
@@ -376,12 +373,5 @@ impl App {
     }
 }
 
-/// What can be fetched for Forge: the key it has among the add-ons, its name,
-/// and what it's for.
-const EXTRAS: [(&str, &str, &str); 5] = [
-    ("rust", "Rust kit", "For real COSMIC apps: a starter app, Rust itself with its handbook, and every part an app needs. Made ready on this computer once, which takes a few minutes."),
-    ("android", "Android kit", "For real Android apps, and for changing the ones you already have, like Lumen: everything that builds them, and a way to look at them without a phone."),
-    ("guide-web", "Guide: apps in a window", "Worked examples Forge looks things up in while it builds: lists, charts, timers, music, pictures."),
-    ("guide-cosmic", "Guide: COSMIC apps", "The same for real COSMIC apps in Rust."),
-    ("guide-android", "Guide: Android apps", "The same for Android: home screen widgets, notifications, health data, music in the background."),
-];
+const RUST_KIT: &str = "Everything to build real COSMIC apps in Rust: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
+const ANDROID_KIT: &str = "Everything to build Android apps, in Java with Android's own parts. It makes new apps, changes ones you already have, and opens them without a phone to see how they look.";
