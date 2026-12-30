@@ -605,6 +605,41 @@ fn failing(said: &str) -> Vec<(String, String)> {
     out
 }
 
+/// What a failed test says: the words of the error first, with the line it is
+/// about and the places in the app, without Node's own.
+fn gist(why: &str) -> String {
+    let own = |l: &&str| !l.trim().is_empty() && !l.contains("node:internal") && !l.trim_start().starts_with("at node:") && !l.starts_with("Node.js");
+    let l: Vec<&str> = why.lines().filter(own).collect();
+    let frame = |l: &str| l.trim_start().starts_with("at ");
+    let some: Vec<&str> = match l.iter().position(|l| l.contains("Error") && l.contains(": ") && !frame(l)) {
+        Some(i) => {
+            let words = l[i..].iter().take_while(|l| !frame(l)).take(9);
+            let places = l[i..].iter().skip_while(|l| !frame(l)).take_while(|l| frame(l)).take(3);
+            l[i.saturating_sub(3)..i].iter().chain(words).chain(places).copied().collect()
+        }
+        None => l[l.len().saturating_sub(14)..].to_vec(),
+    };
+    some.join("\n").replace("/app/", "")
+}
+
+/// A test that taps at random finds other things once there is one more
+/// button. Is every place it names a line that was in the app before?
+fn elsewhere(code: &Code, f: &Files, why: &str) -> bool {
+    let mut places = 0;
+    for w in why.split(|c: char| c.is_whitespace() || "()".contains(c)) {
+        let mut parts = w.trim_start_matches("/app/").rsplitn(3, ':');
+        let (Some(_), Some(Ok(line)), Some(file)) = (parts.next(), parts.next().map(str::parse::<usize>), parts.next()) else { continue };
+        let short = file.rsplit('/').next().unwrap_or(file);
+        let Some(name) = code.all(f).find(|n| !n.starts_with("test/") && n.rsplit('/').next() == Some(short)) else { continue };
+        let (Some(now), Ok(was)) = (code.text(f, name), fs::read_to_string(code.root.join(name))) else { return false };
+        match now.lines().nth(line.saturating_sub(1)) {
+            Some(l) if was.lines().any(|x| x == l) => places += 1,
+            _ => return false,
+        }
+    }
+    places > 0
+}
+
 /// Does what was changed still build, and do all tests pass that did before?
 pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
     let mut t = Tried::default();
@@ -628,10 +663,14 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
     }
     let r = native::android(home, &app, &out, &["test", "/app", "--out", "/out"], 1500, stop)?;
     let mine = |n: &str| n.starts_with("test/forge-");
+    let code = Code::open(home, p)?;
     for (n, why) in failing(&r.printed) {
         if !p.failing.contains(&n) {
-            let l: Vec<&str> = why.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("at node:") && !l.starts_with("Node.js")).collect();
-            let end: String = l[l.len().saturating_sub(14)..].join("\n").replace("/app/", "");
+            if !mine(&n) && code.text(f, &n).is_some_and(|t| t.chars().take(500).collect::<String>().to_lowercase().contains("random")) && elsewhere(&code, f, &why) {
+                t.aside.push(n);
+                continue;
+            }
+            let end = gist(&why);
             t.failed.push((n.clone(), format!("{n}{}: {}", if mine(&n) { "" } else { " (the app's own test, it passed before your change)" }, end.chars().take(1100).collect::<String>())));
         }
     }
@@ -789,6 +828,9 @@ mod tests {
         assert_eq!(c.home_of(&made, "var KINDS =").unwrap(), at);
         assert!(c.home_of(&made, "kindsOf").is_none() && c.home_of(&made, "the kinds").is_none());
         assert!(defines("  private static void save(String a) {", "save") && defines("const WIDE = 1;", "WIDE") && !defines("  save(a);", "save") && !defines("  return save(a) + {", "save"));
+        // A random test that trips over what was there before isn't about this change.
+        let more = Files::from([("assets/web/js/app.js".to_string(), format!("function brandNew() {{\n  save();\n}}\n{}", c.text(&f, "assets/web/js/app.js").unwrap()))]);
+        assert!(elsewhere(&c, &more, "Error: x at feel (app.js:203:35)") && !elsewhere(&c, &more, "Error: x at brandNew (app.js:2:3)") && !elsewhere(&c, &more, "3 problems"));
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
         let mut s = Vec::new();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
@@ -828,6 +870,8 @@ mod tests {
         for n in ["build.sh", ".github/workflows/x.js", "../a.js", "/etc/a.js", "releases/a.md", "signing-cert.sha256", "assets/a.png", "test/../../a.js", "app.properties"] {
             assert!(!may_write(n), "{n}");
         }
+        let g = gist("/app/test/forge-01.test.js:9\nassert.ok(/tstat/.test(src), 'reads steps');\n^\n\nAssertionError [ERR_ASSERTION]: reads steps\n    at Object.<anonymous> (/app/test/forge-01.test.js:9:8)\n    at Module._compile (node:internal/modules/cjs/loader:1941:14) {\n  generatedMessage: false,\n  diff: 'simple'\n}\n\nNode.js v22");
+        assert!(g.contains("]: reads steps") && g.contains("test/forge-01.test.js:9:8") && !g.contains("generatedMessage"), "{g}");
         let v = failing("test/a.test.js failed:\nAssertionError: 1\n  at x\ntest/BTest.java failed:\nboom\n5 of 7 tests passed\nx");
         assert!(v.len() == 2 && v[0].0 == "test/a.test.js" && v[0].1.contains("AssertionError") && v[1].1 == "boom\n");
     }

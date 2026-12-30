@@ -348,6 +348,9 @@ fn an_edit_needs_no_code_block() {
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(out["t.js"], "1\ntwo\n3\n");
     assert!(out["tests-01.js"].contains("test('a'"));
+    // The two words with a code block each.
+    let w = read_answer("### EDIT: t.js\nSEARCH\n```\ntwo\n```\nREPLACE\n```\n2\n```\n", true);
+    assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
 }
 
 #[test]

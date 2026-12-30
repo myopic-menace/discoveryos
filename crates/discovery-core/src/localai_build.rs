@@ -568,6 +568,9 @@ pub(crate) struct Tried {
     pub(crate) failed: Vec<(String, String)>,
     /// Worth putting right, but it works.
     pub(crate) looks: Vec<String>,
+    /// The app's own tests that tap at random and tripped over something this
+    /// change has nothing to do with.
+    pub(crate) aside: Vec<String>,
     pub(crate) passed: usize,
     pub(crate) pictures: Vec<Vec<u8>>,
 }
@@ -650,6 +653,7 @@ fn read_answer(text: &str, web: bool) -> Written {
         Edit(String),
         Tests,
     }
+    let text = &marked(text);
     let head = |l: &str| -> Option<What> {
         let t = l.trim();
         if !t.starts_with('#') && !t.starts_with("**") {
@@ -723,6 +727,37 @@ fn read_answer(text: &str, web: bool) -> Written {
         }
     }
     // Cut off inside a file: half a file is worse than none.
+    out
+}
+
+/// "SEARCH" and "REPLACE" as words of their own, each with a code block under
+/// it, written the usual way with the marks.
+fn marked(text: &str) -> String {
+    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`']).eq_ignore_ascii_case(w);
+    let l: Vec<&str> = text.lines().collect();
+    // The code block after line `i`: its lines, and where it ends.
+    let block = |i: usize| {
+        let a = (i + 1..l.len().min(i + 4)).find(|k| !l[*k].trim().is_empty())?;
+        let b = l[a].trim_start().starts_with("```").then(|| (a + 1..l.len()).find(|k| l[*k].trim_end() == "```"))??;
+        Some((l[a + 1..b].join("\n"), b))
+    };
+    let (mut out, mut i) = (String::new(), 0);
+    while i < l.len() {
+        if word(l[i], "SEARCH") {
+            let two = block(i).and_then(|(a, end)| {
+                let r = (end + 1..l.len().min(end + 4)).find(|k| word(l[*k], "REPLACE"))?;
+                block(r).map(|(b, end)| (a, b, end))
+            });
+            if let Some((a, b, end)) = two {
+                out.push_str(&format!("<<<<<<< SEARCH\n{a}\n=======\n{b}\n>>>>>>> REPLACE\n"));
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push_str(l[i]);
+        out.push('\n');
+        i += 1;
+    }
     out
 }
 
@@ -1272,6 +1307,9 @@ impl Work<'_> {
                     }
                     if t.fine() && told.is_empty() {
                         if t.looks.is_empty() || polished {
+                            if !t.aside.is_empty() {
+                                self.note(format!("{}, which taps at random, tripped over something in {} that was there before this change", t.aside.join(" and "), p.name));
+                            }
                             return Ok((State::Done, String::new(), Some(now)));
                         }
                         polished = true;
