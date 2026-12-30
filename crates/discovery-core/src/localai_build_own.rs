@@ -309,7 +309,6 @@ impl Work<'_> {
     /// Find where the change goes, then plan it.
     pub(super) fn plan_own(&mut self, p: &mut Project, f: &Files, ask: &str) -> Result<Vec<Piece>, String> {
         let code = Code::open(self.home, p)?;
-        p.web = code.web();
         let room = localai::room_for(&self.model);
         let sys = rules(p);
         let head = format!("The app: {}. {}\nIts files, with their length in lines:\n{}\nThe person says:\n\u{201c}{ask}\u{201d}\n", p.name, p.summary, code.map());
@@ -524,11 +523,11 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> 
         util::write_atomic(&at, &crate::localai_apk::sign_again(&apk, key)?, 0o644).map_err(|e| e.0)?;
         Ok(at)
     };
-    let mut made = make(&["--try"], &crate::localai_apk::key(home)?, &format!("{} to try.apk", p.from))?;
-    let over = to.join(format!("{}.apk", p.from));
+    let mut made = make(&["--try"], &crate::localai_apk::key(home)?, &format!("{} to try.apk", p.name))?;
+    let over = to.join(format!("{}.apk", p.name));
     let _ = fs::remove_file(&over);
     if let Some(k) = package(home, p).and_then(|n| code::key(home, &n)) {
-        made = make(&[], &k, &format!("{}.apk", p.from))?;
+        made = make(&[], &k, &format!("{}.apk", p.name))?;
     }
     // Only now, when it is known to build.
     let root = Code::open(home, p)?.root;
@@ -566,7 +565,7 @@ pub(super) fn refresh(home: &Path, p: &Project, f: &mut Files) -> Result<(), Str
 
 /// What is told at the end: where the file goes and what it does there.
 pub(super) fn words(p: &Project) -> String {
-    let beside = format!("{} to try.apk", p.from);
+    let beside = format!("{} to try.apk", p.name);
     if p.made.ends_with(" to try.apk") {
         return format!("\nThe file below installs as a second app beside the {} on your phone, without what you've saved in yours. To make updates that go over yours, add its key in Settings \u{203a} Forge.", p.name);
     }
@@ -577,12 +576,14 @@ pub(super) fn words(p: &Project) -> String {
 pub(super) fn begin(home: &Path, name: &str) -> Option<Project> {
     let from = code::phone_apps(home).into_iter().map(|a| a.name).find(|n| same_name(n, name))?;
     let readme = util::read_opt(&code::dir(home).join(&from).join("README.md")).unwrap_or_default();
-    let what: String = readme.lines().map(str::trim).filter(|l| l.len() > 40 && !l.starts_with(['#', '*', '[', '!', '|', '-', '<', '`', '>'])).take(3).collect::<Vec<_>>().join(" ").chars().take(500).collect();
+    let what: String = readme.lines().map(str::trim).filter(|l| l.len() > 40 && !l.contains("](") && !l.starts_with(['#', '*', '[', '!', '|', '-', '<', '`', '>'])).take(3).collect::<Vec<_>>().join(" ").chars().take(500).collect();
     let mut nice: String = from.replace(['-', '_'], " ");
     if let Some(c) = nice.get_mut(0..1) {
         c.make_ascii_uppercase();
     }
-    Some(Project { id: localai::new_id("app-"), name: nice, kind: Kind::Own, summary: what, from, stage: Stage::Going, reviewed: true, opens: false, created: util::now_unix(), ..Default::default() })
+    let mut p = Project { id: localai::new_id("app-"), name: nice, kind: Kind::Own, summary: what, from, stage: Stage::Going, reviewed: true, opens: false, created: util::now_unix(), ..Default::default() };
+    p.web = Code::open(home, &p).ok()?.web();
+    Some(p)
 }
 
 #[cfg(test)]

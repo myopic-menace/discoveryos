@@ -237,7 +237,6 @@ fn a_real_app_is_changed() {
     w.before_own(&mut p, &Files::new()).unwrap();
     eprintln!("[{:?}] web {} opens {} failing {:?}\n{}", t.elapsed(), p.web, p.opens, p.failing, p.summary);
     let c = own::Code::open(&home, &p).unwrap();
-    p.web = c.web();
     let w = Written { edits: vec![(e[0].into(), vec![(e[1].into(), e[2].into())])], ..Default::default() };
     let (f, wrong) = put_in(Kind::Own, &Files::new(), &w, "test/forge-01.test.js", &|n| c.text(&Files::new(), n));
     assert!(wrong.is_empty(), "{wrong:?}");

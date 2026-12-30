@@ -1032,6 +1032,21 @@ pub fn put_app(home: &Path, name: &str, html: &str) -> std::result::Result<std::
     Ok(to)
 }
 
+/// Put a COSMIC app the builder made in the menu. It opens only through
+/// Local AI, which seals it off; the entry is ours, with nothing a model
+/// wrote but the cleaned name.
+pub fn put_cosmic(home: &Path, id: &str, app_id: &str, name: &str) -> std::result::Result<(), String> {
+    let name: String = name.chars().filter(|c| !c.is_control() && *c != '\\').collect();
+    let entry = app_entry(home, id);
+    std::fs::create_dir_all(entry.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    let text = format!("[Desktop Entry]\nType=Application\nName={name}\nComment=Made with Forge\nExec=local-ai --run-app {id}\nIcon=applications-other\nTerminal=false\nCategories=Utility;\nStartupWMClass={app_id}\nX-Discovery-LocalAI=true\n");
+    crate::util::write_atomic(&entry, text.as_bytes(), 0o644).map_err(|e| e.to_string())
+}
+
+pub fn remove_cosmic(home: &Path, id: &str) {
+    let _ = std::fs::remove_file(app_entry(home, id));
+}
+
 /// Is this made page in the app menu already (same name)?
 pub fn is_app(home: &Path, file: &Path) -> bool {
     app_entry(home, &app_slug(&app_name(file))).exists()

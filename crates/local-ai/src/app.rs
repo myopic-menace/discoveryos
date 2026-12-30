@@ -2672,7 +2672,10 @@ impl App {
             // program on this computer.
             Msg::Link(u) if link_opens(u.as_str()) => open(u.as_str()),
             Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
-            Msg::OpenFile(f) => open(&f),
+            Msg::OpenFile(f) => match discovery_core::localai_build::made_as(&self.home, Path::new(&f)) {
+                Some(id) => crate::run_app::start(&id),
+                None => open(&f),
+            },
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
             Msg::Attach => {
                 let epoch = self.attachment_epoch;

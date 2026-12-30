@@ -213,7 +213,7 @@ fn finish_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Resu
     let (app, out) = lay_out_native(home, p, f)?;
     let r = android(home, &app, &out, &["build", "/app", "--out", "/out"], 600, stop)?;
     let apk = take(&out, "app.apk", 500 << 20).filter(|_| r.ok).ok_or_else(|| format!("The app couldn't be put together: {}", r.words().chars().take(600).collect::<String>()))?;
-    let to = if p.made.is_empty() { build::folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).replace('_', "-"))) } else { PathBuf::from(&p.made) };
+    let to = if p.made.is_empty() { build::folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).split('_').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-"))) } else { PathBuf::from(&p.made) };
     fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
     crate::util::write_atomic(&to, &crate::localai_apk::sign_again(&apk, &crate::localai_apk::key(home)?)?, 0o644).map_err(|e| e.0)?;
     let _ = fs::remove_dir_all(work(home, p));

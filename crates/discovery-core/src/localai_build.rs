@@ -414,8 +414,34 @@ pub fn delete(home: &Path, id: &str) {
         if p.kind == Kind::Desktop && !p.made.is_empty() {
             crate::localai_extras::remove_app(home, &p.name);
         }
+        if p.kind == Kind::Cosmic {
+            crate::localai_extras::remove_cosmic(home, id);
+        }
         let _ = fs::remove_dir_all(folder(home, id));
     }
+}
+
+/// A finished COSMIC app: its program, and the folder it keeps things in.
+pub fn cosmic_app(home: &Path, p: &Project) -> Option<(PathBuf, PathBuf)> {
+    let d = folder(home, &p.id);
+    let (program, kept) = (d.join("out").join("app"), d.join("kept"));
+    if p.kind != Kind::Cosmic || !program.is_file() {
+        return None;
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    if !kept.is_dir() {
+        fs::DirBuilder::new().mode(0o700).create(&kept).ok()?;
+    }
+    Some((program, kept))
+}
+
+/// The app a finished program belongs to, by the file's place.
+pub fn made_as(home: &Path, file: &Path) -> Option<String> {
+    projects(home).into_iter().find(|p| p.kind == Kind::Cosmic && Path::new(&p.made) == file).map(|p| p.id)
+}
+
+pub fn cosmic_id(p: &Project) -> String {
+    native::app_id(p)
 }
 
 /// Only one build of an app at a time, whichever window started it.
@@ -1218,6 +1244,9 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
         Kind::Cosmic | Kind::Native | Kind::Own => {
             let to = native::finish(home, p, &f, &AtomicBool::new(false))?;
             p.version += 1;
+            if p.kind == Kind::Cosmic {
+                crate::localai_extras::put_cosmic(home, &p.id, &native::app_id(p), &p.name)?;
+            }
             to
         }
         Kind::Android => {

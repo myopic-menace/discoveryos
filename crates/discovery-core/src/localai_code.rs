@@ -628,4 +628,28 @@ mod tests {
         assert!(key(&h, "com.ev.test").is_none());
         let _ = fs::remove_dir_all(&h);
     }
+
+    /// DISCOVERY_TRY_APK=an app, with signing-cert.sha256 of its code beside the folder it is in.
+    #[test]
+    #[ignore = "needs a real app"]
+    fn a_real_app_is_signed_with_what_its_code_says() {
+        let f = PathBuf::from(std::env::var_os("DISCOVERY_TRY_APK").unwrap());
+        let says = f.parent().unwrap().parent().unwrap().join("signing-cert.sha256");
+        assert_eq!(signed_with(&fs::read(&f).unwrap()), hex(&fs::read_to_string(says).unwrap()));
+    }
+
+    /// The code of a real public app fetched, twice, with a change in between.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn a_real_app_is_saved() {
+        let h = std::env::temp_dir().join(format!("forge-code-real-{}", std::process::id()));
+        let l = [Listed { name: "lumen".into(), owner: "myopic-menace".into(), branch: "main".into(), ..Default::default() }];
+        let stop = AtomicBool::new(false);
+        let r = save_all(&h, &l, &stop, &mut |_, n| eprintln!("{n}"));
+        eprintln!("{r:?} {:?}", phone_apps(&h));
+        fs::write(dir(&h).join("lumen/README.md"), "mine").unwrap();
+        eprintln!("{:?} {:?}", changed(&h, "lumen"), save_all(&h, &l, &stop, &mut |_, _| {}));
+        assert_eq!(fs::read_to_string(dir(&h).join("lumen/README.md")).unwrap(), "mine");
+        let _ = fs::remove_dir_all(h);
+    }
 }
