@@ -1179,8 +1179,10 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
             return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
         }
     }
-    if let Some(same) = crate::localai_actions::just_as_well(ctx.home, p, &asked, &g).filter(|_| first("which one".into())) {
-        return Err(format!("More than one file fits what the person said: {}. Nothing was laid out. Unless they said before which one they mean, ask them now, naming these files, and don't pick one yourself.", same.join(", ")));
+    // Not once but always: only the person can say which one, now or before.
+    let so_far = own_words(ctx.chat).collect::<Vec<_>>().join(" \n").to_lowercase();
+    if let Some(same) = crate::localai_actions::just_as_well(ctx.home, p, &so_far, &g) {
+        return Err(format!("More than one file fits what the person said: {}. Nothing was laid out. Ask the person which one they mean, naming these files, and don't pick one yourself.", same.join(", ")));
     }
     if let Some(left) = crate::localai_actions::left_out(ctx.home, p, &asked, &g).filter(|_| first("left out".into())) {
         return Err(format!("The person asked for all of them, and these are in the same folder but not in the plan: {left}. Nothing was laid out yet. Call propose_plan again with a move step for every file they meant."));
