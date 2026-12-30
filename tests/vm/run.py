@@ -2011,8 +2011,11 @@ def s_tv(r):
     time.sleep(12)
     r.expect(person("discovery tv on")[0] == 0 and join("Den TV", "popcorn and pickles"), "it starts again, the same as before")
     r.expect(r.m.run(tv + "curl -s -m 20 -o /dev/null http://1.1.1.1")[0] == 0, "with a cable, the TV has internet too")
-    # All it may not do is write to the log, which it does without.
-    denied = r.m.run("journalctl -b -k --no-pager -o cat | grep 'apparmor=\"DENIED\"' | grep -v journal/dev-log | tail -5")[1].strip()
+    # Its profile keeps it from the log and from systemd's list of accounts.
+    # It does without both: the TV got its address above. Anything else is new.
+    denied = sorted(set(re.findall(r'apparmor="DENIED" operation="(\S+)".* profile="(\S+)" name="(\S+)"', r.m.run("journalctl -b -k --no-pager -o cat")[1])))
+    print("AppArmor refused:", denied)
+    denied = [d for d in denied if d[1] != "dnsmasq" or d[2] not in ("/systemd/journal/dev-log", "/systemd/userdb/io.systemd.DynamicUser")]
     r.expect(not denied, f"AppArmor lets the address service work {denied}")
     person("discovery tv off")
     r.healthy("after the hotspot")
