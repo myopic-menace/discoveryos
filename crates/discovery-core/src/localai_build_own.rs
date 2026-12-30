@@ -126,7 +126,7 @@ impl Code {
         if want.chars().count() < 2 {
             return format!("\u{201c}{words}\u{201d}: too short to look for.\n");
         }
-        let exact = words.trim().trim_matches(['"', '`', '\u{201c}', '\u{201d}']);
+        let exact = bare(words);
         let hunt = |hit: &dyn Fn(&str) -> bool| {
             let mut v: Vec<(usize, String, usize, String)> = Vec::new();
             for n in self.all(f) {
@@ -169,7 +169,7 @@ impl Code {
     /// The place that makes a name looked for, start to end, when there is
     /// just one: opened at once, so that nobody has to ask for it again.
     fn home_of(&self, f: &Files, name: &str) -> Option<Spot> {
-        let name = name.trim().trim_matches(['"', '`', '\u{201c}', '\u{201d}']);
+        let name = bare(name);
         let mut found = None;
         for n in self.all(f).filter(|n| !n.starts_with("test") && (n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".java"))) {
             let Some(t) = self.text(f, n).filter(|t| t.contains(name)) else { continue };
@@ -226,9 +226,18 @@ impl Code {
     }
 }
 
+/// The name in "const TM = ", "function save(" or "`TM`".
+fn bare(words: &str) -> &str {
+    let mut w = words.trim().trim_matches(['"', '`', '\'', '\u{201c}', '\u{201d}']).trim();
+    for k in ["function ", "const ", "let ", "var ", "class "] {
+        w = w.strip_prefix(k).unwrap_or(w).trim_start();
+    }
+    w.trim_end_matches(['=', '(', ')', '{', '[', ';', ' '])
+}
+
 /// Is this the line where a name is made: a function, a value, a class?
 fn defines(l: &str, name: &str) -> bool {
-    if name.len() < 3 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+    if name.len() < 2 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
         return false;
     }
     let l = l.trim_start();
@@ -732,6 +741,7 @@ mod tests {
         assert!(r.lines().nth(1).unwrap().contains("b.js:21:"), "{r}");
         let at = c.home_of(&made, "KINDS").unwrap();
         assert_eq!((at.from, at.to), (21, 24));
+        assert_eq!(c.home_of(&made, "var KINDS =").unwrap(), at);
         assert!(c.home_of(&made, "kindsOf").is_none() && c.home_of(&made, "the kinds").is_none());
         assert!(defines("  private static void save(String a) {", "save") && defines("const WIDE = 1;", "WIDE") && !defines("  save(a);", "save") && !defines("  return save(a) + {", "save"));
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
