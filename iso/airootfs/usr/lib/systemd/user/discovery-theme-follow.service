@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: have COSMIC take the colours just chosen
+
+# One change of colours writes many files at once: never give up after a burst.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery look settle

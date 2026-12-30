@@ -1,0 +1,18 @@
+[Unit]
+Description=DiscoveryOS: window borders and title bars follow when the colours change
+
+[Path]
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Dark/v2/accent
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Dark/v2/background
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Dark/v2/window_hint
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Dark/v2/icon_theme
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Dark/v2/corner_radii
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Light/v2/accent
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Light/v2/background
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Light/v2/window_hint
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Light/v2/icon_theme
+PathChanged=%h/.config/cosmic/com.system76.CosmicTheme.Light/v2/corner_radii
+
+[Install]
+WantedBy=default.target

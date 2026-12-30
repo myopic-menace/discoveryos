@@ -381,25 +381,30 @@ fn run(args: &[String]) -> Result<u8> {
                     look::set_palette(&home, id)?;
                     discovery_core::zen::follow_palette(&home, id);
                     let name = look::PALETTES.iter().find(|x| x.0 == id).map(|x| x.1).unwrap_or("Selenite");
-                    println!("Moonglass {name} is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Duskfall.");
+                    println!("Moonglass {name} is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("skyglass") => {
                     look::apply(&home, Path::new(look::SKYGLASS), true)?;
                     look::apply_apps(&home, Path::new(look::SKYGLASS))?;
-                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Duskfall.");
+                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("northlight") => {
                     look::apply(&home, Path::new(look::NORTHLIGHT), true)?;
                     look::apply_apps(&home, Path::new(look::NORTHLIGHT))?;
-                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Duskfall.");
+                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::FROSTLINE), true)?;
                     look::apply_apps(&home, Path::new(look::FROSTLINE))?;
-                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Duskfall.");
+                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
+                    Ok(0)
+                }
+                // For discovery-theme-follow.service only.
+                Some("settle") => {
+                    look::settle(&home)?;
                     Ok(0)
                 }
                 Some("classic") => {

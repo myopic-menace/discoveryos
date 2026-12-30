@@ -817,6 +817,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::sums(t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
+            // A file dropped into the chat, looked for in their folders.
+            let n = Path::new(&a("path")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
+                v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
+            }
             // Small models read the file they are to change, and then say
             // they have no tool for it.
             if name == "read_file" && v["text"].is_string() && g.writable(&a("path"), ctx.home).is_ok() && asks_for_change(own_words(ctx.chat).next_back().unwrap_or("")) {
@@ -1155,8 +1160,9 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     let whole = "Call propose_plan again with the whole new contents in text: everything in it now, changed only where the person asked.";
     // A file dropped into the chat isn't in their folders: a plan would make
     // a second one somewhere, and they'd wait for the changed one.
-    if let Some(n) = p.steps.iter().filter(|s| s.action == "write_file").map(|s| crate::ai::meant(ctx.home, &s.path)).filter(|f| !f.exists()).map(|f| name(&f)).find(|n| dropped_in(ctx, n)) {
-        if first(format!("dropped in {n}")) {
+    let out_of_reach = |f: &Path| g.writable(&f.to_string_lossy(), ctx.home).is_err();
+    if let Some((n, out)) = p.steps.iter().filter(|s| s.action == "write_file").map(|s| crate::ai::meant(ctx.home, &s.path)).filter(|f| !f.exists() || out_of_reach(f)).map(|f| (name(&f), out_of_reach(&f))).find(|(n, _)| dropped_in(ctx, n)) {
+        if out || first(format!("dropped in {n}")) {
             return Err(format!("{n} was dropped into this chat, it isn't in the person's folders. Nothing was laid out. Call edit_file with the name {n} and the changes: they get the changed file right away, with no plan."));
         }
     }
