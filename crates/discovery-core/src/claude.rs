@@ -478,10 +478,18 @@ pub fn local_models() -> Vec<String> {
 pub fn local_model(s: &Settings) -> Option<String> {
     let names = local_models();
     let want = s.local_model();
-    if !want.is_empty() && names.iter().any(|n| *n == want || n.split(':').next() == Some(want.as_str())) {
-        return Some(want);
+    named(&names, &want).or_else(|| names.into_iter().next())
+}
+
+/// The model here that is meant by `want`. By its whole name: Ollama takes
+/// one without its ":3b" for ":latest", and says there is no such model.
+fn named(names: &[String], want: &str) -> Option<String> {
+    let latest = format!("{want}:latest");
+    let by = |f: &dyn Fn(&str) -> bool| names.iter().find(|n| f(n)).cloned();
+    if want.is_empty() {
+        return None;
     }
-    names.into_iter().next()
+    by(&|n| n == want).or_else(|| by(&|n| n == latest)).or_else(|| by(&|n| n.split(':').next() == Some(want)))
 }
 
 /// Who should answer this question, before anything is sent.
@@ -948,6 +956,16 @@ mod tests {
 
     fn sit() -> Situation {
         Situation { who: Who::Claude, forced_local: false, has_key: true, plugged_in: true, over_limit: false, local: None }
+    }
+
+    #[test]
+    fn a_local_model_is_asked_by_its_whole_name() {
+        let here: Vec<String> = ["other:1b", "small:3b", "small:latest", "big:70b"].map(String::from).to_vec();
+        assert_eq!(named(&here, "big").as_deref(), Some("big:70b"));
+        assert_eq!(named(&here, "small").as_deref(), Some("small:latest"));
+        assert_eq!(named(&here, "small:3b").as_deref(), Some("small:3b"));
+        assert_eq!(named(&here, "gone"), None);
+        assert_eq!(named(&here, ""), None);
     }
 
     #[test]
