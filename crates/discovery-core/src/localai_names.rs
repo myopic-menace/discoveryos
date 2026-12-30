@@ -38,7 +38,12 @@ pub struct Named {
 pub trait Names: Send + Sync {
     /// The things to press in the window with the keyboard, as they stand
     /// there from top to bottom, and how big the app says its window is.
-    fn read(&self, title: &str) -> Option<(Vec<Named>, (i32, i32))>;
+    /// `shown` is how big the window is on the desktop: Chromium counts its
+    /// shadow in, and then the part of that size inside it is the window.
+    fn read(&self, title: &str, shown: (i32, i32)) -> Option<(Vec<Named>, (i32, i32))>;
+    /// A job begins: listen from now on. A browser looks only once, as it
+    /// starts, whether anybody does.
+    fn begin(&self) {}
     /// Where the thing with this number is now. None: it is gone, or it is
     /// called something else by now. With the size of its window.
     fn again(&self, n: usize) -> Option<((i32, i32, i32, i32), (i32, i32))>;
@@ -50,7 +55,7 @@ pub trait Names: Send + Sync {
     }
     /// This window is in front now, and `under` will be asked about it. Makes
     /// no list, so it is quick.
-    fn follow(&self, _title: &str) {}
+    fn follow(&self, _title: &str, _shown: (i32, i32)) {}
     /// The job is over: apps needn't tell any more.
     fn rest(&self);
 }
@@ -62,6 +67,18 @@ pub fn told_by(n: Box<dyn Names>) {
     let _ = HERE.set(n);
 }
 
+/// A job begins.
+pub fn begin() {
+    if let Some(n) = HERE.get() {
+        n.begin();
+    }
+}
+
+/// Is there something here that reads names?
+pub fn can() -> bool {
+    HERE.get().is_some()
+}
+
 pub fn rest() {
     if let Some(n) = HERE.get() {
         n.rest();
@@ -70,8 +87,8 @@ pub fn rest() {
 
 /// This window is in front now: `under` can be asked about it soon.
 pub fn follow(w: &Win) {
-    if let Some(n) = HERE.get().filter(|_| !w.terminal && !w.down) {
-        n.follow(&w.title);
+    if let (Some(n), Some(at)) = (HERE.get().filter(|_| !w.terminal && !w.down), w.place) {
+        n.follow(&w.title, (at.2, at.3));
     }
 }
 
@@ -136,8 +153,9 @@ pub fn in_window(w: &Win) -> Option<Vec<Named>> {
     if w.terminal || w.down {
         return None;
     }
-    let (list, size) = HERE.get()?.read(&w.title)?;
-    placed(list, size, w.place?)
+    let at = w.place?;
+    let (list, size) = HERE.get()?.read(&w.title, (at.2, at.3))?;
+    placed(list, size, at)
 }
 
 /// From places in a window to places on the desktop. An app can count its
@@ -226,8 +244,9 @@ pub fn fits(target: &str, n: &Named) -> bool {
     let (said, is) = (words(target), words(&n.name));
     let weighty: Vec<&String> = said.iter().filter(|w| !PLAIN.contains(&w.as_str())).collect();
     if weighty.is_empty() || is.is_empty() {
-        // "the search box": right when it is one, or has no name to go by.
-        return said.iter().any(|w| is.contains(w)) || is.is_empty() || said.is_empty();
+        // "the search box", "the box": right when it is one, or has no name to
+        // go by.
+        return said.iter().any(|w| is.contains(w) || n.kind.split(' ').any(|k| k == w)) || is.is_empty() || said.is_empty();
     }
     weighty.iter().any(|w| is.contains(w))
 }
@@ -288,6 +307,8 @@ mod tests {
         assert!(fits("Delete button", &del));
         assert!(fits("the search box", &n(1, "text box", "Search with Google", (0, 0, 9, 9))));
         assert!(fits("the box for the name", &n(1, "text box", "", (0, 0, 9, 9))));
+        assert!(fits("the box", &n(1, "text box", "Test words", (0, 0, 9, 9))));
+        assert!(fits("the button", &del) && !fits("the link", &del));
     }
 
     #[test]

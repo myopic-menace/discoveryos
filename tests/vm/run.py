@@ -1370,8 +1370,10 @@ def s_show(r):
     r.check(until(bar, 30), "it watches, and the bar says so")
     time.sleep(3)
     r.m.shot("watching")
-    desk(r, f"(setsid firefox {model.page} > /dev/null 2>&1 &)")
-    r.check(until(lambda: any("open" in t for t in model.told), 90), "the page is open")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
+    if not until(lambda: any("open" in t for t in model.told), 90):
+        print(r.m.run("cat /tmp/browser.log; pgrep -a firefox; command -v firefox xdg-open")[1])
+        r.check(False, "the page is open")
     time.sleep(5)
     r.m.press(*find("page", (0, 255, 0)))
     time.sleep(2)

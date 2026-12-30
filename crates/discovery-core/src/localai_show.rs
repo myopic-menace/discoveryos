@@ -760,11 +760,14 @@ pub fn watch(home: &Path, stop: &AtomicBool, tell: &mut dyn FnMut(Option<&str>))
         sight.end();
         return Watched::Failed("This desktop doesn't tell where the mouse is, so Local AI can't learn from watching here.".into());
     }
+    // Browsers only tell names if somebody listens as they start.
+    names::begin();
     tell(None);
     look::until_window_gone(stop);
     let bar = look::WatchBar::open();
     let Some(mut bar) = bar else {
         sight.end();
+        names::rest();
         return Watched::Failed("The bar that shows it is watching couldn't be put on the screen, so it didn't watch.".into());
     };
     let mut desk = Real { apps: crate::localai_apps::apps(home), mice, camera: Camera::start(), screens: look::displays(), there: None, front: None };
