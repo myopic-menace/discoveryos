@@ -190,7 +190,13 @@ impl Code {
     fn open_home(&self, f: &Files, spots: &mut Vec<Spot>, name: &str) -> &'static str {
         let had = spots.clone();
         match self.home_of(f, name).map(|at| add(spots, self, f, at)) {
-            Some(Ok(())) if *spots != had => "  Where it is made is open now.\n",
+            Some(Ok(())) if *spots != had => {
+                // Nobody asked for these lines: they go before any others do.
+                if spots.len() > had.len() {
+                    spots.rotate_right(1);
+                }
+                "  Where it is made is open now.\n"
+            }
             _ => "",
         }
     }
@@ -429,11 +435,13 @@ impl Work<'_> {
             "so_far": text(1100),
             "find": { "type": "array", "maxItems": 4, "items": text(60) },
             "open": { "type": "array", "maxItems": 4, "items": { "type": "object", "properties": { "file": text(120), "from": { "type": "integer" }, "to": { "type": "integer" } }, "required": ["file", "from", "to"] } },
+            "needs": { "type": "array", "maxItems": 5, "items": text(60) },
             "enough": { "type": "boolean" }
-        }, "required": ["so_far", "find", "open", "enough"] });
+        }, "required": ["so_far", "needs", "find", "open", "enough"] });
+        let mut needs: Vec<String> = Vec::new();
         for round in 0..LOOKS {
             let seen = code.shown(f, &spots, open_room(room));
-            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
             let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
             so_far = clean(v["so_far"].as_str().unwrap_or(""), 1100);
@@ -453,6 +461,16 @@ impl Work<'_> {
                     Err(e) => results.push_str(&format!("{e}\n")),
                 }
             }
+            let now: Vec<String> = v["needs"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| bare(x).to_string()).filter(|x| code.home_of(f, x).is_some()).collect();
+            // Opened last, so that they're the last to be closed.
+            for at in now.iter().rev().filter_map(|x| code.home_of(f, x)) {
+                let _ = add(&mut spots, &code, f, at);
+            }
+            // Nothing new is needed: it has what it needs.
+            if round > 1 && !now.is_empty() && now.iter().all(|x| needs.contains(x)) {
+                break;
+            }
+            needs = now;
             if v["enough"].as_bool() == Some(true) && !spots.is_empty() && (!news || round > 0) {
                 break;
             }
