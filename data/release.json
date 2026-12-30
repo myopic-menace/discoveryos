@@ -12,7 +12,7 @@
         "Bringing files back never replaces a file that's already here, and a version you pin is kept for good",
         "Undoing settings or going back keeps today's passwords and the accounts made since. Shortening the wait for a USB key works while an update is waiting",
         "Settings you change while an update waits always come along. After undoing an app install, a second drive set to open at startup keeps opening",
-        "A driver change no longer fails when the startup partition is nearly full, and an update that finds a damaged download fetches it again by itself",
+        "A driver change no longer fails when the startup partition is nearly full, and an update that finds a damaged download fetches it again by itself. A power cut right after a big download, such as a new Wikipedia, no longer leaves a damaged file",
         "Administrator prompts on the desktop take a finger too, where a reader is set up",
         "The installer erases drives that were once part of a RAID, finds a backup drive plugged in late, and keeps the first letter of names like Łukasz",
         "Changing the look many times in one evening keeps reaching every app, and older apps get your text size, pointer and dark colors",
