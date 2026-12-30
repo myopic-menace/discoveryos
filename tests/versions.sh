@@ -58,6 +58,8 @@ case "$*" in
   "pacman -Sy --noconfirm --needed archlinux-keyring") echo refreshed >> "$root/usr/lib/list-source"; exit 0 ;;
   "pacman -S --noconfirm --needed archlinux-keyring") echo given >> "$root/usr/lib/list-source"; exit 0 ;;
   "pacman -Su --noconfirm"|"pacman -Su")
+    # A download cut short: thrown away the first time, fetched again the second.
+    if [ -n "${FAKE_DAMAGED:-}" ] && [ -e "$FAKE_DAMAGED" ]; then rm "$FAKE_DAMAGED"; echo "error: failed to commit transaction (invalid or corrupted package)" >&2; exit 1; fi
     [ -z "${FAKE_FAIL:-}" ] || { echo "error: failed to commit transaction" >&2; exit 1; }
     n=$(cat "$root/usr/lib/release" 2>/dev/null || echo 0); echo $((n + 1)) > "$root/usr/lib/release"
     grep -q '^newsvc:' "$root/etc/passwd" || echo "newsvc:x:970:970::/:/usr/bin/nologin" >> "$root/etc/passwd"
@@ -380,6 +382,9 @@ check "the running version's lists were not touched" '[ "$(cat "$RUNNING/usr/lib
 "$BIN" update --cancel > /dev/null
 echo "damaged" > "$LD/extra.db"; sleep 1
 check "a list that does not match its checksum is not used: the package manager fetches as before" 'DISCOVERY_LISTS="file://$T/lists" "$BIN" update --latest --force > "$T/out20b" 2>&1 && L=$(staged) && [ "$(tail -n1 "$T/top/@sys/$L/usr/lib/list-source")" = refreshed ] && [ "$(cat "$T/top/@sys/$L/usr/lib/discovery/pacman/sync/extra.db")" = "old extra" ]'
+"$BIN" update --cancel > /dev/null
+touch "$T/damaged.pkg"; sleep 1
+check "a package cut short by a power cut is fetched again within the same update" 'FAKE_DAMAGED="$T/damaged.pkg" "$BIN" update --latest --force > "$T/out20c" 2>&1 && [ -n "$(staged)" ] && [ ! -e "$T/damaged.pkg" ]'
 "$BIN" update --cancel > /dev/null
 
 echo "21. Arch's news says an update needs a step by hand"

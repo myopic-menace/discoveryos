@@ -33,7 +33,7 @@ pub fn plain(md: &str) -> String {
 /// The same for a voice, which skips signs it has no word for.
 pub fn spoken(md: &str) -> String {
     let mut t = plain(md);
-    for (a, b) in [("\u{d7}", " times "), ("\u{f7}", " divided by "), ("\u{2248}", " about "), ("\u{2264}", " at most "), ("\u{2265}", " at least "), ("\u{2260}", " is not "), ("\u{b1}", " plus or minus "), ("\u{221a}", " the square root of "), ("\u{b2}", " squared "), ("\u{b3}", " cubed "), ("\\$", "$"), ("\\*", ""), ("\\_", " "), ("\\[", ""), ("\\]", "")] {
+    for (a, b) in [("\u{d7}", " times "), ("\u{f7}", " divided by "), ("\u{2248}", " about "), ("\u{2264}", " at most "), ("\u{2265}", " at least "), ("\u{2260}", " is not "), ("\u{b1}", " plus or minus "), ("\u{221a}", " the square root of "), ("\u{b2}", " squared "), ("\u{b3}", " cubed "), ("\\$", "$"), ("\\*", ""), ("\\_", " "), ("\\[", ""), ("\\]", ""), ("\\|", " ")] {
         if t.contains(a) {
             for p in ['.', ',', ')', '?', '!', ':', ';'] {
                 t = t.replace(&format!("{a}{p}"), &format!("{}{p}", b.trim_end()));
@@ -131,7 +131,9 @@ fn formula(s: &str, before: Option<char>) -> Option<(&str, usize)> {
         }
     }
     let r = s.strip_prefix('$')?;
-    if before.is_some_and(char::is_alphanumeric) || r.starts_with(char::is_whitespace) {
+    // "H$_2$O" and "10$^3$" lean on what stands before them.
+    let leans = r.starts_with(['_', '^']);
+    if before.is_some_and(char::is_alphanumeric) && !leans || r.starts_with(char::is_whitespace) {
         return None;
     }
     let mut last = '$';
@@ -141,7 +143,7 @@ fn formula(s: &str, before: Option<char>) -> Option<(&str, usize)> {
         }
         if c == '$' && last != '\\' {
             let next = r[k + 1..].chars().next();
-            if last.is_whitespace() || next.is_some_and(char::is_alphanumeric) {
+            if last.is_whitespace() || next.is_some_and(char::is_alphanumeric) && !leans {
                 return None;
             }
             return is_formula(&r[..k]).then_some((&r[..k], k + 2));
@@ -157,8 +159,13 @@ fn is_formula(s: &str) -> bool {
         return false;
     }
     let command = s.char_indices().any(|(i, c)| c == '\\' && s[i + 1..].starts_with(|n: char| n.is_ascii_alphabetic() || "$%,;{".contains(n)));
-    if command || s.contains('^') {
+    // "$7$" is a number: a price has no second dollar sign.
+    let number = s.starts_with(|c: char| c.is_ascii_digit()) && s.ends_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','));
+    if command || number || s.contains('^') {
         return true;
+    }
+    if let Some(low) = s.strip_prefix('_') {
+        return low.starts_with('{') && low.ends_with('}') || low.chars().count() == 1;
     }
     let words = s.split(|c: char| !c.is_alphabetic()).any(|w| w.len() > 2);
     let letter = s.chars().any(char::is_alphabetic);
@@ -224,7 +231,7 @@ fn signs(s: &str) -> String {
         }
         let mut safe = String::new();
         for (i, c) in l.chars().enumerate() {
-            if matches!(c, '*' | '_' | '`' | '<' | '[' | ']' | '\\' | '~') || i == 0 && matches!(c, '-' | '+' | '#' | '>' | '=') {
+            if matches!(c, '*' | '_' | '`' | '<' | '[' | ']' | '\\' | '~' | '|') || i == 0 && matches!(c, '-' | '+' | '#' | '>' | '=') {
                 safe.push('\\');
             }
             safe.push(c);
@@ -471,6 +478,9 @@ mod tests {
             (r"\[ x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} \]", "x = (-b \u{b1} \u{221a}(b\u{b2} - 4ac))/(2a)"),
             (r"$x$ and $y$ and $x_i$", "x and y and x\\_i"),
             (r"Let $n = 5$.", "Let n = 5."),
+            ("| a | b |\n|---|---|\n| $|x|$ | 1 |", "| a | b |\n|---|---|\n| \\|x\\| | 1 |"),
+            (r"H$_2$O, CO$_{2}$ and 10$^3$", "H\u{2082}O, CO\u{2082} and 10\u{b3}"),
+            (r"The answer is $7$, or $1,250.50$.", "The answer is 7, or 1,250.50."),
             (r"$1\frac{1}{2}$ cups", "1 1/2 cups"),
             (r"$180^\circ$ or $10^{-3}$ or $e^{q}$", "180\u{b0} or 10\u{207b}\u{b3} or e^q"),
             (r"$$\boxed{42 \text{ eggs}}$$", "42 eggs"),
@@ -490,6 +500,8 @@ mod tests {
     fn prices_paths_and_code_stay_as_they_are() {
         for a in [
             "It costs $5 or $10.",
+            "It is $5/month, $5$10 or $5, $10 and 5 $",
+            "$_GET,$_POST and $_GET or $_POST",
             "From $5 to $10, about 5$ or 6$.",
             "The $20 one, the $30 one and the 40$ one",
             "between $5-$10 or US$5 and US$6",
