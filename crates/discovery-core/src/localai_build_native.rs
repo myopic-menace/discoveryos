@@ -34,9 +34,28 @@ pub fn ready(home: &Path, kind: Kind) -> bool {
 pub fn how(home: &Path, kind: Kind) -> String {
     match kind {
         Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\nDates, months and days between are chrono's work (add `chrono` to Cargo.toml), never worked out by hand.\n", // The first kit says to change main.rs, which is laid down here.
-            k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + STEPS,
+            k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + &STEPS.replace(IN_IT, BESIDE_IT),
         _ => droid::ready(home).map(|k| format!("{}\n\n{}\n", k.howto().split("\n## The commands").next().unwrap_or("").trim(), k.limits())).unwrap_or_default() + &steps(),
     }
+}
+
+/// How a test finds a field: Android's kit knows it by its hint as well.
+const IN_IT: &str = "the words beside or in the field";
+const BESIDE_IT: &str = "the words beside or over the field, so give each field such words and not only a placeholder (`settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it); only a search field goes by the words in it";
+
+/// A step that fills in the search field by the words in it, which is all
+/// that such a field has. When it's the only field in the window, that's it.
+fn by_search(steps: &[String], e: &str, f: &Files) -> Option<Vec<String>> {
+    let which = e.split_once("no field \"")?.1;
+    let (which, rest) = which.split_once("\". The window has ")?;
+    let there = f.iter().filter(|(n, _)| n.ends_with(".rs")).flat_map(|(_, t)| t.split("search_input(\"").skip(1)).filter_map(|t| t.split('"').next()).any(|w| w.to_lowercase().contains(&which.to_lowercase()));
+    if which.is_empty() || !there || !rest.starts_with("1 ") {
+        return None;
+    }
+    let mut out = steps.to_vec();
+    let at = out.iter().rposition(|s| s.strip_prefix("fill ").and_then(|s| s.split_once('=')).is_some_and(|(w, _)| w.trim() == which))?;
+    out[at] = format!("fill 1 ={}", out[at].split_once('=')?.1);
+    Some(out)
 }
 
 /// The tests both kinds have.
@@ -718,7 +737,18 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
         }
         for (name, steps) in tests {
             fresh()?;
-            match do_test(&steps, &mut runs, &mut |s, keep| once(s, "900x640", keep))? {
+            match do_test(&steps, &mut runs, &mut |s, keep| {
+                let mut s = s.to_vec();
+                loop {
+                    match once(&s, "900x640", keep)? {
+                        Err(e) => match by_search(&s, &e, f) {
+                            Some(other) => s = other,
+                            None => return Ok(Err(e)),
+                        },
+                        ok => return Ok(ok),
+                    }
+                }
+            })? {
                 Ok(()) => t.passed += 1,
                 Err(e) => {
                     // The words inside an empty field are gone once somebody
@@ -864,6 +894,17 @@ mod tests {
         let said = |note: &str| serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": "E0283"}, "children": [{"message": note, "spans": []}], "spans": [{"file_name": "src/app.rs", "byte_start": a, "byte_end": a + 4, "is_primary": true}]}}).to_string();
         assert_eq!(proposed(&said("the type must implement `Into<Element<'_, Msg>>`"), &f).1["src/app.rs"], "x.control(section()\n    .add(a))\n    .more()");
         assert_eq!(proposed(&said("the type must implement `Sum`"), &f).1, f);
+    }
+
+    #[test]
+    fn a_lone_search_field_goes_by_the_words_in_it() {
+        assert!(STEPS.contains(IN_IT));
+        let f = Files::from([("src/app.rs".to_string(), "x.push(text_input::search_input(\"Search books\", &s))".to_string())]);
+        let steps: Vec<String> = ["press Add", "fill Search = mil = k"].map(String::from).to_vec();
+        let e = |n: u8, w: &str| format!("\"fill {w} = mil\": no field \"{w}\". The window has {n} and says: Shelf");
+        assert_eq!(by_search(&steps, &e(1, "Search"), &f).unwrap(), ["press Add", "fill 1 = mil = k"]);
+        // More fields, or one that isn't for searching: it needs words beside it.
+        assert!(by_search(&steps, &e(2, "Search"), &f).is_none() && by_search(&steps, &e(1, "Title"), &f).is_none());
     }
 
     #[test]
