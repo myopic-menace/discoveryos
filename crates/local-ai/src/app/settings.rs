@@ -3,9 +3,6 @@
 use super::*;
 use cosmic::iced::widget::{column, row};
 
-/// What the Rust kit is for, and what it can't do, on its card.
-const RUST_KIT: &str = "Everything to build COSMIC apps in Rust without internet: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
-
 impl App {
     /// A row with what it is and its control, beside or under it.
     pub(super) fn item<'a>(&self, title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Item<'a, Msg> {
@@ -407,7 +404,6 @@ impl App {
                     switch("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", p.code_net, Some(Msg::CodeNet)),
                 ]));
                 c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
-                c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;
@@ -601,6 +597,7 @@ impl App {
 
     /// One of Forge's kits (localai_addons::kit): what it is, its real size
     /// before anything is fetched, how far it is, and Remove.
+    #[allow(dead_code)] // For Forge's page, which holds it.
     pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
         let Some(a) = addons::kit(key) else { return Space::new().into() };
         // Small enough to be told in MB.
