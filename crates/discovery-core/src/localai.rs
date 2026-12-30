@@ -3250,9 +3250,10 @@ const PAD_ROUNDS: usize = 4;
 
 impl LongJob {
     fn new(req: &Request) -> LongJob {
-        let mut own: Vec<&str> = tools::own_words(&req.chat).rev().take(1).collect();
-        own.reverse();
-        LongJob { job: crate::library::clip(own.join("\n").trim(), 4000).0.to_string(), pad: Default::default(), did: Vec::new(), began: crate::util::now_unix(), home: req.home.clone(), sent_back: false, failed: None, own_notes: false }
+        // Only when the newest message is the person's own. After a helper's
+        // report the one before it is an older job, which is done.
+        let own = req.chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs).map_or("", |m| m.text.as_str());
+        LongJob { job: crate::library::clip(own.trim(), 4000).0.to_string(), pad: Default::default(), did: Vec::new(), began: crate::util::now_unix(), home: req.home.clone(), sent_back: false, failed: None, own_notes: false }
     }
 
     fn did(&mut self, name: &str, args: &Value, result: &Value) {
@@ -3271,7 +3272,7 @@ impl LongJob {
     fn what_was_done(&self) -> String {
         let from = self.did.len().saturating_sub(40);
         let files = crate::localai_computer::files_since(&self.home, self.began);
-        let files = if files.is_empty() { String::new() } else { format!("\nFiles made or changed since then (looked up just now, so this is certain): {}", files.join(", ")) };
+        let files = if files.is_empty() { String::new() } else { format!("\nThese files are there now, made or changed since then (names only): {}", files.join(", ")) };
         format!("{}{files}", self.did[from..].join("\n"))
     }
 
@@ -3305,7 +3306,7 @@ impl LongJob {
     fn at_the_end(&mut self, round: usize, m: &Model, text: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> AtEnd {
         // A job on the screen that failed is never told as done.
         if let Some(why) = self.failed.take().filter(|_| !admits(text)) {
-            return AtEnd::Add(format!("This wasn't finished: {}", why.trim_end_matches('.')) + ".");
+            return AtEnd::Add(format!("This wasn't finished: {}.", only_words(&why).trim_end_matches('.')));
         }
         if self.own_notes || !self.pad.in_use() {
             return AtEnd::Fine;
@@ -3321,6 +3322,13 @@ impl LongJob {
         }
         AtEnd::Add(self.pad.sum(&f))
     }
+}
+
+/// Words that may come from a page, as plain words: no links, no Markdown.
+fn only_words(t: &str) -> String {
+    let t: String = t.split_whitespace().filter(|w| !w.contains("://") && !w.to_lowercase().contains("www.")).collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().filter(|c| !crate::localai_actions::hidden(*c) && !"[]()*_`#<>|!~\\".contains(*c)).collect();
+    crate::library::clip(t.trim(), 300).0.to_string()
 }
 
 /// Does this answer own up to something not having worked?

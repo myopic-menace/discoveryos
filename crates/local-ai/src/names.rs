@@ -4,7 +4,7 @@
 //! (discovery_core::localai_names). Apps only make the list while somebody
 //! listens, so listening starts with the first look of a job and ends with it.
 
-use discovery_core::localai_names::{self, kind_of, tidy, Named, Names};
+use discovery_core::localai_names::{self, kind_of, tidy, whole, Named, Names};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ const ACTIVE: u32 = 1;
 const CHECKED: u32 = 4;
 const PRESSED: u32 = 20;
 const SELECTED: u32 = 23;
+const FOCUSED: u32 = 12;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 
@@ -92,6 +93,40 @@ impl Ear {
         None
     }
 
+    /// The things at a place, the innermost first: down to the last one that
+    /// says it lies there, and up again through what holds it.
+    fn under(&self, x: f64, y: f64) -> Option<Vec<Named>> {
+        const PLACE: &str = "org.a11y.atspi.Component";
+        let window = self.window.clone()?;
+        let (l, t, wide, high) = self.place(&window)?;
+        let (px, py) = (l + (x * wide as f64) as i32, t + (y * high as f64) as i32);
+        let began = Instant::now();
+        let mut at = window.clone();
+        for _ in 0..60 {
+            let Some((next,)) = self.ask::<_, (At,)>(&at, PLACE, "GetAccessibleAtPoint", &(px, py, 1u32)) else { break };
+            if next == at || next.1.as_str().ends_with("/null") || began.elapsed() > LONGEST {
+                break;
+            }
+            at = next;
+        }
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            if at == window || began.elapsed() > LONGEST {
+                break;
+            }
+            if let Some(kind) = kind_of(self.ask(&at, THING, "GetRole", &()).unwrap_or(0)) {
+                let all = self.name(&at).unwrap_or_default();
+                out.push(Named { n: 0, kind, name: tidy(&all), whole: whole(&all), ..Default::default() });
+            }
+            let up: Option<OwnedValue> = self.ask(&at, "org.freedesktop.DBus.Properties", "Get", &(THING, "Parent"));
+            match up.and_then(|v| At::try_from(v).ok()) {
+                Some(p) if !p.1.as_str().ends_with("/null") => at = p,
+                _ => break,
+            }
+        }
+        Some(out)
+    }
+
     fn list(&mut self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
         self.last.clear();
         self.window = None;
@@ -115,7 +150,8 @@ impl Ear {
             }
             let role: u32 = self.ask(&at, THING, "GetRole", &()).unwrap_or(0);
             if let (Some(kind), Some((x, y, w, h))) = (kind_of(role), self.place(&at)) {
-                let name = tidy(&self.name(&at).unwrap_or_default());
+                let all = self.name(&at).unwrap_or_default();
+                let name = tidy(&all);
                 let is = |b: u32| state >> b & 1 == 1;
                 let on = match kind {
                     "tick box" | "choice" => Some(is(CHECKED)),
@@ -123,7 +159,7 @@ impl Ear {
                     "tab" | "row" => Some(is(SELECTED)),
                     _ => None,
                 };
-                out.push(Named { n: out.len() + 1, kind, name: name.clone(), on, off: !is(SENSITIVE), place: (x - l, y - t, w, h) });
+                out.push(Named { n: out.len() + 1, kind, name: name.clone(), whole: whole(&all), chosen: is(FOCUSED), on, off: !is(SENSITIVE), place: (x - l, y - t, w, h) });
                 last.push((at.clone(), name));
             }
             // The first is to be next, so that the list goes down the page.
@@ -167,6 +203,11 @@ impl Names for Reader {
         let (l, t, w, h) = ear.place(ear.window.as_ref()?)?;
         let p = ear.place(at)?;
         Some(((p.0 - l, p.1 - t, p.2, p.3), (w, h)))
+    }
+
+    fn under(&self, x: f64, y: f64) -> Vec<Named> {
+        let hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        hold.as_ref().and_then(|e| e.under(x, y)).unwrap_or_default()
     }
 
     fn rest(&self) {

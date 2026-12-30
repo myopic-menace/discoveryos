@@ -4992,7 +4992,7 @@ impl App {
             screen: self.stepped_aside,
             doing: if !working { String::new() } else if self.stepped_aside { self.doing.clone() } else if status.is_empty() || private { "Writing the answer\u{2026}".into() } else { status.clone() },
             card: self.computer.as_ref().filter(|_| !working && !private).map(|s| panel::Card {
-                words: if !s.needs.is_empty() { s.needs.clone() } else if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words).unwrap_or_default() },
+                words: if !s.needs.is_empty() { s.needs.clone() } else if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words_to_ok).unwrap_or_default() },
                 paused: s.paused,
                 needs: !s.needs.is_empty(),
             }),
@@ -5006,7 +5006,7 @@ impl App {
     /// something full screen covers the window.
     fn tell_card(&self) {
         if let Some(s) = &self.computer {
-            self.tell(if !s.needs.is_empty() { "Local AI waits for you" } else if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words).unwrap_or_else(|| if s.needs.is_empty() { s.task.clone() } else { s.needs.clone() }));
+            self.tell(if !s.needs.is_empty() { "Local AI waits for you" } else if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words_to_ok).unwrap_or_else(|| if s.needs.is_empty() { s.task.clone() } else { s.needs.clone() }));
         }
     }
 
