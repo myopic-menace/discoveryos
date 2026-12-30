@@ -44,7 +44,7 @@ const IN_IT: &str = "the words beside or in the field";
 const BESIDE_IT: &str = "the words beside or over the field, so give each field such words and not only a placeholder (`settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it); only a search field goes by the words in it";
 
 /// The kit's `look` neither sees nor opens a dropdown.
-const NO_LISTS: &str = "A test can't see or open a `dropdown`. For up to five choices use buttons in a row, the chosen one `button::suggested` and the others `button::standard`: quicker for the person, and a test can press them. Leave a dropdown's choice out of the tests.";
+const NO_LISTS: &str = "A test can't see or open a `dropdown`. For up to five choices use buttons in a row, quicker for the person, and a test can press them: `let b = if self.order == i { button::suggested(words) } else { button::standard(words) }; r = r.push(b.on_press(Msg::Order(i)));` for each choice. Leave a dropdown's choice out of the tests.";
 
 /// A step that fills in the search field by the words in it, which is all
 /// that such a field has. When it's the only field in the window, that's it.
