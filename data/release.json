@@ -1,6 +1,18 @@
 {
-  "version": "5.162",
+  "version": "5.163",
   "history": [
+    {
+      "version": "5.163",
+      "date": "2026-12-30",
+      "changes": [
+        "Lessons: press + then Lesson, or ask \"teach me about volcanoes\". You get up to six short lessons made from your offline library, with small questions, and every step shows the page it comes from. It works without internet",
+        "Show it once: press + then Show it once and do a job on your computer while a bar says it is watching. Look over the steps it wrote down, press Save, and it can do the job again when you ask or press play in Settings, Skills. It never reads your passwords, and a repeat asks before risky steps as always. This one is new, so watch it the first times",
+        "Local AI checks its own math and code before it answers. Math is worked out a second way, Python code is run in a sealed box, and what's wrong is put right. If something couldn't be checked, one line says so",
+        "Everyday jobs come out right more often: totals from a spreadsheet, a change to one line of a file, all the files of a folder, and answers from web pages. In a test of 36 jobs with a small model, 32 came out right, where it was 26 before",
+        "The last notice of a job at night, a schedule or the drop folder always arrives, files you pick for a project are kept when its panel is closed, and a research step that failed gets a cross",
+        "Sturdier drop folder and Tidy movies: very long file names work, half a download is told to you instead of waited for without end, a damaged list or Undo note no longer stops everything, and Undo waits for a drive that is unplugged. Moving models to another drive is safe against a power cut"
+      ]
+    },
     {
       "version": "5.162",
       "date": "2026-12-30",

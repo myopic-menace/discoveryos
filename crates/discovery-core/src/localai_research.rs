@@ -125,6 +125,7 @@ type Open<'a> = dyn Fn(&str) -> std::result::Result<Value, String> + Sync + 'a;
 /// made up for with one that was passed over.
 fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emit: &mut dyn FnMut(Event), search: &Search, open: &Open) -> Vec<Page> {
     let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, ..Default::default() });
+    let missed = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, failed: true, ..Default::default() });
     let mut read: Vec<(usize, Page)> = Vec::new();
     // Every page asked for, read or not: none is asked for twice.
     let mut asked: Vec<Page> = Vec::new();
@@ -151,7 +152,7 @@ fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emi
                 }
             }
             Err(_) if stop.load(Ordering::Relaxed) => {}
-            Err(_) => emit(note(format!("Couldn't open {}", host(&url)))),
+            Err(_) => emit(missed(format!("Couldn't open {}", host(&url)))),
         };
         for (i, (q, _)) in plan.iter().enumerate() {
             // A moment between searches, spent taking in pages.
@@ -175,7 +176,7 @@ fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emi
                     found.extend(results);
                 }
                 Err(_) if stop.load(Ordering::Relaxed) => {}
-                Err(e) => emit(note(format!("Search for \u{201c}{q}\u{201d} didn't work: {e}"))),
+                Err(e) => emit(missed(format!("Search for \u{201c}{q}\u{201d} didn't work: {e}"))),
             }
         }
         let mut again = true;
@@ -209,8 +210,9 @@ fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emi
 /// web search switched off), with the reason already said.
 pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Option<String> {
     let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, ..Default::default() });
+    let missed = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w, failed: true, ..Default::default() });
     if prefs.offline || !prefs.tool_on("search") {
-        emit(note("Research needs web search, which is switched off, so this is an ordinary answer".into()));
+        emit(missed("Research needs web search, which is switched off, so this is an ordinary answer".into()));
         return None;
     }
     emit(Event::Status("Planning the research\u{2026}".into()));
@@ -223,7 +225,7 @@ pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, st
     }
     let mut pages = search_and_read(&plan, prefs.safe_search, stop, emit, &|q, safe| tools::web_search(q, 8, safe, stop), &|url| tools::web_page(url, stop));
     if pages.is_empty() {
-        emit(note("No pages could be read, so this answer is from the model alone".into()));
+        emit(missed("No pages could be read, so this answer is from the model alone".into()));
         return None;
     }
     // All of it has to fit in what the model can keep in mind, with room to
