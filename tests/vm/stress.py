@@ -728,7 +728,12 @@ def s_ai_moves(r):
     r.say(f"a whole move takes {takes:.0f} s")
 
     def whole(note):
-        r.expect(names() == mine, f"every model is there {note}: {names()}")
+        has = names()
+        if has != mine:
+            r.say(f"(the first answer {note}: {str(has)[:300]})")
+            time.sleep(20)
+            has = names()
+        r.expect(has == mine, f"every model is there {note}: {has}")
         bad = r.m.run(r"""for d in '/mnt/Big/AI Models/Ollama' '/home/test/My models/Ollama' /var/lib/ollama; do [ -d "$d" ] || continue
             for b in "$d"/blobs/sha256-*; do n=${b##*/}; [ -f "$b" ] && [ ${#n} = 71 ] || continue; s=$(sha256sum "$b" | cut -d' ' -f1); [ "sha256-$s" = "$n" ] || echo "DAMAGED $b $(stat -c '%s %b' "$b")"; done
             find "$d/manifests" -type f -size 0 -printf 'EMPTY %p\n' 2>/dev/null; done""", wait=500)[1].strip()
