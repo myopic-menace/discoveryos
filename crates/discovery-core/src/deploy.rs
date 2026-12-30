@@ -1336,7 +1336,18 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             } else {
                 &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"]
             };
-            let code = in_stage_watched(&stage, refresh, Watch::Refresh)?;
+            // Each step gets a second go by itself. A download cut short by a
+            // power cut or a poor connection stays in the package folder; the
+            // package manager finds it damaged, throws it away and gives up,
+            // and only the next go fetches it again.
+            let again = |code: i32, argv: &[&str], kind: Watch| -> Result<i32> {
+                if code == 0 {
+                    return Ok(0);
+                }
+                util::log(&format!("the package manager returned {code}; going again once"));
+                in_stage_watched(&stage, argv, kind)
+            };
+            let code = again(in_stage_watched(&stage, refresh, Watch::Refresh)?, refresh, Watch::Refresh)?;
             if code != 0 {
                 bail!("could not refresh the package list (the package manager returned {code})");
             }
@@ -1344,7 +1355,7 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             if !o.interactive {
                 upgrade.push("--noconfirm");
             }
-            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { in_stage_watched(&stage, &upgrade, Watch::Pacman)? };
+            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(in_stage_watched(&stage, &upgrade, Watch::Pacman)?, &upgrade, Watch::Pacman)? };
             if code != 0 {
                 bail!(
                     "the package manager could not finish (it returned {code}). Nothing was changed. \
