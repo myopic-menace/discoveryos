@@ -15,6 +15,7 @@
 
 use crate::localai::{self, Attachment, Chat, Event, Model, Request, ToolNote};
 use crate::localai_addons as addons;
+use crate::localai_subtitles::Said;
 use crate::localai_voice::{self as voice, RATE};
 use crate::util;
 use std::fs;
@@ -650,22 +651,14 @@ fn hear_all(home: &Path, wavs: &[PathBuf], stop: &AtomicBool) -> Res<Vec<serde_j
     Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).filter(|v: &serde_json::Value| v["tokens"].is_array()).collect())
 }
 
-/// Write down what is said in a sound or video file, and keep it beside the
-/// file. `each` hears how far it is, 0 to 100. "" when it was stopped.
-pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn FnMut(u32)) -> Res<String> {
-    if let Some(t) = words_of(file) {
-        return Ok(t);
-    }
-    let sides = sides_of(file);
-    let tracks: Vec<Vec<i16>> = if sides.iter().any(|s| s.exists()) { sides.iter().map(|s| read_raw(s).unwrap_or_default()).collect() } else { vec![read_sound(file, stop)?] };
-    if stop.load(Ordering::Relaxed) {
-        return Ok(String::new());
-    }
+/// Hear whole tracks, piece by piece. `got` takes what the engine printed
+/// for each: when it began, in seconds, and in which track.
+fn hear_tracks(home: &Path, tracks: &[Vec<i16>], stop: &AtomicBool, each: &mut dyn FnMut(u32), got: &mut dyn FnMut(&serde_json::Value, f32, usize)) -> Res<()> {
     let todo: Vec<(usize, usize, usize)> = tracks.iter().enumerate().flat_map(|(i, t)| pieces(t).into_iter().map(move |(a, b)| (i, a, b))).collect();
     let whole: usize = todo.iter().map(|t| t.2 - t.1).sum();
     let dir = util::runtime_dir().join(localai::new_id("discovery-local-ai-hearing-"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let (mut lines, mut done, mut rest) = (Vec::new(), 0usize, &todo[..]);
+    let (mut done, mut rest) = (0usize, &todo[..]);
     let mut wrong = None;
     while !rest.is_empty() && !stop.load(Ordering::Relaxed) {
         // A few minutes at a time: often enough to say how far it is, and
@@ -688,7 +681,7 @@ pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn Fn
         match hear_all(home, &wavs, stop) {
             Ok(said) => {
                 for ((side, a, _), v) in rest[..n].iter().zip(&said) {
-                    lines.extend(sentences_of(v, *a as f32 / RATE as f32, *side));
+                    got(v, *a as f32 / RATE as f32, *side);
                 }
             }
             Err(e) => wrong = Some(e),
@@ -704,6 +697,61 @@ pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn Fn
     if let Some(e) = wrong {
         return Err(e);
     }
+    Ok(())
+}
+
+/// Every word of one of a movie's sound tracks, with its time. Its sound
+/// goes straight to memory: a movie's worth isn't written to the drive.
+pub(crate) fn words_in(home: &Path, file: &Path, track: usize, stop: &AtomicBool, each: &mut dyn FnMut(u32)) -> Res<Vec<Said>> {
+    let o = run_stoppable(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"]).arg(file).args(["-map", &format!("0:a:{track}"), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]), stop)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    if o.stdout.len() < RATE as usize {
+        return Err(NO_SOUND.into());
+    }
+    let sound: Vec<i16> = o.stdout.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    drop(o);
+    let mut words = Vec::new();
+    hear_tracks(home, &[sound], stop, each, &mut |v, from, _| words_of_piece(v, from, &mut words))?;
+    Ok(words)
+}
+
+/// The words in what the engine printed: a token that begins with a space
+/// begins a word.
+fn words_of_piece(v: &serde_json::Value, from: f32, out: &mut Vec<Said>) {
+    let (Some(tokens), Some(times)) = (v["tokens"].as_array(), v["timestamps"].as_array()) else { return };
+    let before = out.len();
+    for (i, t) in tokens.iter().filter_map(|t| t.as_str()).enumerate() {
+        let at = from + times.get(i).and_then(|t| t.as_f64()).unwrap_or(0.0) as f32;
+        if out.len() == before || t.starts_with(' ') {
+            out.push(Said { at, end: at, text: String::new() });
+        }
+        if let Some(w) = out.last_mut() {
+            w.text.push_str(t.trim());
+            w.end = at + 0.1;
+        }
+    }
+    let mut n = 0;
+    out.retain(|w| {
+        n += 1;
+        n <= before || !w.text.is_empty()
+    });
+}
+
+/// Write down what is said in a sound or video file, and keep it beside the
+/// file. `each` hears how far it is, 0 to 100. "" when it was stopped.
+pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn FnMut(u32)) -> Res<String> {
+    if let Some(t) = words_of(file) {
+        return Ok(t);
+    }
+    let sides = sides_of(file);
+    let tracks: Vec<Vec<i16>> = if sides.iter().any(|s| s.exists()) { sides.iter().map(|s| read_raw(s).unwrap_or_default()).collect() } else { vec![read_sound(file, stop)?] };
+    if stop.load(Ordering::Relaxed) {
+        return Ok(String::new());
+    }
+    let mut lines = Vec::new();
+    hear_tracks(home, &tracks, stop, each, &mut |v, from, side| lines.extend(sentences_of(v, from, side)))?;
     if stop.load(Ordering::Relaxed) {
         return Ok(String::new());
     }
@@ -966,6 +1014,14 @@ pub fn leaves(model: Option<&Model>) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn words_keep_their_times() {
+        let mut out = Vec::new();
+        words_of_piece(&json!({ "tokens": [" He", "llo", ",", " you", " "], "timestamps": [0.5, 0.75, 0.9, 1.0, 1.5] }), 10.0, &mut out);
+        words_of_piece(&json!({ "tokens": ["Yes", "."], "timestamps": [0.0, 0.25] }), 20.0, &mut out);
+        assert_eq!(out.iter().map(|w| (w.text.as_str(), w.at)).collect::<Vec<_>>(), [("Hello,", 10.5), ("you", 11.0), ("Yes.", 20.0)]);
+    }
 
     fn scratch(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("discovery-sound-{n}-{}", std::process::id()));
