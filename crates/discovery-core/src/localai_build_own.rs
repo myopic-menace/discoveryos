@@ -453,7 +453,9 @@ impl Work<'_> {
                 news |= !opened.is_empty();
                 results.push_str(opened);
             }
-            for o in v["open"].as_array().into_iter().flatten() {
+            // Before anything was found, lines of a long file are only a guess.
+            let guess = |o: &Value| round == 0 && code.text(f, o["file"].as_str().unwrap_or("").trim_start_matches("./")).is_some_and(|t| t.lines().count() > 400);
+            for o in v["open"].as_array().into_iter().flatten().filter(|o| !guess(o)) {
                 let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
                 let had = spots.clone();
                 match add(&mut spots, &code, f, Spot { file: o["file"].as_str().unwrap_or("").trim_start_matches("./").into(), from: n("from"), to: n("to") }) {
