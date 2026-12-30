@@ -432,6 +432,53 @@ pub fn set_palette(home: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// cosmic-comp 1.12 compares a new theme with the one it started with, not
+/// with the one it shows: back in the colours of the last sign-in, borders
+/// and title bars stay as they were in between. A theme by another name for a
+/// moment is one it does take, and the name is back a second later. (Mended
+/// in cosmic-comp after 1.12: this and discovery-theme-follow.* can go then.)
+pub fn settle(home: &Path) -> Result<()> {
+    settle_with(home, std::time::Duration::from_millis(1200))
+}
+
+fn settle_with(home: &Path, wait: std::time::Duration) -> Result<()> {
+    let c = cosmic(home);
+    let state = || {
+        let mut all = read(&c.join("com.system76.CosmicTheme.Mode/v1/is_dark"));
+        for t in ["Dark", "Light"] {
+            for k in SETTLE_KEYS {
+                all += &read(&c.join(format!("com.system76.CosmicTheme.{t}/v2")).join(k));
+                all.push('\n');
+            }
+        }
+        all
+    };
+    // Once more when something changed meanwhile, but never for ever.
+    for _ in 0..5 {
+        // COSMIC writes a theme file by file.
+        std::thread::sleep(wait);
+        let before = state();
+        let light = before.lines().next().unwrap_or("").trim().starts_with("false");
+        let file = c.join(if light { "com.system76.CosmicTheme.Light/v2/name" } else { "com.system76.CosmicTheme.Dark/v2/name" });
+        let Ok(name) = std::fs::read_to_string(&file) else { return Ok(()) };
+        let Some(open) = name.trim_end().strip_suffix('"') else { return Ok(()) };
+        let plain = open.trim_end();
+        util::write_atomic(&file, format!("{plain} \"").as_bytes(), 0o644)?;
+        std::thread::sleep(wait);
+        // Someone else's new name stays.
+        if read(&file) == format!("{plain} \"") {
+            util::write_atomic(&file, format!("{plain}\"").as_bytes(), 0o644)?;
+        }
+        if state() == before {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What discovery-theme-follow.path watches, `name` left out on purpose.
+const SETTLE_KEYS: [&str; 5] = ["accent", "background", "window_hint", "icon_theme", "corner_radii"];
+
 /// Puts back the theme and panel the account had before Frostline.
 /// Returns false when there is nothing to put back.
 pub fn restore(home: &Path) -> Result<bool> {
@@ -461,6 +508,41 @@ pub fn restore(home: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settling_leaves_the_theme_as_it_was() {
+        let home = std::env::temp_dir().join(format!("disc-settle-{}", std::process::id()));
+        let c = cosmic(&home);
+        let put = |rel: &str, t: &str| {
+            std::fs::create_dir_all(c.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(c.join(rel), t).unwrap();
+        };
+        let (dark, light) = ("com.system76.CosmicTheme.Dark/v2/name", "com.system76.CosmicTheme.Light/v2/name");
+        let quick = std::time::Duration::from_millis(60);
+        // No theme of their own: nothing is made.
+        settle_with(&home, quick).unwrap();
+        assert!(!c.join(dark).exists());
+        put(dark, "\"Duskfall\"");
+        put(light, "\"Custom Light\"");
+        put("com.system76.CosmicTheme.Mode/v1/is_dark", "true");
+        // Another name in between, then its own again, also when it was cut off halfway before.
+        for start in ["\"Duskfall\"", "\"Duskfall \""] {
+            put(dark, start);
+            let h = home.clone();
+            let t = std::thread::spawn(move || settle_with(&h, quick));
+            let mut seen = std::collections::BTreeSet::new();
+            while !t.is_finished() {
+                seen.insert(read(&c.join(dark)));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            t.join().unwrap().unwrap();
+            assert!(seen.contains("\"Duskfall \""), "{seen:?}");
+            assert_eq!(read(&c.join(dark)), "\"Duskfall\"");
+        }
+        assert_eq!(read(&c.join(light)), "\"Custom Light\"");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("discovery-look-{tag}-{}", std::process::id()));

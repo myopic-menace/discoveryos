@@ -915,6 +915,14 @@ fn mend(data: &Path, files: &[PathBuf]) -> bool {
 /// A folder of them from before a reinstall is linked as it is.
 pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
     let (from, to) = (crate::localai_addons::root(home), picked.join(EXTRAS_DIR));
+    let link = from.with_file_name(".local-ai-addons-link");
+    let empty = |p: &Path| fs::read_dir(p).map(|mut d| d.next().is_none()).unwrap_or(true);
+    // A power cut while the old copy went leaves it (or some of it) under this
+    // name. The checked one took its place before, so while that one can be
+    // read, the rest goes: it took up room and stopped every later move.
+    if link.is_dir() && !link.is_symlink() && !empty(&from) {
+        let _ = fs::remove_dir_all(&link);
+    }
     if from.canonicalize().ok().is_some_and(|a| to.canonicalize().ok() == Some(a)) {
         return Ok(());
     }
@@ -922,12 +930,10 @@ pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
         return Ok(()); // these hold programs, which a Windows format can't keep runnable
     }
     let fail = |e: &dyn std::fmt::Display| format!("The voices and picture makers stayed where they were ({e}).");
-    let link = from.with_file_name(".local-ai-addons-link");
     let _ = fs::remove_file(&link);
     fs::create_dir_all(from.parent().unwrap_or(home)).map_err(|e| fail(&e))?;
     // From one picked folder on to the next: that copy goes too, at the end.
     let earlier = from.canonicalize().ok().filter(|p| from.is_symlink() && p.file_name().is_some_and(|n| n == EXTRAS_DIR));
-    let empty = |p: &Path| fs::read_dir(p).map(|mut d| d.next().is_none()).unwrap_or(true);
     if !empty(&from) {
         // What is there already (from before a reinstall) stays; ours goes on
         // top of it, checked file by file.
@@ -1302,12 +1308,23 @@ mod tests {
         let new_home = t.join("new");
         move_extras(&new_home, &picked).unwrap();
         assert!(crate::localai_addons::root(&new_home).join("voice/bin/tts").exists());
+        // A power cut brought the old copy back under its other name: it goes,
+        // and moving on still works.
+        let old = from.with_file_name(".local-ai-addons-link");
+        fs::create_dir_all(old.join("voice/bin")).unwrap();
+        fs::write(old.join("voice/bin/tts"), "old").unwrap();
+        move_extras(&home, &picked).unwrap();
+        assert!(!old.exists());
+        fs::create_dir_all(old.join("voice/bin")).unwrap();
+        fs::write(old.join("voice/bin/tts"), "old").unwrap();
         // On to another folder.
         let second = t.join("second");
         fs::create_dir_all(&second).unwrap();
         move_extras(&home, &second).unwrap();
         assert_eq!(fs::read_link(&from).unwrap(), second.join(EXTRAS_DIR));
         assert!(from.join("voice/bin/tts").exists() && !picked.join(EXTRAS_DIR).exists());
+        assert_eq!(fs::read_to_string(from.join("voice/bin/tts")).unwrap(), "program");
+        assert!(!old.exists());
         let _ = fs::remove_dir_all(&t);
     }
 }
