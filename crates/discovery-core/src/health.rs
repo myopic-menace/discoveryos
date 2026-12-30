@@ -181,6 +181,9 @@ impl Report {
             Level::Good
         }
     }
+    pub fn notes(&self) -> usize {
+        self.checks.iter().filter(|c| c.level == Level::Note).count()
+    }
     pub fn problems(&self) -> usize {
         self.checks.iter().filter(|c| c.level == Level::Problem).count()
     }

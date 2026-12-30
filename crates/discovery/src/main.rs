@@ -3854,6 +3854,10 @@ fn notify(l: &Layout) -> Result<u8> {
             discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-duskfall-2");
         }
+        // The USB stick's Firefox is gone: so is its place in the panel (5.164).
+        if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(&home, Path::new("/")) {
+            set_marker("firefox-unpinned");
+        }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
         let _ = discovery_core::names::apply_default(&home);

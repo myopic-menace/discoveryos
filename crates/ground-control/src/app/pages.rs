@@ -146,6 +146,14 @@ impl App {
         )
     }
 
+    /// Above that list: a note by itself is nothing that needs doing.
+    fn look_title(&self) -> &'static str {
+        match self.report.as_ref().map(|r| r.worst()) {
+            Some(Level::Problem) => "Needs a look",
+            _ => "Notes",
+        }
+    }
+
     /// The checks that are not fine, problems first, each with its one-click fix.
     fn needs_look(&self) -> Vec<Item<'_>> {
         let free = self.free();
@@ -212,10 +220,13 @@ impl App {
             Some(r) => {
                 let title = match r.worst() {
                     Level::Good => "All good".to_string(),
-                    Level::Note => "All good, with a note".to_string(),
+                    Level::Note if r.notes() == 1 => "All good, with a note".to_string(),
+                    Level::Note => format!("All good, with {} notes", r.notes()),
+                    // The list below shows the notes too: count them as well.
                     Level::Problem => {
                         let k = r.problems();
-                        format!("{} need{} a look", plural(k, "thing", "things"), if k == 1 { "s" } else { "" })
+                        let notes = if r.notes() == 0 { String::new() } else { format!(", and {}", plural(r.notes(), "note", "notes")) };
+                        format!("{} need{} a look{notes}", plural(k, "thing", "things"), if k == 1 { "s" } else { "" })
                     }
                 };
                 (level_tone(r.worst()), title, format!("Checked {}", ago(r.when)))
@@ -236,7 +247,7 @@ impl App {
 
         let looks = self.needs_look();
         if !looks.is_empty() {
-            page = page.push(section("Needs a look", looks));
+            page = page.push(section(self.look_title(), looks));
         }
         if self.rollback.as_ref().map(|r| r.answered).unwrap_or(true) {
             page = page.push_maybe(self.status_line(Page::Home));
@@ -940,7 +951,7 @@ impl App {
         let mut page = page("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone.");
         let looks = self.needs_look();
         page = page.push(if !looks.is_empty() {
-            section("Needs a look", looks)
+            section(self.look_title(), looks)
         } else {
             let (tone, title, about) = match &self.report {
                 None => (Tone::Plain, "Not checked yet", "The check runs by itself a few minutes after the computer starts.".to_string()),
