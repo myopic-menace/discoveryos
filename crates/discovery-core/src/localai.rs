@@ -140,7 +140,7 @@ pub struct Msg {
     /// for anything.
     #[serde(default, skip_serializing_if = "is_false")]
     pub not_theirs: bool,
-    /// It asks for a lesson (5.161).
+    /// It asks for a lesson (5.162).
     #[serde(default, skip_serializing_if = "Learn::is_no")]
     pub learn: Learn,
 }
@@ -205,7 +205,7 @@ pub struct Chat {
     /// Research mode (5.130): plan, search and read before answering with a report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub research: bool,
-    /// Lesson mode (5.161): the next thing asked is a subject to learn about,
+    /// Lesson mode (5.162): the next thing asked is a subject to learn about,
     /// and the lessons this chat has.
     #[serde(default, skip_serializing_if = "is_false")]
     pub learning: bool,
@@ -2113,7 +2113,7 @@ pub enum Event {
     Source(Source),
     /// The model ran out of room for this answer: offer Continue.
     CutShort,
-    /// Lessons on a subject, or one of them made (5.161).
+    /// Lessons on a subject, or one of them made (5.162).
     Lesson(Box<Lesson>),
     /// The start of the chat was summed up to make room: (summary, messages it covers).
     Summary(String, usize),

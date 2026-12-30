@@ -1,4 +1,4 @@
-//! Lesson mode (5.161): the card a lesson is taken on, under the chat. What
+//! Lesson mode (5.162): the card a lesson is taken on, under the chat. What
 //! is in a lesson, and whether an answer is right, is in
 //! `discovery_core::localai_lesson`.
 use super::*;
@@ -254,13 +254,12 @@ impl App {
 
     fn lesson_end<'a>(&'a self, l: &'a Lesson) -> Element<'a, Msg> {
         let (right, all) = l.score();
-        let mut c = Column::new().spacing(10);
-        c = c.push(row![symbol("object-select-symbolic", 16, Tone::Good), bold(format!("Done: {}", l.stop().map(|s| s.title.as_str()).unwrap_or_default())).width(Length::Fill)].spacing(8).align_y(Alignment::Center));
-        c = c.push(small(if right == all { format!("All {all} right the first time.") } else { format!("{right} of {all} right the first time.") }));
+        // “All lessons” is up here, as while the lesson runs: three buttons
+        // side by side don't fit a narrow window.
+        let mut c = Column::new().spacing(14).push(self.lesson_top(l));
+        let how = if right == all { format!("Done. All {all} right the first time.") } else { format!("Done. {right} of {all} right the first time.") };
+        c = c.push(row![symbol("object-select-symbolic", 16, Tone::Good), bold(how).width(Length::Fill)].spacing(8).align_y(Alignment::Center));
         let mut acts: Vec<Element<Msg>> = vec![quiet("Take it again", l.open.map(|i| Msg::Lesson(Do::Open(i))))];
-        if l.stops.len() > 1 {
-            acts.push(quiet("All lessons", Some(Msg::Lesson(Do::List))));
-        }
         match l.next() {
             Some(i) => {
                 c = c.push(body(format!("Next: {}", l.stops[i].title)).width(Length::Fill));
