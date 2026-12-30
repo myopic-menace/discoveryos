@@ -925,12 +925,28 @@ fn show(p: &Project, f: &Files, about: &[String], room: usize) -> String {
 /// that goes round in circles isn't left at it for a quarter of an hour.
 const MOST_THOUGHT: usize = 32_000;
 
+/// How much the model keeps in mind while it builds. A big app needs more of
+/// it than a chat does, and with plenty of memory in the computer there's
+/// room for half as much again.
+fn room_of(m: &Model) -> usize {
+    #[cfg(test)]
+    if let Some(n) = std::env::var("DISCOVERY_TRY_ROOM").ok().and_then(|n| n.parse().ok()) {
+        return n;
+    }
+    let usual = localai::room_for(m);
+    let ram = || fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) >> 20;
+    if !m.online && usual == 32_768 && ram() >= 48 { 49_152 } else { usual }
+}
+
 /// One answer of a model on this computer to a whole conversation. `tick`
 /// hears how much is written so far, and whether it's still thinking.
 fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
     let mut options = localai::run_options(&model.id);
     options["temperature"] = json!(if think { 0.6 } else { 0.4 });
     options["num_predict"] = json!(if think { 20_000 } else { 10_000 });
+    if !model.online && room_of(model) > localai::room_for(model) {
+        options["num_ctx"] = json!(room_of(model));
+    }
     let mut body = json!({ "model": model.id, "messages": msgs, "stream": true, "options": options });
     if model.think {
         body["think"] = json!(think);
@@ -1132,7 +1148,7 @@ impl Work<'_> {
     /// The pieces a later change takes.
     fn plan_change(&mut self, p: &Project, f: &Files, ask: &str) -> Result<(String, Vec<Piece>), String> {
         let sys = rules(self.home, p.kind, &guide::basics_of(self.home, p), &format!("{} {ask}", p.asks.join(" ")));
-        let room = localai::room_for(&self.model) * 45 / 100;
+        let room = room_of(&self.model) * 45 / 100;
         let q = format!("{}\nThe files now:\n{}\nThe person now says:\n\u{201c}{ask}\u{201d}\n\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each adding something that can be used. If they say something doesn't work, find the cause in the files first and name it in \"does\". Only what they ask: everything else stays as it is, and what they have entered must still be there afterwards.\n- \"title\": the change in a few words.\n- \"does\": what is different for the person then, exact enough to test.\n- \"files\": {} it changes or adds.\n- \"data\": what is kept, as it will be after the change, in full.\nAnswer with JSON only, like this: {{\"data\":\"\",\"pieces\":[{{\"title\":\"\",\"does\":[\"\"],\"files\":[\"\"]}}]}}", about(p), show(p, f, &[], room), like(p.kind).1);
         let shape = plan_shape(MOST_CHANGES, false);
         for go in 0..3 {
@@ -1148,7 +1164,7 @@ impl Work<'_> {
     fn review(&mut self, p: &Project, f: &Files) -> Result<Vec<Piece>, String> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
-        let room = localai::room_for(&self.model) * 45 / 100;
+        let room = room_of(&self.model) * 45 / 100;
         let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
@@ -1188,7 +1204,7 @@ impl Work<'_> {
         let doing = |what: &str| format!("Piece {at} of {of}, {}: {what}", it.title);
         let code = if p.kind == Kind::Own { Some(own::Code::open(self.home, p)?) } else { None };
         let sys = if code.is_some() { own::rules(p) } else { rules_of(self.home, p, Some(it)) };
-        let room = localai::room_for(&self.model);
+        let room = room_of(&self.model);
         let mut spots = p.spots.clone();
         let all = |f: &Files, spots: &[own::Spot]| match &code {
             Some(c) => c.shown(f, spots, room * 45 / 100),

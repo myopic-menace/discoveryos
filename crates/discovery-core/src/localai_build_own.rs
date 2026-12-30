@@ -389,7 +389,7 @@ pub(super) fn wants_to_see(text: &str) -> Vec<String> {
 
 /// "js/app.js 10-60" anywhere in a line, also as `js/app.js:10-60`.
 fn place(t: &str) -> Option<String> {
-    let w: Vec<&str> = t.split(|c: char| c.is_whitespace() || "`:,()".contains(c)).filter(|w| !w.is_empty()).collect();
+    let w: Vec<&str> = t.split(|c: char| c.is_whitespace() || "`:,()".contains(c)).filter(|w| !w.is_empty() && !matches!(*w, "line" | "lines" | "at" | "from")).collect();
     w.windows(2).find_map(|p| {
         let lines = p[1].split_once(['-', '\u{2013}']).is_some_and(|(a, b)| a.parse::<usize>().is_ok() && b.parse::<usize>().is_ok());
         (lines && p[0].rsplit_once('.').is_some_and(|(_, e)| (1..6).contains(&e.len()))).then(|| format!("{} {}", p[0], p[1].replace('\u{2013}', "-")))
@@ -449,7 +449,7 @@ impl Work<'_> {
     /// Find where the change goes, then plan it.
     pub(super) fn plan_own(&mut self, p: &mut Project, f: &Files, ask: &str) -> Result<Vec<Piece>, String> {
         let code = Code::open(self.home, p)?;
-        let room = localai::room_for(&self.model);
+        let room = room_of(&self.model);
         let sys = rules(p);
         let head = format!("The app: {}. {}\nIts files, with their length in lines:\n{}\nThe person says:\n\u{201c}{ask}\u{201d}\n", p.name, p.summary, code.map());
         let (mut spots, mut results, mut so_far) = (Vec::<Spot>::new(), String::new(), String::new());
@@ -814,7 +814,7 @@ mod tests {
         moved(&mut s, "assets/web/js/app.js", &now, &more);
         assert_eq!((s[0].from, s[0].to), (193, 267));
         assert_eq!(wants_to_see("### LOOK\nassets/web/js/app.js 10-60\n- Water\n### EDIT: x.js\n"), ["assets/web/js/app.js 10-60", "Water"]);
-        assert_eq!(wants_to_see("LOOK\n\nI need to see a few more sections before writing the edit:\n1. `assets/a.js` \u{2014} the `viewHealth` return line (around 4250) there\nPlease provide:\n- `assets/a.js 4240-4270` (viewHealth return)\n- `assets/a.js:10-20`"), ["assets/a.js 4240-4270", "assets/a.js 10-20"]);
+        assert_eq!(wants_to_see("LOOK\n\nI need to see a few more sections before writing the edit:\n1. `assets/a.js` \u{2014} the `viewHealth` return line (around 4250) there\nPlease provide:\n- `assets/a.js 4240-4270` (viewHealth return)\n- `assets/a.js:10-20`\n- `assets/a.js` lines 3350\u{2013}3485 (helpers: spanDays)"), ["assets/a.js 4240-4270", "assets/a.js 10-20", "assets/a.js 3350-3485"]);
         assert_eq!(wants_to_see("**LOOK**\nI want to see how `viewHealth` ends in assets/a.js"), ["viewHealth"]);
         assert!(wants_to_see("### EDIT: a.js\nLook at a.js 10-20").is_empty());
         let said = c.look(&f, &mut s, &["assets/web/js/app.js 10-60".into(), "sleepCard".into()]);
