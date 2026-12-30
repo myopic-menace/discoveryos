@@ -839,7 +839,7 @@ def window(r, cmd, name, rest=9):
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
     r.m.shot(name)
-    prog = os.path.basename(cmd.split()[0])[:15]  # as the system shortens names
+    prog = os.path.basename(next(i for i in cmd.split() if i != "env" and "=" not in i))[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
@@ -1550,7 +1550,13 @@ def s_everyday(r):
     r.install(autologin=True)
     r.boot()
     r.fetch_upgrade()
+    # A whole upgrade brings Arch's lists; this shorter one (files only) doesn't.
+    r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
+    # The packages new since the released version, as tools/upgrade.sh adds them.
+    more = [i for i in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../iso/airootfs/usr/share/discovery/upgrade-packages.txt")).read().splitlines() if i and i[0] != "#"]
+    got, said = r.m.run(f"/var/tmp/up/discovery stage-packages {' '.join(more)} 2>&1", wait=400)
+    r.check(got == 0, f"new packages are added: {said.strip()[-300:]}")
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
@@ -1653,7 +1659,7 @@ def s_everyday(r):
         said = desk(r, f"gio mime {shlex.quote(kind)} 2>&1 | head -1; xdg-mime query default {shlex.quote(kind)}")[1].split("\n")
         r.expect(said[-1].strip() or (len(said) > 1 and said[-2].strip().endswith(".desktop")), f"{what} opens with {' / '.join(i.strip() for i in said if i.strip())}")
     # And a few for real: made here, opened as Files does it.
-    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder'; "
+    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder' list.csv; mkdir -p ~/zips; cp things.zip ~/zips/; "
             "gst-launch-1.0 -q videotestsrc num-buffers=60 ! videoconvert ! theoraenc ! oggmux ! filesink location=film.ogv; gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! pngenc ! filesink location=photo.png; ls", wait=120)
     for f in filter(None, desk(r, "ls -p ~/try | grep -v /")[1].split("\n")):
         before = set(desk(r, "ps -u test -o pid= ")[1].split())
@@ -1662,6 +1668,32 @@ def s_everyday(r):
         own = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before and i.split()[-1] not in ("ps", "bash", "runuser", "sleep", "gio")]
         r.expect(own, f"{f} opens: {sorted({i.split(None, 1)[1] for i in own})} {said.strip()[:200]}")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 1")
+    r.expect(desk(r, "cat '/home/test/try/things/a folder/x.txt'")[1].strip() == "x", "the zip was unpacked beside itself")
+    # The same in COSMIC Files itself, by keyboard: what does it do with a zip?
+    desk(r, "(setsid cosmic-files ~/zips > /tmp/files.log 2>&1 &)")
+    time.sleep(9)
+    r.m.key("down")
+    time.sleep(1)
+    r.m.shot("files-zip-picked")
+    r.m.key("ret")
+    time.sleep(8)
+    r.m.shot("files-zip-opened")
+    # It asks where to extract to (see the picture); the opener for other apps stays out of its way.
+    r.expect(desk(r, "ls -A ~/zips")[1].strip() == "things.zip" and desk(r, "pgrep -u test -x cosmic-files")[0] == 0, "Files asks before it unpacks")
+    desk(r, "pkill -u test -x cosmic-files; sleep 1; rm -rf ~/zips/*; cp ~/try/things.zip ~/zips/; (setsid gio open ~/zips/things.zip > /tmp/open.log 2>&1 &)")
+    time.sleep(20)
+    r.m.shot("zip-from-an-app")
+    r.expect(desk(r, "ls ~/zips/things; pgrep -u test -x cosmic-files")[0] == 0, "opened from an app, its folder is shown")
+    desk(r, "pkill -u test -x cosmic-files")
+    # GTK 3 apps (Network Configurator) take the desktop's colours, dark and light.
+    theme = desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; ls -d /usr/share/themes/adw-gtk3")[1].split()
+    r.expect(theme == ["'adw-gtk3'", "/usr/share/themes/adw-gtk3"], f"GTK 3 apps use the theme that takes COSMIC's colours: {theme}")
+    mode = "~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+    for word in ("true", "false"):
+        desk(r, f"mkdir -p $(dirname {mode}); echo {word} > {mode}; sleep 5; readlink ~/.config/gtk-3.0/gtk.css")
+        for name, env in (("own", ""), ("dark-theme", "GTK_THEME=adw-gtk3-dark")):
+            window(r, f"env {env} nm-connection-editor", f"gtk3-dark-{word}-{name}")
+    desk(r, f"echo true > {mode}; sleep 4")
     # Every app in the app list opens, and is still there a while later.
     since = r.m.run("date +%s")[1].strip()
     apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")

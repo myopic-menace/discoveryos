@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools the tests use
-        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck btrfs-progs python3-cryptography squashfs-tools attr libxkbcommon-dev poppler-utils
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck btrfs-progs python3-cryptography squashfs-tools attr libarchive-tools libxkbcommon-dev poppler-utils
       - uses: Swatinem/rust-cache@v2
       # A browser won't start as root in another user's home, so before sudo.
       - name: Pages in a real browser
