@@ -1,7 +1,7 @@
 # The offline Rust kit
 
 Forge, the part of Local AI that builds apps, can make desktop apps in Rust
-without internet once its Rust kit is on the computer (its card in Settings,
+without internet once its Rust kit is on the computer (its card is on Forge's page in Settings;
 or `discovery ai kit rust get`). Nothing of it is fetched until the person
 presses Get, and Remove takes all of it away. It is about 290 MB to download
 and takes about 3.7 GB.
