@@ -231,6 +231,11 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
                 coming.push(full);
             }
             "move" => {
+                if !full.exists() && !coming.iter().any(|c| full.starts_with(c)) {
+                    if let [one] = where_is(home, &ai.folders, &g, &name(&full)).as_slice() {
+                        return Err((format!("Nothing is at {}, but {} is there. Nothing was laid out. Send the plan again with whole paths: that one in path, and in to the folder it goes into with the new name (for a new name alone, {}/ and the name).", short(&s.path), one.display(), one.parent().unwrap_or(one).display()), None));
+                    }
+                }
                 may(&s.to).map_err(|e| (e, None))?;
                 let made = coming.iter().any(|c| full.starts_with(c));
                 if !made {
@@ -246,6 +251,29 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Where in the shared folders a file or folder of this name is.
+fn where_is(home: &Path, folders: &[String], g: &crate::ai::Guard, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut look: Vec<(PathBuf, u8)> = folders.iter().map(|f| (crate::ai::under(home, f), 0)).collect();
+    let mut left = 5_000;
+    while let Some((d, deep)) = look.pop() {
+        for p in fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()) {
+            left -= 1;
+            if left == 0 {
+                return found;
+            }
+            if p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) && !found.contains(&p) && g.existing(&p.to_string_lossy(), home).is_ok() {
+                found.push(p.clone());
+            }
+            let hidden = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if deep < 5 && !hidden && !p.is_symlink() && p.is_dir() {
+                look.push((p, deep + 1));
+            }
+        }
+    }
+    found
 }
 
 /// How many lines a new text would take out of a file, when that can't be
@@ -494,6 +522,10 @@ mod tests {
         assert!(check(json!([{ "action": "write_file", "path": "~/Documents/a.docx", "text": "x" }]), true).unwrap_err().0.contains("save_file"));
         let e = check(json!([{ "action": "move", "path": "~/Documents/lst.txt", "to": "~/Documents/Old/" }]), true).unwrap_err().0;
         assert!(e.contains("no Documents/lst.txt") && e.contains("list.txt."), "{e}");
+        fs::create_dir_all(h.join("Documents/Cabin photos")).unwrap();
+        fs::write(h.join("Documents/Cabin photos/IMG_42.jpg"), "x").unwrap();
+        let e = check(json!([{ "action": "move", "path": "IMG_42.jpg", "to": "porch.jpg" }]), true).unwrap_err().0;
+        assert!(e.contains("Documents/Cabin photos/IMG_42.jpg is there"), "{e}");
         let add = json!([{ "action": "write_file", "path": "~/Documents/list.txt", "text": "two" }]);
         assert_eq!(check(add.clone(), false).unwrap_err().1, Some(h.join("Documents/list.txt")));
         assert!(check(add, true).is_ok());
