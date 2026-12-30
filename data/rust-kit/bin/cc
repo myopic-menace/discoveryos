@@ -1,0 +1,6 @@
+#!/bin/sh
+# The kit's own C compiler: it finds its parts beside itself, and the
+# computer's own headers and libraries where they always are.
+k="$(dirname "$(readlink -f "$0")")/../../cc/usr"
+export LD_LIBRARY_PATH="$k/lib"
+exec "$k/bin/gcc" "-B$k/bin/" "$@"

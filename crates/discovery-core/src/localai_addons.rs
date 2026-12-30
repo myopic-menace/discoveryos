@@ -12,6 +12,7 @@
 //!              the picture models picked in Settings › Pictures, each with
 //!              the text reader and picture decoder it needs
 //!   phone/     SimpleX's library, for messages from the person's phone
+//!   rust/      Forge's offline Rust kit (localai_kit)
 
 use crate::util;
 use std::fs;
@@ -27,6 +28,12 @@ pub enum Unpack {
     Keep(&'static str),
     /// An archive (tar.bz2 or zip): unpack it into this folder ("" = the add-on's own).
     Into(&'static str),
+    /// One of several archives that go into the same folder ("" = the
+    /// add-on's own): `strip` folders at the front of each name are dropped,
+    /// only what matches a `keep` pattern is taken (none: everything), and
+    /// what matches a `skip` pattern is left out (bsdtar's --include and
+    /// --exclude, which look at the names before anything is dropped).
+    Merge { into: &'static str, strip: u8, keep: &'static [&'static str], skip: &'static [&'static str] },
 }
 
 #[derive(Debug, Clone)]
@@ -37,12 +44,43 @@ pub struct Part {
     pub unpack: Unpack,
 }
 
-#[derive(Debug, Clone)]
+/// What is still done to an add-on once all of it is there.
+pub type Finish = fn(&Path, &AtomicBool) -> std::result::Result<(), String>;
+
+#[derive(Debug, Clone, Default)]
 pub struct Addon {
-    /// Its folder name, and its name in prefs: "voice", "pictures" or "phone".
+    /// Its folder name, and its name in prefs: "voice", "pictures", "phone"
+    /// or one of Forge's kits.
     pub key: &'static str,
     pub name: &'static str,
     pub parts: Vec<Part>,
+    /// Room it takes once it is ready, for add-ons much bigger than their
+    /// download (0 = about the download).
+    pub takes: u64,
+    /// The last step, given the add-on's folder. It is only ready after it.
+    pub finish: Option<Finish>,
+    /// Its maker's terms, when they must be agreed to before it is fetched.
+    pub terms: Option<&'static str>,
+}
+
+/// What Get still has to fetch: nothing when only the last step is left.
+pub fn left(home: &Path, a: &Addon) -> u64 {
+    left_in(&dir(home, a.key), a)
+}
+
+pub(crate) fn left_in(d: &Path, a: &Addon) -> u64 {
+    a.parts.iter().filter(|p| !stamp(d, p).is_some_and(|s| s.exists())).map(|p| p.bytes).sum()
+}
+
+/// The keys of Forge's kits.
+pub const KITS: [&str; 1] = ["rust"];
+
+/// One of Forge's kits by its key: what an app is built with, without internet.
+pub fn kit(key: &str) -> Option<Addon> {
+    match key {
+        "rust" => Some(crate::localai_kit::addon()),
+        _ => None,
+    }
 }
 
 impl Addon {
@@ -95,12 +133,13 @@ pub fn voice() -> Addon {
             ear("tokens.txt", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt", "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d", 9_384),
             Part { url: format!("{gh}/tts-models/kokoro-int8-en-v0_19.tar.bz2"), sha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", bytes: 103_248_205, unpack: Unpack::Into("") },
         ],
+        ..Default::default()
     }
 }
 
 /// Messages from the person's phone, through SimpleX: about 50 MB, 260 MB unpacked.
 pub fn phone() -> Addon {
-    Addon { key: "phone", name: "SimpleX", parts: vec![Part { url: SIMPLEX.into(), sha256: SIMPLEX_SHA256, bytes: SIMPLEX_BYTES, unpack: Unpack::Into(SIMPLEX_DIR) }] }
+    Addon { key: "phone", name: "SimpleX", parts: vec![Part { url: SIMPLEX.into(), sha256: SIMPLEX_SHA256, bytes: SIMPLEX_BYTES, unpack: Unpack::Into(SIMPLEX_DIR) }], ..Default::default() }
 }
 
 /// The library itself: this build's, or the one from before until the new one is fetched.
@@ -188,13 +227,14 @@ fn keep_name(p: &Part) -> &str {
     match p.unpack {
         Unpack::Keep(n) => n,
         Unpack::Into(n) => n,
+        Unpack::Merge { into, .. } => into,
     }
 }
 
 fn part_here(home: &Path, p: &Part) -> bool {
     match p.unpack {
         Unpack::Keep(n) => fs::metadata(dir(home, "pictures").join(n)).map(|x| x.len() == p.bytes).unwrap_or(false),
-        Unpack::Into(_) => true,
+        Unpack::Into(_) | Unpack::Merge { .. } => true,
     }
 }
 
@@ -395,7 +435,7 @@ pub fn picture_model_here(home: &Path, m: &PictureModel) -> bool {
 pub fn pictures_for(m: &PictureModel) -> Addon {
     let mut parts = vec![Part { url: SD.to_string(), sha256: SD_SHA256, bytes: SD_BYTES, unpack: Unpack::Into(SD_DIR) }];
     parts.extend(m.files.iter().map(|(_, p)| p.clone()));
-    Addon { key: "pictures", name: "Make pictures", parts }
+    Addon { key: "pictures", name: "Make pictures", parts, ..Default::default() }
 }
 
 /// Take one picture model's files away, keeping any another model on this
@@ -499,8 +539,12 @@ pub fn dir(home: &Path, key: &str) -> PathBuf {
     root(home).join(key)
 }
 
+fn marker_in(d: &Path) -> PathBuf {
+    d.join(".ready")
+}
+
 fn marker(home: &Path, key: &str) -> PathBuf {
-    dir(home, key).join(".ready")
+    marker_in(&dir(home, key))
 }
 
 /// Downloaded, checked and unpacked, with the programs this build uses.
@@ -510,6 +554,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
             "voice" => voice_files(home).tts.exists(),
             "pictures" => picture_model_here(home, &picture_model(home)) && picture_engine(home).exists(),
             "phone" => phone_library(home).exists(),
+            "rust" => crate::localai_kit::whole(&dir(home, key)),
             _ => true,
         }
 }
@@ -624,6 +669,10 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     // Got before: archives already unpacked stay as they are.
     let had = marker(home, a.key).exists();
     let unpacked = |p: &Part, sub: &str| had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() && (sub != SD_DIR || picture_engine(home).exists()) };
+    let merged = |p: &Part| stamp(&d, p).is_some_and(|s| s.exists());
+    forget_older(&d, a);
+    // What is not unpacked yet takes its share of the room it all needs.
+    let share = |p: &Part| if a.takes > 0 { (a.takes as f64 * p.bytes as f64 / total.max(1) as f64) as u64 } else { p.bytes * 3 };
     // Room for what is left to fetch, the unpacked copies and some to spare.
     // What is here already needs none: a 46 MB piece was turned away for
     // want of room for all the gigabytes that were there.
@@ -634,6 +683,8 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             Unpack::Keep(_) => left,
             Unpack::Into(sub) if unpacked(p, sub) => 0,
             Unpack::Into(_) => left + p.bytes * 2,
+            Unpack::Merge { .. } if merged(p) => 0,
+            Unpack::Merge { .. } => left + share(p),
         }
     }).sum::<u64>() + (2 << 30);
     // Measured where the add-ons really are: the folder may be a link to
@@ -653,6 +704,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                 (had && a.key == "voice" && kept.is_file()) || fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
             }
             Unpack::Into(sub) => unpacked(p, sub),
+            Unpack::Merge { .. } => merged(p),
         };
         if !done_already {
             let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
@@ -684,6 +736,18 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                     let _ = fs::remove_dir_all(&aside);
                     if !ok {
                         return Err(format!("{} couldn't be unpacked.", part_name(p)));
+                    }
+                    let _ = fs::remove_file(&file);
+                }
+                Unpack::Merge { into, strip, keep, skip } => {
+                    // Straight into place: the stamp says this one is whole,
+                    // and comes only once its files are really on the drive.
+                    let to = d.join(into);
+                    let ok = fs::create_dir_all(&to).is_ok() && unpack_with(&file, &to, *strip, keep, skip);
+                    let _ = Command::new("sync").arg("-f").arg(&to).status();
+                    let kept = ok && stamp(&d, p).is_some_and(|s| s.parent().is_some_and(|x| fs::create_dir_all(x).is_ok()) && fs::write(&s, b"").is_ok());
+                    if !kept {
+                        return Err(format!("{} couldn't be unpacked. Is the drive full?", part_name(p)));
                     }
                     let _ = fs::remove_file(&file);
                 }
@@ -728,12 +792,48 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             }
         }
     }
+    if let Some(finish) = a.finish {
+        // Its real place, in case the add-ons are a link to another drive.
+        finish(&d.canonicalize().unwrap_or_else(|_| d.clone()), stop)?;
+    }
     // On the drive first, then said to be: a power cut in between left
     // programs and models that were there by name and empty.
     util::settle_all();
     fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())?;
     util::sync_dir(&d);
     Ok(())
+}
+
+/// The mark that one of several archives for a folder is unpacked.
+fn stamp(d: &Path, p: &Part) -> Option<PathBuf> {
+    match p.unpack {
+        Unpack::Merge { into, .. } => Some(d.join(".got").join(format!("{}@{}", into.replace('/', "-"), part_name(p)))),
+        _ => None,
+    }
+}
+
+/// A folder with an archive of an older version in it is made anew: the two
+/// versions' files would lie mixed.
+fn forget_older(d: &Path, a: &Addon) {
+    let now: Vec<PathBuf> = a.parts.iter().filter_map(|p| stamp(d, p)).collect();
+    for e in fs::read_dir(d.join(".got")).into_iter().flatten().flatten() {
+        if now.contains(&e.path()) {
+            continue;
+        }
+        let _ = fs::remove_file(marker_in(d));
+        let name = e.file_name().to_string_lossy().into_owned();
+        let into = name.split('@').next().unwrap_or("").to_string();
+        let same: Vec<&Part> = a.parts.iter().filter(|p| matches!(p.unpack, Unpack::Merge { into: i, .. } if i.replace('/', "-") == into)).collect();
+        for p in &same {
+            if let Some(s) = stamp(d, p) {
+                let _ = fs::remove_file(s);
+            }
+        }
+        if let Some(Unpack::Merge { into, .. }) = same.first().map(|p| p.unpack.clone()).filter(|_| !into.is_empty()) {
+            let _ = fs::remove_dir_all(d.join(into));
+        }
+        let _ = fs::remove_file(e.path());
+    }
 }
 
 /// Move a file or folder to a place, over what was there.
@@ -759,6 +859,23 @@ fn unpack(file: &Path, into: &Path) -> bool {
         return run(Command::new("unzip").arg("-oq").arg(file).arg("-d").arg(into));
     }
     run(Command::new("tar").arg("-xf").arg(file).arg("-C").arg(into))
+}
+
+/// The same with folders dropped from the front of each name, taking only
+/// what matches `keep` and leaving out what matches `skip`.
+fn unpack_with(file: &Path, into: &Path, strip: u8, keep: &[&str], skip: &[&str]) -> bool {
+    let bsd = util::have("bsdtar");
+    let mut c = Command::new(if bsd { "bsdtar" } else { "tar" });
+    // --exclude goes before the names it is about, for GNU tar.
+    c.args(skip.iter().map(|s| format!("--exclude={s}")));
+    if bsd {
+        c.args(keep.iter().map(|k| format!("--include={k}")));
+    }
+    c.arg(format!("--strip-components={strip}")).arg("-xf").arg(file).arg("-C").arg(into);
+    if !bsd && !keep.is_empty() {
+        c.arg("--wildcards").args(keep);
+    }
+    c.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// curl's 23: nothing more can be written there.
@@ -798,7 +915,27 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
 
 /// Take an add-on away again.
 pub fn remove(home: &Path, key: &str) {
-    let _ = fs::remove_dir_all(dir(home, key));
+    let d = dir(home, key);
+    let Some(a) = kit(key) else {
+        let _ = fs::remove_dir_all(d);
+        return;
+    };
+    // A kit is tens of thousands of files: gone from sight at once, then
+    // from the drive. Whatever a switched-off computer left goes too.
+    let gone = root(home).join(format!(".removing-{key}"));
+    let _ = fs::remove_dir_all(&gone);
+    if fs::rename(&d, &gone).is_err() {
+        let _ = fs::remove_dir_all(&d);
+    }
+    for p in &a.parts {
+        let _ = fs::remove_file(root(home).join(".parts").join(part_name(p)));
+    }
+    let _ = fs::remove_dir_all(gone);
+}
+
+/// Is any of a kit here: unpacked, or a download that was stopped?
+pub fn begun(home: &Path, a: &Addon) -> bool {
+    left(home, a) < a.bytes() || a.parts.iter().any(|p| root(home).join(".parts").join(part_name(p)).exists())
 }
 
 #[cfg(test)]
@@ -821,7 +958,7 @@ mod tests {
         fs::write(src.join("pack/bin/tool"), b"#!/bin/sh\n").unwrap();
         assert!(Command::new("tar").arg("-cjf").arg(src.join("pack.tar.bz2")).arg("-C").arg(&src).arg("pack").status().unwrap().success());
         let part = |f: &str, unpack| Part { url: format!("file://{}", src.join(f).display()), sha256: Box::leak(sha256(&src.join(f)).unwrap().into_boxed_str()), bytes: fs::metadata(src.join(f)).unwrap().len(), unpack };
-        let a = Addon { key: "test", name: "Test", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] };
+        let a = Addon { key: "test", name: "Test", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] , ..Default::default() };
         let home = tmp("home");
         let mut last = (0, 0);
         install(&home, &a, &AtomicBool::new(false), &mut |d, t| last = (d, t)).unwrap();
@@ -831,6 +968,48 @@ mod tests {
         assert_eq!(last.0, last.1);
         remove(&home, "test");
         assert!(!ready(&home, "test"));
+    }
+
+    #[test]
+    fn several_archives_make_one_folder_and_a_newer_one_replaces_it() {
+        let src = tmp("merge");
+        let tarball = |name: &str, files: &[&str]| {
+            let top = src.join(name);
+            for f in files {
+                fs::create_dir_all(top.join("part").join(f).parent().unwrap()).unwrap();
+                fs::write(top.join("part").join(f), name).unwrap();
+            }
+            let t = src.join(format!("{name}.tar.gz"));
+            assert!(Command::new("tar").arg("-czf").arg(&t).arg("-C").arg(&src).arg(name).status().unwrap().success());
+            Part { url: format!("file://{}", t.display()), sha256: Box::leak(sha256(&t).unwrap().into_boxed_str()), bytes: fs::metadata(&t).unwrap().len(), unpack: Unpack::Merge { into: "tools", strip: 2, keep: &[], skip: &["*/doc/big", "*/doc/big/*"] } }
+        };
+        fn passes(d: &Path, _: &AtomicBool) -> std::result::Result<(), String> {
+            fs::write(d.join("passed"), b"").map_err(|e| e.to_string())
+        }
+        fn fails(_: &Path, _: &AtomicBool) -> std::result::Result<(), String> {
+            Err("The app didn't build.".into())
+        }
+        let mut a = Addon { key: "test", name: "Test", parts: vec![tarball("one-1", &["bin/one", "doc/big/page"]), tarball("two-1", &["bin/two"])], finish: Some(fails), ..Default::default() };
+        let home = tmp("mergehome");
+        let d = dir(&home, "test");
+        let get = |a: &Addon| install(&home, a, &AtomicBool::new(false), &mut |_, _| {});
+        assert_eq!(left(&home, &a), a.bytes());
+        // Everything arrived but the last step failed: not ready, and nothing is fetched again.
+        assert_eq!(get(&a).unwrap_err(), "The app didn't build.");
+        assert!(!ready(&home, "test") && left(&home, &a) == 0);
+        assert!(d.join("tools/bin/one").exists() && d.join("tools/bin/two").exists() && !d.join("tools/doc/big/page").exists());
+        a.finish = Some(passes);
+        for p in &a.parts {
+            fs::rename(p.url.strip_prefix("file://").unwrap(), src.join("gone")).unwrap();
+        }
+        get(&a).unwrap();
+        assert!(ready(&home, "test") && d.join("passed").exists());
+        // A newer version of one: the folder is made anew, without the old one's files.
+        a.parts = vec![tarball("one-2", &["bin/uno"]), tarball("two-1", &["bin/two"])];
+        get(&a).unwrap();
+        assert!(d.join("tools/bin/uno").exists() && d.join("tools/bin/two").exists() && !d.join("tools/bin/one").exists());
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&src);
     }
 
     #[test]
@@ -859,6 +1038,7 @@ mod tests {
                 Part { url: "file:///nowhere/tokens.txt".into(), sha256: "00", bytes: 10, unpack: Unpack::Keep("ears/tokens.txt") },
                 Part { url: format!("file://{}/kokoro-int8-en-v0_19.tar.bz2", src.join("missing").display()), sha256: "00", bytes: 1 << 50, unpack: Unpack::Into("") }, // here already, so it needs no room
             ],
+            ..Default::default()
         };
         install(&home, &a, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert!(ready(&home, "voice"));
@@ -872,7 +1052,7 @@ mod tests {
     fn a_damaged_download_is_thrown_away() {
         let src = tmp("bad");
         fs::write(src.join("model.bin"), b"weights").unwrap();
-        let a = Addon { key: "pictures", name: "Pictures", parts: vec![Part { url: format!("file://{}", src.join("model.bin").display()), sha256: "00", bytes: 7, unpack: Unpack::Keep("model.bin") }] };
+        let a = Addon { key: "pictures", name: "Pictures", parts: vec![Part { url: format!("file://{}", src.join("model.bin").display()), sha256: "00", bytes: 7, unpack: Unpack::Keep("model.bin") }] , ..Default::default() };
         let home = tmp("badhome");
         let e = install(&home, &a, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
         assert!(e.contains("didn't arrive whole"), "{e}");

@@ -1,0 +1,56 @@
+# Packs the offline Rust kit's crates and starter app (tools/make-rust-kit.sh).
+# When data/rust-kit/VERSION names one that isn't out yet, the file goes into a release of its own,
+# rust-kit-N, which `discovery upgrade` ignores. A kit that is out is never
+# replaced: raise VERSION instead. localai_kit.rs then names its checksum.
+name: Rust kit
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['data/rust-kit/**', 'tools/make-rust-kit.sh', 'tools/pack-rust-kit.py', '.github/workflows/rust-kit.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-kit-${{ github.ref }}
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack it
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(cat data/rust-kit/RUST)" --profile minimal
+          export RUSTUP_TOOLCHAIN="$(cat data/rust-kit/RUST)"
+          bash tools/make-rust-kit.sh out | tee summary.txt
+      - name: The starter and every example in HOWTO.md compile
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev libasound2-dev >/dev/null
+          export RUSTUP_TOOLCHAIN="$(cat data/rust-kit/RUST)" CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          cd data/rust-kit
+          cargo build --locked -p starter
+          cargo test --locked --doc -p kit-crates
+          "$CARGO_TARGET_DIR/debug/starter" --look look.png && rm look.png
+      - uses: actions/upload-artifact@v4
+        with: { name: rust-kit, path: out/*, compression-level: 0, retention-days: 7 }
+      - name: Publish a new version
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          v="$(cat data/rust-kit/VERSION)"; tag="rust-kit-$v"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is out already"; exit 0; fi
+          {
+            echo "The crates and starter app of Local AI's offline Rust kit, for building apps without internet."
+            echo
+            echo "DiscoveryOS gets this by itself: Local AI, Settings. There is nothing to download by hand. LICENSES.md inside names every crate, its maker and its licence; the source of each is in it."
+            echo
+            echo '```'; cat summary.txt; echo '```'
+          } > notes.md
+          gh release create "$tag" --latest=false --target "$GITHUB_SHA" --title "Offline Rust kit $v" --notes-file notes.md out/discovery-rust-kit-*.tar.zst
