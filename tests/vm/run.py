@@ -834,7 +834,8 @@ def pulled_out(r, mine, names, move, answers):
         r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
         text = r.m.run("for n in $(seq 60); do systemctl is-active -q ollama && break; sleep 1; done; sleep 2; findmnt -no SOURCE,LABEL /mnt/Big; systemctl is-active ollama; systemctl is-active -q ollama || journalctl -b -n 15 --no-pager -o cat -u ollama -u mnt-Big.mount -u discovery-models-drive -u discovery-models.path")[1]
         r.expect("active" in text.split(), f"plugged in again: {text.strip()}")
-        r.expect(names() == mine, "and every model is back")
+        now = names()
+        r.expect(now == mine, "and every model is back" + ("" if now == mine else f": {now}"))
 
     # In an answer, with another program looking at a file there (as Files does),
     # and with another name on the drive when it comes back.
@@ -861,7 +862,9 @@ def pulled_out(r, mine, names, move, answers):
     if "is ready" not in after:
         print(r.m.run("ls -la '/mnt/Big/AI Models/Ollama/blobs' | grep partial; journalctl -b -n 60 --no-pager -o cat -u ollama")[1])
     r.expect("qwen2.5:3b" in names(), "the new model is there")
-    r.m.ok("ollama rm qwen2.5:3b")
+    # On the disk before the drive is pulled again, or the removal can be lost and
+    # the model is back: ext4 writes such things only every few seconds.
+    r.m.ok("ollama rm qwen2.5:3b && sync")
     r.check(names() == mine_now, "with all the others")
     # In a move away from it, and then in one to it.
     r.m.ok("install -d -o test -g test /home/test/Other")
