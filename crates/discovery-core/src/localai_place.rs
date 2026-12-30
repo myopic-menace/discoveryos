@@ -943,6 +943,8 @@ pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
         if left.lines().any(|l| !l.starts_with(".d")) {
             return Err(fail(&"a copy didn't match"));
         }
+        // On the new drive for good before the old ones go: rsync leaves that open.
+        util::settle_all();
     } else if !to.is_dir() {
         return Ok(());
     }
