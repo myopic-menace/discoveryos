@@ -1,7 +1,7 @@
 ## expected `Element<|expected enum `Element|expected struct `Element|expected struct `cosmic::Element|match` arms have incompatible types
 A widget has to become an `Element`: end it with `.into()`. In a `match` with different widgets give the variable a type: `let page: Element<_> = match ... { A => x.into(), B => y.into() };`
 ## cannot return value referencing|borrowed value does not live long enough|cannot return reference to
-The widget borrows words made on the spot. Hand it the `String` itself, not a borrow: `text::body(format!("{n} left"))`, or borrow from `self`: `t.name.as_str()`.
+The widget borrows words made on the spot. Hand it the `String` itself, not a borrow: `text::body(format!("{n} left"))`, `text_input("Page", typed)` (not `&typed`, not `typed.as_str()`), or borrow from `self`: `t.name.as_str()`.
 ## closure may outlive|E0373
 Write `move` before the closure: `move |on| Msg::Done(i, on)`.
 ## `Msg` doesn't implement|the trait bound `Msg|Msg: Clone|Msg: Debug|Msg: Send
