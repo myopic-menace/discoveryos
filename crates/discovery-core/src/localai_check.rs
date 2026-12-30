@@ -660,19 +660,31 @@ impl Look<'_> {
         if agrees(text, first) {
             return Verdict { done: Some("Worked it out twice"), ..Default::default() };
         }
-        // The program can be the one that is wrong: a second one decides.
-        let second = self.worked_out(&ask("read the question twice, write what it asks for as a comment, then each step with a comment saying why."), 0.7);
-        if self.stopped() {
-            return Verdict::default();
-        }
+        // The program can be the one that is wrong: a second one decides, and
+        // a third where those two don't agree either.
+        let again = ask("read the question twice, write what it asks for as a comment, then each step with a comment saying why. Leave every sum to the program.");
+        let mut came = vec![(code, first)];
+        let (code, first) = loop {
+            let next = self.worked_out(&again, 0.7);
+            if self.stopped() {
+                return Verdict::default();
+            }
+            if let Work::Number(c, n) = next {
+                if agrees(text, n) {
+                    return Verdict { done: Some("Worked it out twice"), ..Default::default() };
+                }
+                if let Some(two) = came.iter().find(|o| close(o.1, n)) {
+                    break two.clone();
+                }
+                came.push((c, n));
+            } else {
+                came.push((String::new(), f64::NAN));
+            }
+            if came.len() > 2 {
+                return Verdict { note: Some("*Worked out again, this didn't come to the same every time, so check it before you rely on it.*".into()), ..Default::default() };
+            }
+        };
         let differs = || Verdict { note: Some(format!("*Worked out a second way, this came to {}, so check it before you rely on it.*", tools::fmt_num((first * 100.0).round() / 100.0))), ..Default::default() };
-        let Work::Number(_, second) = second else { return differs() };
-        if agrees(text, second) {
-            return Verdict { done: Some("Worked it out twice"), ..Default::default() };
-        }
-        if !close(first, second) {
-            return differs();
-        }
         let result = tools::fmt_num((first * 1e4).round() / 1e4);
         status("Going over the math again\u{2026}");
         let say = format!("{FROM}The person hasn't got your answer yet. Two programs written from the question alone both came to {result}, not to what you wrote. One of them:\n```python\n{}\n```\nRead the question again word by word and find which is right. If your answer was right after all, write only KEEP. If not: {AGAIN}", code.trim());
@@ -1010,10 +1022,20 @@ mod tests {
         let p = "```python\nprint(3 * 24 - 17)\n```";
         let (v, _) = look(EGGS, "**54 eggs** are left.", &[p, p, "**55 eggs** are left."]);
         assert_eq!((v.done, v.instead.as_deref(), v.note), (twice, Some("**55 eggs** are left."), None));
-        // It stands by its answer, or the programs differ: said, not hidden.
-        for says in [vec![p, p, "KEEP"], vec![p, "```python\nprint(9)\n```"], vec![p, p, "**53 eggs** are left."]] {
+        // It stands by its answer, or can't put it right: said, not hidden.
+        for says in [vec![p, p, "KEEP"], vec![p, p, "**53 eggs** are left."]] {
             let (v, _) = look(EGGS, "**54 eggs** are left.", &says);
             assert!(v.instead.is_none() && v.done.is_none() && v.note.unwrap().contains("this came to 55"));
+        }
+        // Where two programs differ a third decides; three different ones decide nothing.
+        let (nine, seven) = ("```python\nprint(9)\n```", "```python\nprint(7)\n```");
+        let (v, _) = look(EGGS, "**54 eggs** are left.", &[p, nine, p, "**55 eggs** are left."]);
+        assert_eq!((v.done, v.instead.as_deref(), v.note), (twice, Some("**55 eggs** are left."), None));
+        let (v, _) = look(EGGS, "**55 eggs** are left.", &[seven, nine, p]);
+        assert_eq!((v.done, v.instead, v.note), (twice, None, None));
+        for says in [vec![p, nine, seven], vec![p, nine, "no"]] {
+            let (v, _) = look(EGGS, "**54 eggs** are left.", &says);
+            assert!(v.instead.is_none() && v.done.is_none() && v.note.unwrap().contains("the same every time"));
         }
         assert!(look(EGGS, "**55 eggs** are left.", &["```python\nprint(\n```", "no"]).0.note.unwrap().contains("couldn't check"));
         assert_eq!(look(EGGS, "**55 eggs** are left.", &["```python\nprint('NONE')\n```"]).0, Verdict::default());
