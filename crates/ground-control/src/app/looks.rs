@@ -107,6 +107,8 @@ fn tv_looks(on: bool, devices: usize, show_code: bool) -> TvUi {
     let radio = tv::Radio { dev: "wlan0".into(), hotspot: true, five: true, on_wifi: Some("A neighbour's network with a long name".into()) };
     let mut t = TvUi { open: true, show_code, ..TvUi::default() };
     t.take(tv::State { radio: Some(radio), hotspot: Some(hotspot), on, devices, watching: false, jellyfin: tv::Jellyfin::Running("den".into()), kiwix: on });
+    let one = |name: &str, port, on, running| discovery_core::tv_services::Service { name: name.into(), port, on, running };
+    t.services = Some(vec![one("Audiobookshelf", 13378, true, true), one("A page with quite a long title of its own", 3000, true, false), one("Calibre-Web", 8083, false, true)]);
     t
 }
 
@@ -205,8 +207,9 @@ fn all() -> Vec<(String, App)> {
     let mut off = tv_looks(false, 0, false);
     let mut none = tv_looks(false, 0, false);
     if let Some(s) = none.state.as_mut() {
-        (s.jellyfin, s.hotspot) = (Default::default(), None);
+        (s.jellyfin, s.kiwix) = (Default::default(), false);
     }
+    none.services = Some(Vec::new());
     let mut no_wifi = tv_looks(false, 0, false);
     if let Some(s) = no_wifi.state.as_mut() {
         (s.radio, s.hotspot) = (None, None);

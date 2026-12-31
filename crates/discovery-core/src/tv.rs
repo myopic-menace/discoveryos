@@ -14,6 +14,7 @@
 //!   open, and another program that uses the same port isn't let through.
 
 use crate::bail;
+use crate::tv_services::{KIWIX, KIWIX_INSIDE};
 use crate::util::{self, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -29,11 +30,7 @@ const ZONE_FILE: &str = "/usr/lib/firewalld/zones/discovery-tv.xml";
 /// The computer's own address on the hotspot.
 pub const ADDRESS: &str = "10.42.0.1";
 const NET: &str = "10.42.0.";
-const PORT: u16 = 8096;
-/// The port of Kiwix's address, and where the books really are: the hotspot's
-/// firewall zone leads the first to the second.
-const KIWIX: u16 = 8080;
-const KIWIX_INSIDE: u16 = 42080;
+pub const PORT: u16 = 8096;
 const UNIT: &str = "jellyfin.service";
 const SERVER_APP: &str = "org.jellyfin.JellyfinServer";
 const AWAKE: &str = "discovery-tv-awake";
@@ -100,7 +97,6 @@ pub struct State {
 pub enum Problem {
     NoWifi,
     NoHotspot,
-    NoJellyfin,
     /// The part that hands out addresses isn't installed.
     NoDnsmasq,
 }
@@ -110,7 +106,6 @@ impl Problem {
         match self {
             Problem::NoWifi => "No Wi-Fi was found in this computer. A small USB Wi-Fi adapter works too.",
             Problem::NoHotspot => "This computer's Wi-Fi can't make a hotspot of its own. A small USB Wi-Fi adapter that can do \"AP mode\" works too.",
-            Problem::NoJellyfin => "Jellyfin's server isn't on this computer. Add \"Jellyfin server\" in Change your apps, under Sharing and home server.",
             Problem::NoDnsmasq => "A part the hotspot needs (dnsmasq) is missing. It comes with the next update, or now with: sudo pacman -S dnsmasq",
         }
     }
@@ -122,9 +117,6 @@ impl State {
             None => return Some(Problem::NoWifi),
             Some(r) if !r.hotspot => return Some(Problem::NoHotspot),
             _ => {}
-        }
-        if self.jellyfin == Jellyfin::Missing {
-            return Some(Problem::NoJellyfin);
         }
         (!util::have("dnsmasq")).then_some(Problem::NoDnsmasq)
     }
@@ -257,6 +249,10 @@ fn has_app() -> bool {
     util::flatpak_app_installed(Path::new("/"), std::env::var_os("HOME").map(PathBuf::from).as_deref(), SERVER_APP)
 }
 
+pub fn has_jellyfin() -> bool {
+    has_unit() || has_app() || answers(PORT).is_some()
+}
+
 fn jellyfin() -> Jellyfin {
     match answers(PORT) {
         Some(name) => Jellyfin::Running(name),
@@ -380,7 +376,7 @@ fn start_jellyfin(mut said: impl FnMut(&str)) -> Result<()> {
     } else if has_app() {
         util::run_ok(&["systemd-run", "--user", "--quiet", "--collect", "--unit=discovery-tv-jellyfin", "flatpak", "run", SERVER_APP])?;
     } else {
-        bail!("{}", Problem::NoJellyfin.say());
+        bail!("Jellyfin's server isn't on this computer");
     }
     let since = Instant::now();
     while since.elapsed() < Duration::from_secs(90) {
@@ -409,6 +405,7 @@ pub fn watch(minutes: u64) -> Result<()> {
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         std::thread::spawn(move || crate::library::share(&home, ADDRESS, KIWIX_INSIDE));
     }
+    std::thread::spawn(crate::tv_services::serve);
     let (mut seen, mut missed) = (Instant::now(), 0);
     loop {
         match find() {
@@ -449,7 +446,10 @@ pub fn on(user: Option<&str>, mut said: impl FnMut(&str)) -> Result<State> {
     if let Some(p) = now.problem() {
         bail!("{}", p.say());
     }
-    start_jellyfin(&mut said)?;
+    // It is for the person's other services too, so it needs no Jellyfin.
+    if now.jellyfin != Jellyfin::Missing {
+        start_jellyfin(&mut said)?;
+    }
     let Some(r) = now.radio else { bail!("{}", Problem::NoWifi.say()) };
     if !now.on {
         said("Starting the Wi-Fi for the TV");
@@ -589,6 +589,7 @@ mod tests {
         let r = Radio { dev: "wlan0".into(), hotspot: true, five: true, on_wifi: None };
         assert_eq!(State::default().problem(), Some(Problem::NoWifi));
         assert_eq!(State { radio: Some(Radio { hotspot: false, ..r.clone() }), ..State::default() }.problem(), Some(Problem::NoHotspot));
-        assert_eq!(State { radio: Some(r), ..State::default() }.problem(), Some(Problem::NoJellyfin));
+        // It works without Jellyfin too, for the person's other services.
+        assert!(State { radio: Some(r), ..State::default() }.problem().is_none_or(|p| p == Problem::NoDnsmasq));
     }
 }

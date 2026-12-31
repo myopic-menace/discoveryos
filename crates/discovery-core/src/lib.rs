@@ -116,6 +116,7 @@ pub mod setup;
 pub mod space;
 pub mod steam;
 pub mod tv;
+pub mod tv_services;
 pub mod typing;
 pub mod undo;
 pub mod unlock;
@@ -213,6 +214,8 @@ Extras:
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model
   discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
   discovery tv                   Watch Jellyfin on a TV without a router: this computer makes its own Wi-Fi (on, off)
+  discovery tv services          Your own services on that Wi-Fi: what runs here, and what is switched on
+  discovery tv allow PORT [NAME]     Let phones and tablets on that Wi-Fi open a service (discovery tv block PORT: not any more)
   discovery tv name|password TEXT    Change that Wi-Fi's name or password; 'discovery tv band older' for a TV that can't see it
   discovery keyring              Whether signing in opens the keyring apps keep passwords in
   discovery keyring reset        Start a new keyring that opens with your password (the old one is kept aside)

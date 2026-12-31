@@ -1997,6 +1997,25 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
     got, said = r.m.run(tv + "curl -sL -m 20 http://10.42.0.1:8080/; " + tv + "curl -sL -m 20 'http://10.42.0.1:8080/content/knots_en_all_2026-01/index.html'; " + tv + "curl -s -m 5 -o /dev/null -w 'inside:%{http_code}' http://10.42.0.1:42080/")
     print(said[-600:], r.m.run("ss -Hltnp | grep 8080; nft list ruleset | grep -iE '42080|8080|dnat'")[1])
     r.expect("Bowline" in said and "not for the TV" not in said, "a phone reads Kiwix's books at port 8080, and not what else is there")
+    r.expect("inside:200" not in said, "the ports behind it aren't open themselves")
+    # Another service, only for this computer until the person switches it on.
+    serve = "(cd /tmp/abs; setsid python3 -m http.server 13378 --bind 127.0.0.1 >/dev/null 2>&1 &); sleep 1"
+    r.m.ok("mkdir -p /tmp/abs; echo '<title>Audiobookshelf</title>a long book' > /tmp/abs/index.html; " + serve)
+    shelf = tv + "curl -s -m 10 http://10.42.0.1:13378/"
+    start = lambda: r.m.run(tv + "curl -s -m 20 http://10.42.0.1/")[1]
+    said = person("discovery tv services")[1]
+    print(said)
+    r.expect("Audiobookshelf (port 13378): blocked" in said and r.m.run(shelf)[0] != 0, "another service is found by its name, and blocked")
+    r.expect(person("discovery tv allow 13378")[0] != 0 and r.m.run(shelf)[0] != 0, "only an administrator can open it")
+    print(r.m.ok("discovery tv allow 13378"))
+    r.expect("a long book" in r.m.run(shelf)[1], "switched on, a phone opens it at once")
+    page = start()
+    print(page[-700:])
+    r.expect(all(f'href="http://10.42.0.1:{p}"' in page for p in (8096, 8080, 13378)), "the start page has Jellyfin, Kiwix and it")
+    r.m.run("pkill -f 'http.server 13378'; sleep 1")
+    page = start()
+    r.expect("Not running" in page and "10.42.0.1:13378" not in page, "and says so when it isn't running")
+    r.m.run(serve)
     r.m.run("(setsid python3 -m http.server 9000 >/dev/null 2>&1 &); sleep 1")
     r.expect(r.m.run("curl -s -m 5 -o /dev/null http://127.0.0.1:9000")[0] == 0 and r.m.run(tv + "curl -s -m 5 -o /dev/null http://10.42.0.1:9000")[0] != 0, "but nothing else on this computer")
     # The TV holds Jellyfin open.
@@ -2009,6 +2028,9 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
     print(person("discovery tv password popcorn and pickles")[1], person("discovery tv name Den TV")[1], person("discovery tv band older")[1])
     r.expect(join("Den TV", "popcorn and pickles"), "the TV joins again after they were changed")
     r.expect(r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")[0] == 0, "and plays")
+    r.expect("a long book" in r.m.run("sleep 4; " + shelf)[1], "and the other services are there again")
+    r.m.ok("discovery tv block 13378")
+    r.expect(r.m.run(shelf)[0] != 0 and "Audiobookshelf" not in start(), "blocked again, it is gone from the start page too")
     window(r, "ground-control --page tv", "gc-tv", 14)
     # Left alone, it switches itself off (an hour as shipped, a minute here).
     r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")

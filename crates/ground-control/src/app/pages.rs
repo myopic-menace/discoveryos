@@ -516,7 +516,7 @@ impl App {
             None => "Which microphone apps hear, and a test".into(),
         };
         page = page.push(fold("Microphone", mic_about, self.mic.open, Msg::Fold(8), || self.mic_rows()));
-        page = page.push(fold("TV hotspot", "Watch Jellyfin on a TV without a router".into(), self.tv.open, Msg::Fold(11), || self.tv_rows()));
+        page = page.push(fold("TV hotspot", "Jellyfin on a TV, and your services on a phone, without a router".into(), self.tv.open, Msg::Fold(11), || self.tv_rows()));
         if Path::new("/usr/bin/flatpak").exists() {
             page = page.push(fold("App permissions", "What each App Store app may use".into(), self.perm_open, Msg::Fold(7), || self.perm_rows()));
         }
@@ -596,11 +596,13 @@ impl App {
 
     /// Settings › TV hotspot: one switch, then what is typed on the TV.
     fn tv_rows(&self) -> Vec<Item<'_>> {
-        use discovery_core::tv::{self, Problem};
+        use discovery_core::tv::{self, Jellyfin};
+        use discovery_core::tv_services as services;
         let Some(s) = &self.tv.state else {
             return vec![Item::Row(small("Looking at this computer's Wi-Fi\u{2026}").into())];
         };
         let problem = if s.on { None } else { s.problem() };
+        let jellyfin = s.jellyfin != Jellyfin::Missing;
         let about = match (self.tv.busy, problem, s.on) {
             (Some(b), _, _) => b.into(),
             (_, Some(p), _) => p.say().into(),
@@ -611,25 +613,23 @@ impl App {
                 (_, n) => format!("On. {n} devices have joined."),
             },
             _ => match s.radio.as_ref().and_then(|r| r.on_wifi.as_ref()) {
-                Some(w) => format!("Starts Jellyfin too. This computer leaves the Wi-Fi \u{201c}{w}\u{201d} while it is on."),
-                None => "Starts Jellyfin too.".into(),
+                Some(w) if jellyfin => format!("Starts Jellyfin too. This computer leaves the Wi-Fi \u{201c}{w}\u{201d} while it is on."),
+                Some(w) => format!("This computer leaves the Wi-Fi \u{201c}{w}\u{201d} while it is on."),
+                None if jellyfin => "Starts Jellyfin too.".into(),
+                None => "This computer makes its own Wi-Fi.".into(),
             },
         };
         let mut rows = Vec::new();
-        if problem == Some(Problem::NoJellyfin) {
-            rows.push(self.item("Wi-Fi for the TV", about, Some(plain("Change your apps", Some(Msg::Go(Page::Apps))))));
-        } else {
-            rows.push(switch("Wi-Fi for the TV", about, s.on, (self.tv.busy.is_none() && problem.is_none()).then_some(Msg::TvSwitch)));
-        }
+        rows.push(switch("Wi-Fi for the TV", about, s.on, (self.tv.busy.is_none() && problem.is_none()).then_some(Msg::TvSwitch)));
         if let Some(f) = &self.tv.fault {
             rows.push(Item::Row(toned(f.clone(), Tone::Bad).into()));
         }
         if let Some(h) = &s.hotspot {
-            for (what, value) in [("Wi-Fi name", h.name.clone()), ("Password", h.password.clone()), ("Address for the Jellyfin app", tv::typed_address())] {
+            for (what, value) in [("Wi-Fi name", h.name.clone()), ("Password", h.password.clone())] {
                 rows.push(self.item(what, "", Some(copyable(value).into())));
             }
-            if s.kiwix {
-                rows.push(self.item("Address for Kiwix", "For a phone's or tablet's browser. It stays the same, so bookmark it.", Some(copyable(tv::kiwix_address()).into())));
+            if jellyfin {
+                rows.push(self.item("Address for the Jellyfin app", "", Some(copyable(tv::typed_address()).into())));
             }
             if let Some((_, code)) = &self.tv.code {
                 rows.push(self.item("Code for phones and tablets", "Scan it with the camera to join without typing.", Some(plain(if self.tv.show_code { "Hide" } else { "Show" }, Some(Msg::TvCode)))));
@@ -639,6 +639,28 @@ impl App {
                 }
             }
             rows.push(Item::Row(small("Switches itself off when nothing has been on it for an hour.").into()));
+        }
+        if problem.is_none() {
+            rows.push(self.item("Start page for phones and tablets", "Bookmark it once in the phone's browser. What you switch on here shows up there.", Some(copyable(services::start_page()).into())));
+            if s.kiwix {
+                rows.push(self.item("Kiwix", tv::kiwix_address(), Some(small("Built in").into())));
+            }
+            for one in self.tv.services.iter().flatten() {
+                let about = match (self.tv.setting == Some(one.port), one.on, one.running) {
+                    (true, ..) => "Waiting for your password\u{2026}".into(),
+                    (_, true, true) => one.address(),
+                    (_, true, false) => format!("{}. Not running now.", one.address()),
+                    _ => "Running on this computer. Blocked on the hotspot.".into(),
+                };
+                let port = one.port;
+                rows.push(switch(one.name.clone(), about, one.on, self.tv.setting.is_none().then_some(move |v| Msg::TvAllow(port, v))));
+            }
+            let more = match (self.tv.looking, self.tv.services.as_ref().is_some_and(|l| !l.is_empty())) {
+                (true, _) => "Looking for services\u{2026}",
+                (_, true) => "Started another service? Look again and it shows up here.",
+                _ => "Nothing else with a page of its own runs on this computer. Start a service, then look again.",
+            };
+            rows.push(self.item("Your services", more, Some(plain("Look again", (!self.tv.looking).then_some(Msg::TvServices)))));
         }
         rows
     }
