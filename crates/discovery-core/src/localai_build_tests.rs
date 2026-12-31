@@ -344,6 +344,15 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('there', async t => { await t.tap('Shuffle'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.looks.len() == 1 && t.looks[0].contains("no picture called \u{201c}unicorn\u{201d}"), "{t:?}");
+    // A screen that takes a moment to draw itself.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', async draw() { await new Promise(r => setTimeout(r, 300)); return button('Late', () => toast('Pressed')); } });\n".into());
+    f.insert("tests-01.js".into(), "test('late', async t => { go('a'); await t.tap('Late'); await t.see('Pressed'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // A made-up song plays and a made-up picture shows.
+    f.insert("tests-01.js".into(), "test('song', async t => { const s = await keepFile(new File(['x'], 'One.mp3', { type: 'audio/mpeg' })); const a = new Audio(await fileUrl(s.id)); let began = false; a.addEventListener('play', () => { began = true; }); await a.play(); a.currentTime = 42; await t.wait(300); t.check(began && a.currentTime >= 42 && a.duration > 100, 'at ' + a.currentTime + ' of ' + a.duration); a.pause(); });\ntest('picture', async t => { const p = await keepFile(new File(['x'], 'One.png', { type: 'image/png' })); const i = new Image(); i.src = await fileUrl(p.id); await i.decode(); t.same(i.naturalWidth, 4, 'wide'); });\ntest('words', async t => { t.same(await new File(['hello'], 'a.txt').text(), 'hello', 'words'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 3 && t.fine(), "{t:?}");
     // Looked for on the wrong screen.
     f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
     f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());

@@ -44,9 +44,23 @@
     try { const e = top().querySelector(what); if (e) return e; } catch { /* not a selector */ }
     throw new Error('There is no box called ' + quote(what) + ' to fill in. There are: ' + (l.map(e => label(e).trim().split('\n')[0] || e.placeholder || e.name).map(quote).join(', ') || 'none'));
   };
+  // A screen can take a moment to draw itself, so what isn't there yet is waited for.
+  const soon = async look => { for (let i = 0; i < 15; i++) { try { return look(); } catch { await wait(60); } } return look(); };
+  // A test makes its files up from a word or two. A song made that way never starts and a picture never shows, so those hold a real one: three silent minutes, a small blue square.
+  const song = () => { const n = 8000 * 180, b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer), t = (at, s) => [...s].forEach((c, i) => { b[at + i] = c.charCodeAt(0); }); t(0, 'RIFF'); v.setUint32(4, 36 + n, true); t(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); t(36, 'data'); v.setUint32(40, n, true); return b; };
+  const square = () => Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR42mMI7TgDRwzEcQCrghqRXsAT9gAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+  const Real = window.File;
+  window.File = class File extends Real {
+    constructor(parts, name, more) {
+      super(parts, name, more); if (this.size > 60) return;
+      const is = (type, ends) => this.type.startsWith(type) || (!this.type && ends.test(this.name));
+      const b = is('audio/', /\.(mp3|m4a|ogg|opus|flac|wav)$/i) ? song() : is('image/', /\.(png|jpe?g|webp|gif)$/i) && !/svg/.test(this.type) ? square() : null;
+      if (b) return new Real([b], name, more);
+    }
+  };
   const T = {
-    async tap(what, n) { const e = find(what, n); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
-    async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
+    async tap(what, n) { const e = await soon(() => find(what, n)); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
+    async fill(what, value) { const e = await soon(() => field(what)); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { const w = String(text).toLowerCase(); return D.body.innerText.toLowerCase().includes(w) || filled().some(v => v.toLowerCase().includes(w)); },
     async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
     async gone(text) { for (let i = 0; i < 15; i++) { if (!T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there.'); },

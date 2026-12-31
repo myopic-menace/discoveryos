@@ -110,6 +110,8 @@ user_pref("browser.aboutwelcome.enabled", false);
 user_pref("zen.welcome-screen.seen", true);
 user_pref("termsofuse.bypassNotification", true);
 user_pref("remote.active-protocols", 1);
+user_pref("media.autoplay.default", 0);
+user_pref("media.autoplay.blocking_policy", 0);
 "#;
 
 /// A browser with no window, being driven. Everything goes when it's dropped.
