@@ -812,7 +812,11 @@ fn full_marks(text: &str) -> String {
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
-    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
+    let word = |l: &str, w: &str| {
+        let t = l.trim_matches(['#', '*', ':', ' ', '`', '/']);
+        // FIND only as a heading: it's a likely word in an app.
+        t.eq_ignore_ascii_case(w) || w == "SEARCH" && l.trim_start().starts_with(['#', '*']) && t == "FIND"
+    };
     let fence = |l: &str| l.trim_start().starts_with("```");
     let text = &full_marks(text);
     let l: Vec<&str> = text.lines().collect();

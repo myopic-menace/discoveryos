@@ -395,6 +395,8 @@ fn an_edit_needs_no_code_block() {
     assert_eq!(out["t.js"], "1\ntwo\n3\n");
     assert!(out["tests-01.js"].contains("test('a'"));
     // The two words with a code block each.
+    let f2 = read_answer("### EDIT: t.js\n```js\n### FIND\ntwo\n### REPLACE\n2\n```\n", true);
+    assert_eq!(f2.edits, [("t.js".to_string(), vec![("two\n".to_string(), "2\n".to_string())])]);
     // Its beginning lost: the rest is taken all the same, and it is told.
     let w = read_answer(">>>>>>> REPLACE\n```\n\n### EDIT: t.js\n```js\n<<<<<<< SEARCH\none\n=======\n1\n```\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
     assert!(w.headless && w.tests.is_some());
