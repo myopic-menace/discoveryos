@@ -655,7 +655,14 @@ fn counted(steps: &[Step], why: &str) -> String {
         }
     }
     let l: Vec<String> = said.iter().filter(|x| x.1 > 2).map(|(w, n)| format!("\u{201c}{w}\u{201d} {n} times")).collect();
-    if l.is_empty() { String::new() } else { format!(". Counted: before that the test pressed {}", l.join(" and ")) }
+    if l.is_empty() {
+        return String::new();
+    }
+    // What the test saw itself after that and is there now: nothing got lost.
+    let now = why.split_once("On the screen: ").or_else(|| why.split_once("The window says: ")).map_or("", |x| x.1);
+    let was = steps[..at].iter().filter_map(|s| if let Step::See(w) = s { Some(w.as_str()) } else { None }).filter(|w| w.chars().any(|c| c.is_ascii_digit()) && now.split(" | ").any(|x| x == *w)).next_back();
+    let was = was.map(|w| format!(". That gave \u{201c}{w}\u{201d}, which the test saw itself (see {w}), and it is still there now, so nothing got lost. Is what the test expects right for exactly that many presses?")).unwrap_or_default();
+    format!(".\n  Counted: before that the test pressed {}, not more{}", l.join(" and "), if was.is_empty() { "." } else { &was })
 }
 
 /// Do a test: each time something should be seen, the app is opened as it was
@@ -865,7 +872,7 @@ mod tests {
         let (t, odd) = read_steps("test: add\npress Add\nfill Name = Milk\nsee Milk\ngone \"Nothing\"\nopen again\nsee Milk\n\nTest: two\nclick here\nsee x\n");
         assert!(t.len() == 2 && t[0].1.len() == 6 && odd == ["click here"], "{t:?} {odd:?}");
         let (five, _) = read_steps("test: five\npress Hat\npress Count\npress Count\npress Count\npress Count\nsee Row 5\npress Hat\nsee Done\n");
-        assert_eq!(counted(&five[0].1, "\"see Done\": it isn't there"), ". Counted: before that the test pressed \u{201c}Count\u{201d} 4 times");
+        assert_eq!(counted(&five[0].1, "\"see Done\": it isn't there. On the screen: Hat | Row 5 | Count"), ".\n  Counted: before that the test pressed \u{201c}Count\u{201d} 4 times, not more. That gave \u{201c}Row 5\u{201d}, which the test saw itself (see Row 5), and it is still there now, so nothing got lost. Is what the test expects right for exactly that many presses?");
         assert_eq!(counted(&t[0].1, "\"see Milk\": it isn't there"), "");
         // An app that keeps what was typed, if it was closed properly.
         let (mut kept, mut said) = (String::new(), Vec::new());
