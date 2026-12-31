@@ -1,6 +1,16 @@
 {
-  "version": "5.168",
+  "version": "5.169",
   "history": [
+    {
+      "version": "5.169",
+      "date": "2026-12-31",
+      "changes": [
+        "Pause a model download in Local AI and resume it from where it stopped. Settings › Models lists what is paused, with Resume and Remove, also after you closed Local AI or restarted the computer. Voices, picture makers and Forge's kits can be paused too",
+        "A paused download waits up to two months. Removing one frees its room on the drive at once",
+        "Forge checks more of what it builds: it can let time pass to test timers, try an Android app's home screen widget, and its last look over a finished app finds more real mistakes",
+        "Forge gets stuck less: it cuts short answers that only talk, tells the model when part of an answer didn't arrive, and helps it see when a test is wrong rather than the app"
+      ]
+    },
     {
       "version": "5.168",
       "date": "2026-12-30",
