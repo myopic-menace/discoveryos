@@ -832,13 +832,13 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
 /// Before the engine starts: put its half downloads in order, so that Get goes
 /// on with them.
 /// - It throws away those over an hour old when it starts. The ones begun in
-///   the last two weeks are marked as new.
+///   the last two months are marked as new, so that a paused one can wait.
 /// - A drive pulled out (or a power cut) can leave the note about one part
 ///   empty. The engine then fails on it at every try. That part is noted anew,
 ///   as is what was written in the last moments: it may not have reached the
 ///   drive.
 pub fn mend_downloads(engine: &Path) {
-    let two_weeks = std::time::Duration::from_secs(14 * 86_400);
+    let two_months = std::time::Duration::from_secs(60 * 86_400);
     let blobs = engine.join("blobs");
     let mut all: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for e in fs::read_dir(&blobs).into_iter().flatten().flatten() {
@@ -849,7 +849,7 @@ pub fn mend_downloads(engine: &Path) {
     for (blob, files) in all {
         let data = blobs.join(format!("{blob}-partial"));
         let begun = files.iter().filter_map(|f| fs::metadata(f).ok()?.created().ok()).min();
-        if begun.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > two_weeks) {
+        if begun.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > two_months) {
             continue; // the engine clears it away
         }
         if !mend(&data, &files) {
@@ -862,6 +862,17 @@ pub fn mend_downloads(engine: &Path) {
             if let Ok(f) = fs::File::options().write(true).open(f) {
                 let _ = f.set_modified(std::time::SystemTime::now());
             }
+        }
+    }
+}
+
+/// Throw away the pieces of a paused download. `files`: what the engine calls
+/// them (sha256:...). A finished file has another name, so it is never touched.
+pub fn drop_pieces(engine: &Path, files: &[String]) {
+    let ours: Vec<String> = files.iter().filter_map(|f| f.strip_prefix("sha256:")).filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|h| format!("sha256-{h}-partial")).collect();
+    for e in fs::read_dir(engine.join("blobs")).into_iter().flatten().flatten() {
+        if ours.iter().any(|o| e.file_name().to_string_lossy().starts_with(o.as_str())) {
+            let _ = fs::remove_file(e.path());
         }
     }
 }
@@ -1123,6 +1134,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn only_the_pieces_of_the_paused_one_go() {
+        let d = std::env::temp_dir().join(format!("dl-drop-{}", std::process::id()));
+        let b = d.join("blobs");
+        fs::create_dir_all(&b).unwrap();
+        let (x, y) = ("a".repeat(64), "b".repeat(64));
+        for n in [format!("sha256-{x}-partial"), format!("sha256-{x}-partial-0"), format!("sha256-{x}-partial-11"), format!("sha256-{x}"), format!("sha256-{y}-partial")] {
+            fs::write(b.join(n), "1").unwrap();
+        }
+        drop_pieces(&d, &[format!("sha256:{x}"), "sha256:".into(), "sha256:../../etc".into(), String::new()]);
+        let mut left: Vec<String> = fs::read_dir(&b).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [format!("sha256-{x}"), format!("sha256-{y}-partial")]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The person's own services over the TV hotspot (5.169): what they host here
+//! The person's own services over the TV hotspot (5.170): what they host here
 //! opens on a phone or tablet, each at an address that stays the same, with
 //! one start page to bookmark (http://10.42.0.1).
 //!

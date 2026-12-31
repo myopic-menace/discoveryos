@@ -10,7 +10,7 @@
 //! - Jellyfin is asked over its own port, so it doesn't matter whether it is
 //!   the package, a container or a store app.
 //! - Kiwix's books, when there are any, are at a steady address of their own
-//!   (5.169). They are served from here: Kiwix's own app doesn't have to be
+//!   (5.170). They are served from here: Kiwix's own app doesn't have to be
 //!   open, and another program that uses the same port isn't let through.
 
 use crate::bail;

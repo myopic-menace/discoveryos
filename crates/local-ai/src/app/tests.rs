@@ -1775,3 +1775,46 @@ fn an_answer_that_trips_leaves_the_window_usable() {
     let _ = a.messages_view();
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn a_paused_download_waits_with_its_resume_button() {
+    let mut a = app("paused");
+    a.prefs = Prefs::default();
+    let _ = a.update(Msg::PullNow("m:7b".into()));
+    assert!(a.pulling.is_some());
+    let _ = a.update(Msg::Pulled(PullEvent::File("sha256:aa".into())));
+    let _ = a.update(Msg::Pulled(PullEvent::Progress(30, 90)));
+    // The power goes now: it is known all the same.
+    let kept = ai::halves(&a.home);
+    assert!(kept.len() == 1 && kept[0].done == 30 && kept[0].files == ["sha256:aa"]);
+    let _ = a.update(Msg::Pulled(PullEvent::Progress(32, 90)));
+    let _ = a.update(Msg::PullPause);
+    assert!(a.pulling.as_ref().unwrap().3.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some(ai::STOPPED.into()))));
+    assert!(a.pulling.is_none() && a.notice.is_none());
+    assert_eq!(ai::halves(&a.home), [ai::Half { id: "m:7b".into(), done: 32, total: 90, files: vec!["sha256:aa".into()] }]);
+    // Resume goes on from there, and only that one is going.
+    let _ = a.update(Msg::PullNow("m:7b".into()));
+    assert!(a.pulling.as_ref().is_some_and(|p| (p.1, p.2) == (32, 90)) && a.halves.len() == 1);
+    // Offline for long: what came is kept, and it says so.
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some("The download couldn't reach ollama.com.".into()))));
+    assert!(a.notice.is_some() && a.halves.len() == 1);
+    // Pause pressed as it finished: it is finished.
+    let _ = a.update(Msg::PullNow("m:7b".into()));
+    let _ = a.update(Msg::PullPause);
+    let _ = a.update(Msg::Pulled(PullEvent::Done(None)));
+    assert!(a.halves.is_empty() && ai::halves(&a.home).is_empty());
+    // A name that doesn't exist leaves nothing behind.
+    let _ = a.update(Msg::PullNow("nope".into()));
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some("There's no model called nope.".into()))));
+    assert!(a.halves.is_empty());
+    // Removed: only once its pieces are gone. Got elsewhere: it isn't listed.
+    a.halves = vec![ai::Half { id: "x:1b".into(), done: 1, total: 2, files: Vec::new() }, ai::Half { id: "y".into(), done: 1, total: 2, files: Vec::new() }];
+    let _ = a.update(Msg::PullDropped("x:1b".into(), false));
+    assert_eq!(a.halves.len(), 2);
+    let _ = a.update(Msg::PullDropped("x:1b".into(), true));
+    a.scan_again = false;
+    let _ = a.update(Msg::Loaded(vec![Model { id: "y:latest".into(), ..Default::default() }]));
+    assert!(a.halves.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}

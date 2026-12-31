@@ -748,11 +748,11 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                 return Err(DRIVE_FULL.into());
             }
             if code != 0 {
-                return Err("The download didn't finish. Check the internet connection and press Get again; it carries on from where it stopped.".into());
+                return Err("The download didn't finish. Check the internet connection and try again; it carries on from where it stopped.".into());
             }
             if sha256(&file).as_deref() != Some(p.sha256) {
                 let _ = fs::remove_file(&file);
-                return Err(format!("{} didn't arrive whole, so it was thrown away. Press Get to try again. If this happens twice, its maker has replaced the file: look for a DiscoveryOS upgrade.", part_name(p)));
+                return Err(format!("{} didn't arrive whole, so it was thrown away. Try again. If this happens twice, its maker has replaced the file: look for a DiscoveryOS upgrade.", part_name(p)));
             }
             match &p.unpack {
                 Unpack::Keep(n) => {
@@ -912,7 +912,7 @@ fn unpack_with(file: &Path, into: &Path, strip: u8, keep: &[&str], skip: &[&str]
 }
 
 /// curl's 23: nothing more can be written there.
-pub(crate) const DRIVE_FULL: &str = "The drive is full, so the download stopped. Make room, then press Get again: it carries on from where it stopped.";
+pub(crate) const DRIVE_FULL: &str = "The drive is full, so the download stopped. Make room, then try again: it carries on from where it stopped.";
 
 /// One curl run, carrying on from what `to` already holds.
 pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> std::result::Result<i32, String> {
@@ -964,6 +964,11 @@ pub fn remove(home: &Path, key: &str) {
         let _ = fs::remove_file(root(home).join(".parts").join(part_name(p)));
     }
     let _ = fs::remove_dir_all(gone);
+}
+
+/// How much of a paused download waits to be gone on with.
+pub fn waiting(home: &Path, a: &Addon) -> u64 {
+    a.parts.iter().filter_map(|p| fs::metadata(root(home).join(".parts").join(part_name(p))).ok()).map(|m| m.len()).sum()
 }
 
 /// Is any of a kit here: unpacked, or a download that was stopped?

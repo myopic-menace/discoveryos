@@ -1,14 +1,24 @@
 {
-  "version": "5.169",
+  "version": "5.170",
   "history": [
     {
-      "version": "5.169",
+      "version": "5.170",
       "date": "2026-12-31",
       "changes": [
         "Your phone and tablet get a start page on the TV hotspot. Bookmark http://10.42.0.1 once, and everything you switch on shows up there, with what isn't running grayed out",
         "Kiwix works over the hotspot. Your books are there whenever it is on, without opening the Kiwix app",
         "Ground Control finds other services running on this computer, and you switch on the ones you want on the hotspot. Everything else stays blocked",
         "The TV hotspot works without Jellyfin too"
+      ]
+    },
+    {
+      "version": "5.169",
+      "date": "2026-12-31",
+      "changes": [
+        "Pause a model download in Local AI and resume it from where it stopped. Settings › Models lists what is paused, with Resume and Remove, also after you closed Local AI or restarted the computer. Voices, picture makers and Forge's kits can be paused too",
+        "A paused download waits up to two months. Removing one frees its room on the drive at once",
+        "Forge checks more of what it builds: it can let time pass to test timers, try an Android app's home screen widget, and its last look over a finished app finds more real mistakes",
+        "Forge gets stuck less: it cuts short answers that only talk, tells the model when part of an answer didn't arrive, and helps it see when a test is wrong rather than the app"
       ]
     },
     {

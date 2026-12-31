@@ -111,7 +111,7 @@ struct TvUi {
     /// The code for phones is shown, and what it was drawn from.
     show_code: bool,
     code: Option<(String, widget::svg::Handle)>,
-    /// What else runs here, for the hotspot's start page (5.169); looked for
+    /// What else runs here, for the hotspot's start page (5.170); looked for
     /// when this is unfolded, and again when asked.
     services: Option<Vec<discovery_core::tv_services::Service>>,
     looking: bool,

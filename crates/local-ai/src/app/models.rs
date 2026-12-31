@@ -86,16 +86,37 @@ impl App {
         let kind = KINDS.iter().position(|k| k.0 == self.model_filter);
         c = c.push(row![ui::named("pull-name", find), ui::choose(kinds, kind, |i| Msg::ModelFilter(KINDS[i].0))].spacing(8).align_y(Alignment::Center));
 
-        if let Some((id, done, total, _)) = &self.pulling {
+        if let Some((id, done, total, stop)) = &self.pulling {
             let part = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
             let name = of(id).map(|o| o.name.clone()).unwrap_or_else(|| id.clone());
-            let how = if *total > 0 && self.narrow() { format!("{:.0}%", part * 100.0) } else if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { "Starting\u{2026}".into() };
+            let pausing = stop.load(Ordering::Relaxed);
+            let how = if pausing { "Pausing\u{2026}".into() } else if *total > 0 && self.narrow() { format!("{:.0}%", part * 100.0) } else if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { "Starting\u{2026}".into() };
             c = c.push(section("Downloading", vec![Item::Row(
-                row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), icon_btn("media-playback-stop-symbolic", "Stop", false, Some(Msg::PullStop))].spacing(16).align_y(Alignment::Center).into(),
+                row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), icon_btn("media-playback-pause-symbolic", "Pause", false, (!pausing).then_some(Msg::PullPause))].spacing(16).align_y(Alignment::Center).into(),
             )]));
             if self.place.missing.is_some() {
                 c = c.push(body("The drive it goes to isn't connected. Connect it and the download goes on from there.").tone(Tone::Warn));
             }
+        }
+        let paused: Vec<Item<Msg>> = self
+            .halves
+            .iter()
+            .filter(|h| self.pulling.as_ref().is_none_or(|p| p.0 != h.id))
+            .map(|h| {
+                let part = if h.total > 0 { h.done as f32 / h.total as f32 } else { 0.0 };
+                let name = of(&h.id).map(|o| o.name.clone()).unwrap_or_else(|| h.id.clone());
+                let how = if h.total == 0 { String::new() } else if self.narrow() { format!("{:.0}%", part * 100.0) } else { format!("{} of {}", gb(h.done), gb(h.total)) };
+                let ask = sure(&format!("Remove {name}?"), "What has been downloaded so far is deleted.", "Remove", Msg::PullDrop(h.id.clone()));
+                let ends = row![
+                    icon_btn("media-playback-start-symbolic", "Resume", false, self.pulling.is_none().then(|| Msg::PullNow(h.id.clone()))),
+                    icon_btn("edit-delete-symbolic", "Remove", false, Some(ask))
+                ]
+                .spacing(4);
+                Item::Row(row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), ends].spacing(16).align_y(Alignment::Center).into())
+            })
+            .collect();
+        if !paused.is_empty() {
+            c = c.push(section("Paused", paused));
         }
         if let Some(m) = fetch {
             c = c.push(section("", vec![self.item(format!("Get \u{201c}{typed}\u{201d}"), if nothing { "It isn't on this list. Fetch it by that name from ollama.com." } else { "Fetch it by that name from ollama.com." }, Some(go("Get", Some(m))))]));
@@ -123,7 +144,8 @@ impl App {
                 .iter()
                 .filter(|l| self.fit(l.bytes) == fit)
                 .map(|l| {
-                    let end = if self.pulling.as_ref().is_some_and(|p| p.0 == l.id) {
+                    // Its buttons are above, under Downloading or Paused.
+                    let end = if self.pulling.as_ref().is_some_and(|p| p.0 == l.id) || self.halves.iter().any(|h| h.id == l.id) {
                         container(small("\u{2026}")).center_x(32).into()
                     } else if fit == Fit::TooBig {
                         Space::new().width(32).height(32).into()
@@ -167,7 +189,7 @@ impl App {
         let name = ai::offers().into_iter().find(|o| &o.id == id).map(|o| o.name).unwrap_or_else(|| id.clone());
         let hours = gb * 8.0 / 100.0 / 3.6; // at about 100 Mbit/s
         let long = if hours < 1.0 { "under an hour".to_string() } else { format!("{hours:.0} hour{}", if hours.round() == 1.0 { "" } else { "s" }) };
-        let mut c = column![body(format!("It's {gb:.0} GB: about {long} at 100 Mbit/s. You can go on using Local AI, and stop it any time."))].spacing(8);
+        let mut c = column![body(format!("It's {gb:.0} GB: about {long} at 100 Mbit/s. You can go on using Local AI, and pause it any time."))].spacing(8);
         if discovery_core::localai_index::metered() {
             c = c.push(body("You're on a metered connection, like a phone hotspot, so it uses that much of your data.").tone(Tone::Warn));
         }
