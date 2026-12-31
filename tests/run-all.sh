@@ -91,7 +91,7 @@ done
 echo "  ok"
 echo "== shell scripts"
 if command -v shellcheck >/dev/null; then
-    shellcheck build.sh tests/*.sh iso/profiledef.sh iso/airootfs/usr/lib/discovery/bin/* \
+    shellcheck build.sh tests/*.sh tools/jellyfin-holyarrs/*.sh iso/profiledef.sh iso/airootfs/usr/lib/discovery/bin/* \
         iso/airootfs/usr/share/discovery/target/etc/initcpio/post/discovery-publish \
         iso/airootfs/usr/lib/systemd/system-sleep/* iso/airootfs/usr/lib/NetworkManager/dispatcher.d/*
     shellcheck -s bash -e SC2148 iso/airootfs/usr/lib/initcpio/install/discovery iso/airootfs/etc/profile.d/discovery.sh

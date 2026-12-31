@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# Puts HolyArrs in Jellyfin as a tab, and has it download with the qBittorrent
+# store app. Everything is found by itself; the one thing asked for is a
+# password to make up. Safe to run again.
+#
+#   curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash
+#
+# To take it all away again (movies, shows and downloads stay):
+#   curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash -s -- --remove
+#
+# What it sets up:
+#   /opt/holyarrs                      HolyArrs itself, checked against the sum below
+#   /var/lib/holyarrs                  its settings
+#   /etc/systemd/system/holyarrs.service   runs it as you, reachable from this computer only
+#   <Jellyfin>/plugins/HolyArrs tab    the tab (source: plugin/ beside this file)
+#   qBittorrent's own settings         remote control on, for this computer only
+set -euo pipefail
+
+VERSION=1.4.26
+HOLYARRS_SUM=8a151b76c4b0bbcb6f1cef36f9b0c1fafe917e06f9de063a97f56b0a7c44ab08
+TAB_SUM_12=b16d3d7e6fb73688cc02c376b486408ba4e1c12b849190551d5a681451c18dda
+TAB_SUM_1011=9fbac6f5a31815ba134e5a50a145cb5b306cfdfb4fafb213125f8d25568633e6
+RELEASES="${HOLYARRS_RELEASES:-https://github.com/HolyArrs/HolyArrs/releases/download}"
+HERE="${TAB_FROM:-https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs}"
+QB=org.qbittorrent.qBittorrent
+QB_CONF="$HOME/.var/app/$QB/config/qBittorrent/qBittorrent.conf"
+APP=/opt/holyarrs
+DATA=/var/lib/holyarrs
+UNIT=/etc/systemd/system/holyarrs.service
+FIRST="$UNIT.d/first-run.conf"
+URL=http://127.0.0.1:6262/holyarrs
+
+say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
+note() { printf '  %s\n' "$*"; }
+die()  { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+qb_open() { local all; all=$(flatpak ps --columns=application 2>/dev/null || true); grep -qx "$QB" <<< "$all"; }
+
+# All in one function, so that a download cut short runs nothing.
+main() {
+[ "$(id -u)" -ne 0 ] || die "Run this as yourself, without sudo. It asks for your password when it needs it."
+[ "$(uname -m)" = x86_64 ] || die "This is made for ordinary PCs (x86_64)."
+for t in curl python3 sha256sum tar systemctl sudo; do command -v "$t" >/dev/null || die "$t is missing. Install it and run this again."; done
+
+# ---------------------------------------------------------------- Jellyfin
+systemctl cat jellyfin.service >/dev/null 2>&1 || die "Jellyfin's server wasn't found as part of the system, so nothing was changed. Tell Claude how you installed Jellyfin."
+sudo -v || die "This needs your password to go on. Nothing was changed."
+sudo systemctl start jellyfin.service || die "Jellyfin doesn't start on this computer, so nothing was changed. Tell Claude."
+ver=""
+for _ in $(seq 60); do
+    ver=$(curl -fsS -m 5 http://127.0.0.1:8096/System/Info/Public 2>/dev/null | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("Version") or d["version"])' 2>/dev/null) && break
+    sleep 1
+done
+case "$ver" in
+    12.*)    dll=jellyfin-12.dll;    sum=$TAB_SUM_12 ;;
+    10.11.*) dll=jellyfin-10.11.dll; sum=$TAB_SUM_1011 ;;
+    "") die "Jellyfin didn't answer at http://localhost:8096, so nothing was changed. Tell Claude." ;;
+    *) die "Your Jellyfin is version $ver, and the tab needs 10.11 or 12. Update your computer and run this again. Nothing was changed." ;;
+esac
+pid=$(systemctl show -p MainPID --value jellyfin.service)
+jf=""
+if [ "${pid:-0}" -gt 0 ]; then
+    # Where it was told to keep its data, if it was told.
+    jf=$(sudo cat "/proc/$pid/cmdline" | tr '\0' '\n' | awk 'n {print; exit} /^(--datadir|-d)$/ {n=1} sub(/^--datadir=/, "") {print; exit}')
+    [ -n "$jf" ] || jf=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n' | sed -n 's/^JELLYFIN_DATA_DIR=//p' | head -1)
+fi
+jf="${jf:-/var/lib/jellyfin}"
+sudo test -d "$jf/root/default" || die "Jellyfin's libraries weren't found in $jf. Open Jellyfin once and finish its setup, then run this again."
+jf_user=$(sudo stat -c %U:%G "$jf")
+
+work=$(mktemp -d)
+# shellcheck disable=SC2064
+trap "rm -rf '$work'" EXIT
+
+if [ "${1:-}" = "--remove" ]; then
+    sudo systemctl disable --now holyarrs.service 2>/dev/null || true
+    sudo rm -rf "$UNIT" "$UNIT.d" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"
+    sudo systemctl daemon-reload
+    sudo systemctl restart jellyfin.service
+    say "HolyArrs and its tab are gone. Your movies, shows and downloads are where they were."
+    note "qBittorrent still allows remote control from this computer: Tools, Preferences, WebUI turns it off."
+    return
+fi
+
+flatpak info "$QB" >/dev/null 2>&1 || die "The qBittorrent store app isn't installed, so nothing was changed. Install it, open it once, and run this again."
+
+# Jellyfin's own movie and show folders become HolyArrs's.
+# shellcheck disable=SC2024  # the list is meant to be ours
+sudo python3 -I - "$jf/root/default" > "$work/folders" <<'PY'
+import glob, os, sys
+import xml.etree.ElementTree as ET
+for lib in sorted(glob.glob(glob.escape(sys.argv[1]) + "/*/")):
+    kind = "movie" if glob.glob(glob.escape(lib) + "movies.collection") else "show" if glob.glob(glob.escape(lib) + "tvshows.collection") else None
+    options = os.path.join(lib, "options.xml")
+    if kind and os.path.exists(options):
+        for p in ET.parse(options).iterfind(".//PathInfos/MediaPathInfo/Path"):
+            if p.text and os.path.isdir(p.text):
+                print(kind, os.path.normpath(p.text), sep="\t")
+PY
+[ -s "$work/folders" ] || die "Jellyfin has no movie or show library yet, or its drive isn't connected. Add one in Jellyfin (Dashboard, Libraries), then run this again. Nothing was changed."
+
+say "Found Jellyfin, qBittorrent and these folders:"
+while IFS=$'\t' read -r kind folder; do note "$folder ($kind""s)"; done < "$work/folders"
+
+# New films are saved there as you.
+while IFS=$'\t' read -r _ folder; do
+    [ -w "$folder" ] && continue
+    sudo setfacl -m "u:$USER:rwx,d:u:$USER:rwx" "$folder" 2>/dev/null || true
+    [ -w "$folder" ] || die "You aren't allowed to save files in $folder, and that couldn't be changed. Nothing else was changed. Tell Claude."
+done < "$work/folders"
+
+# ---------------------------------------------------------------- HolyArrs
+fresh=1; sudo test -e "$DATA/.set-up" && fresh=0
+if [ "$fresh" = 1 ]; then
+    if curl -s -o /dev/null -m 3 http://127.0.0.1:6262/ && ! systemctl is-active -q holyarrs.service; then
+        die "Something else on this computer already uses HolyArrs's port (6262). Is HolyArrs running in Docker? Stop it and run this again. Nothing was changed."
+    fi
+    say "Make up a password for HolyArrs (at least 8 characters)."
+    note "Your name there will be: $USER"
+    while :; do
+        read -rsp "  Password: " pass < /dev/tty; echo
+        [ "${#pass}" -ge 8 ] || { note "That's shorter than 8 characters."; continue; }
+        read -rsp "  Once more: " again < /dev/tty; echo
+        [ "$pass" = "$again" ] && break
+        note "Those two weren't the same."
+    done
+    (umask 077; printf '%s' "$pass" > "$work/owner")
+    unset pass again
+fi
+
+say "Downloading HolyArrs $VERSION and the tab"
+name="holyarrs_${VERSION}_linux_amd64"
+curl -fL --progress-bar -o "$work/h.tar.gz" "$RELEASES/$VERSION/$name.tar.gz"
+echo "$HOLYARRS_SUM  $work/h.tar.gz" | sha256sum -c --quiet || die "The HolyArrs download isn't the file it should be. Nothing was changed."
+tar -xzf "$work/h.tar.gz" -C "$work"
+curl -fsSL -o "$work/tab.dll" "$HERE/built/$dll"
+echo "$sum  $work/tab.dll" | sha256sum -c --quiet || die "The tab's download isn't the file it should be. Nothing was changed."
+
+# ---------------------------------------------------------------- qBittorrent
+if [ "$fresh" = 1 ]; then
+    if qb_open; then
+        say "Close qBittorrent now: its menu File, then Exit."
+        note "(The window's X can leave it running.) This goes on by itself once it's closed."
+        while qb_open; do sleep 1; done
+    fi
+    # Its remote control, for this computer only, with a password nobody has to know.
+    mkdir -p "$(dirname "$QB_CONF")"
+    [ ! -e "$QB_CONF" ] || cp -p "$QB_CONF" "$QB_CONF.before-holyarrs"
+    python3 -I - "$QB_CONF" "$work" "$HOME" <<'PY'
+import base64, hashlib, os, re, secrets, socket, sys
+conf, work, home = sys.argv[1:]
+text = open(conf, encoding="utf-8").read() if os.path.exists(conf) else ""
+lines = text.splitlines()
+
+def find(section, key):
+    now = None
+    for i, l in enumerate(lines):
+        if l.startswith("["):
+            now = l.strip()
+        elif now == f"[{section}]" and l.split("=", 1)[0] == key:
+            return i
+def get(section, key, default=""):
+    i = find(section, key)
+    return default if i is None else lines[i].split("=", 1)[1]
+def put(section, key, value):
+    i = find(section, key)
+    if i is not None:
+        lines[i] = f"{key}={value}"
+        return
+    if f"[{section}]" not in lines:
+        lines.extend(([""] if lines else []) + [f"[{section}]"])
+    lines.insert(lines.index(f"[{section}]") + 1, f"{key}={value}")
+
+P = "Preferences"
+on = get(P, r"WebUI\Enabled") == "true"
+port = int(get(P, r"WebUI\Port", "8080")) if on else 0
+if not port:
+    # A port nothing else is on: 8080 is everybody's favourite.
+    for port in (18080, 18081, 18082, 18083):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)):
+                break
+    put(P, r"WebUI\Port", port)
+    put(P, r"WebUI\Address", "127.0.0.1")
+    put(P, r"WebUI\Enabled", "true")
+    put(P, r"WebUI\HTTPS\Enabled", "false")
+    put(P, r"WebUI\UseUPnP", "false")
+user = get(P, r"WebUI\Username").strip('"') or "admin"
+word = secrets.token_urlsafe(24)
+salt = os.urandom(16)
+key = hashlib.pbkdf2_hmac("sha512", word.encode(), salt, 100000, 64)
+put(P, r"WebUI\Username", user)
+put(P, r"WebUI\Password_PBKDF2", '"@ByteArray(%s:%s)"' % (base64.b64encode(salt).decode(), base64.b64encode(key).decode()))
+with open(conf + ".new", "w", encoding="utf-8", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
+    f.write("\n".join(lines) + "\n")
+os.replace(conf + ".new", conf)
+
+# Where it saves, as it is written there (Qt escapes letters outside ASCII).
+save = get("BitTorrent", r"Session\DefaultSavePath") or get(P, r"Downloads\SavePath") or os.path.join(home, "Downloads")
+save = re.sub(r"\\x([0-9a-fA-F]{1,4})", lambda m: chr(int(m[1], 16)), save.strip('"'))
+bound = get("BitTorrent", r"Session\Interface") or get("BitTorrent", r"Session\InterfaceAddress")
+for name, value in (("port", port), ("user", user), ("word", word), ("save", os.path.normpath(save)), ("bound", bound), ("on", "1" if on else "")):
+    with open(os.path.join(work, name), "w", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
+        f.write(str(value))
+PY
+    [ -z "$(cat "$work/on")" ] || note "qBittorrent's remote control was on already. It got a new password; the old settings are in $QB_CONF.before-holyarrs"
+
+    # A film is only kept once, not twice, when it is downloaded to the drive
+    # it will live on. So if the usual folder is on another drive, use one
+    # beside the first movie or show folder.
+    save=$(cat "$work/save"); mkdir -p "$save"
+    first=$(head -1 "$work/folders" | cut -f2)
+    if [ "$(stat -c %d "$save")" != "$(stat -c %d "$first")" ]; then
+        beside="$(dirname "$first")/HolyArrs downloads"
+        if mkdir -p "$beside" 2>/dev/null && [ "$(stat -c %d "$beside")" = "$(stat -c %d "$first")" ]; then save=$beside; fi
+    fi
+    note "Downloads for HolyArrs go to: $save"
+    may=$(flatpak info --show-permissions "$QB" | grep -E '^filesystems=' || true)
+    if ! grep -qE '(=|;)host(;|$)' <<< "$may"; then
+        flatpak override --user --filesystem="$save" "$QB"
+    fi
+
+    python3 -I - "$work" "$save" > "$work/setup.yaml" <<'PY'
+import json, sys
+work, save = sys.argv[1:]
+read = lambda n: open(f"{work}/{n}").read()
+folders = [l.split("\t", 1) for l in read("folders").splitlines()]
+# JSON is YAML too, and needs no care with odd folder names.
+print(json.dumps({
+    "version": 1,
+    "library_folders": [{"path": p, "kind": k} for k, p in folders],
+    "downloaders": [{
+        "name": "qBittorrent", "kind": "qbittorrent", "url": f"http://127.0.0.1:{read('port')}",
+        "username": read("user"), "secret": {"from_file": "/var/lib/holyarrs/first-run/word"}, "allow_local_network": True,
+        # The usual folder as well: a torrent added by hand in HolyArrs lands there.
+        "path_map": [{"theirs": p, "ours": p} for p in dict.fromkeys([save, read("save")])],
+    }],
+    "finish_setup": True,
+}, indent=1))
+PY
+fi
+
+# ---------------------------------------------------------------- the service
+say "Setting it up"
+sudo systemctl stop holyarrs.service 2>/dev/null || true
+sudo install -d "$APP"
+sudo install -m755 "$work/$name/holyarrs" "$APP/holyarrs"
+sudo install -d -m700 -o "$USER" -g "$(id -gn)" "$DATA"
+
+if [ "$fresh" = 1 ]; then
+    host=$(uname -n)
+    # It runs as you, so that it may save where you may, but it has no
+    # business with browsers, keys and other apps' data.
+    hide=""
+    for d in .ssh .gnupg .config .local .cache .var .mozilla .zen .thunderbird .claude; do
+        case "$save/$(cut -f2 "$work/folders" | tr '\n' '/')" in *"$HOME/$d/"*) ;; *) hide="$hide \"-$HOME/$d\"" ;; esac
+    done
+    check=on; [ -z "$(cat "$work/bound")" ] || check=off
+    sudo tee "$UNIT" >/dev/null <<EOF
+[Unit]
+Description=HolyArrs, the tab in Jellyfin
+After=network-online.target
+Wants=network-online.target
+$(cut -f2 "$work/folders" | while read -r f; do printf 'RequiresMountsFor="%s"\n' "${f//%/%%}"; done | sort -u | sed 's/^RequiresMountsFor=/WantsMountsFor=/')
+
+[Service]
+User=$USER
+Environment=HOLYARRS_ADDR=127.0.0.1:6262
+Environment=HOLYARRS_URL_BASE=/holyarrs
+Environment=HOLYARRS_TRUSTED_PROXIES=127.0.0.1
+Environment=HOLYARRS_ALLOWED_HOSTS=$host,$host.local
+Environment="HOLYARRS_SAVE_PATH=${save//%/%%}"
+# Off when qBittorrent is tied to a VPN: these checks wouldn't go through it.
+Environment=HOLYARRS_TRACKER_CHECK=$check
+ExecStart=$APP/holyarrs -config $DATA
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=$hide
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    sudo install -d -m700 -o "$USER" -g "$(id -gn)" "$DATA/first-run"
+    for f in owner word setup.yaml; do sudo install -m600 -o "$USER" -g "$(id -gn)" "$work/$f" "$DATA/first-run/$f"; done
+    sudo install -d "$UNIT.d"
+    sudo tee "$FIRST" >/dev/null <<EOF
+[Service]
+Environment="HOLYARRS_OWNER_NAME=$USER"
+Environment=HOLYARRS_OWNER_PASSWORD_FILE=$DATA/first-run/owner
+Environment=HOLYARRS_CONFIG_FILE=$DATA/first-run/setup.yaml
+EOF
+    # Opened now, so that HolyArrs finds it there.
+    setsid -f flatpak run "$QB" >/dev/null 2>&1 < /dev/null || true
+    port=$(cat "$work/port")
+    for _ in $(seq 30); do curl -s -o /dev/null -m 2 "http://127.0.0.1:$port/" && break; sleep 1; done
+fi
+
+wait_for() { for _ in $(seq 60); do curl -fs -o /dev/null -m 3 "$1" && return 0; sleep 1; done; return 1; }
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sudo systemctl daemon-reload
+sudo systemctl enable -q holyarrs.service
+sudo systemctl restart holyarrs.service
+if ! wait_for "$URL/readyz"; then
+    sudo journalctl -u holyarrs.service --since "$since" --no-pager -o cat | tail -15
+    die "HolyArrs didn't start. Copy the lines above to Claude."
+fi
+if [ "$fresh" = 1 ]; then
+    # Once only: from here on, what is changed in HolyArrs stays changed.
+    log=$(sudo journalctl -u holyarrs.service --since "$since" --no-pager -o cat | grep -i 'config file:' || true)
+    sudo rm -rf "$UNIT.d" "$DATA/first-run"
+    sudo touch "$DATA/.set-up"
+    sudo systemctl daemon-reload
+    sudo systemctl restart holyarrs.service
+    wait_for "$URL/readyz" || die "HolyArrs didn't start again. Copy this to Claude."
+    if ! grep -q ', 0 failed' <<< "$log"; then printf '%s\n' "$log"; note "HolyArrs didn't take all of that. Copy the lines above to Claude."; fi
+fi
+
+# ---------------------------------------------------------------- the tab
+sudo install -d -o "${jf_user%:*}" -g "${jf_user#*:}" "$jf/plugins" "$jf/plugins/HolyArrs tab"
+sudo install -m644 -o "${jf_user%:*}" -g "${jf_user#*:}" "$work/tab.dll" "$jf/plugins/HolyArrs tab/Jellyfin.Plugin.HolyArrsTab.dll"
+sudo systemctl stop jellyfin.service
+# Jellyfin only shows a new film right away if it watches the folder for it.
+while IFS= read -r -d '' lib; do
+    sudo sed -i 's|<EnableRealtimeMonitor>false<|<EnableRealtimeMonitor>true<|' "$(dirname "$lib")/options.xml"
+done < <(sudo find "$jf/root/default" -mindepth 2 -maxdepth 2 \( -name movies.collection -o -name tvshows.collection \) -print0)
+sudo systemctl start jellyfin.service
+if ! wait_for http://127.0.0.1:8096/holyarrs-tab.js; then
+    die "Jellyfin started without the tab. Copy this to Claude, with what this prints: sudo journalctl -u jellyfin -n 40"
+fi
+
+say "Done. Open Jellyfin and choose HolyArrs, beside Home and Favorites:"
+note "http://localhost:8096"
+note "Sign in there as $USER with the password you made up."
+}
+main "$@"
