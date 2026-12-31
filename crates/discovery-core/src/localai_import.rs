@@ -121,6 +121,15 @@ fn ollama_has(sha256: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Throw away what came of a paused one. What the engine has already stays: it
+/// clears that away itself when no model uses it.
+pub fn forget(imp: &Import) {
+    for f in &imp.files {
+        let _ = fs::remove_file(staging().join(&f.sha256));
+    }
+    let _ = fs::remove_dir(staging());
+}
+
 fn staging() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join(".cache/discovery/model-import")
@@ -140,7 +149,7 @@ fn upload(file: &Path, sha256: &str, stop: &AtomicBool) -> std::result::Result<(
         if stop.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Stopped.".into());
+            return Err(crate::localai::STOPPED.into());
         }
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -153,7 +162,7 @@ fn upload(file: &Path, sha256: &str, stop: &AtomicBool) -> std::result::Result<(
         Ok(())
     } else {
         let e = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ").to_string();
-        Err(if e.to_lowercase().contains("no space") || e.contains("507") { "Ollama's drive is full. Remove a model you don't use, or make room, then press Get again.".into() } else { format!("Ollama didn't take the model's file ({e}). Press Get to try again.") })
+        Err(if e.to_lowercase().contains("no space") || e.contains("507") { "Ollama's drive is full. Remove a model you don't use, or make room, then try again.".into() } else { format!("Ollama didn't take the model's file ({e}). Try again.") })
     }
 }
 
@@ -162,9 +171,9 @@ fn upload(file: &Path, sha256: &str, stop: &AtomicBool) -> std::result::Result<(
 pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
     if imp.split() || !imp.needs.is_empty() {
         match ollama_version() {
-            None => return Err("Local AI's engine (Ollama) isn't answering. Restart the computer, then press Get again.".into()),
+            None => return Err("Local AI's engine (Ollama) isn't answering. Restart the computer, then try again.".into()),
             Some(v) if too_old(&v, &imp.needs) || imp.split() && version_of(&v).is_some_and(|n| n < SPLIT_SINCE) => {
-                return Err(format!("This model needs a newer Ollama than this computer has ({v}). Install the updates, then press Get again."));
+                return Err(format!("This model needs a newer Ollama than this computer has ({v}). Install the updates, then try again."));
             }
             _ => {}
         }
@@ -183,7 +192,7 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
     // The drive with the models can be pulled out on the way. What came waits
     // in the home folder, and goes over once the drive is back: asked while it
     // is away, the engine would seem to have none of it.
-    let drive_back = || if crate::localai_place::missing_now().is_none() || crate::localai_place::wait_back(stop) { Ok(()) } else { Err("Stopped.".to_string()) };
+    let drive_back = || if crate::localai_place::missing_now().is_none() || crate::localai_place::wait_back(stop) { Ok(()) } else { Err(crate::localai::STOPPED.to_string()) };
     for f in &imp.files {
         drive_back()?;
         if !ollama_has(&f.sha256) {
@@ -193,17 +202,17 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
                 let url = imp.url(f);
                 let code = util::download_carrying_on(&part, 5, true, || crate::localai_addons::fetch(&url, &part, stop, &mut |n| progress(before + n.min(f.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
                 if stop.load(Ordering::Relaxed) {
-                    return Err("Stopped.".into());
+                    return Err(crate::localai::STOPPED.into());
                 }
                 if code == 23 {
                     return Err(crate::localai_addons::DRIVE_FULL.into());
                 }
                 if code != 0 {
-                    return Err("The download couldn't reach Hugging Face. When the computer is online again, press Get: it carries on where it stopped.".into());
+                    return Err("The download couldn't reach Hugging Face. When the computer is online again, try once more: it carries on where it stopped.".into());
                 }
                 if crate::localai_addons::sha256(&part).as_deref() != Some(f.sha256.as_str()) {
                     let _ = fs::remove_file(&part);
-                    return Err(format!("{} didn't arrive whole, so it was thrown away. Press Get to try again.", f.name()));
+                    return Err(format!("{} didn't arrive whole, so it was thrown away. Try again.", f.name()));
                 }
             }
             drive_back()?;
@@ -223,16 +232,20 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
     }
     let _ = fs::remove_dir(&dir);
     drive_back()?;
-    let mut err = None;
+    let (mut err, mut made) = (None, false);
     let r = crate::localai::stream_lines(&format!("{}/api/create", crate::localai::OLLAMA), &[], &imp.create_body(id), stop, &mut |line| {
         let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
         if let Some(e) = v["error"].as_str() {
             err = Some(e.to_string());
         }
+        made |= v["status"] == "success";
     });
+    if err.is_none() && !made && stop.load(Ordering::Relaxed) {
+        return Err(crate::localai::STOPPED.into());
+    }
     if err.is_some() || r.is_err() {
         if let Some(w) = crate::localai_place::missing_now() {
-            return Err(format!("{w} Then press Get again: nothing has to be downloaded twice."));
+            return Err(format!("{w} Then try again: nothing has to be downloaded twice."));
         }
     }
     if let Some(e) = err {

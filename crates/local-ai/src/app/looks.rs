@@ -730,6 +730,8 @@ fn draw_every_screen() {
     let getting = |a: &mut App| a.pulling = Some(("gemma4:12b".into(), 3_100_000_000, 9_000_000_000, Default::default()));
     all.push(("lib-usual".into(), lib(|_| {}), None));
     all.push(("lib-getting".into(), lib(getting), Some(Msg::ModelOpen("qwen4:35b-a3b".into()))));
+    let paused = |a: &mut App| a.halves = vec![ai::Half { id: "gemma4:12b".into(), done: 3_100_000_000, total: 9_000_000_000, files: Vec::new() }, ai::Half { id: "hf.co/someone/A-Model-With-A-Very-Long-Name:Q4".into(), ..Default::default() }];
+    all.push(("lib-paused".into(), lib(paused), None));
     all.push(("lib-ask".into(), lib(|_| {}), Some(Msg::Pull("mistral-5-nano:95b-a7b".into()))));
     all.push(("lib-name".into(), lib(|_| {}), Some(Msg::PullName("phi9:14b".into()))));
     all.push(("lib-found".into(), lib(|_| {}), Some(Msg::PullName("gemma".into()))));

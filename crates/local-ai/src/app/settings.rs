@@ -545,13 +545,14 @@ impl App {
             let getting = self.addon.as_ref().map(|a| a.0 == "pictures").unwrap_or(false) && self.addon_model.as_deref() == Some(m.key.as_str());
             let more = m.bytes_more(&self.home) + addons::picture_engine_more(&self.home);
             let right: Element<Msg> = if getting {
-                btn("Stop", Some(Msg::AddonStop))
+                btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
             } else if here && m.key == cur {
                 row![symbol("object-select-symbolic", 16, Tone::Good), bold("In use").tone(Tone::Good)].spacing(5).align_y(Alignment::Center).into()
             } else if here {
                 row![go("Use", Some(Msg::PicUse(m.key.clone()))), quiet("Remove", Some(sure(&format!("Remove {}?", m.name), "To use it again it has to be downloaded again.", "Remove", Msg::PicRemove(m.key.clone()))))].spacing(4).align_y(Alignment::Center).into()
             } else {
-                go(format!("Get \u{00b7} {}", gb(more)), self.addon.is_none().then(|| Msg::PicGet(m.key.clone())))
+                let got = addons::waiting(&self.home, &addons::pictures_for(&m));
+                go(if got > 0 { format!("Resume \u{00b7} {} left", gb(more.saturating_sub(got))) } else { format!("Get \u{00b7} {}", gb(more)) }, self.addon.is_none().then(|| Msg::PicGet(m.key.clone())))
             };
             let tag = small(m.tag.clone()).tone(Tone::Accent);
             let facts = if here { format!("{} on this computer", gb(m.bytes())) } else if more < m.bytes() { format!("{} more to download (shares {} with what's here)", gb(more), gb(m.bytes() - more)) } else { format!("{} to download", gb(more)) };
@@ -586,6 +587,11 @@ impl App {
         c.into()
     }
 
+    /// Pause was pressed, and it is on its way to a stop.
+    fn pausing_addon(&self) -> bool {
+        self.addon.as_ref().is_some_and(|a| a.3.load(Ordering::Relaxed))
+    }
+
     /// An add-on's card: what it is, its size, and Get, its progress, or Remove.
     pub(super) fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(8);
@@ -593,9 +599,14 @@ impl App {
         let right: Element<Msg> = if ready {
             row![body("Ready").tone(Tone::Good), btn("Remove", Some(sure(&format!("Remove {name}?"), "To use it again it has to be downloaded again.", "Remove", Msg::AddonRemove(key))))].spacing(10).align_y(Alignment::Center).into()
         } else if self.addon.as_ref().map(|a| a.0 == key).unwrap_or(false) {
-            btn("Stop", Some(Msg::AddonStop))
+            btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
         } else {
-            go(format!("Get \u{00b7} {}", gb(bytes)), self.addon.is_none().then_some(Msg::AddonGet(key)))
+            let got = match key {
+                "voice" => addons::waiting(&self.home, &addons::voice()),
+                "phone" => addons::waiting(&self.home, &addons::phone()),
+                _ => 0,
+            };
+            go(if got > 0 { "Resume".to_string() } else { format!("Get \u{00b7} {}", gb(bytes)) }, self.addon.is_none().then_some(Msg::AddonGet(key)))
         };
         col = col.push(ui::beside(self.narrow(), column![bold(name), small(what)].spacing(3).width(Length::Fill).into(), Some(right)));
         if let Some((k, done, total, _)) = &self.addon {
@@ -619,7 +630,7 @@ impl App {
         let gone = |ask: &str| sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key));
         let mut col = Column::new().spacing(8);
         let right: Element<Msg> = if going.is_some() {
-            btn("Stop", Some(Msg::AddonStop))
+            btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
         } else if addons::ready(&self.home, key) {
             row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
         } else {
@@ -628,7 +639,7 @@ impl App {
                 _ => Msg::AddonGet(key),
             };
             let begun = addons::begun(&self.home, &a);
-            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Carry on \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
+            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Resume \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
             let mut r = Row::new().spacing(8).align_y(Alignment::Center);
             if begun {
                 r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));

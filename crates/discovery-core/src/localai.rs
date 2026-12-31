@@ -2004,9 +2004,11 @@ pub fn models_folder() -> PathBuf {
 /// Before a download of about `bytes`: is there room for it (and 2 GB to
 /// spare)? Asked first, as Strata does, so a long download never fails at
 /// 95% on a full drive. Unknown free space never holds a download back.
-pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), String> {
+/// `own` is how much of this one came before it was paused, and `others` how
+/// much the other paused ones left in the folder.
+pub fn room_to_download(bytes: u64, own: u64, others: u64, folder: &Path) -> std::result::Result<(), String> {
     // What an earlier, stopped try left here is there already.
-    let bytes = bytes.saturating_sub(half_downloaded(folder));
+    let bytes = bytes.saturating_sub(half_downloaded(folder).map_or(own, |all| all.saturating_sub(others)));
     let free = util::free_bytes(folder).or_else(|_| util::free_bytes(folder.parent().unwrap_or(Path::new("/"))));
     match free {
         Ok(free) if free < bytes + (2 << 30) => Err(format!(
@@ -2018,11 +2020,35 @@ pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), St
     }
 }
 
-/// How much of a stopped download is kept, for Get again to go on with.
-fn half_downloaded(folder: &Path) -> u64 {
+/// How much of stopped downloads is kept, to go on with. None: can't be seen.
+fn half_downloaded(folder: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     let part = |n: &str| n.ends_with("-partial") || n.ends_with(".part");
-    fs::read_dir(folder.join("blobs")).into_iter().flatten().flatten().filter(|e| part(&e.file_name().to_string_lossy())).filter_map(|e| e.metadata().ok()).map(|m| m.blocks() * 512).sum()
+    let all = fs::read_dir(folder.join("blobs")).ok()?;
+    Some(all.flatten().filter(|e| part(&e.file_name().to_string_lossy())).filter_map(|e| e.metadata().ok()).map(|m| m.blocks() * 512).sum())
+}
+
+/// A download that isn't finished: paused, or cut short by the computer being
+/// switched off or a lost connection. Its pieces stay on the drive; this is
+/// what Settings › Models shows of it, and goes on from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Half {
+    pub id: String,
+    /// Bytes that came, and in all (0 as long as it isn't known).
+    pub done: u64,
+    pub total: u64,
+    /// The files it is made of, as the engine calls them (sha256:...), so that
+    /// their pieces can be thrown away.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+pub fn halves(home: &Path) -> Vec<Half> {
+    load_json(&data_dir(home).join("downloads.json")).unwrap_or_default()
+}
+
+pub fn save_halves(home: &Path, all: &[Half]) {
+    let _ = serde_json::to_vec(all).map(|t| util::write_atomic(&data_dir(home).join("downloads.json"), &t, 0o600));
 }
 
 /// Was it only the connection that failed (rather than the model or the drive)?
@@ -2035,23 +2061,31 @@ fn lost_connection(low: &str) -> bool {
 fn pull_words(e: &str, id: &str) -> String {
     let low = e.to_lowercase();
     if low.contains("couldn't connect") {
-        "Local AI isn't running. It starts by itself in a moment, then press Get again; if not, restart the computer.".into()
+        "Local AI isn't running. It starts by itself in a moment, then try again; if not, restart the computer.".into()
     } else if low.contains("file does not exist") || low.contains("not found") {
         format!("There's no model called {id}.")
     } else if low.contains("newer version of ollama") {
-        "This model is newer than the engine on this computer. Install the updates in Ground Control, then press Get again.".into()
+        "This model is newer than the engine on this computer. Install the updates in Ground Control, then try again.".into()
     } else if low.contains("no space") {
-        "The drive is full, so the download stopped. Remove a model you don't use, or make room, then press Get again.".into()
+        "The drive is full, so the download stopped. Remove a model you don't use, or make room, then try again: it carries on where it stopped.".into()
     } else if low.contains("digest mismatch") {
-        "The model arrived damaged, so it was thrown away. Press Get to try again.".into()
+        "The model arrived damaged, so it was thrown away. Try again.".into()
     } else if lost_connection(&low) {
-        "The download couldn't reach ollama.com. When the computer is online again, press Get: it carries on where it stopped.".into()
+        "The download couldn't reach ollama.com. When the computer is online again, try once more: it carries on where it stopped.".into()
     } else {
         e.to_string()
     }
 }
 
+/// What `pull` ends with when it was asked to stop.
+pub const STOPPED: &str = "Stopped.";
+
 pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
+    pull_naming(id, stop, progress, &mut |_| {})
+}
+
+/// The same, and `file` hears the name of each file it is made of.
+pub fn pull_naming(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64), file: &mut dyn FnMut(&str)) -> std::result::Result<(), String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || ":._-/".contains(c)) {
         return Err("That isn't a model name.".into());
     }
@@ -2061,7 +2095,7 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
     if let Some(imp) = offers().into_iter().find(|o| o.id == id).and_then(|o| o.import) {
         return crate::localai_import::import(id, &imp, stop, progress);
     }
-    pull_from(OLLAMA, id, 5, stop, progress)?;
+    pull_from(OLLAMA, id, 5, stop, progress, file)?;
     // Ollama doesn't wait for the drive: a power cut soon after left a model
     // that was listed and had holes in it, which Get never looks at again.
     util::settle_all();
@@ -2072,11 +2106,14 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
 /// computer slept, the Wi-Fi changed) doesn't end it: Ollama keeps what it
 /// has, so it is asked again after `pause_secs`, for about two and a half
 /// minutes once the download was under way (5.148).
-fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
+fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64), file: &mut dyn FnMut(&str)) -> std::result::Result<(), String> {
     let body = json!({ "model": id, "stream": true });
     let (mut idle, mut under_way) = (0, false);
+    // Each file of it: how much came, and its size. Told together, so that a
+    // small one at the end doesn't make it look as if it began anew.
+    let mut files: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
     loop {
-        let mut err = None;
+        let (mut err, mut whole) = (None, false);
         let mut moved = false;
         // The part being fetched, and how much of it was there at first.
         let mut part = (String::new(), 0u64);
@@ -2085,17 +2122,23 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
             if let Some(e) = v["error"].as_str() {
                 err = Some(e.to_string());
             }
+            whole |= v["status"] == "success";
             if let (Some(c), Some(t)) = (v["completed"].as_u64(), v["total"].as_u64()) {
                 let digest = v["digest"].as_str().unwrap_or("");
+                if files.insert(digest.to_string(), (c, t)).is_none() {
+                    file(digest);
+                }
                 if part.0 != digest {
                     part = (digest.to_string(), c);
                 }
                 moved |= c > part.1;
-                progress(c, t);
+                progress(files.values().map(|f| f.0).sum(), files.values().map(|f| f.1).sum());
             }
         });
         let e = match (err, r) {
             (Some(e), _) | (None, Err(e)) => e,
+            // Paused: curl was stopped, which is no error.
+            (None, Ok(_)) if !whole && stop.load(Ordering::Relaxed) => return Err(STOPPED.into()),
             (None, Ok(_)) => return Ok(()),
         };
         idle = if moved { 0 } else { idle + 1 };
@@ -2111,7 +2154,7 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
                 return Err(w);
             }
             if !crate::localai_place::wait_back(stop) {
-                return Ok(());
+                return Err(STOPPED.into());
             }
             idle = 0;
             continue;
@@ -2121,7 +2164,7 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
         }
         for _ in 0..pause_secs * 10 {
             if stop.load(Ordering::Relaxed) {
-                return Ok(());
+                return Err(STOPPED.into());
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -5468,10 +5511,10 @@ mod tests {
         fs::write(d.join("blobs/sha256-aa-partial"), vec![7u8; 3 << 20]).unwrap();
         fs::write(d.join("blobs/sha256-aa-partial-0"), "{}").unwrap();
         fs::write(d.join("blobs/sha256-bb"), vec![7u8; 1 << 20]).unwrap();
-        assert!((3 << 20..4 << 20).contains(&half_downloaded(&d)));
+        assert!((3 << 20..4 << 20).contains(&half_downloaded(&d).unwrap()));
         // Made as large as it will be, but only what came counts.
         fs::File::create(d.join("blobs/sha256-cc-partial")).unwrap().set_len(1 << 40).unwrap();
-        assert!(half_downloaded(&d) < 4 << 20);
+        assert!(half_downloaded(&d).unwrap() < 4 << 20 && half_downloaded(&d.join("none")).is_none());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -5580,16 +5623,57 @@ mod tests {
         // Under way, then offline for a while, then back.
         let (base, srv) = serve(vec![some, lost, lost, lost, "{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"status\":\"success\"}\n"]);
         let mut seen = Vec::new();
-        pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c)).unwrap();
+        pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c), &mut |_| ()).unwrap();
         srv.join().unwrap();
         assert_eq!(seen, [1, 5, 9]);
+        // Two files count together, and each is named once.
+        let (base, srv) = serve(vec!["{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"digest\":\"b\",\"completed\":1,\"total\":2}\n{\"digest\":\"b\",\"completed\":2,\"total\":2}\n{\"status\":\"success\"}\n"]);
+        let (mut seen, mut named) = (Vec::new(), Vec::new());
+        pull_from(&base, "m", 0, &stop, &mut |c, t| seen.push((c, t)), &mut |f| named.push(f.to_string())).unwrap();
+        srv.join().unwrap();
+        assert_eq!((seen, named), (vec![(9, 9), (10, 11), (11, 11)], vec!["a".to_string(), "b".into()]));
+        // Paused on the way: it isn't taken for a finished one.
+        let (base, srv) = serve(vec!["{\"digest\":\"a\",\"completed\":5,\"total\":9}\n"]);
+        let pause = AtomicBool::new(false);
+        let r = pull_from(&base, "m", 0, &pause, &mut |_, _| pause.store(true, Ordering::Relaxed), &mut |_| ());
+        srv.join().unwrap();
+        assert_eq!(r.unwrap_err(), STOPPED);
         // Offline from the start: said soon. No such model: said at once.
         let (base, srv) = serve(vec![lost, lost]);
-        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| ()).unwrap_err().contains("online again"));
+        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ()).unwrap_err().contains("online again"));
         srv.join().unwrap();
         let (base, srv) = serve(vec!["{\"error\":\"pull model manifest: file does not exist\"}\n"]);
-        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| ()).unwrap_err().contains("no model called m"));
+        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ()).unwrap_err().contains("no model called m"));
         srv.join().unwrap();
+    }
+
+    /// With a real Ollama running, and internet: a download is paused three
+    /// times, and each time goes on from what it had.
+    #[test]
+    #[ignore]
+    fn a_real_download_is_paused_and_goes_on() {
+        let id = std::env::var("PULL").unwrap_or_else(|_| "qwen2.5:0.5b".into());
+        let (mut had, mut named) = (0, Vec::new());
+        for round in 1..=3u64 {
+            let stop = AtomicBool::new(false);
+            let (mut first, mut last) = (None, (0, 0));
+            let r = pull_naming(&id, &stop, &mut |c, t| {
+                first.get_or_insert(c);
+                last = (c, t);
+                if c > t / 5 * round && t > 1_000_000 {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }, &mut |f| named.push(f.to_string()));
+            println!("round {round}: from {first:?} to {last:?}, {r:?}");
+            assert_eq!(r.unwrap_err(), STOPPED);
+            assert!(first.unwrap() >= had / 10 * 9, "it began again");
+            had = last.0;
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        let mut first = None;
+        pull_naming(&id, &AtomicBool::new(false), &mut |c, t| { first.get_or_insert((c, t)); }, &mut |_| ()).unwrap();
+        println!("last round from {first:?}; files {named:?}");
+        assert!(first.unwrap().0 >= had / 10 * 9);
     }
 
     /// A stand-in Ollama: one tool call (calculate), then an answer.
@@ -6105,8 +6189,8 @@ mod tests {
 
     #[test]
     fn downloads_check_room_first_and_errors_read_plainly() {
-        assert!(room_to_download(1 << 20, Path::new("/")).is_ok());
-        let e = room_to_download(u64::MAX / 4, Path::new("/")).unwrap_err();
+        assert!(room_to_download(1 << 20, 0, 0, Path::new("/")).is_ok());
+        let e = room_to_download(u64::MAX / 4, 0, 0, Path::new("/")).unwrap_err();
         assert!(e.contains("isn't room") && e.contains("GB free"));
         assert_eq!(pull_words("pull model manifest: file does not exist", "x:1b"), "There's no model called x:1b.");
         assert!(pull_words("Get \"https://registry.ollama.ai/v2/\": dial tcp: lookup registry.ollama.ai: no such host", "x").contains("carries on"));

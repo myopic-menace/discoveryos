@@ -464,7 +464,10 @@ pub enum Msg {
     PullName(String),
     Pull(String),
     Pulled(PullEvent),
-    PullStop,
+    PullPause,
+    /// A paused download that isn't wanted any more, and whether its pieces went.
+    PullDrop(String),
+    PullDropped(String, bool),
     Place(place::PlaceMsg),
     Forge(forge::ForgeMsg),
     Movies(movies::MoviesMsg),
@@ -723,6 +726,8 @@ pub enum Msg {
 #[derive(Debug, Clone)]
 pub enum PullEvent {
     Progress(u64, u64),
+    /// One of the files it is made of.
+    File(String),
     Done(Option<String>),
 }
 
@@ -924,6 +929,9 @@ pub struct App {
     pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
+    /// Downloads that aren't finished, as kept on the drive: the paused ones,
+    /// and the one that is going (so that nothing is lost with the power).
+    halves: Vec<ai::Half>,
     place: place::Place,
     forge: forge::Forge,
     movies: movies::Movies,
@@ -1134,6 +1142,7 @@ impl App {
             pull_ask: None,
             pull_name: String::new(),
             pulling: None,
+            halves: Vec::new(),
             place: Default::default(),
             forge: Default::default(),
             movies: Default::default(),
@@ -1227,6 +1236,7 @@ impl App {
         a.chat.temporary = false;
         a.unsent = ai::load_unsent(&a.home);
         a.take_unsent();
+        a.halves = ai::halves(&a.home);
         // Super + Shift + A opens Local AI from anywhere: added once, the first time it opens.
         if !a.prefs.shortcut_added && !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             if discovery_core::setup::add_shortcut(&a.home, &["Super", "Shift"], "a", "local-ai").is_ok() {
@@ -2030,6 +2040,15 @@ impl App {
         }
     }
 
+    /// Write down how far the download that is going has come.
+    fn keep_half(&mut self) {
+        let Some(p) = &self.pulling else { return };
+        if let Some(h) = self.halves.iter_mut().find(|h| h.id == p.0) {
+            (h.done, h.total) = (p.1, p.2);
+            ai::save_halves(&self.home, &self.halves);
+        }
+    }
+
     fn mind_awake(&mut self) {
         let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy());
         // Looked at again now and then: the charger may have been pulled out.
@@ -2118,6 +2137,7 @@ impl App {
         }
         if let Some(p) = &self.pulling {
             p.3.store(true, Ordering::Relaxed);
+            self.keep_half();
         }
         if let Some(a) = &self.addon {
             a.3.store(true, Ordering::Relaxed);
@@ -2349,6 +2369,12 @@ impl App {
                 if self.prefs.offline { m.retain(|model| !model.online); }
                 self.models = m;
                 self.loaded = true;
+                // Got in another way since.
+                let (had, going) = (self.halves.len(), self.pulling.as_ref().map(|p| p.0.clone()));
+                self.halves.retain(|h| going.as_ref() == Some(&h.id) || !self.models.iter().any(|m| !m.online && (m.id == h.id || m.id == format!("{}:latest", h.id))));
+                if self.halves.len() != had {
+                    ai::save_halves(&self.home, &self.halves);
+                }
                 self.room = ai::model_room();
                 self.run_room = ai::run_room();
                 if self.chat.msgs.is_empty() && self.chat.model.is_empty() {
@@ -3219,19 +3245,37 @@ impl App {
                 }
                 let id = id.trim().to_string();
                 // Known size: make sure it fits before starting.
-                if let Some(o) = ai::offers().into_iter().find(|o| o.id == id) {
-                    if let Err(e) = ai::room_to_download((o.gb * 1e9) as u64, &ai::models_folder()) {
+                let offers = ai::offers();
+                // Those Local AI fetches itself wait in the home folder.
+                let apart = |id: &str| offers.iter().any(|o| o.id == id && o.import.is_some());
+                let half = self.halves.iter().find(|h| h.id == id).cloned();
+                if let Some(o) = offers.iter().find(|o| o.id == id) {
+                    let own = half.as_ref().filter(|_| o.import.is_none()).map_or(0, |h| h.done);
+                    let others = self.halves.iter().filter(|h| h.id != id && !apart(&h.id)).map(|h| h.done).sum();
+                    if let Err(e) = ai::room_to_download((o.gb * 1e9) as u64, own, others, &ai::models_folder()) {
                         self.notice = Some(e);
                         return Task::none();
                     }
                 }
                 let stop = Arc::new(AtomicBool::new(false));
-                self.pulling = Some((id.clone(), 0, 0, stop.clone()));
+                // The bar goes on from where it was.
+                let (done, total) = half.as_ref().map_or((0, 0), |h| (h.done, h.total));
+                self.pulling = Some((id.clone(), done, total, stop.clone()));
+                if half.is_none() {
+                    self.halves.push(ai::Half { id: id.clone(), ..Default::default() });
+                }
+                self.keep_half();
+                if cfg!(test) {
+                    return Task::none();
+                }
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
-                    let r = caught(|| ai::pull(&id, &stop, &mut |c, t| {
+                    let tx3 = tx.clone();
+                    let r = caught(|| ai::pull_naming(&id, &stop, &mut |c, t| {
                         let _ = tx2.unbounded_send(PullEvent::Progress(c, t));
+                    }, &mut |f| {
+                        let _ = tx3.unbounded_send(PullEvent::File(f.to_string()));
                     })).unwrap_or_else(|| Err(TRIPPED.into()));
                     let _ = tx.unbounded_send(PullEvent::Done(r.err()));
                 });
@@ -3241,24 +3285,37 @@ impl App {
                 if let Some(p) = &mut self.pulling {
                     p.1 = c;
                     p.2 = t;
+                    // Written down every twentieth, in case the power goes.
+                    if self.halves.iter().any(|h| h.id == p.0 && (h.total != t || c < h.done || c - h.done > t / 20)) {
+                        self.keep_half();
+                    }
+                }
+            }
+            Msg::Pulled(PullEvent::File(f)) => {
+                if let Some(h) = self.pulling.as_ref().and_then(|p| self.halves.iter_mut().find(|h| h.id == p.0)).filter(|h| !h.files.contains(&f)) {
+                    h.files.push(f);
+                    self.keep_half();
                 }
             }
             Msg::Pulled(PullEvent::Done(err)) => {
                 let stopped = self.pulling.as_ref().map(|p| p.3.load(Ordering::Relaxed)).unwrap_or(false);
+                self.keep_half();
                 let id = self.pulling.take().map(|p| p.0).unwrap_or_default();
-                if err.is_none() {
+                if err.is_none() || stopped {
                     self.pull_name.clear();
                 }
+                // Finished, or nothing came of it: there is nothing to go on with.
+                let stays = |h: &ai::Half| err.as_ref().is_some_and(|e| stopped || (h.done > 0 && !e.contains("thrown away")));
+                self.halves.retain(|h| h.id != id || stays(h));
+                ai::save_halves(&self.home, &self.halves);
                 // A file in the drop folder may have waited for it.
                 drop::kick(&self.home);
-                if self.away && err.is_none() && !stopped {
+                if self.away && err.is_none() {
                     self.tell("Your model is ready", &id);
                 }
                 match (err, stopped) {
                     // In a closed window `step` tells it instead.
                     (Some(e), false) => self.notice = Some(e),
-                    // Ollama keeps what came: Get again picks it up.
-                    (_, true) => self.notice = Some("Download stopped. Press Get again to carry on where it left off.".into()),
                     _ => {}
                 }
                 return self.load_models();
@@ -3266,9 +3323,39 @@ impl App {
             Msg::Place(m) => return self.update_place(m),
             Msg::Forge(m) => return self.update_forge(m),
             Msg::Movies(m) => return self.update_movies(m),
-            Msg::PullStop => {
+            Msg::PullPause => {
                 if let Some(p) = &self.pulling {
                     p.3.store(true, Ordering::Relaxed);
+                }
+            }
+            Msg::PullDrop(id) => {
+                let Some(h) = self.halves.iter().find(|h| h.id == id).filter(|_| self.pulling.as_ref().is_none_or(|p| p.0 != id)) else { return Task::none() };
+                let import = ai::offers().into_iter().find(|o| o.id == id).and_then(|o| o.import);
+                // The engine's pieces belong to its own account: that takes the password.
+                let files = h.files.clone();
+                return Task::perform(
+                    async move {
+                        std::thread::spawn(move || match import {
+                            _ if cfg!(test) => true,
+                            Some(i) => {
+                                discovery_core::localai_import::forget(&i);
+                                true
+                            }
+                            None if files.is_empty() => true,
+                            None => std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "drop"]).args(files).output().is_ok_and(|o| o.status.success()),
+                        })
+                        .join()
+                        .unwrap_or_default()
+                    },
+                    move |ok| Msg::PullDropped(id.clone(), ok),
+                );
+            }
+            Msg::PullDropped(id, ok) => {
+                // Without the password it stays as it was.
+                if ok && self.pulling.as_ref().is_none_or(|p| p.0 != id) {
+                    self.halves.retain(|h| h.id != id);
+                    ai::save_halves(&self.home, &self.halves);
+                    return self.read_place();
                 }
             }
             Msg::RemoveModel(id) => {
