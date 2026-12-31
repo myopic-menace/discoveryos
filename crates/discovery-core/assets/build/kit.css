@@ -37,6 +37,8 @@ svg.icon{width:1.35em;height:1.35em;flex:none;fill:none;stroke:currentColor;stro
 .btn:disabled{opacity:.45;cursor:default}
 .round{width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:var(--soft);display:grid;place-items:center}
 .round:hover{background:var(--fill)}
+.round.active,.round.on,.round[aria-pressed=true]{background:var(--tint);color:var(--mark)}
+.btn.active,.btn[aria-pressed=true]{background:var(--tint);color:var(--mark)}
 /* Buttons side by side never touch, in whatever they were put. */
 div:where(:has(>.btn+.btn)){display:flex;flex-wrap:wrap;gap:10px}
 .buttons{display:flex;flex-wrap:wrap;gap:10px}

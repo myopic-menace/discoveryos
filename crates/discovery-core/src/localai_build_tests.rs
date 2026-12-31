@@ -339,6 +339,11 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // A picture that isn't there is told, one by another name is found.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => buttons(iconButton('shuffle', 'Shuffle', () => {}), iconButton('loop', 'Repeat', () => {}), iconButton('unicorn', 'Magic', () => {})) });\n".into());
+    f.insert("tests-01.js".into(), "test('there', async t => { await t.tap('Shuffle'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.looks.len() == 1 && t.looks[0].contains("no picture called \u{201c}unicorn\u{201d}"), "{t:?}");
     // Looked for on the wrong screen.
     f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
     f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());

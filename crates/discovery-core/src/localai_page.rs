@@ -294,6 +294,7 @@ const READ: &str = r#"(() => {
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
   const behind = e => { for (let p = e; p; p = p.parentElement) { const s = getComputedStyle(p); if (s.backgroundImage !== 'none' || s.position === 'absolute' && p !== e) return null; const c = rgb(s.backgroundColor); if (c.length < 4 || c[3] > 0.95) return c; if (c[3] > 0) return null; } return [255, 255, 255]; };
   if (!document.body || (document.body.innerText.trim() === '' && !document.querySelector('canvas,svg,img,input,button,video'))) return JSON.stringify(['The page is empty: nothing shows on it.']);
+  if (window.noPicture?.size) { out.push('There is no picture called ' + [...window.noPicture].map(n => '“' + n + '”').join(', ') + ': every one of those shows the same stand-in. Take a name from the list of icon(\'name\'), or words.'); window.noPicture.clear(); }
   let pale = 0, cut = 0;
   const boxes = [];
   for (const e of document.querySelectorAll('body *')) {
