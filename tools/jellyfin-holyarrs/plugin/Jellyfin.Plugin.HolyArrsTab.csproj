@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One build for each Jellyfin line: 12 (.NET 10) and 10.11 (.NET 9). -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>1.0.0.0</Version>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <DebugType>none</DebugType>
+    <JellyfinVersion Condition="'$(TargetFramework)' == 'net10.0'">12.0.0</JellyfinVersion>
+    <JellyfinVersion Condition="'$(TargetFramework)' == 'net9.0'">10.11.0</JellyfinVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Jellyfin.Controller" Version="$(JellyfinVersion)" ExcludeAssets="runtime" />
+    <EmbeddedResource Include="tab.js" LogicalName="tab.js" />
+  </ItemGroup>
+</Project>
