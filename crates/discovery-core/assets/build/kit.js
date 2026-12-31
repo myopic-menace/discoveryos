@@ -3,6 +3,8 @@
 // window that may be replaced, so an app's own name for something never clashes.
 (() => {
   const K = window, D = document;
+  // A browser writes "null" on the screen for nothing, and [object ...] for a list.
+  for (const n of ['append', 'prepend', 'replaceChildren']) { const own = Element.prototype[n]; Element.prototype[n] = function (...kids) { return own.apply(this, kids.flat(9).filter(k => k !== null && k !== undefined && k !== false && k !== true)); }; }
   const put = (e, kids) => { for (const k of kids.flat(9)) if (k !== null && k !== undefined && k !== false && k !== true) e.append(k instanceof Node ? k : String(k)); return e; };
   const h = (tag, props, ...kids) => {
     const e = D.createElement(tag);
