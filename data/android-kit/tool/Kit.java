@@ -266,14 +266,17 @@ public class Kit {
             for (var d : found.getDiagnostics()) {
                 if (d.getKind() != javax.tools.Diagnostic.Kind.ERROR) continue;
                 String where = "";
+                Path f = null;
                 if (d.getSource() != null) {
-                    Path f = Path.of(d.getSource().toUri());
+                    f = Path.of(d.getSource().toUri());
                     f = f.startsWith(copies) ? Path.of("src").resolve(copies.relativize(f)) : dir.relativize(f);
                     where = f + ":" + d.getLineNumber() + ": ";
                 }
                 b.append(where).append(d.getMessage(Locale.ENGLISH).replaceAll("\\n\\s*", "\n  ")).append('\n');
                 if (d.getSource() != null) {
-                    String[] l = d.getSource().getCharContent(true).toString().split("\n", -1);
+                    // The line as the app has it, not as the copy with another clock does.
+                    Path own = dir.resolve(f);
+                    String[] l = (Files.exists(own) ? Files.readString(own) : d.getSource().getCharContent(true).toString()).split("\n", -1);
                     int n = (int) d.getLineNumber() - 1;
                     if (n >= 0 && n < l.length) b.append("  > ").append(l[n].strip()).append('\n');
                 }
