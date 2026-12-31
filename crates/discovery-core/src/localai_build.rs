@@ -1520,14 +1520,19 @@ impl Work<'_> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
         let room = room_of(&self.model) * 45 / 100;
-        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let own = if p.kind.web() { " (What `leaving` was given runs before every redraw.)" } else { "" };
+        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). First of each, \"a_person\": what somebody does in the app, step by step, and what they then see or lose. What nobody would notice isn't one: how tidy the code is, a listener too many, two places that do the same, an old value nothing reads any more.{own} No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
         // Written down line by line, a model looks at each and needn't think
         // it over for ten minutes first.
         let asked = json!({ "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "object", "properties": { "asks": { "type": "string", "maxLength": 120 }, "how": { "type": "string", "maxLength": 160 }, "works": { "type": "boolean" } }, "required": ["asks", "how", "works"] } });
-        let pieces = shape["properties"]["pieces"].take();
+        let mut pieces = shape["properties"]["pieces"].take();
+        pieces["items"]["properties"]["a_person"] = json!({ "type": "string", "maxLength": 300 });
+        if let Some(l) = pieces["items"]["required"].as_array_mut() {
+            l.push(json!("a_person"));
+        }
         shape["properties"] = json!({ "asked": asked, "pieces": pieces });
         shape["required"] = json!(["asked", "pieces"]);
         let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], false, Some(&shape), "Checking that nothing you asked for is missing")?;

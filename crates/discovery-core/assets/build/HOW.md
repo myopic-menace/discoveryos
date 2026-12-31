@@ -21,7 +21,7 @@ chart({type:'line' or 'bar', points:[{label:'Mon', value:3}], goal:5, unit:' g',
 Days are text like '2026-12-29': today(), addDays(day, -7), daysBetween(a, b), lastDays(7) (oldest first), niceDate(day) ('Today', 'Fri, Dec 25'), niceTime(ms). mmss(seconds) gives '3:05'.
 Big files (books, songs, pictures) are not for save(): const [f] = await pickFiles('.pdf,audio/*', many); const info = await keepFile(f, {title:'x'}) gives {id,name,type,size,added,title}; keptFiles() lists them all; await fileUrl(id) for <img> or <audio>; await fileBlob(id) then .text() or .arrayBuffer(); forgetFile(id). All of these need await.
 saveAs('list.txt', text) hands the person a file. dialog(...elements) is a bare pop-up window; call .close() on what it returns.
-icon('name'): home add back next close check list chart calendar clock settings search edit trash heart star book music play pause forward rewind photo folder file download upload bell person people grid more drop food walk sun moon money pin undo phone tag help.
+icon('name'): home add back next close check list chart calendar clock settings search edit trash heart star book music play pause forward rewind photo folder file download upload bell person people grid more drop food walk sun moon money pin undo phone tag help shuffle repeat refresh stop volume mute minus lock eye filter sort share copy link info warning camera mic send globe. A button that is on or off: class 'active' while it is on.
 A menu to back up and bring back everything the person entered is there already.
 
 HOW IT SHOULD FEEL
