@@ -11,7 +11,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash -s -- --remove
 #
 # What it sets up:
-#   /opt/holyarrs                      HolyArrs itself, checked against the sum below
+#   /var/lib/holyarrs-app              HolyArrs itself, checked against the sum below
+#                                      (DiscoveryOS keeps /opt and /usr read-only)
 #   /var/lib/holyarrs                  its settings
 #   /etc/systemd/system/holyarrs.service   runs it as you, reachable from this computer only
 #   <Jellyfin>/plugins/HolyArrs tab    the tab (source: plugin/ beside this file)
@@ -34,7 +35,7 @@ HERE="${TAB_FROM:-https://raw.githubusercontent.com/myopic-menace/discoveryos/ma
 QB=org.qbittorrent.qBittorrent
 QB_CONF="$HOME/.var/app/$QB/config/qBittorrent/qBittorrent.conf"
 JF=org.jellyfin.JellyfinServer
-APP=/opt/holyarrs
+APP=/var/lib/holyarrs-app
 DATA=/var/lib/holyarrs
 UNIT=/etc/systemd/system/holyarrs.service
 FIRST="$UNIT.d/first-run.conf"
@@ -200,6 +201,12 @@ while IFS=$'\t' read -r _ folder; do
     [ -w "$folder" ] || die "You aren't allowed to save files in $folder, and that couldn't be changed. Nothing else was changed. Tell Claude."
 done < "$work/folders"
 
+# Everything is written below these. Asked now, before anything is changed.
+for d in "${APP%/*}" "${DATA%/*}" "${UNIT%/*}" "$jf"; do
+    probe=$(sudo mktemp -p "$d" .holyarrs.XXXXXX 2>/dev/null) || die "$d can't be written to on this computer, so nothing was changed. Tell Claude."
+    sudo rm -f "$probe"
+done
+
 # ---------------------------------------------------------------- HolyArrs
 fresh=1; sudo test -e "$DATA/.set-up" && fresh=0
 if [ "$fresh" = 1 ]; then
@@ -243,7 +250,9 @@ if [ "$fresh" = 1 ]; then
     fi
     # Its remote control, for this computer only, with a password nobody has to know.
     mkdir -p "$(dirname "$QB_CONF")"
-    [ ! -e "$QB_CONF" ] || cp -p "$QB_CONF" "$QB_CONF.before-holyarrs"
+    # Kept from the first run: after one that was cut short, this isn't theirs any more.
+    first_time=1; [ ! -e "$QB_CONF.before-holyarrs" ] || first_time=0
+    [ "$first_time" = 0 ] || [ ! -e "$QB_CONF" ] || cp -p "$QB_CONF" "$QB_CONF.before-holyarrs"
     python3 -I - "$QB_CONF" "$work" "$HOME" <<'PY'
 import base64, hashlib, os, re, secrets, socket, sys
 conf, work, home = sys.argv[1:]
@@ -301,17 +310,14 @@ for name, value in (("port", port), ("user", user), ("word", word), ("save", os.
     with open(os.path.join(work, name), "w", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
         f.write(str(value))
 PY
-    [ -z "$(cat "$work/on")" ] || note "qBittorrent's remote control was on already. It got a new password; the old settings are in $QB_CONF.before-holyarrs"
+    [ -z "$(cat "$work/on")" ] || [ "$first_time" = 0 ] || note "qBittorrent's remote control was on already. It got a new password; the old settings are in $QB_CONF.before-holyarrs"
 
-    # A film is only kept once, not twice, when it is downloaded to the drive
-    # it will live on. So if the usual folder is on another drive, use one
-    # beside the first movie or show folder.
-    save=$(cat "$work/save"); mkdir -p "$save"
-    first=$(head -1 "$work/folders" | cut -f2)
-    if [ "$(stat -c %d "$save")" != "$(stat -c %d "$first")" ]; then
-        beside="$(dirname "$first")/HolyArrs downloads"
-        if mkdir -p "$beside" 2>/dev/null && [ "$(stat -c %d "$beside")" = "$(stat -c %d "$first")" ]; then save=$beside; fi
-    fi
+    # Its own folder, beside the first movie or show folder: on the same drive
+    # a film is only kept once, not twice, and it doesn't get mixed up with
+    # what qBittorrent's usual folder holds.
+    save="$(dirname "$(head -1 "$work/folders" | cut -f2)")/HolyArrs downloads"
+    mkdir -p "$save" 2>/dev/null || sudo install -d -o "$USER" -g "$(id -gn)" "$save" 2>/dev/null || true
+    if [ ! -w "$save" ]; then save=$(cat "$work/save"); mkdir -p "$save"; fi
     note "Downloads for HolyArrs go to: $save"
     may=$(flatpak info --show-permissions "$QB" | grep -E '^filesystems=' || true)
     if ! grep -qE '(=|;)host(;|$)' <<< "$may"; then
