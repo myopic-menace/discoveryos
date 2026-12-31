@@ -584,7 +584,7 @@ impl std::fmt::Debug for Tried {
 }
 
 /// Which test it is: "Test “name”", without what went wrong in it.
-fn which(words: &str) -> &str {
+pub(crate) fn which(words: &str) -> &str {
     words.split_once('\u{201d}').map_or(words, |x| x.0)
 }
 
