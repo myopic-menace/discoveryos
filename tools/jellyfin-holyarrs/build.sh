@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 box=$(command -v podman || command -v docker)
-# shellcheck disable=SC2086  # several words on purpose
+# shellcheck disable=SC2086,SC2016  # several words on purpose; the $ are for in there
 "$box" run --rm --network host ${BUILD_ARGS:-} -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -v "$PWD/plugin:/from:ro" -v "$PWD/built:/built" mcr.microsoft.com/dotnet/sdk:10.0 bash -euc '
   cp -r /from /tmp/p && cd /tmp/p
   for t in net10.0 net9.0; do dotnet build -c Release -f "$t" -o "/tmp/$t" -v quiet --nologo; done
