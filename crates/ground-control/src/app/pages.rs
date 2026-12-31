@@ -628,6 +628,9 @@ impl App {
             for (what, value) in [("Wi-Fi name", h.name.clone()), ("Password", h.password.clone()), ("Address for the Jellyfin app", tv::typed_address())] {
                 rows.push(self.item(what, "", Some(copyable(value).into())));
             }
+            if s.kiwix {
+                rows.push(self.item("Address for Kiwix", "For a phone's or tablet's browser. It stays the same, so bookmark it.", Some(copyable(tv::kiwix_address()).into())));
+            }
             if let Some((_, code)) = &self.tv.code {
                 rows.push(self.item("Code for phones and tablets", "Scan it with the camera to join without typing.", Some(plain(if self.tv.show_code { "Hide" } else { "Show" }, Some(Msg::TvCode)))));
                 if self.tv.show_code {

@@ -31,6 +31,8 @@ networkmanager
 # Hands out addresses on a hotspot this computer makes (5.168); without it
 # NetworkManager can't start one
 dnsmasq
+# Kiwix's books over that hotspot (5.169), and for Local AI
+kiwix-tools
 wireless-regdb
 bluez
 firewalld

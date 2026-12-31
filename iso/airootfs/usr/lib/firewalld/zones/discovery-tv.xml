@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <zone target="ACCEPT">
   <short>TV hotspot</short>
-  <description>The Wi-Fi this computer makes for a TV (discovery tv). Devices on it may get an address, look up names, find Jellyfin and play from it. Nothing else on this computer can be reached. A network cable's internet is passed on, as NetworkManager does for every hotspot.</description>
+  <description>The Wi-Fi this computer makes for a TV (discovery tv). Devices on it may get an address, look up names, find Jellyfin and play from it, and read Kiwix's books (served by discovery tv itself at port 42080, whatever else uses 8080 here). Nothing else on this computer can be reached. A network cable's internet is passed on, as NetworkManager does for every hotspot.</description>
   <rule priority="32767">
     <reject/>
   </rule>
@@ -10,4 +10,5 @@
   <service name="dns"/>
   <port port="8096" protocol="tcp"/>
   <port port="7359" protocol="udp"/>
+  <forward-port port="8080" protocol="tcp" to-port="42080"/>
 </zone>

@@ -6923,6 +6923,9 @@ fn tv_cmd(rest: &[String]) -> Result<u8> {
         println!("  Wi-Fi name:  {}", h.name);
         println!("  Password:    {}", h.password);
         println!("  In the TV's Jellyfin app, if it isn't found by itself: {}", tv::typed_address());
+        if st.kiwix {
+            println!("  Kiwix, in a phone's or tablet's browser: {}", tv::kiwix_address());
+        }
     }
     println!(
         "Jellyfin: {}",

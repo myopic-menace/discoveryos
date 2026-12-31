@@ -106,7 +106,7 @@ fn tv_looks(on: bool, devices: usize, show_code: bool) -> TvUi {
     hotspot.password = "tavogedumeko".into();
     let radio = tv::Radio { dev: "wlan0".into(), hotspot: true, five: true, on_wifi: Some("A neighbour's network with a long name".into()) };
     let mut t = TvUi { open: true, show_code, ..TvUi::default() };
-    t.take(tv::State { radio: Some(radio), hotspot: Some(hotspot), on, devices, watching: false, jellyfin: tv::Jellyfin::Running("den".into()) });
+    t.take(tv::State { radio: Some(radio), hotspot: Some(hotspot), on, devices, watching: false, jellyfin: tv::Jellyfin::Running("den".into()), kiwix: on });
     t
 }
 

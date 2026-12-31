@@ -9,6 +9,9 @@
 //! - Its address is always the same, so the TV has to be told only once.
 //! - Jellyfin is asked over its own port, so it doesn't matter whether it is
 //!   the package, a container or a store app.
+//! - Kiwix's books, when there are any, are at a steady address of their own
+//!   (5.169). They are served from here: Kiwix's own app doesn't have to be
+//!   open, and another program that uses the same port isn't let through.
 
 use crate::bail;
 use crate::util::{self, Result};
@@ -27,6 +30,10 @@ const ZONE_FILE: &str = "/usr/lib/firewalld/zones/discovery-tv.xml";
 pub const ADDRESS: &str = "10.42.0.1";
 const NET: &str = "10.42.0.";
 const PORT: u16 = 8096;
+/// The port of Kiwix's address, and where the books really are: the hotspot's
+/// firewall zone leads the first to the second.
+const KIWIX: u16 = 8080;
+const KIWIX_INSIDE: u16 = 42080;
 const UNIT: &str = "jellyfin.service";
 const SERVER_APP: &str = "org.jellyfin.JellyfinServer";
 const AWAKE: &str = "discovery-tv-awake";
@@ -37,6 +44,11 @@ pub const FIRST_NAME: &str = "DiscoveryOS TV";
 /// What is typed on the TV when its app doesn't find the server by itself.
 pub fn typed_address() -> String {
     format!("http://{ADDRESS}:{PORT}")
+}
+
+/// Kiwix's address for a phone's or tablet's browser: a bookmark that stays right.
+pub fn kiwix_address() -> String {
+    format!("http://{ADDRESS}:{KIWIX}")
 }
 
 /// A Wi-Fi chip.
@@ -79,6 +91,8 @@ pub struct State {
     pub devices: usize,
     pub watching: bool,
     pub jellyfin: Jellyfin,
+    /// Kiwix's books can be read over it now.
+    pub kiwix: bool,
 }
 
 /// Why it can't be switched on.
@@ -258,6 +272,7 @@ pub fn state() -> State {
     let mut s = State { radio: radio(), hotspot: mine.map(|(uuid, _)| details(&uuid)), on: dev.is_some(), jellyfin: jellyfin(), ..State::default() };
     if let Some(d) = dev {
         s.devices = devices(&d);
+        s.kiwix = TcpStream::connect_timeout(&SocketAddr::from(([10, 42, 0, 1], KIWIX_INSIDE)), Duration::from_millis(300)).is_ok();
         s.watching = plays(&ask(&["ss", "-Htn", "state", "established"]));
     }
     s
@@ -390,6 +405,10 @@ fn stay_awake() {
 /// Runs beside the hotspot: returns when it is off, and switches it off when
 /// no device was on it for so many minutes.
 pub fn watch(minutes: u64) -> Result<()> {
+    // Ends with this program, as the whole unit does.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        std::thread::spawn(move || crate::library::share(&home, ADDRESS, KIWIX_INSIDE));
+    }
     let (mut seen, mut missed) = (Instant::now(), 0);
     loop {
         match find() {

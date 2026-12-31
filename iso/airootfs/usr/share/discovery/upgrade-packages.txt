@@ -7,3 +7,4 @@ orca
 espeak-ng
 xorg-xrdb
 dnsmasq
+kiwix-tools
