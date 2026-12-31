@@ -1,6 +1,15 @@
 {
-  "version": "5.170",
+  "version": "5.171",
   "history": [
+    {
+      "version": "5.171",
+      "date": "2026-12-31",
+      "changes": [
+        "Forge gets stuck less. When it tries out an app it is making, it presses what you would press, waits for a screen that is still drawing, and really plays songs",
+        "Forge's last look over a finished app keeps to what you would notice yourself",
+        "Apps made by Forge have 20 more pictures for their buttons, such as shuffle, repeat, share and camera, and show which button is on"
+      ]
+    },
     {
       "version": "5.170",
       "date": "2026-12-31",
