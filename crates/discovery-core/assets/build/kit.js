@@ -137,6 +137,8 @@
   // ---- screens
   let all = [], now = null, given, past = [], after = [];
   const say = e => { console.error(e); throw e; };
+  // A page meant to be given something, opened by its button in the menu.
+  const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
   const draw = () => {
     for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
     const s = all.find(x => x.id === now); if (!s) return;
@@ -153,13 +155,14 @@
     }
     if (!past.length) head.append(iconButton('more', 'More', menu));
     for (const b of D.querySelectorAll('#nav button')) b.dataset.id === (s.under || s.id) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
-    try { const r = s.draw(el, given); if (r instanceof Node) el.append(r); else if (Array.isArray(r)) put(el, r); else if (r && r.then) r.then(x => { if (el.isConnected && x instanceof Node) el.append(x); else if (el.isConnected && Array.isArray(x)) put(el, x); }).catch(say); } catch (e) { say(e); }
+    try { const r = s.draw(el, given); if (r instanceof Node) el.append(r); else if (Array.isArray(r)) put(el, r); else if (r && r.then) r.then(x => { if (el.isConnected && x instanceof Node) el.append(x); else if (el.isConnected && Array.isArray(x)) put(el, x); }).catch(e => say(bare(s, e))); } catch (e) { say(bare(s, e)); }
   };
   const go = (to, data) => { const s = all.find(x => x.id === to); if (!s) throw new Error('There is no screen "' + to + '". There are: ' + all.map(x => x.id).join(', ')); if (s.hidden || s.under) past.push([now, given]); else past = []; now = to; given = data; draw(); D.getElementById('main').scrollTop = 0; };
   const back = () => { const p = past.pop(); if (p) { [now, given] = p; draw(); } };
   const redraw = () => { const m = D.getElementById('main'), y = m ? m.scrollTop : 0; draw(); if (m) m.scrollTop = y; };
   const leaving = f => after.push(f);
-  const addScreen = s => { const i = all.findIndex(x => x.id === s.id); if (i >= 0) all[i] = s; else all.push(s); };
+  // A title made of what the page is given: it can't be one in the menu.
+  const addScreen = s => { if (typeof s.title === 'function' && s.title.length && !s.under && s.hidden === undefined) s.hidden = true; const i = all.findIndex(x => x.id === s.id); if (i >= 0) all[i] = s; else all.push(s); };
   const start = first => {
     const name = D.title;
     D.getElementById('app')?.remove();

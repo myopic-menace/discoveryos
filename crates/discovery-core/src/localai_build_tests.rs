@@ -305,6 +305,26 @@ fn a_real_app_is_changed() {
     eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
 }
 
+/// With DISCOVERY_PAGE_BROWSER: a page that is only opened from another one
+/// isn't in the menu when its title shows it, and is told of when not.
+#[test]
+#[ignore = "needs a browser"]
+fn a_page_of_another_page_is_not_in_the_menu() {
+    let home = std::env::temp_dir().join(format!("forge-menu-{}", std::process::id()));
+    let p = Project { id: "app-menu".into(), name: "Songs".into(), ..Default::default() };
+    let app = |title: &str| {
+        let mut f = Files::new();
+        f.insert("a-screen.js".into(), "addScreen({ id: 'albums', name: 'Albums', icon: 'folder', draw: () => list(['Hits'], a => ({ title: a, onclick: () => go('album', { album: a }) })) });\naddScreen({ id: 'b', name: 'More', icon: 'music', draw: () => empty('x') });\n".into());
+        f.insert("b-screen.js".into(), format!("addScreen({{ id: 'album', name: 'Album', icon: 'music', {title} draw(el, d) {{ el.append(d.album + ' is open'); }} }});\n"));
+        f.insert("tests-01.js".into(), "test('opens', async t => { await t.tap('Hits'); await t.see('Hits is open'); await t.tap('Back'); await t.see('Albums'); });\n".into());
+        try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap()
+    };
+    let t = app("title: d => d.album,");
+    assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
+    let t = app("");
+    assert!(t.broken.iter().any(|b| b.contains("needs under:")), "{t:?}");
+}
+
 /// With the guides unpacked in DISCOVERY_TRY_OUT: an app that goes by one
 /// has its look and ready pieces, and stays whole when the guide is removed.
 #[test]
