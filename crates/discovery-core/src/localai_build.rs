@@ -881,6 +881,17 @@ fn hunks(body: &str) -> Vec<(String, String)> {
     if let Some((f, Some(r))) = at {
         out.push((f, r));
     }
+    // Each side in a code block of its own: only what is in it counts.
+    let bare = |t: &str| -> Option<String> {
+        let (head, rest) = t.trim_start_matches('\n').split_once('\n')?;
+        let end = rest.trim_end().strip_suffix("```").filter(|r| r.is_empty() || r.ends_with('\n'))?;
+        (head.starts_with("```") && !end.contains("```")).then(|| end.to_string())
+    };
+    for (f, r) in &mut out {
+        if let Some((a, b)) = bare(f).zip(bare(r)) {
+            (*f, *r) = (a, b);
+        }
+    }
     out
 }
 

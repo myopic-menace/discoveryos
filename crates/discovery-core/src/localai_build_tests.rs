@@ -397,6 +397,8 @@ fn an_edit_needs_no_code_block() {
     // The two words with a code block each.
     let f2 = read_answer("### EDIT: t.js\n```js\n### FIND\ntwo\n### REPLACE\n2\n```\n", true);
     assert_eq!(f2.edits, [("t.js".to_string(), vec![("two\n".to_string(), "2\n".to_string())])]);
+    let f3 = read_answer("### EDIT: t.js\n<<<<<<< SEARCH\n```\ntwo\n```\n=======\n```\n2\n```\n>>>>>>> REPLACE\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
+    assert!(f3.edits == f2.edits && f3.tests.is_some(), "{f3:?}");
     // Its beginning lost: the rest is taken all the same, and it is told.
     let w = read_answer(">>>>>>> REPLACE\n```\n\n### EDIT: t.js\n```js\n<<<<<<< SEARCH\none\n=======\n1\n```\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
     assert!(w.headless && w.tests.is_some());
