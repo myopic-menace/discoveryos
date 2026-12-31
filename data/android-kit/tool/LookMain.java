@@ -9,6 +9,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.Test;
 import org.junit.runner.*;
 import org.junit.runner.notification.Failure;
@@ -25,6 +26,8 @@ import org.robolectric.shadows.ShadowLooper;
  *   "press Add"          what says Add ("press Edit #2": the second)
  *   "press (icon 1)"     a button without words, by the name it is listed with
  *   "fill Name = Milk"   the field that says Name, or the one under it ("fill 1 = Milk": the first)
+ *   "home screen"        leaves the app; from then on it's the app's widget that is seen and pressed ("key Back": the app again)
+ *   "wait 5 minutes"     the app's clock goes on
  *   "key Back"           back, or "key Enter" in the field filled last
  * Then come the words on the screen, one a line, and after a ! what looks
  * wrong. Every line meant for the caller starts with "LOOK " (Kit.look).
@@ -64,8 +67,15 @@ public class LookMain {
     /** A step that couldn't be done: the person's list is wrong, or the app. */
     static class Stuck extends RuntimeException { Stuck(String m) { super(m); } }
 
+    /** Draws all widgets of a kind at once as well, the way most apps do it. */
+    @org.robolectric.annotation.Implements(android.appwidget.AppWidgetManager.class)
+    public static class Widgets extends org.robolectric.shadows.ShadowAppWidgetManager {
+        @org.robolectric.annotation.Implementation
+        protected void updateAppWidget(android.content.ComponentName kind, android.widget.RemoteViews v) { for (int id : getAppWidgetIds(kind)) updateAppWidget(id, v); }
+    }
+
     @RunWith(RobolectricTestRunner.class)
-    @Config(sdk = 36, qualifiers = "w412dp-h915dp-xhdpi")
+    @Config(sdk = 36, qualifiers = "w412dp-h915dp-xhdpi", shadows = Widgets.class)
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @LazyApplication(LazyApplication.LazyLoad.ON)
     public static class Screens {
@@ -221,7 +231,55 @@ public class LookMain {
             return false;
         }
 
-        void step(String s) {
+        /** The widget on the home screen, while that is what is looked at. */
+        Widgets widgets;
+        int widget;
+
+        View widget() {
+            View v = widgets.getViewFor(widget);
+            float dp = v.getResources().getDisplayMetrics().density;
+            v.measure(View.MeasureSpec.makeMeasureSpec((int) (360 * dp), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((int) (90 * dp), View.MeasureSpec.EXACTLY));
+            v.layout(0, 0, v.getMeasuredWidth(), v.getMeasuredHeight());
+            return v;
+        }
+
+        /** Leaves the app for the home screen, with its widget on it. */
+        void home() throws Exception {
+            if (widgets != null) return;
+            var app = RuntimeEnvironment.getApplication();
+            var all = app.getPackageManager().getPackageInfo(app.getPackageName(), android.content.pm.PackageManager.GET_RECEIVERS | android.content.pm.PackageManager.GET_META_DATA).receivers;
+            android.content.pm.ActivityInfo r = null;
+            for (var x : all == null ? new android.content.pm.ActivityInfo[0] : all) if (r == null && x.metaData != null && x.metaData.containsKey("android.appwidget.provider")) r = x;
+            if (r == null) throw new Stuck("AndroidManifest.xml has no receiver with android.appwidget.provider, so there is no widget");
+            int layout = 0;
+            try (var x = app.getResources().getXml(r.metaData.getInt("android.appwidget.provider"))) {
+                for (int t; (t = x.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; ) if (t == org.xmlpull.v1.XmlPullParser.START_TAG && x.getName().equals("appwidget-provider")) 
+                    layout = x.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "initialLayout", 0);
+            }
+            if (layout == 0) throw new Stuck("the widget's file in res/xml has no android:initialLayout");
+            open.peek().c.pause().stop();
+            Shadows.shadowOf(app).clearNextStartedActivities();
+            Widgets w = org.robolectric.shadow.api.Shadow.extract(android.appwidget.AppWidgetManager.getInstance(app));
+            widget = w.createWidget(Class.forName(r.name).asSubclass(android.appwidget.AppWidgetProvider.class), layout);
+            widgets = w;
+        }
+
+        void backToApp() {
+            if (widgets == null) return;
+            widgets = null;
+            open.peek().c.restart().start().resume();
+        }
+
+        /** What a widget opens when it is pressed. */
+        void opened() throws Exception {
+            var app = RuntimeEnvironment.getApplication();
+            Intent i = widgets == null ? null : Shadows.shadowOf(app).getNextStartedActivity();
+            if (i == null || i.getComponent() == null || !i.getComponent().getPackageName().equals(app.getPackageName())) return;
+            backToApp();
+            start(i, -1);
+        }
+
+        void step(String s) throws Exception {
             String[] w = s.strip().split(" ", 2);
             String rest = w.length > 1 ? w[1].strip() : "";
             switch (w[0]) {
@@ -235,6 +293,8 @@ public class LookMain {
                     if (found.isEmpty()) found = seen.stream().filter(x -> x.words.equalsIgnoreCase(words)).toList();
                     if (found.size() < nth) throw new Stuck("nothing says \"" + words + "\"" + (nth > 1 ? " " + nth + " times" : "") + ". On the screen: " + said(seen));
                     press(found.get(nth - 1));
+                    ShadowLooper.idleMainLooper();
+                    opened();
                 }
                 case "fill" -> {
                     int eq = rest.indexOf('=');
@@ -249,6 +309,12 @@ public class LookMain {
                         for (int i = 0; f == null && i < seen.size(); i++) if (same(seen.get(i).words, which))
                             for (int k = i + 1; f == null && k < seen.size(); k++) if (seen.get(k).v instanceof EditText e) f = e;
                     }
+                    // "Name" for the one field that says "Pattern name".
+                    if (f == null && which.length() > 2) {
+                        var part = Pattern.compile("(?i)\\b" + Pattern.quote(which) + "\\b");
+                        var near = fields.stream().filter(e -> Stream.of(e.getHint(), e.getContentDescription()).anyMatch(h -> h != null && part.matcher(h).find())).toList();
+                        if (near.size() == 1) f = near.get(0);
+                    }
                     if (f == null) throw new Stuck("no field \"" + which + "\". The screen has " + fields.size() + " and says: " + said(seen));
                     if (!f.isEnabled()) throw new Stuck("that field can't be written in");
                     f.requestFocus();
@@ -256,21 +322,32 @@ public class LookMain {
                     f.setSelection(f.length());
                     filled = f;
                 }
+                case "home" -> home();
+                case "app" -> backToApp();
                 case "key" -> {
+                    if (widgets != null) { backToApp(); break; }
                     if (rest.equals("Back") || rest.equals("Escape")) {
                         Dialog d = dialog();
                         if (d != null) d.onBackPressed(); else now().onBackPressed();
                     } else if (rest.equals("Enter") && filled != null) filled.onEditorAction(filled.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
                     else throw new Stuck(rest.equals("Enter") ? "no field was filled before it" : "a phone has no key \"" + rest + "\" here: Back or Enter");
                 }
+                case "wait" -> {
+                    var m = Pattern.compile("(?i)(\\d+) *(second|minute|hour|day)s?").matcher(rest);
+                    if (!m.matches()) throw new Stuck("write it as: wait 5 minutes (or seconds, hours, days)");
+                    long ms = Long.parseLong(m.group(1)) * switch (m.group(2).toLowerCase(Locale.ROOT)) { case "second" -> 1000L; case "minute" -> 60_000L; case "hour" -> 3_600_000L; default -> 86_400_000L; };
+                    System.setProperty("look.later", "" + (Long.getLong("look.later", 0L) + ms));
+                    // What the app does every second, it does for the last of them.
+                    ShadowLooper.idleMainLooper(Math.min(ms, 3000), TimeUnit.MILLISECONDS);
+                }
                 case "see", "gone" -> {
                     String words = rest.matches("\".*\"") && rest.length() > 2 ? rest.substring(1, rest.length() - 1) : rest;
                     if (words.isBlank()) throw new Stuck("say which words");
                     String on = seen().stream().map(Seen::words).collect(Collectors.joining("\n"));
                     boolean there = flat(w[0].equals("see") ? on + "\n" + String.join("\n", messages()) : on).contains(flat(words));
-                    if (there != w[0].equals("see")) throw new Stuck((there ? "it is still there" : "it isn't there") + ". On the screen: " + said(seen()));
+                    if (there != w[0].equals("see")) throw new Stuck((there ? "it is still there, in \"" + seen().stream().map(Seen::words).filter(x -> flat(x).contains(flat(words))).findFirst().orElse(words) + "\"" : "it isn't there") + ". On the screen: " + said(seen()));
                 }
-                default -> throw new Stuck("a step starts with press, fill, see, gone or key, or is \"open again\"");
+                default -> throw new Stuck("a step starts with press, fill, see, gone, key or wait, or is \"home screen\" or is \"open again\"");
             }
         }
 
@@ -305,7 +382,7 @@ public class LookMain {
             return d != null && d.isShowing() && d.getWindow() != null ? d : null;
         }
 
-        View top() { Dialog d = dialog(); return (d != null ? d.getWindow() : now().getWindow()).getDecorView(); }
+        View top() { if (widgets != null) return widget(); Dialog d = dialog(); return (d != null ? d.getWindow() : now().getWindow()).getDecorView(); }
 
         record Seen(View v, String words) {}
 
@@ -331,6 +408,16 @@ public class LookMain {
         }
 
         void draw(String to) throws Exception {
+            if (widgets != null) {
+                View v = widget();
+                Bitmap b = Bitmap.createBitmap(v.getWidth() + 48, v.getHeight() + 48, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(b);
+                c.drawColor(0xff2b3a55);
+                c.translate(24, 24);
+                v.draw(c);
+                try (OutputStream o = new FileOutputStream(to)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+                return;
+            }
             View under = now().getWindow().getDecorView(), top = top();
             Bitmap b = Bitmap.createBitmap(Math.max(1, under.getWidth()), Math.max(1, under.getHeight()), Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(b);

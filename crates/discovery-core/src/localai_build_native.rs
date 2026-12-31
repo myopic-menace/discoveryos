@@ -140,6 +140,13 @@ pub(crate) fn android_docs(home: &Path, said: &str) -> Option<String> {
     (!d.trim().is_empty()).then(|| format!("How Android's classes in there are really written:\n{d}"))
 }
 
+/// The starter's `Ui.color` takes a color of the theme. Given one of the app's
+/// own (`R.color.mark`), as models do, it said "see-through", and words were
+/// there for every test and for nobody's eyes. It takes both.
+fn any_color(ui: &str) -> String {
+    ui.replace("        c.getTheme().resolveAttribute(attr, v, true);\n", "        if (!c.getTheme().resolveAttribute(attr, v, true)) return c.getColor(attr);\n")
+}
+
 /// The scratch folders of an Android app: the code, and what is made of it.
 fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathBuf), String> {
     let w = work(home, p);
@@ -151,6 +158,9 @@ fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathB
     fs::create_dir_all(&out).map_err(bad)?;
     let mut f: Files = f.iter().filter(|(n, _)| !n.starts_with("tests-")).map(|(n, t)| (n.clone(), t.clone())).collect();
     f.insert("app.properties".into(), about_it(p));
+    if let Some(ui) = f.get_mut("src/forge/app/Ui.java") {
+        *ui = any_color(ui);
+    }
     build::write_folder(&app, &f)?;
     crate::localai_build::guide::lay(home, p, &f, &app)?;
     Ok((app, out))
@@ -164,8 +174,12 @@ fn try_native(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<
     Ok(t)
 }
 
+/// Only the Android kit can turn the clock on. A timer that forgot the day's
+/// time at the second start passed every test there was without it.
+const WAIT: &str = "wait: time passes at once, like \"wait 5 minutes\" or \"wait 1 day\". Whatever counts time or belongs to a day (a timer, today's total, a streak) gets a test with it that does it twice and sees the sum: start, wait 5 minutes, stop, start, wait 2 minutes, stop, see 7; and one for the next day.\nhome screen: leaves the app, and from then on it's the app's widget that is seen and pressed: \"home screen\", \"see Row 1 of 3\", \"press Count a row\" (a picture goes by its contentDescription). \"key Back\" is the app again. Test a widget that way, never in the app.";
+
 pub(crate) fn steps() -> String {
-    STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back")
+    format!("{} {WAIT}", STEPS.replace("Escape, Space, Tab, ArrowLeft or a letter", "or Back"))
 }
 
 /// Open the app without a phone and do the tests in its `tests-` files.
@@ -593,7 +607,7 @@ fn read_steps(text: &str) -> (Vec<(String, Vec<Step>)>, Vec<String>) {
             Step::See(rest(3))
         } else if low.starts_with("gone ") || low.starts_with("gone:") {
             Step::Gone(rest(4))
-        } else if ["press ", "fill ", "key ", "at "].iter().any(|w| low.starts_with(w)) {
+        } else if ["press ", "fill ", "key ", "at ", "wait "].iter().any(|w| low.starts_with(w)) || low == "home screen" {
             Step::Do(l.to_string())
         } else {
             odd.push(l.chars().take(80).collect());
@@ -840,6 +854,20 @@ mod tests {
         // A place in the side menu is there when it can be pressed.
         let r = do_test(&[Step::See("Months".into())], &mut runs, &mut |s, _| if s == ["press Months"] { Ok(Ok("July".into())) } else { nothing(s, false) });
         assert_eq!(r, Ok(Ok(())));
+    }
+
+    #[test]
+    fn time_can_pass_in_a_test_on_a_phone() {
+        assert!(steps().contains("wait 5 minutes") && !STEPS.contains("wait:"));
+        let (t, odd) = read_steps("test: timer\npress Start\nwait 5 minutes\nsee 0:05\nhome screen\nsee 5\n");
+        assert!(odd.is_empty() && t[0].1.len() == 5 && matches!(&t[0].1[1], Step::Do(w) if w == "wait 5 minutes"));
+    }
+
+    #[test]
+    fn a_color_of_the_app_is_never_see_through() {
+        let ui = "        TypedValue v = new TypedValue();\n        c.getTheme().resolveAttribute(attr, v, true);\n        return v.data;\n";
+        let new = any_color(ui);
+        assert!(new.contains("if (!c.getTheme().resolveAttribute(attr, v, true)) return c.getColor(attr);") && any_color(&new) == new);
     }
 
     #[test]

@@ -595,7 +595,9 @@ fn tests_before(p: &Project, i: usize, f: &Files) -> String {
     if p.kind == Kind::Own {
         return String::new();
     }
-    let Some(t) = p.pieces[..i].iter().rev().filter(|x| x.state == State::Done).find_map(|x| f.get(&p.test_file(x.n))) else { return String::new() };
+    let all: Vec<&String> = p.pieces[..i].iter().rev().filter(|x| x.state == State::Done).filter_map(|x| f.get(&p.test_file(x.n))).collect();
+    // Best one where something is typed in: the names of fields are guessed most.
+    let Some(t) = all.iter().find(|t| t.contains("\nfill ") || t.contains(".fill(")).or(all.first()) else { return String::new() };
     let mut some = String::new();
     for one in t.trim().split("\n\n") {
         if !some.is_empty() && some.len() + one.len() > MOST_BEFORE {
@@ -980,6 +982,61 @@ fn said_twice(f: &mut Files, w: &Written) {
     }
 }
 
+/// How many braces stay open, those in words and comments aside, and where
+/// the first one that opened is closed again.
+fn braces(t: &str) -> (i32, Option<usize>) {
+    let b = t.as_bytes();
+    let (mut open, mut end, mut i) = (0, None, 0);
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => i += t[i..].find('\n').unwrap_or(t.len() - i),
+            b'/' if b.get(i + 1) == Some(&b'*') => i += t[i..].find("*/").map_or(t.len() - i, |x| x + 1),
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            // A sign of its own, not a Rust lifetime.
+            b'\'' if b.get(i + 2) == Some(&b'\'') => i += 2,
+            b'{' => open += 1,
+            b'}' => {
+                open -= 1;
+                if open == 0 && end.is_none() {
+                    end = Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (open, end)
+}
+
+/// Edits that name only the first lines of a function and put all of it
+/// there again leave the old rest behind, and nothing builds. When a file
+/// comes out with its braces wrong that way: the same edits, with such a
+/// function taken to its end.
+fn to_its_end(was: &str, hunks: &[(String, String)], now: &str) -> Option<String> {
+    if braces(was).0 != 0 || braces(now).0 == 0 {
+        return None;
+    }
+    let (mut t, mut gone) = (was.to_string(), String::new());
+    for (find, put) in hunks.iter().filter(|h| !h.0.trim().is_empty()) {
+        let head = find.trim_end();
+        let begins = |x: &str| x.trim_start().lines().next().unwrap_or("").trim_end().to_string();
+        if braces(find).0 > 0 && braces(put).0 == 0 && begins(find) == begins(put) && t.matches(head).count() == 1 {
+            let at = t.find(head)?;
+            let end = at + braces(&t[at..]).1?;
+            gone.push_str(&t[at..end]);
+            t.replace_range(at..end, put.trim_end());
+        } else if !gone.contains(head) || t.contains(head) {
+            t = crate::localai_make::replace_one(&t, find, put).ok()?;
+        }
+    }
+    (!gone.is_empty() && braces(&t).0 == 0).then_some(t)
+}
+
 /// Which `res/values` folder a file is in: "" or "-night" and the like.
 fn values_of(n: &str) -> Option<&str> {
     n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0)
@@ -1092,6 +1149,9 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
                 Err(e) => wrong.push(format!("An edit of {name} didn't fit: {}", e.replace(", or look them up with look_in_file", ""))),
             }
         }
+        if let Some(x) = out.get(name).cloned().or_else(|| there(name)).and_then(|was| to_its_end(&was, hunks, &t)) {
+            t = x;
+        }
         out.insert(name.clone(), t);
     }
     for (name, body) in &w.loose {
@@ -1168,6 +1228,14 @@ const MOST_THOUGHT: usize = 32_000;
 /// The same over a plan: it is settled long before, and what follows weighs
 /// three pieces against four.
 const MOST_PLANNED: usize = 12_000;
+/// Words before the first file: the causes of the mistakes, a line for each.
+const MOST_TALK: usize = 5_000;
+
+/// An answer that has gone on for long without one file or test in it. Code
+/// it only talks about doesn't count.
+fn all_talk(t: &str) -> bool {
+    t.len() > MOST_TALK && !["###", "<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w))
+}
 
 /// The question again after all thought and no answer, with what was thought
 /// last: a plan worked out for minutes isn't thrown away.
@@ -1225,7 +1293,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) {
+            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1360,6 +1428,10 @@ impl Work<'_> {
         };
         let mut notes = String::new();
         let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
+        // The same thought aloud, where a line for each mistake was asked for.
+        if format.is_none() && cut && all_talk(&text) {
+            return talk(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
+        }
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
             return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
@@ -1423,7 +1495,7 @@ impl Work<'_> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
         let room = room_of(&self.model) * 45 / 100;
-        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));

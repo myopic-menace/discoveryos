@@ -63,7 +63,8 @@ final class Ui {
 
     static int color(Context c, int attr) {
         TypedValue v = new TypedValue();
-        c.getTheme().resolveAttribute(attr, v, true);
+        // One of the app's own colors is fine too: R.color.accent.
+        if (!c.getTheme().resolveAttribute(attr, v, true)) return c.getColor(attr);
         return v.resourceId != 0 ? c.getColor(v.resourceId) : v.data;
     }
 }

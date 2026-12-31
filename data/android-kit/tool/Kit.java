@@ -55,8 +55,8 @@ public class Kit {
                     case "check" -> { p.resources(); p.compile(); System.out.println("It compiles."); }
                     case "build" -> { p.resources(); p.compile(); p.dex(); p.pack(); }
                     case "test" -> code = Tests.run(p) ? 0 : 1;
-                    case "look" -> { p.resources(); p.compile(); code = look(p, rest.subList(1, rest.size())); }
-                    case "try" -> { p.resources(); p.compile(); code = tries(p, rest.subList(1, rest.size())); }
+                    case "look" -> { p.waits = true; p.resources(); p.compile(); code = look(p, rest.subList(1, rest.size())); }
+                    case "try" -> { p.waits = true; p.resources(); p.compile(); code = tries(p, rest.subList(1, rest.size())); }
                     default -> throw new Wrong("There is no \"" + what + "\" here.");
                 }
             }
@@ -69,6 +69,7 @@ public class Kit {
     }
 
     static class Project {
+        boolean waits;                // only opened here, where a step can let time pass
         final Path dir, to, out;      // the project, where the app goes, and what is only needed on the way
         final boolean old;            // written for the old dx tool: Java 8, no lambdas
         final String script;          // its build.sh, if it has one
@@ -202,6 +203,7 @@ public class Kit {
                     : "package " + pack + ";\npublic final class BuildConfig { public static final String VERSION = \"" + version + "\"; public static final int CODE = " + code + "; }\n");
             }
             if (!id.equals(pack)) src = own(src);
+            if (waits) src = waiting(src);
             src = new ArrayList<>(src);
             src.addAll(files(gen, ".java"));
             List<String> with = old ? List.of("-source", "8", "-target", "8", "-bootclasspath", JAR.toString())
@@ -220,6 +222,29 @@ public class Kit {
                 for (String n : names) if (!mine(n).equals(n)) t = t.replace("\"" + n + "\"", "\"" + mine(n) + "\"");
                 if (t.equals(was)) { to.add(f); continue; }
                 Path at = out.resolve("src").resolve(dir.resolve("src").relativize(f));
+                Files.createDirectories(at.getParent());
+                Files.writeString(at, t);
+                to.add(at);
+            }
+            return to;
+        }
+
+        /** The clock an app asks, as the many ways to ask it: with the time added that the step "wait" let pass. */
+        static final String LATER = "Long.getLong(\"look.later\", 0L)", NOW = "(System.currentTimeMillis() + " + LATER + ")";
+        static final String[][] CLOCKS = {
+            {"\\bnew\\s+(?:java\\.util\\.)?Date\\s*\\(\\s*\\)", "new java.util.Date(" + NOW + ")"},
+            {"(?<![\\w.])(?:java\\.util\\.)?Calendar\\.getInstance\\(\\s*\\)", "new java.util.Calendar.Builder().setInstant(" + NOW + ").build()"},
+            {"\\b(LocalDate|LocalDateTime|LocalTime|ZonedDateTime|OffsetDateTime|YearMonth|Year|Instant)\\.now\\(\\s*(?:(?:java\\.time\\.)?ZoneId\\.systemDefault\\(\\))?\\s*\\)", "$1.now(java.time.Clock.offset(java.time.Clock.systemDefaultZone(), java.time.Duration.ofMillis(" + LATER + ")))"},
+        };
+
+        List<Path> waiting(List<Path> src) throws IOException {
+            List<Path> to = new ArrayList<>();
+            Path mine = out.resolve("src");
+            for (Path f : src) {
+                String was = Files.readString(f), t = was.replaceAll("(?<!\\w)(?:java\\.lang\\.)?System\\.currentTimeMillis\\(\\s*\\)", java.util.regex.Matcher.quoteReplacement(NOW));
+                for (String[] c : CLOCKS) t = t.replaceAll(c[0], c[1]);
+                if (t.equals(was)) { to.add(f); continue; }
+                Path at = f.startsWith(mine) ? f : mine.resolve(dir.resolve("src").relativize(f));
                 Files.createDirectories(at.getParent());
                 Files.writeString(at, t);
                 to.add(at);

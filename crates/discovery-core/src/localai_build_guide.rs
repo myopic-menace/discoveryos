@@ -90,7 +90,12 @@ pub(crate) fn help(home: &Path, p: &Project, said: &str) -> String {
 /// The ready files the app's own code can call, for the prompts.
 pub(crate) fn named(p: &Project) -> String {
     let l: Vec<&str> = p.ready.iter().map(|s| s.as_str()).filter(|n| (n.ends_with(".js") || n.ends_with(".java")) && !n.ends_with("Parts.java")).collect();
-    if l.is_empty() { String::new() } else { format!("Ready pieces that are in the app already; use them, never write them again: {}.\n", l.join(", ")) }
+    let pictures: Vec<&str> = p.ready.iter().filter_map(|n| n.strip_prefix("res/drawable/")?.strip_suffix(".xml")).collect();
+    let mut s = if l.is_empty() { String::new() } else { format!("Ready pieces that are in the app already; use them, never write them again: {}.\n", l.join(", ")) };
+    if !pictures.is_empty() {
+        s.push_str(&format!("Also there, in res/drawable: {}.\n", pictures.join(", ")));
+    }
+    s
 }
 
 /// A ready file's text.

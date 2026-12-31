@@ -516,6 +516,11 @@ fn a_piece_sees_how_earlier_tests_begin() {
     let t = tests_before(&p, 2, &f);
     assert!(t.contains(one) && !t.contains("test: long") && !t.contains("test: wrong"), "{t}");
     assert_eq!(tests_before(&p, 0, &f), "");
+    // One that types something before a newer one that only presses.
+    let mut g = f.clone();
+    g.insert("tests-02.txt".into(), "test: timer\npress Start\nsee Stop\n".into());
+    p.pieces[1].state = State::Done;
+    assert!(tests_before(&p, 2, &g).contains(one));
     p.kind = Kind::Own;
     assert_eq!(tests_before(&p, 2, &f), "");
 }
@@ -575,4 +580,24 @@ fn the_look_of_the_guide_holds_over_colors_of_the_app() {
     assert_eq!(fs::read_to_string(to.join("res/values/colors.xml")).unwrap(), "<resources>\n    <color name=\"yarn\">#444</color>\n</resources>\n");
     assert!(to.join("res/values/styles.xml").exists());
     let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_function_written_whole_over_its_first_lines() {
+    let was = "class A {\n    void show(long id) {\n        mode = \"{\";\n        if (id > 0) { // {\n            draw('{');\n        }\n        add(\"Back\");\n    }\n\n    void tick() {\n        go();\n    }\n}\n";
+    let f: Files = [("src/forge/app/A.java".to_string(), was.to_string())].into_iter().collect();
+    let new = "    void show(long id) {\n        mode = \"b\";\n        add(\"Close\");\n    }";
+    // As the real model wrote it: the second edit takes away part of the old rest.
+    let said = format!("### EDIT: src/forge/app/A.java\n```java\n<<<<<<< SEARCH\n    void show(long id) {{\n        mode = \"{{\";\n=======\n{new}\n>>>>>>> REPLACE\n```\n\n```java\n<<<<<<< SEARCH\n        add(\"Back\");\n    }}\n=======\n    }}\n>>>>>>> REPLACE\n```\n");
+    let (out, wrong) = put_in(Kind::Native, &f, &read_answer(&said, false), "", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(out["src/forge/app/A.java"], format!("class A {{\n{new}\n\n    void tick() {{\n        go();\n    }}\n}}\n"));
+    // Edits that come out right are left alone.
+    assert_eq!(to_its_end(was, &[("go();".into(), "stop();".into())], &was.replace("go", "stop")), None);
+}
+
+#[test]
+fn an_answer_that_only_talks_is_noticed() {
+    let talk = "Wait, the row is reset on saving. ".repeat(160);
+    assert!(all_talk(&talk) && !all_talk(&talk[..4000]) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
 }

@@ -42,4 +42,4 @@ STEPS.txt for `try` is a list of tests. Each starts with nothing saved, and says
     see Milk
     gone Nothing here yet
 
-`open again` closes the app and opens it with what it kept. `docs` says how Android's classes are really written: use it instead of guessing.
+`open again` closes the app and opens it with what it kept. `wait 5 minutes` (seconds, hours, days) lets time pass at once, for timers and for what changes with the day. `home screen` leaves the app: from then on it's the app's widget that is seen and pressed, until `key Back`. `docs` says how Android's classes are really written: use it instead of guessing.
