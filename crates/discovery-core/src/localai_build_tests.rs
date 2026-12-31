@@ -349,6 +349,10 @@ fn an_edit_needs_no_code_block() {
     assert_eq!(out["t.js"], "1\ntwo\n3\n");
     assert!(out["tests-01.js"].contains("test('a'"));
     // The two words with a code block each.
+    // Its beginning lost: the rest is taken all the same, and it is told.
+    let w = read_answer(">>>>>>> REPLACE\n```\n\n### EDIT: t.js\n```js\n<<<<<<< SEARCH\none\n=======\n1\n```\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
+    assert!(w.headless && w.tests.is_some());
+    assert_eq!(w.edits, [("t.js".to_string(), vec![("one\n".to_string(), "1\n".to_string())])]);
     let w = read_answer("### EDIT: t.js\nSEARCH\n```\ntwo\n```\nREPLACE\n```\n2\n```\n", true);
     assert_eq!(put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None).0["t.js"], "one\n2\nthree\n");
     let w = read_answer("### EDIT: t.js\n```\n// SEARCH\ntwo\n\nREPLACE\n2\n```\n", true);
