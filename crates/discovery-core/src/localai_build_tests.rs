@@ -323,6 +323,11 @@ fn a_page_of_another_page_is_not_in_the_menu() {
     assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
     let t = app("");
     assert!(t.broken.iter().any(|b| b.contains("needs under:")), "{t:?}");
+    // And `await` where it can't be is named, not the bracket after it.
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "function n() {\n  const l = (await keptFiles()).filter(x => x);\n}\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => empty('x') });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.iter().any(|b| b.contains("isn't async")), "{t:?}");
 }
 
 /// With the guides unpacked in DISCOVERY_TRY_OUT: an app that goes by one
