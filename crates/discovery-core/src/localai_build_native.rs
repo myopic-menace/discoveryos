@@ -209,6 +209,10 @@ pub(crate) fn run_steps(home: &Path, app: &Path, out: &Path, f: &Files, stop: &A
     fs::create_dir_all(out.join("pictures")).map_err(bad)?;
     let r = android(home, app, out, &["try", "/app", "/out/steps.txt", "/out/pictures", "--out", "/out"], 900, stop)?;
     read_tried(&r, &whose, t);
+    for (file, words) in &mut t.failed {
+        let Some((_, s)) = f.get(file).and_then(|x| read_steps(x).0.into_iter().find(|x| crate::localai_build::which(words).ends_with(&format!("\u{201c}{}", x.0)))) else { continue };
+        words.push_str(&counted(&s, words));
+    }
     if !t.broken.is_empty() {
         t.broken.extend(android_docs(home, &t.broken.join("\n")));
         return Ok(());
@@ -630,6 +634,37 @@ fn only_inside(e: &str, f: &Files) -> bool {
     f.iter().any(|(n, x)| n.ends_with(".rs") && n != "src/main.rs" && one(x))
 }
 
+/// How often a test pressed the same thing before the step that didn't pass,
+/// from three times on: a model reads five where it wrote four, and then
+/// looks for the mistake in an app that is right.
+fn counted(steps: &[Step], why: &str) -> String {
+    let at: Vec<usize> = (0..steps.len())
+        .filter(|i| match &steps[*i] {
+            Step::See(w) => why.contains(&format!("\"see {w}\"")) || why.contains(&format!("\u{201c}{w}\u{201d} should be in")),
+            Step::Gone(w) => why.contains(&format!("\"gone {w}\"")) || why.contains(&format!("\u{201c}{w}\u{201d} should be gone")),
+            _ => false,
+        })
+        .collect();
+    let [at] = at[..] else { return String::new() };
+    let pressed: Vec<&str> = steps[..at].iter().filter_map(|s| if let Step::Do(w) = s { w.strip_prefix("press ") } else { None }).collect();
+    let mut said: Vec<(&str, usize)> = Vec::new();
+    for w in pressed {
+        match said.iter_mut().find(|x| x.0 == w) {
+            Some(x) => x.1 += 1,
+            None => said.push((w, 1)),
+        }
+    }
+    let l: Vec<String> = said.iter().filter(|x| x.1 > 2).map(|(w, n)| format!("\u{201c}{w}\u{201d} {n} times")).collect();
+    if l.is_empty() {
+        return String::new();
+    }
+    // What the test saw itself after that and is there now: nothing got lost.
+    let now = why.split_once("On the screen: ").or_else(|| why.split_once("The window says: ")).map_or("", |x| x.1);
+    let was = steps[..at].iter().filter_map(|s| if let Step::See(w) = s { Some(w.as_str()) } else { None }).filter(|w| w.chars().any(|c| c.is_ascii_digit()) && now.split(" | ").any(|x| x == *w)).next_back();
+    let was = was.map(|w| format!(". That gave \u{201c}{w}\u{201d}, which the test saw itself (see {w}), and it is still there now, so nothing got lost. Is what the test expects right for exactly that many presses?")).unwrap_or_default();
+    format!(".\n  Counted: before that the test pressed {}, not more{}", l.join(" and "), if was.is_empty() { "." } else { &was })
+}
+
 /// Do a test: each time something should be seen, the app is opened as it was
 /// at the start of its session and everything up to there is done.
 fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool) -> Result<Result<String, String>, String>) -> Result<Result<(), String>, String> {
@@ -785,7 +820,7 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
                     let label = if e.contains("no field \"") && !e.contains("no field \"1") && !said { " (A field goes by the words beside or over it, not by its placeholder. A person needs those words too once it's filled in: `settings::item(\"Title\", text_input(\u{2026}))`, or a caption over it.)" } else { "" };
                     let list = if e.contains("\": nothing says \"") && f.iter().any(|(n, x)| n != "src/main.rs" && n.ends_with(".rs") && x.contains("dropdown(")) && !t.failed.iter().any(|(_, w)| w.contains(NO_LISTS)) { format!(" ({NO_LISTS})") } else { String::new() };
                     let hint = if only_inside(&e, f) { " (Those words are only inside an empty field, where a test can't see them and a person loses them on typing. Leave the app: let the test see the words beside the field.)" } else { "" };
-                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{label}{list}{hint}")))
+                    t.failed.push((file.clone(), format!("Test \u{201c}{name}\u{201d}: {e}{}{label}{list}{hint}", counted(&steps, &e))))
                 }
             }
             picture(&mut t);
@@ -836,6 +871,9 @@ mod tests {
     fn steps_are_read_and_done_like_a_person_would() {
         let (t, odd) = read_steps("test: add\npress Add\nfill Name = Milk\nsee Milk\ngone \"Nothing\"\nopen again\nsee Milk\n\nTest: two\nclick here\nsee x\n");
         assert!(t.len() == 2 && t[0].1.len() == 6 && odd == ["click here"], "{t:?} {odd:?}");
+        let (five, _) = read_steps("test: five\npress Hat\npress Count\npress Count\npress Count\npress Count\nsee Row 5\npress Hat\nsee Done\n");
+        assert_eq!(counted(&five[0].1, "\"see Done\": it isn't there. On the screen: Hat | Row 5 | Count"), ".\n  Counted: before that the test pressed \u{201c}Count\u{201d} 4 times, not more. That gave \u{201c}Row 5\u{201d}, which the test saw itself (see Row 5), and it is still there now, so nothing got lost. Is what the test expects right for exactly that many presses?");
+        assert_eq!(counted(&t[0].1, "\"see Milk\": it isn't there"), "");
         // An app that keeps what was typed, if it was closed properly.
         let (mut kept, mut said) = (String::new(), Vec::new());
         let mut runs = 9;
