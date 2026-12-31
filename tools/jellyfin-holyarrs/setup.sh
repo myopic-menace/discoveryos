@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Puts HolyArrs in Jellyfin as a tab, and has it download with the qBittorrent
-# store app. Everything is found by itself; the one thing asked for is a
-# password to make up. Safe to run again.
+# Puts HolyArrs in Jellyfin as a tab, has it download with the qBittorrent
+# store app, and lets the Moonfin apps (TV, phone) ask it for films and shows.
+# Everything is found by itself; the one thing asked for is a password to make
+# up. Safe to run again.
 #
 #   curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash
 #
@@ -13,6 +14,8 @@
 #   /var/lib/holyarrs                  its settings
 #   /etc/systemd/system/holyarrs.service   runs it as you, reachable from this computer only
 #   <Jellyfin>/plugins/HolyArrs tab    the tab (source: plugin/ beside this file)
+#   <Jellyfin>/plugins/Moonbase_*      Moonfin's own plugin, if it isn't there yet
+#   /etc/systemd/system/holyarrs-moonfin.service   passes Moonfin's requests to HolyArrs
 #   qBittorrent's own settings         remote control on, for this computer only
 set -euo pipefail
 
@@ -20,6 +23,11 @@ VERSION=1.4.26
 HOLYARRS_SUM=8a151b76c4b0bbcb6f1cef36f9b0c1fafe917e06f9de063a97f56b0a7c44ab08
 TAB_SUM_12=b16d3d7e6fb73688cc02c376b486408ba4e1c12b849190551d5a681451c18dda
 TAB_SUM_1011=9fbac6f5a31815ba134e5a50a145cb5b306cfdfb4fafb213125f8d25568633e6
+# github.com/DMNerd/moonfin-holyarrs, built by build.sh
+BRIDGE_SUM=e58ff8dcc27d7a21c7a34bb4362c6ec9e9a2737cf01a87bcb0eb51d7e4ffe5b3
+MOONBASE=3.2.0
+MOONBASE_SUM=1483801e320b1bcbe91420e92cb2e903591856329a1c3df8a5f169c554fc712d
+MOONBASE_FROM="${MOONBASE_RELEASES:-https://github.com/Moonfin-Client/Plugin/releases/download}"
 RELEASES="${HOLYARRS_RELEASES:-https://github.com/HolyArrs/HolyArrs/releases/download}"
 HERE="${TAB_FROM:-https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs}"
 QB=org.qbittorrent.qBittorrent
@@ -29,12 +37,55 @@ DATA=/var/lib/holyarrs
 UNIT=/etc/systemd/system/holyarrs.service
 FIRST="$UNIT.d/first-run.conf"
 URL=http://127.0.0.1:6262/holyarrs
+BRIDGE_UNIT=/etc/systemd/system/holyarrs-moonfin.service
+BRIDGE=http://127.0.0.1:15055
 
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 note() { printf '  %s\n' "$*"; }
 die()  { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 qb_open() { local all; all=$(flatpak ps --columns=application 2>/dev/null || true); grep -qx "$QB" <<< "$all"; }
+
+# Moonbase's settings, while Jellyfin is stopped: "on" points it at HolyArrs,
+# "off" undoes that. A Seerr that somebody set up there themselves stays.
+moonbase() {
+    sudo python3 -I - "$1" "$jf/plugins/configurations" "$BRIDGE" <<'PY'
+import os, sys
+import xml.etree.ElementTree as ET
+what, folder, url = sys.argv[1:]
+path = os.path.join(folder, "Moonfin.Server.xml")
+if os.path.exists(path):
+    tree = ET.parse(path)
+elif what == "on":
+    tree = ET.ElementTree(ET.Element("PluginConfiguration"))
+else:
+    sys.exit()
+root = tree.getroot()
+def put(name, value):
+    e = root.find(name)
+    if e is None:
+        e = ET.SubElement(root, name)
+    e.attrib.clear()
+    e.text = value
+now = (root.findtext("SeerrUrl") or "").strip()
+if what == "on" and now not in ("", url):
+    print("  Moonfin asks another Seerr already, so that was left as it is: " + now)
+    sys.exit()
+if what == "off" and now != url:
+    sys.exit()
+put("SeerrEnabled", "true" if what == "on" else "false")
+put("SeerrUrl", url if what == "on" else "")
+put("SeerrDisplayName", "HolyArrs" if what == "on" else "")
+own = os.stat(path if os.path.exists(path) else os.path.dirname(folder))
+if not os.path.isdir(folder):
+    os.mkdir(folder)
+    os.chown(folder, own.st_uid, own.st_gid)
+with open(path + ".new", "wb", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
+    tree.write(f, encoding="utf-8", xml_declaration=True)
+os.chown(path + ".new", own.st_uid, own.st_gid)
+os.replace(path + ".new", path)
+PY
+}
 
 # All in one function, so that a download cut short runs nothing.
 main() {
@@ -74,9 +125,14 @@ trap "rm -rf '$work'" EXIT
 
 if [ "${1:-}" = "--remove" ]; then
     sudo systemctl disable --now holyarrs.service 2>/dev/null || true
-    sudo rm -rf "$UNIT" "$UNIT.d" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"
+    sudo systemctl disable --now holyarrs-moonfin.service 2>/dev/null || true
+    sudo systemctl stop jellyfin.service
+    moonbase off
+    # Moonbase goes only if it came from here.
+    if sudo test -e "$DATA/.moonbase"; then sudo rm -rf "$jf"/plugins/Moonbase_*; fi
+    sudo rm -rf "$UNIT" "$UNIT.d" "$BRIDGE_UNIT" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"
     sudo systemctl daemon-reload
-    sudo systemctl restart jellyfin.service
+    sudo systemctl start jellyfin.service
     say "HolyArrs and its tab are gone. Your movies, shows and downloads are where they were."
     note "qBittorrent still allows remote control from this computer: Tools, Preferences, WebUI turns it off."
     return
@@ -128,13 +184,20 @@ if [ "$fresh" = 1 ]; then
     unset pass again
 fi
 
-say "Downloading HolyArrs $VERSION and the tab"
+has_moonbase=$(sudo find "$jf/plugins" -mindepth 2 -maxdepth 2 -name Moonfin.Server.dll 2>/dev/null || true)
+say "Downloading HolyArrs $VERSION, the tab and what Moonfin needs"
 name="holyarrs_${VERSION}_linux_amd64"
 curl -fL --progress-bar -o "$work/h.tar.gz" "$RELEASES/$VERSION/$name.tar.gz"
 echo "$HOLYARRS_SUM  $work/h.tar.gz" | sha256sum -c --quiet || die "The HolyArrs download isn't the file it should be. Nothing was changed."
 tar -xzf "$work/h.tar.gz" -C "$work"
 curl -fsSL -o "$work/tab.dll" "$HERE/built/$dll"
 echo "$sum  $work/tab.dll" | sha256sum -c --quiet || die "The tab's download isn't the file it should be. Nothing was changed."
+curl -fsSL -o "$work/bridge" "$HERE/built/moonfin-holyarrs"
+echo "$BRIDGE_SUM  $work/bridge" | sha256sum -c --quiet || die "One of the downloads isn't the file it should be. Nothing was changed."
+if [ -z "$has_moonbase" ]; then
+    curl -fL --progress-bar -o "$work/moonbase.zip" "$MOONBASE_FROM/$MOONBASE/Moonfin.Server-$MOONBASE.0.zip"
+    echo "$MOONBASE_SUM  $work/moonbase.zip" | sha256sum -c --quiet || die "The Moonfin download isn't the file it should be. Nothing was changed."
+fi
 
 # ---------------------------------------------------------------- qBittorrent
 if [ "$fresh" = 1 ]; then
@@ -323,10 +386,62 @@ if [ "$fresh" = 1 ]; then
     if ! grep -q ', 0 failed' <<< "$log"; then printf '%s\n' "$log"; note "HolyArrs didn't take all of that. Copy the lines above to Claude."; fi
 fi
 
+# ---------------------------------------------------------------- Moonfin
+# It keeps nothing and may touch nothing: it only passes requests on.
+sudo systemctl stop holyarrs-moonfin.service 2>/dev/null || true
+sudo install -m755 "$work/bridge" "$APP/moonfin-holyarrs"
+sudo tee "$BRIDGE_UNIT" >/dev/null <<EOF
+[Unit]
+Description=Passes requests from Moonfin to HolyArrs
+After=holyarrs.service
+
+[Service]
+DynamicUser=yes
+Environment=LISTEN=${BRIDGE#http://}
+Environment=HOLYARRS_URL=$URL
+ExecStart=$APP/moonfin-holyarrs
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable -q holyarrs-moonfin.service
+sudo systemctl start holyarrs-moonfin.service
+wait_for "$BRIDGE/api/v1/status" || die "The part for Moonfin didn't start. Copy this to Claude, with what this prints: sudo journalctl -u holyarrs-moonfin -n 20"
+
 # ---------------------------------------------------------------- the tab
 sudo install -d -o "${jf_user%:*}" -g "${jf_user#*:}" "$jf/plugins" "$jf/plugins/HolyArrs tab"
 sudo install -m644 -o "${jf_user%:*}" -g "${jf_user#*:}" "$work/tab.dll" "$jf/plugins/HolyArrs tab/Jellyfin.Plugin.HolyArrsTab.dll"
 sudo systemctl stop jellyfin.service
+if [ -z "$has_moonbase" ]; then
+    dir="Moonbase_$MOONBASE.0"
+    python3 -I - "$work/moonbase.zip" "$work/$dir" "$MOONBASE" <<'PY'
+import json, sys, zipfile
+src, to, version = sys.argv[1:]
+zipfile.ZipFile(src).extractall(to)
+# What Jellyfin writes itself when it installs a plugin.
+with open(to + "/meta.json", "w") as f:
+    json.dump({"category": "General", "changelog": "", "description": "Moonfin's server plugin", "guid": "8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b",
+               "name": "Moonbase", "overview": "", "owner": "Moonfin", "targetAbi": "10.10.0.0", "timestamp": "2026-12-01T00:00:00Z",
+               "version": version + ".0", "status": "Active", "autoUpdate": True, "assemblies": []}, f)
+PY
+    sudo cp -r "$work/$dir" "$jf/plugins/$dir"
+    sudo chown -R "$jf_user" "$jf/plugins/$dir"
+    sudo touch "$DATA/.moonbase"
+fi
+moonbase on
 # Jellyfin only shows a new film right away if it watches the folder for it.
 while IFS= read -r -d '' lib; do
     sudo sed -i 's|<EnableRealtimeMonitor>false<|<EnableRealtimeMonitor>true<|' "$(dirname "$lib")/options.xml"
@@ -335,9 +450,16 @@ sudo systemctl start jellyfin.service
 if ! wait_for http://127.0.0.1:8096/holyarrs-tab.js; then
     die "Jellyfin started without the tab. Copy this to Claude, with what this prints: sudo journalctl -u jellyfin -n 40"
 fi
+# Signed out, Moonbase answers 401; without Moonbase it would be 404.
+code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:8096/Moonfin/Seerr/Status || true)
+[ "$code" = 401 ] || note "Moonfin's part didn't load in Jellyfin ($code). The tab works; tell Claude about Moonfin."
 
 say "Done. Open Jellyfin and choose HolyArrs, beside Home and Favorites:"
 note "http://localhost:8096"
 note "Sign in there as $USER with the password you made up."
+say "To ask for films and shows in Moonfin, on the TV:"
+note "1. Close Moonfin completely and open it again."
+note "2. Settings, Integrations, Moonbase Plugin: turn on Enable Plugin."
+note "3. Settings, Integrations, HolyArrs, Local Account: sign in as $USER with that same password."
 }
 main "$@"
