@@ -682,6 +682,8 @@ struct Written {
     older: Vec<(String, String)>,
     /// Files the app doesn't need any more.
     gone: Vec<String>,
+    /// It began in the middle of a change: what came before that is lost.
+    headless: bool,
 }
 
 /// Read "### FILE: name", "### EDIT: name" and "### TESTS" with the fenced
@@ -748,7 +750,9 @@ fn read_answer(text: &str, web: bool) -> Written {
     };
     // A change written without a code block around it ends with its own mark.
     let mut bare = false;
-    for l in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    let headless = lines.iter().find(|l| [">>>>>>>", "<<<<<<<", "### "].iter().any(|m| l.starts_with(m))).is_some_and(|l| l.starts_with(">>>>>>>"));
+    for (i, l) in lines.iter().copied().enumerate() {
         if let Some(c) = &mut code {
             if bare && l.starts_with(">>>>>>>") {
                 c.push_str(l);
@@ -766,6 +770,8 @@ fn read_answer(text: &str, web: bool) -> Written {
                 c.push_str(l);
                 c.push('\n');
             }
+        } else if l.trim() == "```" && lines[i + 1..].iter().find(|x| !x.trim().is_empty()).is_none_or(|x| x.starts_with("### ")) {
+            // The end of a code block that never began: nothing is in it.
         } else if l.trim_start().starts_with("```") {
             code = Some(String::new());
         } else if l.starts_with("<<<<<<<") && now.is_some() {
@@ -776,6 +782,7 @@ fn read_answer(text: &str, web: bool) -> Written {
     }
     // Cut off inside a file: half a file is worse than none.
     out.gone = gone.take();
+    out.headless = headless;
     out
 }
 
@@ -1100,6 +1107,9 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         } else if fits(kind, name).is_ok() {
             out.remove(name);
         }
+    }
+    if w.headless {
+        wrong.push("Your answer began in the middle of a change, at >>>>>>> REPLACE: whatever came before that didn't arrive. Write that change again, from its line ### EDIT on.".into());
     }
     for (name, hunks) in &w.edits {
         if w.gone.contains(name) && !out.contains_key(name) {
