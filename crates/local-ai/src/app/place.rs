@@ -90,7 +90,7 @@ impl App {
             }
             PlaceMsg::Pick => {
                 if self.pulling.is_some() {
-                    self.notice = Some("Wait for the download to finish, or stop it, then move the models.".into());
+                    self.notice = Some("Wait for the download to finish, or pause it, then move the models.".into());
                     return Task::none();
                 }
                 let at = self.place.shown.clone();
@@ -113,7 +113,7 @@ impl App {
             PlaceMsg::Go => {
                 let Some((picked, l)) = self.place_ask.take() else { return Task::none() };
                 if self.moving.is_some() || self.pulling.is_some() {
-                    self.notice = Some("Wait for the download to finish, or stop it, then move the models.".into());
+                    self.notice = Some("Wait for the download to finish, or pause it, then move the models.".into());
                     return Task::none();
                 }
                 let input = Arc::new(std::sync::Mutex::new(None));
@@ -142,6 +142,15 @@ impl App {
                 }
             }
             PlaceMsg::Done(r) => {
+                if r.is_ok() {
+                    // Pieces don't go along: these start over.
+                    let offers = ai::offers();
+                    for h in self.halves.iter_mut().filter(|h| !offers.iter().any(|o| o.id == h.id && o.import.is_some())) {
+                        (h.done, h.total) = (0, 0);
+                        h.files.clear();
+                    }
+                    ai::save_halves(&self.home, &self.halves);
+                }
                 let stopped = self.moving.take().is_some_and(|m| m.stopping);
                 let words = match r {
                     Ok(lost) if !lost.is_empty() => format!("Your models are in their new place. {lost} was damaged on the old drive, so get it again."),
@@ -212,6 +221,9 @@ impl App {
             }
             if l.extras {
                 c = c.push(small("Voices and picture makers go along."));
+            }
+            if self.halves.iter().any(|h| h.done > 0 && !ai::offers().iter().any(|o| o.id == h.id && o.import.is_some())) {
+                c = c.push(small("A paused download starts over there."));
             }
             let short = l.copy > 0 && l.free < l.copy.saturating_add(2 << 30);
             if short {

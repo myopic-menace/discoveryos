@@ -7689,6 +7689,13 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         if matches!(dir.as_str(), "move" | "tidy") {
             return models_move(args, rest);
         }
+        // Local AI: a paused download that isn't wanted any more.
+        if dir == "drop" {
+            return as_root(args, || {
+                place::drop_pieces(&place::now(), &rest[2..]);
+                Ok(0)
+            });
+        }
         // Before the engine starts, as its own account (discovery-keep-downloads.conf).
         if dir == "mend" {
             place::mend_downloads(&std::env::var_os("OLLAMA_MODELS").map(PathBuf::from).unwrap_or_else(place::now));
