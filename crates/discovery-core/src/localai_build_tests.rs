@@ -334,6 +334,11 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('words', async t => { await t.tap('Add'); await t.fill('Song', 'Sun'); await t.tap('Save'); await t.see('Got x2'); });\ntest('place', async t => { await t.tap('Add'); await t.fill('Song', 1); await t.tap('Save'); await t.see('Got x2'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // Nothing appended is nothing on the screen.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw(el) { el.append(null, 'One'); el.append(undefined, [card('Two'), false]); } });\n".into());
+    f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Looked for on the wrong screen.
     f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
     f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());
@@ -390,6 +395,10 @@ fn an_edit_needs_no_code_block() {
     assert_eq!(out["t.js"], "1\ntwo\n3\n");
     assert!(out["tests-01.js"].contains("test('a'"));
     // The two words with a code block each.
+    let f2 = read_answer("### EDIT: t.js\n```js\n### FIND\ntwo\n### REPLACE\n2\n```\n", true);
+    assert_eq!(f2.edits, [("t.js".to_string(), vec![("two\n".to_string(), "2\n".to_string())])]);
+    let f3 = read_answer("### EDIT: t.js\n<<<<<<< SEARCH\n```\ntwo\n```\n=======\n```\n2\n```\n>>>>>>> REPLACE\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
+    assert!(f3.edits == f2.edits && f3.tests.is_some(), "{f3:?}");
     // Its beginning lost: the rest is taken all the same, and it is told.
     let w = read_answer(">>>>>>> REPLACE\n```\n\n### EDIT: t.js\n```js\n<<<<<<< SEARCH\none\n=======\n1\n```\n\n### TESTS\n```\ntest('a', async t => {});\n```\n", true);
     assert!(w.headless && w.tests.is_some());

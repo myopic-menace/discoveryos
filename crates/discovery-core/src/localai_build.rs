@@ -812,7 +812,11 @@ fn full_marks(text: &str) -> String {
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
-    let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
+    let word = |l: &str, w: &str| {
+        let t = l.trim_matches(['#', '*', ':', ' ', '`', '/']);
+        // FIND only as a heading: it's a likely word in an app.
+        t.eq_ignore_ascii_case(w) || w == "SEARCH" && l.trim_start().starts_with(['#', '*']) && t == "FIND"
+    };
     let fence = |l: &str| l.trim_start().starts_with("```");
     let text = &full_marks(text);
     let l: Vec<&str> = text.lines().collect();
@@ -876,6 +880,17 @@ fn hunks(body: &str) -> Vec<(String, String)> {
     }
     if let Some((f, Some(r))) = at {
         out.push((f, r));
+    }
+    // Each side in a code block of its own: only what is in it counts.
+    let bare = |t: &str| -> Option<String> {
+        let (head, rest) = t.trim_start_matches('\n').split_once('\n')?;
+        let end = rest.trim_end().strip_suffix("```").filter(|r| r.is_empty() || r.ends_with('\n'))?;
+        (head.starts_with("```") && !end.contains("```")).then(|| end.to_string())
+    };
+    for (f, r) in &mut out {
+        if let Some((a, b)) = bare(f).zip(bare(r)) {
+            (*f, *r) = (a, b);
+        }
     }
     out
 }
