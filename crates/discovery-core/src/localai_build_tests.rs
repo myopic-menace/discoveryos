@@ -481,7 +481,10 @@ fn nothing_is_built_where_nobody_can_answer() {
     let mut chat = crate::localai::Chat { msgs: vec![crate::localai::Msg::ask("Make me an app for my plants")], ..Default::default() };
     let on = |chat: &crate::localai::Chat| {
         let ctx = Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &Default::default() };
-        (offered(&ctx), tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words)
+        // Asked only where it isn't offered: with a model and a browser here
+        // it would really begin to build.
+        let offered = offered(&ctx);
+        (offered, if offered { String::new() } else { tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words })
     };
     assert!(on(&chat).0);
     chat.tools_off = vec!["computer".into(), "later".into()];
