@@ -2,7 +2,8 @@
 # Puts HolyArrs in Jellyfin as a tab, has it download with the qBittorrent
 # store app, and lets the Moonfin apps (TV, phone) ask it for films and shows.
 # Everything is found by itself; the one thing asked for is a password to make
-# up. Safe to run again.
+# up. Safe to run again. Jellyfin's server may be the system's own or the one
+# from the store (Flathub).
 #
 #   curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash
 #
@@ -21,8 +22,8 @@ set -euo pipefail
 
 VERSION=1.4.26
 HOLYARRS_SUM=8a151b76c4b0bbcb6f1cef36f9b0c1fafe917e06f9de063a97f56b0a7c44ab08
-TAB_SUM_12=b16d3d7e6fb73688cc02c376b486408ba4e1c12b849190551d5a681451c18dda
-TAB_SUM_1011=9fbac6f5a31815ba134e5a50a145cb5b306cfdfb4fafb213125f8d25568633e6
+TAB_SUM_12=35e2f0515e25fb1886b8d62e82db79d9ba640094a20e4ff3a1662e898d6bce9b
+TAB_SUM_1011=70ebc3fc407f071eb18fc70ec2b8d0f53eb2e8993be5eb78a6304b977dce645f
 # github.com/DMNerd/moonfin-holyarrs, built by build.sh
 BRIDGE_SUM=e58ff8dcc27d7a21c7a34bb4362c6ec9e9a2737cf01a87bcb0eb51d7e4ffe5b3
 MOONBASE=3.2.0
@@ -32,6 +33,7 @@ RELEASES="${HOLYARRS_RELEASES:-https://github.com/HolyArrs/HolyArrs/releases/dow
 HERE="${TAB_FROM:-https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs}"
 QB=org.qbittorrent.qBittorrent
 QB_CONF="$HOME/.var/app/$QB/config/qBittorrent/qBittorrent.conf"
+JF=org.jellyfin.JellyfinServer
 APP=/opt/holyarrs
 DATA=/var/lib/holyarrs
 UNIT=/etc/systemd/system/holyarrs.service
@@ -45,6 +47,29 @@ note() { printf '  %s\n' "$*"; }
 die()  { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 qb_open() { local all; all=$(flatpak ps --columns=application 2>/dev/null || true); grep -qx "$QB" <<< "$all"; }
+
+# Jellyfin's server, either the system's (jellyfin.service) or the store's. The
+# store's runs as the person, on its own or as a service they made themselves.
+jf_start() {
+    case "$jf_kind" in
+        system) sudo systemctl start jellyfin.service ;;
+        service) systemctl --user start jellyfin.service ;;
+        # Not its usual command: that one opens the browser as well.
+        store) jf_pid >/dev/null || setsid -f flatpak run --command=jellyfin "$JF" --service >/dev/null 2>&1 < /dev/null ;;
+    esac
+}
+jf_pid() { pgrep -u "$(id -u)" -x jellyfin; }
+jf_stop() {
+    case "$jf_kind" in
+        system) sudo systemctl stop jellyfin.service; return ;;
+        service) systemctl --user stop jellyfin.service ;;
+        # Asked to end, so that it can finish what it's writing.
+        store) pkill -TERM -u "$(id -u)" -x jellyfin || true ;;
+    esac
+    for _ in $(seq 30); do jf_pid >/dev/null || return 0; sleep 1; done
+    flatpak kill "$JF" 2>/dev/null || true
+    sleep 2
+}
 
 # Moonbase's settings, while Jellyfin is stopped: "on" points it at HolyArrs,
 # "off" undoes that. A Seerr that somebody set up there themselves stays.
@@ -91,12 +116,22 @@ PY
 main() {
 [ "$(id -u)" -ne 0 ] || die "Run this as yourself, without sudo. It asks for your password when it needs it."
 [ "$(uname -m)" = x86_64 ] || die "This is made for ordinary PCs (x86_64)."
-for t in curl python3 sha256sum tar systemctl sudo; do command -v "$t" >/dev/null || die "$t is missing. Install it and run this again."; done
+for t in curl python3 sha256sum tar systemctl sudo pgrep setsid; do command -v "$t" >/dev/null || die "$t is missing. Install it and run this again."; done
 
 # ---------------------------------------------------------------- Jellyfin
-systemctl cat jellyfin.service >/dev/null 2>&1 || die "Jellyfin's server wasn't found as part of the system, so nothing was changed. Tell Claude how you installed Jellyfin."
+jf_kind=""
+if systemctl cat jellyfin.service >/dev/null 2>&1; then jf_kind=system; fi
+# With both there, the store's counts unless the system's is the one running.
+if [ -d "$HOME/.var/app/$JF" ] && flatpak info "$JF" >/dev/null 2>&1 && ! systemctl is-active -q jellyfin.service; then
+    jf_kind=store
+    if systemctl --user is-active -q jellyfin.service 2>/dev/null; then jf_kind=service; fi
+fi
+if [ -z "$jf_kind" ]; then
+    if flatpak info "$JF" >/dev/null 2>&1; then die "Jellyfin Server hasn't been opened yet. Open it once, finish its setup in the browser, then run this again. Nothing was changed."; fi
+    die "Jellyfin's server wasn't found on this computer, so nothing was changed. Tell Claude how you installed Jellyfin."
+fi
 sudo -v || die "This needs your password to go on. Nothing was changed."
-sudo systemctl start jellyfin.service || die "Jellyfin doesn't start on this computer, so nothing was changed. Tell Claude."
+jf_start || die "Jellyfin doesn't start on this computer, so nothing was changed. Tell Claude."
 ver=""
 for _ in $(seq 60); do
     ver=$(curl -fsS -m 5 http://127.0.0.1:8096/System/Info/Public 2>/dev/null | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("Version") or d["version"])' 2>/dev/null) && break
@@ -108,8 +143,8 @@ case "$ver" in
     "") die "Jellyfin didn't answer at http://localhost:8096, so nothing was changed. Tell Claude." ;;
     *) die "Your Jellyfin is version $ver, and the tab needs 10.11 or 12. Update your computer and run this again. Nothing was changed." ;;
 esac
-pid=$(systemctl show -p MainPID --value jellyfin.service)
-jf=""
+jf=""; pid=0; logs="sudo journalctl -u jellyfin -n 40"
+if [ "$jf_kind" = system ]; then pid=$(systemctl show -p MainPID --value jellyfin.service); else jf="$HOME/.var/app/$JF/data/jellyfin"; logs="tail -n 40 $HOME/.var/app/$JF/data/jellyfin/log/log_*.log"; fi
 if [ "${pid:-0}" -gt 0 ]; then
     # Where it was told to keep its data, if it was told.
     jf=$(sudo cat "/proc/$pid/cmdline" | tr '\0' '\n' | awk 'n {print; exit} /^(--datadir|-d)$/ {n=1} sub(/^--datadir=/, "") {print; exit}')
@@ -126,13 +161,13 @@ trap "rm -rf '$work'" EXIT
 if [ "${1:-}" = "--remove" ]; then
     sudo systemctl disable --now holyarrs.service 2>/dev/null || true
     sudo systemctl disable --now holyarrs-moonfin.service 2>/dev/null || true
-    sudo systemctl stop jellyfin.service
+    jf_stop
     moonbase off
     # Moonbase goes only if it came from here.
     if sudo test -e "$DATA/.moonbase"; then sudo rm -rf "$jf"/plugins/Moonbase_*; fi
     sudo rm -rf "$UNIT" "$UNIT.d" "$BRIDGE_UNIT" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"
     sudo systemctl daemon-reload
-    sudo systemctl start jellyfin.service
+    jf_start
     say "HolyArrs and its tab are gone. Your movies, shows and downloads are where they were."
     note "qBittorrent still allows remote control from this computer: Tools, Preferences, WebUI turns it off."
     return
@@ -424,7 +459,7 @@ wait_for "$BRIDGE/api/v1/status" || die "The part for Moonfin didn't start. Copy
 # ---------------------------------------------------------------- the tab
 sudo install -d -o "${jf_user%:*}" -g "${jf_user#*:}" "$jf/plugins" "$jf/plugins/HolyArrs tab"
 sudo install -m644 -o "${jf_user%:*}" -g "${jf_user#*:}" "$work/tab.dll" "$jf/plugins/HolyArrs tab/Jellyfin.Plugin.HolyArrsTab.dll"
-sudo systemctl stop jellyfin.service
+jf_stop
 if [ -z "$has_moonbase" ]; then
     dir="Moonbase_$MOONBASE.0"
     python3 -I - "$work/moonbase.zip" "$work/$dir" "$MOONBASE" <<'PY'
@@ -446,9 +481,9 @@ moonbase on
 while IFS= read -r -d '' lib; do
     sudo sed -i 's|<EnableRealtimeMonitor>false<|<EnableRealtimeMonitor>true<|' "$(dirname "$lib")/options.xml"
 done < <(sudo find "$jf/root/default" -mindepth 2 -maxdepth 2 \( -name movies.collection -o -name tvshows.collection \) -print0)
-sudo systemctl start jellyfin.service
+jf_start
 if ! wait_for http://127.0.0.1:8096/holyarrs-tab.js; then
-    die "Jellyfin started without the tab. Copy this to Claude, with what this prints: sudo journalctl -u jellyfin -n 40"
+    die "Jellyfin started without the tab. Copy this to Claude, with the end of its newest log: $logs"
 fi
 # Signed out, Moonbase answers 401; without Moonbase it would be 404.
 code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:8096/Moonfin/Seerr/Status || true)
@@ -457,6 +492,7 @@ code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:8096/Moonfi
 say "Done. Open Jellyfin and choose HolyArrs, beside Home and Favorites:"
 note "http://localhost:8096"
 note "Sign in there as $USER with the password you made up."
+[ "$jf_kind" != store ] || note "Jellyfin Server is running now. After a restart of the computer, open it yourself, as before."
 say "To ask for films and shows in Moonfin, on the TV:"
 note "1. Close Moonfin completely and open it again."
 note "2. Settings, Integrations, Moonbase Plugin: turn on Enable Plugin."

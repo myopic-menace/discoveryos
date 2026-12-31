@@ -1,6 +1,6 @@
 # HolyArrs as a tab in Jellyfin
 
-One command, run as yourself, on a computer with the Jellyfin server and the qBittorrent store app:
+One command, run as yourself, on a computer with the Jellyfin server (the system's or the store's, `org.jellyfin.JellyfinServer`) and the qBittorrent store app:
 
     curl -fsSL https://raw.githubusercontent.com/myopic-menace/discoveryos/main/tools/jellyfin-holyarrs/setup.sh | bash
 

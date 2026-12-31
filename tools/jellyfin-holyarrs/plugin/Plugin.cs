@@ -20,5 +20,5 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer xml) : BasePl
 public sealed class Registration : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost host)
-        => services.AddSingleton<IStartupFilter, Web>();
+        => services.AddSingleton<IStartupFilter, Web>().AddHostedService<Watch>();
 }
