@@ -111,6 +111,12 @@ struct TvUi {
     /// The code for phones is shown, and what it was drawn from.
     show_code: bool,
     code: Option<(String, widget::svg::Handle)>,
+    /// What else runs here, for the hotspot's start page (5.170); looked for
+    /// when this is unfolded, and again when asked.
+    services: Option<Vec<discovery_core::tv_services::Service>>,
+    looking: bool,
+    /// The one being switched on or off, by its port.
+    setting: Option<u16>,
 }
 
 impl TvUi {
@@ -386,6 +392,10 @@ pub enum Msg {
     TvLook,
     TvRead(discovery_core::tv::State),
     TvDone(Result<discovery_core::tv::State, String>),
+    TvServices,
+    TvFound(Vec<discovery_core::tv_services::Service>),
+    TvAllow(u16, bool),
+    TvAllowed(Result<(u16, bool), String>),
     TvCode,
     /// Settings › App permissions: allow or not (5.47).
     PermSet(String, discovery_core::perms::Kind, bool),
@@ -1589,7 +1599,7 @@ impl App {
         let boxes = work(|| { read_boxes() }, Msg::BoxesRead);
         let online = self.check_online();
         let weekly = work(|| { Updates::next_weekly_day() }, Msg::NextWeekly);
-        let tv = if self.tv.open { Task::done(Msg::TvLook) } else { Task::none() };
+        let tv = if self.tv.open { Task::batch([Task::done(Msg::TvLook), Task::done(Msg::TvServices)]) } else { Task::none() };
         if stale {
             Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly, tv])
         } else {
@@ -2175,7 +2185,7 @@ impl App {
                 self.tv.open = !self.tv.open;
                 self.tv.show_code = false;
                 if self.tv.open {
-                    return Task::done(Msg::TvLook);
+                    return Task::batch([Task::done(Msg::TvLook), Task::done(Msg::TvServices)]);
                 }
             }
             Msg::TvLook => {
@@ -2214,6 +2224,38 @@ impl App {
                         self.tv.fault = Some(sentence_case(&e));
                         return Task::done(Msg::TvLook);
                     }
+                }
+            }
+            Msg::TvServices => {
+                if !self.tv.looking {
+                    self.tv.looking = true;
+                    return work(discovery_core::tv_services::list, Msg::TvFound);
+                }
+            }
+            Msg::TvFound(all) => {
+                self.tv.looking = false;
+                self.tv.services = Some(all);
+            }
+            Msg::TvAllow(port, on) => {
+                let Some(name) = self.tv.services.iter().flatten().find(|s| s.port == port).map(|s| s.name.clone()) else { return Task::none() };
+                if self.tv.setting.is_some() {
+                    return Task::none();
+                }
+                self.tv.setting = Some(port);
+                self.tv.fault = None;
+                let mut args = vec!["tv".to_string(), if on { "allow" } else { "block" }.into(), port.to_string()];
+                args.extend(on.then_some(name));
+                return work(move || as_admin(args).map(|_| (port, on)), Msg::TvAllowed);
+            }
+            Msg::TvAllowed(r) => {
+                self.tv.setting = None;
+                match r {
+                    Ok((port, on)) => {
+                        if let Some(s) = self.tv.services.iter_mut().flatten().find(|s| s.port == port) {
+                            s.on = on;
+                        }
+                    }
+                    Err(e) => self.tv.fault = Some(e),
                 }
             }
             Msg::TvCode => self.tv.show_code = !self.tv.show_code,

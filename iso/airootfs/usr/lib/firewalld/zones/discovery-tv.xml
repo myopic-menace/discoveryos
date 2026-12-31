@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <zone target="ACCEPT">
   <short>TV hotspot</short>
-  <description>The Wi-Fi this computer makes for a TV (discovery tv). Devices on it may get an address, look up names, find Jellyfin and play from it. Nothing else on this computer can be reached. A network cable's internet is passed on, as NetworkManager does for every hotspot.</description>
+  <description>The Wi-Fi this computer makes for a TV and phones (discovery tv). Devices on it may get an address, look up names, find Jellyfin and play from it. Every other port of this computer's own address there leads to discovery tv itself (42081), which passes on only the services the person switched on. A network cable's internet is passed on, as NetworkManager does for every hotspot.</description>
   <rule priority="32767">
     <reject/>
+  </rule>
+  <rule family="ipv4">
+    <destination address="10.42.0.1"/>
+    <forward-port port="54-8095" protocol="tcp" to-port="42081"/>
+  </rule>
+  <rule family="ipv4">
+    <destination address="10.42.0.1"/>
+    <forward-port port="8097-65535" protocol="tcp" to-port="42081"/>
   </rule>
   <protocol value="icmp"/>
   <service name="dhcp"/>

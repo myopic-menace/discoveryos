@@ -1940,7 +1940,7 @@ def s_tv(r):
     r.fetch_upgrade()
     r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
-    got, said = r.m.run("/var/tmp/up/discovery stage-packages dnsmasq iw dhcpcd jellyfin-server jellyfin-web 2>&1", wait=900)
+    got, said = r.m.run("/var/tmp/up/discovery stage-packages dnsmasq kiwix-tools zim-tools iw dhcpcd jellyfin-server jellyfin-web 2>&1", wait=900)
     r.check(got == 0, f"the hotspot's parts and Jellyfin are added: {said.strip()[-300:]}")
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
@@ -1958,6 +1958,15 @@ def s_tv(r):
     r.m.ok("nmcli dev set wlan1 managed no; ip netns add tv; iw phy $(cat /sys/class/net/wlan1/phy80211/name) set netns name tv; sleep 2; ip netns exec tv ip link set lo up")
     tv = "ip netns exec tv "
     r.m.run("systemctl disable --now jellyfin.service", wait=120)
+    # A book in the person's Kiwix folder, and a program of theirs on Kiwix's usual port.
+    r.m.ok("""mkdir -p /tmp/zim /home/test/Kiwix; cd /tmp/zim; echo '<html><head><title>Knots</title></head><body>Bowline and clove hitch</body></html>' > index.html
+python3 - <<'P'
+import struct, zlib
+part = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d))
+open('/tmp/zim/i.png', 'wb').write(b'\\x89PNG\\r\\n\\x1a\\n' + part(b'IHDR', struct.pack('>IIBBBBB', 48, 48, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress((b'\\0' + b'\\x40' * 144) * 48)) + part(b'IEND', b''))
+P
+zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knots --title=Knots --description=Knots --creator=test --publisher=test /tmp/zim /home/test/Kiwix/knots_en_all_2026-01.zim; chown -R test:test /home/test/Kiwix; ls -l /home/test/Kiwix""", wait=60)
+    r.m.run("mkdir -p /tmp/other; echo not for the TV > /tmp/other/index.html; (setsid python3 -m http.server 8080 -d /tmp/other >/dev/null 2>&1 &); sleep 1")
     # No internet, as in a cabin.
     r.m.qmp("set_link", name="net0", up=False)
     time.sleep(6)
@@ -1984,6 +1993,29 @@ def s_tv(r):
             "s.sendto(b'who is JellyfinServer?', ('10.42.0.255', 7359)); print(s.recv(2000).decode())")
     got, said = r.m.run(tv + f"python3 -c {shlex.quote(find)} 2>&1")
     r.expect("10.42.0.1" in said, f"and finds it by itself, at the hotspot's address: {said.strip()[-300:]}")
+    time.sleep(4)
+    got, said = r.m.run(tv + "curl -sL -m 20 http://10.42.0.1:8080/; " + tv + "curl -sL -m 20 'http://10.42.0.1:8080/content/knots_en_all_2026-01/index.html'; " + tv + "curl -s -m 5 -o /dev/null -w 'inside:%{http_code}' http://10.42.0.1:42080/")
+    print(said[-600:], r.m.run("ss -Hltnp | grep 8080; nft list ruleset | grep -iE '42080|8080|dnat'")[1])
+    r.expect("Bowline" in said and "not for the TV" not in said, "a phone reads Kiwix's books at port 8080, and not what else is there")
+    r.expect("inside:200" not in said, "the ports behind it aren't open themselves")
+    # Another service, only for this computer until the person switches it on.
+    serve = "(cd /tmp/abs; setsid python3 -m http.server 13378 --bind 127.0.0.1 >/dev/null 2>&1 &); sleep 1"
+    r.m.ok("mkdir -p /tmp/abs; echo '<title>Audiobookshelf</title>a long book' > /tmp/abs/index.html; " + serve)
+    shelf = tv + "curl -s -m 10 http://10.42.0.1:13378/"
+    start = lambda: r.m.run(tv + "curl -s -m 20 http://10.42.0.1/")[1]
+    said = person("discovery tv services")[1]
+    print(said)
+    r.expect("Audiobookshelf (port 13378): blocked" in said and r.m.run(shelf)[0] != 0, "another service is found by its name, and blocked")
+    r.expect(person("discovery tv allow 13378")[0] != 0 and r.m.run(shelf)[0] != 0, "only an administrator can open it")
+    print(r.m.ok("discovery tv allow 13378"))
+    r.expect("a long book" in r.m.run(shelf)[1], "switched on, a phone opens it at once")
+    page = start()
+    print(page[-700:])
+    r.expect(all(f'href="http://10.42.0.1:{p}"' in page for p in (8096, 8080, 13378)), "the start page has Jellyfin, Kiwix and it")
+    r.m.run("pkill -f 'http.server 13378'; sleep 1")
+    page = start()
+    r.expect("Not running" in page and "10.42.0.1:13378" not in page, "and says so when it isn't running")
+    r.m.run(serve)
     r.m.run("(setsid python3 -m http.server 9000 >/dev/null 2>&1 &); sleep 1")
     r.expect(r.m.run("curl -s -m 5 -o /dev/null http://127.0.0.1:9000")[0] == 0 and r.m.run(tv + "curl -s -m 5 -o /dev/null http://10.42.0.1:9000")[0] != 0, "but nothing else on this computer")
     # The TV holds Jellyfin open.
@@ -1996,6 +2028,9 @@ def s_tv(r):
     print(person("discovery tv password popcorn and pickles")[1], person("discovery tv name Den TV")[1], person("discovery tv band older")[1])
     r.expect(join("Den TV", "popcorn and pickles"), "the TV joins again after they were changed")
     r.expect(r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")[0] == 0, "and plays")
+    r.expect("a long book" in r.m.run("sleep 4; " + shelf)[1], "and the other services are there again")
+    r.m.ok("discovery tv block 13378")
+    r.expect(r.m.run(shelf)[0] != 0 and "Audiobookshelf" not in start(), "blocked again, it is gone from the start page too")
     window(r, "ground-control --page tv", "gc-tv", 14)
     # Left alone, it switches itself off (an hour as shipped, a minute here).
     r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")

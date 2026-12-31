@@ -37,7 +37,7 @@ _discovery() {
             about) words="--all" ;;
             report) words="--open" ;;
             mic) words="test fix use" ;;
-            tv) words="on off status name password band" ;;
+            tv) words="on off status name password band services allow block" ;;
             dictate) words="start stop status setup" ;;
             keyring) words="reset" ;;
             apps) words="--retry" ;;

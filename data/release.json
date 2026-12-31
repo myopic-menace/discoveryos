@@ -1,6 +1,16 @@
 {
-  "version": "5.169",
+  "version": "5.170",
   "history": [
+    {
+      "version": "5.170",
+      "date": "2026-12-31",
+      "changes": [
+        "Your phone and tablet get a start page on the TV hotspot. Bookmark http://10.42.0.1 once, and everything you switch on shows up there, with what isn't running grayed out",
+        "Kiwix works over the hotspot. Your books are there whenever it is on, without opening the Kiwix app",
+        "Ground Control finds other services running on this computer, and you switch on the ones you want on the hotspot. Everything else stays blocked",
+        "The TV hotspot works without Jellyfin too"
+      ]
+    },
     {
       "version": "5.169",
       "date": "2026-12-31",

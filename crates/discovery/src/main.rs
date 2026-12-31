@@ -6887,6 +6887,7 @@ fn keyring_sign_in_once() {
 /// is theirs, and no password is asked for.
 fn tv_cmd(rest: &[String]) -> Result<u8> {
     use discovery_core::tv::{self, Jellyfin};
+    use discovery_core::tv_services as services;
     let me = std::env::var("SUDO_USER").or_else(|_| std::env::var("USER")).ok().filter(|u| !u.is_empty() && u != "root");
     let me = me.as_deref();
     let word = rest.first().map(|s| s.as_str());
@@ -6916,13 +6917,46 @@ fn tv_cmd(rest: &[String]) -> Result<u8> {
             tv::change(me, None, None, Some(b == "older"))?;
             tv::state()
         }
-        _ => bail!("Use: discovery tv, discovery tv on, discovery tv off, discovery tv name NAME, discovery tv password PASSWORD, or discovery tv band older|faster"),
+        (Some("services"), "") => {
+            let all = services::list();
+            for s in &all {
+                let how = match (s.on, s.running) {
+                    (true, true) => s.address(),
+                    (true, false) => format!("{}, not running now", s.address()),
+                    _ => format!("blocked; switch it on with: sudo discovery tv allow {}", s.port),
+                };
+                println!("{} (port {}): {how}", s.name, s.port);
+            }
+            if all.is_empty() {
+                println!("Nothing with a page of its own runs on this computer.");
+            }
+            println!("Start page for phones and tablets: {}", services::start_page());
+            return Ok(0);
+        }
+        (Some(w @ ("allow" | "block")), m) if !m.is_empty() => {
+            let (port, name) = m.split_once(' ').unwrap_or((m, ""));
+            let Ok(port) = port.parse::<u16>() else { bail!("Say its port, the number at the end of its address: discovery tv {w} 13378") };
+            if w == "allow" {
+                let found = if name.is_empty() { services::list().into_iter().find(|s| s.port == port).map(|s| s.name) } else { Some(name.into()) };
+                services::set(port, Some(&found.unwrap_or_default()))?;
+                println!("Phones and tablets on the TV hotspot can open it at {}", services::address(port));
+            } else {
+                services::set(port, None)?;
+                println!("Port {port} is blocked on the TV hotspot again.");
+            }
+            return Ok(0);
+        }
+        _ => bail!("Use: discovery tv, discovery tv on, discovery tv off, discovery tv name NAME, discovery tv password PASSWORD, discovery tv band older|faster, discovery tv services, discovery tv allow PORT NAME, or discovery tv block PORT"),
     };
     println!("Wi-Fi for the TV: {}", if st.on { "on" } else { "off" });
     if let Some(h) = &st.hotspot {
         println!("  Wi-Fi name:  {}", h.name);
         println!("  Password:    {}", h.password);
+        println!("  Start page for a phone or tablet: {}", services::start_page());
         println!("  In the TV's Jellyfin app, if it isn't found by itself: {}", tv::typed_address());
+        if st.kiwix {
+            println!("  Kiwix, in a phone's or tablet's browser: {}", tv::kiwix_address());
+        }
     }
     println!(
         "Jellyfin: {}",

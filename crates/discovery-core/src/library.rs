@@ -1433,6 +1433,43 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
     }
 }
 
+/// The books for other devices, at one address of this computer (the TV
+/// hotspot, tv.rs), for as long as the program that asked for it runs.
+pub fn share(home: &Path, address: &str, port: u16) {
+    use std::process::{Command, Stdio};
+    loop {
+        // One that can't be read would keep all the others from being served.
+        let zims: Vec<PathBuf> = newest_only(&find_in(&ai_places(home))).into_iter().map(|z| z.path).filter(|p| header(p).is_ok()).collect();
+        let mut child = None;
+        if !zims.is_empty() && Path::new(KIWIX_SERVE).exists() {
+            let mut cmd = Command::new(KIWIX_SERVE);
+            cmd.arg(format!("--address={address}")).arg(format!("--port={port}")).arg("--threads=4");
+            cmd.args(&zims).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            match cmd.spawn() {
+                Ok(c) => {
+                    util::log(&format!("library: serving {} offline copies at {address}", zims.len()));
+                    child = Some(c);
+                }
+                Err(e) => util::log(&format!("library: kiwix-serve did not start: {e}")),
+            }
+        }
+        // Until a book is replaced by its newer edition or goes with its
+        // drive; without any, one may be added.
+        let since = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(if child.is_some() { 20 } else { 120 }));
+            let alive = child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+            if !alive || zims.iter().any(|p| !p.exists()) || since.elapsed().as_secs() > 6 * 3600 {
+                break;
+            }
+        }
+        if let Some(mut c) = child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
