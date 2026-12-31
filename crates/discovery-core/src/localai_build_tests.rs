@@ -305,11 +305,11 @@ fn a_real_app_is_changed() {
     eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
 }
 
-/// With DISCOVERY_PAGE_BROWSER: a page that is only opened from another one
-/// isn't in the menu when its title shows it, and is told of when not.
+/// With DISCOVERY_PAGE_BROWSER. First: a page that is only opened from another
+/// one isn't in the menu when its title shows it, and is told of when not.
 #[test]
 #[ignore = "needs a browser"]
-fn a_page_of_another_page_is_not_in_the_menu() {
+fn small_things_go_as_a_person_means_them() {
     let home = std::env::temp_dir().join(format!("forge-menu-{}", std::process::id()));
     let p = Project { id: "app-menu".into(), name: "Songs".into(), ..Default::default() };
     let app = |title: &str| {
@@ -323,6 +323,12 @@ fn a_page_of_another_page_is_not_in_the_menu() {
     assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
     let t = app("");
     assert!(t.broken.iter().any(|b| b.contains("needs under:")), "{t:?}");
+    // A row goes by its words, whatever button is inside it.
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Road Trip'], a => ({ title: a, detail: '0 songs', onclick: () => toast('Opened'), right: iconButton('edit', 'Edit ' + a, () => toast('Changing')) })) });\n".into());
+    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 2 && t.fine(), "{t:?}");
     // And `await` where it can't be is named, not the bracket after it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "function n() {\n  const l = (await keptFiles()).filter(x => x);\n}\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => empty('x') });\n".into());

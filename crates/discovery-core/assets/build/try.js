@@ -20,9 +20,13 @@
     if (/^[#.\[]|^[a-z]+[.#\[:]/i.test(what)) try { l = [...top().querySelectorAll(what)].filter(shown); } catch { /* words, then */ }
     if (!l.length) {
       const all = [...top().querySelectorAll('button,[role=button],a[href],summary,label,option,[onclick],.item')].filter(shown), w = what.toLowerCase();
-      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) l = all.filter(e => has(words(e).toLowerCase(), w));
+      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) {
+        l = all.filter(e => has(words(e).toLowerCase(), w));
+        // "Road Trip" is the row that begins with it, not the "Edit Road Trip" inside that row.
+        const first = l.filter(e => words(e).toLowerCase().startsWith(w)); if (first.length > (n || 0)) l = first;
+      }
       l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
-      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && has(words(e).toLowerCase(), w)) : [];
+      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && words(e) !== words(l[0]) && has(words(e).toLowerCase(), w)) : [];
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
