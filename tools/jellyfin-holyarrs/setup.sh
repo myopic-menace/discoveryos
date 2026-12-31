@@ -19,6 +19,7 @@
 #   <Jellyfin>/plugins/Moonbase_*      Moonfin's own plugin, if it isn't there yet
 #   /etc/systemd/system/holyarrs-moonfin.service   passes Moonfin's requests to HolyArrs
 #   qBittorrent's own settings         remote control on, for this computer only
+#                                      (--remove puts back what was there before)
 set -euo pipefail
 
 VERSION=1.4.26
@@ -76,7 +77,7 @@ jf_stop() {
 # "off" undoes that. A Seerr that somebody set up there themselves stays.
 moonbase() {
     sudo python3 -I - "$1" "$jf/plugins/configurations" "$BRIDGE" <<'PY'
-import os, sys
+import os, shutil, sys
 import xml.etree.ElementTree as ET
 what, folder, url = sys.argv[1:]
 path = os.path.join(folder, "Moonfin.Server.xml")
@@ -110,7 +111,157 @@ with open(path + ".new", "wb", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
     tree.write(f, encoding="utf-8", xml_declaration=True)
 os.chown(path + ".new", own.st_uid, own.st_gid)
 os.replace(path + ".new", path)
+if what == "off":
+    # The sign-ins it kept for HolyArrs.
+    shutil.rmtree(os.path.join(folder, "Moonfin", "seerr-sessions"), ignore_errors=True)
 PY
+}
+
+# qBittorrent's settings, while it is closed. Only what this setup wrote goes
+# back to how it was before it; everything else in there stays as it is now.
+qb_back() {
+    python3 -I - "$QB_CONF" "$HOME/.var/app/$QB/data/qBittorrent/BT_backup" <<'PY'
+import glob, json, os, shutil, sys
+conf, torrents = sys.argv[1:]
+kept = conf + ".before-holyarrs"
+P = "[Preferences]"
+KEYS = [r"WebUI\Port", r"WebUI\Address", r"WebUI\Enabled", r"WebUI\HTTPS\Enabled", r"WebUI\UseUPnP", r"WebUI\Username", r"WebUI\Password_PBKDF2"]
+
+def read(path):
+    # As bytes that come back out the same, whatever is in there.
+    return open(path, encoding="utf-8", errors="surrogateescape").read().splitlines() if os.path.exists(path) else []
+def values(lines):
+    now, out = None, {}
+    for l in lines:
+        if l.startswith("["):
+            now = l.strip()
+        elif now == P and "=" in l:
+            k, v = l.split("=", 1)
+            out.setdefault(k, v)
+    return {k: v for k, v in out.items() if k in KEYS}
+def write(path, text):
+    old = os.stat(path)
+    with open(path + ".new", "w", encoding="utf-8", errors="surrogateescape", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
+        f.write(text)
+    os.chmod(path + ".new", old.st_mode & 0o777)
+    os.replace(path + ".new", path)
+def ours(v):
+    # How the setup switches it on: nobody else picks just this.
+    return (v.get(KEYS[0]) in ("18080", "18081", "18082", "18083") and v.get(KEYS[1]) == "127.0.0.1"
+            and v.get(KEYS[5], "admin").strip('"') == "admin")
+
+lines = read(conf)
+now, before = values(lines), values(read(kept))
+if ours(before) and before.get(KEYS[2]) == "true":
+    before = {}  # kept by a second run of the first version, so not the person's
+was_on = before.get(KEYS[2]) == "true"
+if was_on:
+    # It was in use before: only the name and password were touched.
+    back = KEYS[5:] if now.get(KEYS[5], "admin").strip('"') == (before.get(KEYS[5], "").strip('"') or "admin") else []
+else:
+    back = KEYS if ours(now) else []
+if back:
+    # As it was until now, in case more was changed there than can be told.
+    shutil.copy2(conf, conf + ".with-holyarrs")
+    out, section, done = [], None, set()
+    for l in lines:
+        if l.startswith("["):
+            section = l.strip()
+        k = l.split("=", 1)[0]
+        if section == P and "=" in l and k in back:
+            if k in before and k not in done:
+                out.append(f"{k}={before[k]}")
+                done.add(k)
+            continue
+        out.append(l)
+    missing = [k for k in back if k in before and k not in done]
+    if missing:
+        at = out.index(P) + 1
+        out[at:at] = [f"{k}={before[k]}" for k in missing]
+    write(conf, "\n".join(out) + "\n")
+    if os.path.exists(kept):
+        os.remove(kept)
+    print("  qBittorrent's remote control is " + ("back to its earlier password." if was_on else "off again, as before."))
+elif now.get(KEYS[2]) == "true":
+    print("  You changed qBittorrent's remote control yourself, so it stays as it is now.")
+
+# The label HolyArrs gives its downloads, unless one still has it.
+path = os.path.join(os.path.dirname(conf), "categories.json")
+try:
+    labels = json.load(open(path, encoding="utf-8"))
+    used = any(b"holyarrs" in open(f, "rb").read() for f in glob.glob(glob.escape(torrents) + "/*"))
+    if "holyarrs" in labels and not used:
+        del labels["holyarrs"]
+        write(path, json.dumps(labels, indent=4, ensure_ascii=False) + "\n")
+except (OSError, ValueError):
+    pass
+PY
+}
+
+# Takes everything away again. It doesn't need Jellyfin or qBittorrent to work,
+# or to be there still, and may be run again if it was cut short.
+remove() {
+    local jf="" was=0 pid="" save="" folders="" folder d f own_moonbase=0
+    sudo -v || die "This needs your password to go on. Nothing was changed."
+    if [ -e "$QB_CONF" ] && qb_open; then
+        say "Close qBittorrent now: its menu File, then Exit."
+        note "(The window's X can leave it running.) This goes on by itself once it's closed."
+        while qb_open; do sleep 1; done
+    fi
+    say "Taking HolyArrs away"
+    save=$(sudo sed -n 's/^Environment="HOLYARRS_SAVE_PATH=\(.*\)"$/\1/p' "$UNIT" 2>/dev/null | sed 's/%%/%/g' || true)
+    folders=$(sudo sed -n 's/^WantsMountsFor="\(.*\)"$/\1/p' "$UNIT" 2>/dev/null | sed 's/%%/%/g' || true)
+    sudo systemctl disable --now holyarrs.service holyarrs-moonfin.service 2>/dev/null || true
+    [ ! -e "$QB_CONF" ] || qb_back
+
+    if [ "$jf_kind" = system ]; then
+        if systemctl is-active -q jellyfin.service; then was=1; pid=$(systemctl show -p MainPID --value jellyfin.service); fi
+        [ -z "$pid" ] || jf=$(jf_told "$pid")
+        jf="${jf:-/var/lib/jellyfin}"
+    else
+        jf="$HOME/.var/app/$JF/data/jellyfin"
+        if jf_pid >/dev/null; then was=1; fi
+    fi
+    if sudo test -d "$jf/plugins"; then
+        [ "$was" = 0 ] || jf_stop
+        moonbase off
+        # Moonbase goes only if it came from here.
+        if sudo test -e "$DATA/.moonbase"; then own_moonbase=1; fi
+        if [ "$own_moonbase" = 1 ]; then sudo rm -rf "$jf"/plugins/Moonbase_* "$jf/plugins/configurations/Moonfin.Server.xml" "$jf/plugins/configurations/Moonfin"; fi
+        sudo rm -rf "$jf/plugins/HolyArrs tab" "$jf/plugins/configurations/Jellyfin.Plugin.HolyArrsTab.xml"
+        [ "$was" = 0 ] || jf_start
+    fi
+
+    # The small hidden files HolyArrs marks the library folders with. What it
+    # may have set aside there when it swapped a file for a better one is theirs.
+    while IFS= read -r folder; do
+        [ -d "$folder" ] || continue
+        sudo find "$folder" -maxdepth 1 -type f -name '.holyarrs-folder-*' -delete
+        for d in "$folder"/.holyarrs-replaced "$folder"/.holyarrs-replaced-gone "$folder"/.holyarrs-processing; do
+            [ ! -d "$d" ] || sudo rmdir "$d" 2>/dev/null || note "Older copies of your files, set aside by HolyArrs, are still in: $d"
+        done
+    done <<< "$folders"
+    # Its downloads folder, if nothing is in it. rmdir never takes a full one.
+    if [ "${save##*/}" = "HolyArrs downloads" ] && [ -d "$save" ]; then
+        rmdir "$save" 2>/dev/null || note "What was downloaded is still in: $save"
+    fi
+    sudo rm -rf "$UNIT" "$UNIT.d" "$BRIDGE_UNIT" "$APP" "$DATA"
+    sudo systemctl daemon-reload
+    sudo systemctl reset-failed holyarrs.service holyarrs-moonfin.service 2>/dev/null || true
+
+    local left=""
+    for f in "$UNIT" "$BRIDGE_UNIT" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"; do if sudo test -e "$f"; then left="$left $f"; fi; done
+    if curl -s -o /dev/null -m 3 http://127.0.0.1:6262/holyarrs/readyz; then left="$left (HolyArrs still answers)"; fi
+    [ -z "$left" ] || die "Not everything went away. Copy this to Claude:$left"
+    say "HolyArrs, its tab and the Moonfin part are gone. Your movies, shows and downloads are where they were."
+}
+
+# Where a running Jellyfin was told to keep its data, if it was told.
+jf_told() {
+    local d
+    d=$(sudo cat "/proc/$1/cmdline" | tr '\0' '\n' | awk 'n {print; exit} /^(--datadir|-d)$/ {n=1} sub(/^--datadir=/, "") {print; exit}')
+    [ -n "$d" ] || d=$(sudo cat "/proc/$1/environ" | tr '\0' '\n' | sed -n 's/^JELLYFIN_DATA_DIR=//p' | head -1)
+    printf '%s' "$d"
 }
 
 # All in one function, so that a download cut short runs nothing.
@@ -127,6 +278,7 @@ if [ -d "$HOME/.var/app/$JF" ] && flatpak info "$JF" >/dev/null 2>&1 && ! system
     jf_kind=store
     if systemctl --user is-active -q jellyfin.service 2>/dev/null; then jf_kind=service; fi
 fi
+if [ "${1:-}" = "--remove" ]; then remove; return; fi
 if [ -z "$jf_kind" ]; then
     if flatpak info "$JF" >/dev/null 2>&1; then die "Jellyfin Server hasn't been opened yet. Open it once, finish its setup in the browser, then run this again. Nothing was changed."; fi
     die "Jellyfin's server wasn't found on this computer, so nothing was changed. Tell Claude how you installed Jellyfin."
@@ -147,9 +299,7 @@ esac
 jf=""; pid=0; logs="sudo journalctl -u jellyfin -n 40"
 if [ "$jf_kind" = system ]; then pid=$(systemctl show -p MainPID --value jellyfin.service); else jf="$HOME/.var/app/$JF/data/jellyfin"; logs="tail -n 40 $HOME/.var/app/$JF/data/jellyfin/log/log_*.log"; fi
 if [ "${pid:-0}" -gt 0 ]; then
-    # Where it was told to keep its data, if it was told.
-    jf=$(sudo cat "/proc/$pid/cmdline" | tr '\0' '\n' | awk 'n {print; exit} /^(--datadir|-d)$/ {n=1} sub(/^--datadir=/, "") {print; exit}')
-    [ -n "$jf" ] || jf=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n' | sed -n 's/^JELLYFIN_DATA_DIR=//p' | head -1)
+    jf=$(jf_told "$pid")
 fi
 jf="${jf:-/var/lib/jellyfin}"
 sudo test -d "$jf/root/default" || die "Jellyfin's libraries weren't found in $jf. Open Jellyfin once and finish its setup, then run this again."
@@ -158,21 +308,6 @@ jf_user=$(sudo stat -c %U:%G "$jf")
 work=$(mktemp -d)
 # shellcheck disable=SC2064
 trap "rm -rf '$work'" EXIT
-
-if [ "${1:-}" = "--remove" ]; then
-    sudo systemctl disable --now holyarrs.service 2>/dev/null || true
-    sudo systemctl disable --now holyarrs-moonfin.service 2>/dev/null || true
-    jf_stop
-    moonbase off
-    # Moonbase goes only if it came from here.
-    if sudo test -e "$DATA/.moonbase"; then sudo rm -rf "$jf"/plugins/Moonbase_*; fi
-    sudo rm -rf "$UNIT" "$UNIT.d" "$BRIDGE_UNIT" "$APP" "$DATA" "$jf/plugins/HolyArrs tab"
-    sudo systemctl daemon-reload
-    jf_start
-    say "HolyArrs and its tab are gone. Your movies, shows and downloads are where they were."
-    note "qBittorrent still allows remote control from this computer: Tools, Preferences, WebUI turns it off."
-    return
-fi
 
 flatpak info "$QB" >/dev/null 2>&1 || die "The qBittorrent store app isn't installed, so nothing was changed. Install it, open it once, and run this again."
 
