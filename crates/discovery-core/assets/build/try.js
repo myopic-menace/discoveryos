@@ -12,6 +12,8 @@
   // What the boxes hold can be read as well.
   const filled = () => [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) && !['checkbox', 'radio', 'password'].includes(e.type)).map(e => e.tagName === 'SELECT' ? e.selectedOptions[0]?.text || '' : e.value).filter(Boolean);
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
+  // Every test begins on the first screen, which is easily forgotten.
+  const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens: press the name of another screen first to get to it' : ''; };
   // What else a press could have meant, told when the test then fails.
   let meant = [];
   const find = (what, n) => {
@@ -20,13 +22,17 @@
     if (/^[#.\[]|^[a-z]+[.#\[:]/i.test(what)) try { l = [...top().querySelectorAll(what)].filter(shown); } catch { /* words, then */ }
     if (!l.length) {
       const all = [...top().querySelectorAll('button,[role=button],a[href],summary,label,option,[onclick],.item')].filter(shown), w = what.toLowerCase();
-      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) l = all.filter(e => has(words(e).toLowerCase(), w));
+      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) {
+        l = all.filter(e => has(words(e).toLowerCase(), w));
+        // "Road Trip" is the row that begins with it, not the "Edit Road Trip" inside that row.
+        const first = l.filter(e => words(e).toLowerCase().startsWith(w)); if (first.length > (n || 0)) l = first;
+      }
       l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
-      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && has(words(e).toLowerCase(), w)) : [];
+      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && words(e) !== words(l[0]) && has(words(e).toLowerCase(), w)) : [];
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
-    if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some());
+    if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
     return l[n || 0];
   };
   const field = what => {
@@ -40,7 +46,7 @@
   };
   const T = {
     async tap(what, n) { const e = find(what, n); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
-    async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
+    async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { const w = String(text).toLowerCase(); return D.body.innerText.toLowerCase().includes(w) || filled().some(v => v.toLowerCase().includes(w)); },
     async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
     async gone(text) { for (let i = 0; i < 15; i++) { if (!T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there.'); },

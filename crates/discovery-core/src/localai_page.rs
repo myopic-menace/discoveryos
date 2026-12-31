@@ -470,7 +470,9 @@ const UNREAD: &str = r#"(() => {
     if (s.src || (s.type && !/javascript/.test(s.type))) continue;
     try { new Function(s.textContent); } catch (e) {
       const l = s.textContent.split('\n')[e.lineNumber - 3];
-      out.push((s.dataset.file || 'a script') + ', line ' + Math.max(1, e.lineNumber - 3) + ': ' + e.message + (l === undefined ? '' : ', at ' + l.trim().slice(0, 200)));
+      // A browser stops at what comes after `await` and names a bracket.
+      const why = /\bawait\s/.test(l || '') && !/\basync\b/.test(l) ? "`await` stands in a function that isn't async: write `async` in front of that function" : e.message;
+      out.push((s.dataset.file || 'a script') + ', line ' + Math.max(1, e.lineNumber - 3) + ': ' + why + (l === undefined ? '' : ', at ' + l.trim().slice(0, 200)));
     }
   }
   return JSON.stringify(out);

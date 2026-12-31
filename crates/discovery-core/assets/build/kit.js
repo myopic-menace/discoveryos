@@ -73,7 +73,9 @@
   const stats = (...s) => h('div', { class: 'stats' }, ...s);
   const grid = (...s) => h('div', { class: 'grid' }, ...s);
   const progress = (now, most) => h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': now, 'aria-valuemax': most }, h('i', { style: { width: Math.max(0, Math.min(100, most ? 100 * now / most : 0)) + '%' } }));
-  const chips = (choices, chosen, onpick) => h('div', { class: 'chips' }, choices.map(c => { const [v, t] = Array.isArray(c) ? c : [c, c]; return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(v === chosen), onclick: () => onpick(v) }, t); }));
+  // One of several to choose from: a word, [value, words] or { value, label }.
+  const choice = o => { if (Array.isArray(o)) return o; if (!o || typeof o !== 'object') return [o, o]; const v = o.value ?? o.id ?? o.name ?? o.label; return [v, o.label ?? o.title ?? o.text ?? o.name ?? v]; };
+  const chips = (choices, chosen, onpick) => h('div', { class: 'chips' }, choices.map(c => { const [v, t] = choice(c); return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(v === chosen), onclick: () => onpick(v) }, t); }));
   const checkbox = (label, on, onchange) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!on, onchange: e => onchange(e.target.checked) }), label);
   const chart = o => {
     const pts = (o.points || []).filter(p => p.value !== null && p.value !== undefined && p.value !== '' && Number.isFinite(+p.value)), W = K.innerWidth && K.innerWidth < 560 ? 360 : 640, H = o.height || 220, L = 44, B = 26, T = 12, R = 12;
@@ -112,7 +114,7 @@
       const v = values[f.name] ?? f.value ?? (f.type === 'checkbox' ? false : ''); let b;
       if (f.type === 'checkbox') { b = h('input', { type: 'checkbox', name: f.name, checked: !!v }); boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'check' }, b, f.label); }
       const p = { name: f.name, placeholder: f.placeholder || null };
-      if (f.type === 'select' || f.options) { b = h('select', p, (f.options || []).map(o => { const [a, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: a, selected: String(a) === String(v) }, t); })); }
+      if (f.type === 'select' || f.options) { b = h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); })); }
       else if (f.type === 'textarea') b = h('textarea', { ...p, value: v });
       else b = h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
       boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'field' }, f.label, b);

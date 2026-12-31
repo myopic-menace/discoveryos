@@ -305,11 +305,11 @@ fn a_real_app_is_changed() {
     eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
 }
 
-/// With DISCOVERY_PAGE_BROWSER: a page that is only opened from another one
-/// isn't in the menu when its title shows it, and is told of when not.
+/// With DISCOVERY_PAGE_BROWSER. First: a page that is only opened from another
+/// one isn't in the menu when its title shows it, and is told of when not.
 #[test]
 #[ignore = "needs a browser"]
-fn a_page_of_another_page_is_not_in_the_menu() {
+fn small_things_go_as_a_person_means_them() {
     let home = std::env::temp_dir().join(format!("forge-menu-{}", std::process::id()));
     let p = Project { id: "app-menu".into(), name: "Songs".into(), ..Default::default() };
     let app = |title: &str| {
@@ -323,6 +323,27 @@ fn a_page_of_another_page_is_not_in_the_menu() {
     assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
     let t = app("");
     assert!(t.broken.iter().any(|b| b.contains("needs under:")), "{t:?}");
+    // A row goes by its words, whatever button is inside it.
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Road Trip'], a => ({ title: a, detail: '0 songs', onclick: () => toast('Opened'), right: iconButton('edit', 'Edit ' + a, () => toast('Changing')) })) });\n".into());
+    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // Choices as { value, label }, picked by their words or their place.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => button('Add', () => form('Add', [{ name: 's', label: 'Song', type: 'select', options: [{ value: 'x1', label: 'Moon' }, { value: 'x2', label: 'Sun' }] }], {}, v => toast('Got ' + v.s))) });\n".into());
+    f.insert("tests-01.js".into(), "test('words', async t => { await t.tap('Add'); await t.fill('Song', 'Sun'); await t.tap('Save'); await t.see('Got x2'); });\ntest('place', async t => { await t.tap('Add'); await t.fill('Song', 1); await t.tap('Save'); await t.see('Got x2'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // Looked for on the wrong screen.
+    f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
+    f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.failed[0].1.contains("the screen \u{201c}A\u{201d}, where the app opens"), "{t:?}");
+    // And `await` where it can't be is named, not the bracket after it.
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "function n() {\n  const l = (await keptFiles()).filter(x => x);\n}\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => empty('x') });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.iter().any(|b| b.contains("isn't async")), "{t:?}");
 }
 
 /// With the guides unpacked in DISCOVERY_TRY_OUT: an app that goes by one
@@ -470,7 +491,10 @@ fn nothing_is_built_where_nobody_can_answer() {
     let mut chat = crate::localai::Chat { msgs: vec![crate::localai::Msg::ask("Make me an app for my plants")], ..Default::default() };
     let on = |chat: &crate::localai::Chat| {
         let ctx = Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &Default::default() };
-        (offered(&ctx), tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words)
+        // Asked only where it isn't offered: with a model and a browser here
+        // it would really begin to build.
+        let offered = offered(&ctx);
+        (offered, if offered { String::new() } else { tool(&ctx, &json!({"action": "new", "what": "plants"}), &mut |_| {}).words })
     };
     assert!(on(&chat).0);
     chat.tools_off = vec!["computer".into(), "later".into()];
