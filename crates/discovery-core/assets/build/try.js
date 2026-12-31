@@ -12,6 +12,8 @@
   // What the boxes hold can be read as well.
   const filled = () => [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) && !['checkbox', 'radio', 'password'].includes(e.type)).map(e => e.tagName === 'SELECT' ? e.selectedOptions[0]?.text || '' : e.value).filter(Boolean);
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
+  // Every test begins on the first screen, which is easily forgotten.
+  const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens: press the name of another screen first to get to it' : ''; };
   // What else a press could have meant, told when the test then fails.
   let meant = [];
   const find = (what, n) => {
@@ -30,7 +32,7 @@
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
-    if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some());
+    if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
     return l[n || 0];
   };
   const field = what => {
