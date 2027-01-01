@@ -209,7 +209,9 @@ for n in ast.walk(tree):
     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print" and len(n.args) == 1 and not n.keywords and isinstance(n.args[0], ast.Call) and n.lineno == n.end_lineno:
         rest = code.splitlines()[n.lineno - 1].encode()[n.end_col_offset:].decode(errors="ignore").strip()
         if rest.startswith("#"):
-            words = re.sub(r"^#\s*((output|outputs|prints|returns|result|expected|should be|gives)\b)?[\s:=>\u2192-]*(?=\S)", "", rest, flags=re.I) if not re.match(r"^#\s*-\d", rest) else rest[1:]
+            # A hyphen right before a number is its sign; one with a space
+            # after it, or an arrow, only leads up to the value.
+            words = re.sub(r"^#\s*((output|outputs|prints|returns|result|expected|should be|gives)\b)?(?:\s|[:=>\u2192]|->|-(?=\s))*(?=\S)", "", rest, flags=re.I)
             ok, said, words = literal(words)
             if ok:
                 remarks[n.lineno] = (ast.unparse(n.args[0]), said, words)
@@ -244,23 +246,39 @@ for text in job.get("says", []):
     for m in re.finditer(r"\b([A-Za-z_]\w*)\(", text):
         if m[1] not in made:
             continue
-        deep, last = 0, m.end() - 1
-        for last in range(m.end() - 1, min(len(text), m.end() + 300)):
-            deep += {"(": 1, ")": -1}.get(text[last], 0)
-            if deep == 0:
+        # Let Python identify the end of the call. Counting parentheses
+        # also counts those inside quoted literal arguments.
+        for close in re.finditer(r"\)", text[m.end():m.end() + 300]):
+            last = m.end() + close.start()
+            call = text[m.start():last + 1]
+            try:
+                node = ast.parse(call, mode="eval").body
+            except SyntaxError:
+                continue
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == m[1]:
                 break
-        call, after = text[m.start():last + 1], text[last + 1:].split("\n")[0][:300]
+        else:
+            continue
+        after = text[last + 1:].split("\n")[0][:300]
         gives = GIVES.match(after)
-        if deep or not gives:
+        if not gives:
             continue
         ok, said, words = literal(after[gives.end():])
         try:
-            [ast.literal_eval(a) for a in ast.parse(call, mode="eval").body.args]
+            args = [ast.literal_eval(a) for a in node.args]
+            # The claim is only independently testable with literal inputs.
+            # In particular, a keyword expression may refer to other code
+            # or names that aren't part of this example.
+            if any(k.arg is None for k in node.keywords):
+                continue
+            kwargs = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
+            if len(kwargs) != len(node.keywords):
+                continue
         except Exception:
             continue
         if ok and not any(o["call"] == call for o in off):
             try:
-                got = eval(call, g)
+                got = g[m[1]](*args, **kwargs)
             except BaseException as e:
                 off.append({"call": call, "said": words[:200], "got": words_of(e)})
                 continue
