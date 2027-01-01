@@ -155,6 +155,15 @@ impl Code {
                 how = " (not word for word; lines with all of its words)".into();
             }
         }
+        // "S.food in app.js to find today's entries", "foodCopy or copyFood":
+        // what was said about the words isn't in the code.
+        if v.is_empty() {
+            let meant = meant(words);
+            let got: String = meant.iter().filter(|m| m.as_str() != words.trim()).map(|m| self.find(f, m)).filter(|r| !r.contains(": nowhere.") && !r.contains(": too short")).collect();
+            if !got.is_empty() {
+                return got;
+            }
+        }
         if v.is_empty() {
             return format!("\u{201c}{words}\u{201d}: nowhere. Try one word of it, or what a programmer would call it.\n");
         }
@@ -464,7 +473,7 @@ impl Work<'_> {
         let mut needs: Vec<String> = Vec::new();
         for round in 0..LOOKS {
             let seen = code.shown(f, &spots, open_room(room));
-            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files, exactly as they stand there and nothing about them: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
             let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
             so_far = clean(v["so_far"].as_str().unwrap_or(""), 1100);
@@ -546,6 +555,17 @@ impl Work<'_> {
         (p.failing, p.opens) = (failing, opens);
         Ok(())
     }
+}
+
+/// The words to look for out of a whole sentence about them.
+fn meant(words: &str) -> Vec<String> {
+    let mut t = words;
+    for cut in [" in app", " in the ", " in assets", " to find", " to see", " as a ", " where ", " (", " - ", ".js ", ".java "] {
+        if let Some(i) = t.find(cut).filter(|i| *i > 1) {
+            t = &t[..i];
+        }
+    }
+    t.split(" or ").flat_map(|x| x.split(", ")).map(|x| x.trim().to_string()).filter(|x| x.chars().count() > 2).take(4).collect()
 }
 
 /// The app's folder in the scratch folder: the saved code, and what was
@@ -930,6 +950,9 @@ mod tests {
         let more = Files::from([("assets/web/js/app.js".to_string(), format!("function brandNew() {{\n  save();\n}}\n{}", c.text(&f, "assets/web/js/app.js").unwrap()))]);
         assert!(elsewhere(&c, &more, "Error: x at feel (app.js:203:35)") && !elsewhere(&c, &more, "Error: x at brandNew (app.js:2:3)") && !elsewhere(&c, &more, "3 problems"));
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
+        assert_eq!(c.find(&f, "sleepCard in app.js to find the card for sleep"), c.find(&f, "sleepCard"));
+        assert_eq!(c.find(&f, "zebraCard or sleepCard as a possible name"), c.find(&f, "sleepCard"));
+        assert_eq!(meant("foodday in app.js to find where foodday"), ["foodday"]);
         let mut s = Vec::new();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 225, to: 260 }).unwrap();
