@@ -3835,23 +3835,44 @@ const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering
 /// oldest messages when there is too much, and those hold the question
 /// itself; so long results are shortened instead, the earliest first.
 fn fit_results(msgs: &mut [Value], room: usize) {
-    let limit = room * 3;
+    let limit = room.saturating_mul(3);
     let len = |m: &Value| m["content"].as_str().map_or(0, str::len);
     let mut total: usize = msgs.iter().map(len).sum();
+    if total <= limit { return; }
     let tools: Vec<usize> = (0..msgs.len()).filter(|i| msgs[*i]["role"] == "tool").collect();
-    for (n, i) in tools.iter().enumerate() {
-        if total <= limit {
-            return;
-        }
-        let was = len(&msgs[*i]);
-        // The newest result keeps as much as fits; earlier ones a taste.
-        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(2_000) } else { 600.max(was.saturating_sub(total - limit)) };
-        if was <= keep {
-            continue;
-        }
-        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(msgs[*i]["content"].as_str().unwrap_or(""), keep).0);
+    let Some(&latest) = tools.last() else { return; };
+    let fixed = total - tools.iter().map(|i| len(&msgs[*i])).sum::<usize>();
+    let available = limit.saturating_sub(fixed);
+    // Keep a taste of earlier results where there is room, but a fixed
+    // 600-byte minimum times many rounds can itself exceed the context.
+    // First reserve up to 2 KB for the latest evidence.
+    let reserve = len(&msgs[latest]).min(2_000).min(available);
+    let floor = available.saturating_sub(reserve).checked_div(tools.len() - 1).unwrap_or(0).min(600);
+    const CUT: &str = " (cut short to fit the model's memory)";
+    for i in tools {
+        if total <= limit { break; }
+        let was = len(&msgs[i]);
+        let keep = if i == latest {
+            limit.saturating_sub(total - was)
+        } else {
+            was.saturating_sub(total - limit).max(floor.min(was))
+        };
+        if was <= keep { continue; }
+        let t = msgs[i]["content"].as_str().unwrap_or("");
+        let short = if keep >= CUT.len() {
+            // library::clip counts characters, whereas this budget counts
+            // bytes. Include the marker within the cap, and never split UTF-8.
+            let t = t.strip_suffix(CUT).unwrap_or(t);
+            let mut end = t.len().min(keep - CUT.len());
+            while !t.is_char_boundary(end) { end -= 1; }
+            format!("{}{CUT}", t[..end].trim_end())
+        } else if keep >= 5 {
+            "[cut]".into()
+        } else {
+            String::new()
+        };
         total = total - was + short.len();
-        msgs[*i]["content"] = json!(short);
+        msgs[i]["content"] = json!(short);
     }
 }
 
@@ -4102,6 +4123,31 @@ fn tool_results_are_kept_within_the_models_memory() {
     let mut small = vec![json!({ "role": "tool", "content": "short" })];
     fit_results(&mut small, 4_096);
     assert_eq!(small[0]["content"], "short");
+}
+
+#[test]
+fn many_tool_results_cannot_push_the_latest_question_out_of_the_byte_budget() {
+    let question = "a fictional request ".repeat(200);
+    let mut msgs = vec![json!({"role":"user","content":question})];
+    for i in 0..36 {
+        msgs.push(json!({"role":"tool","content":format!("old {i}: {}", "x".repeat(1_200))}));
+    }
+    msgs.push(json!({"role":"tool","content":format!("latest: {}", "y".repeat(4_000))}));
+    fit_results(&mut msgs, 4_096);
+    let total: usize = msgs.iter().map(|m| m["content"].as_str().unwrap().len()).sum();
+    assert!(total <= 4_096 * 3, "tool text still uses {total} bytes");
+    assert_eq!(msgs[0]["content"], question);
+    assert!(msgs.last().unwrap()["content"].as_str().unwrap().starts_with("latest:"));
+    assert!(msgs.last().unwrap()["content"].as_str().unwrap().len() >= 2_000);
+}
+
+#[test]
+fn tool_result_budget_counts_utf8_bytes_not_characters() {
+    let mut msgs = vec![json!({"role":"user","content":"original question"}), json!({"role":"tool","content":"界".repeat(9_000)})];
+    fit_results(&mut msgs, 4_096);
+    let total: usize = msgs.iter().map(|m| m["content"].as_str().unwrap().len()).sum();
+    assert!(total <= 4_096 * 3, "Unicode result uses {total} bytes");
+    assert_eq!(msgs[0]["content"], "original question");
 }
 
 fn ollama_words(e: &str, m: &Model) -> String {
