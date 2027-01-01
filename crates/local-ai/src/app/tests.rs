@@ -780,6 +780,45 @@ fn a_job_and_the_window_saving_at_once_lose_nothing() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// The same for a chat that gets a pin or a name, or whose project goes,
+/// just as a job writes its answer into it.
+#[test]
+fn a_pin_a_name_or_a_deleted_project_keeps_a_job_s_answer() {
+    for what in ["pin", "name", "project"] {
+        let mut a = app(&format!("job-and-{what}"));
+        let p = ai::new_project(&a.home, "P").unwrap();
+        let mut c = Chat::new(&p.id, "m", 1);
+        c.msgs = vec![Turn::ask("One"), Turn { text: "First.".into(), ..Default::default() }];
+        ai::save_chat(&a.home, &c).unwrap();
+        a.refresh_lists();
+        let (home, id) = (a.home.clone(), c.id.clone());
+        // The job waits its turn, then is done while the change is asked for.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = std::thread::spawn(move || {
+            let _turn = ai::chat_turn(&home);
+            let mut c = ai::load_chat(&home, &id).unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            c.msgs.push(Turn { text: "The job's answer.".into(), by: "Q \u{b7} overnight".into(), at: 5, ..Default::default() });
+            ai::save_chat(&home, &c).unwrap();
+        });
+        rx.recv().unwrap();
+        match what {
+            "pin" => { let _ = a.update(Msg::PinChatId(c.id.clone())); }
+            "name" => {
+                a.renaming = Some((c.id.clone(), "New name".into()));
+                let _ = a.update(Msg::RenameDone);
+            }
+            _ => ai::delete_project(&a.home, &p.id),
+        }
+        job.join().unwrap();
+        let now = ai::load_chat(&a.home, &c.id).unwrap();
+        assert_eq!(now.msgs.len(), 3, "{what}");
+        assert!(match what { "pin" => now.pinned, "name" => now.title == "New name", _ => now.project.is_empty() }, "{what}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
 #[test]
 fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");

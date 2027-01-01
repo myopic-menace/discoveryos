@@ -768,6 +768,9 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             match &p.unpack {
                 Unpack::Keep(n) => {
                     let to = d.join(n);
+                    // With an older version here the add-on counts as ready
+                    // already: what takes a place is on the drive first.
+                    let _ = fs::File::open(&file).and_then(|f| f.sync_all());
                     to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::rename(&file, &to)).map_err(|e| format!("Couldn't keep {n}: {e}"))?
                 }
                 Unpack::Into(sub) => {
@@ -776,7 +779,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                     let aside = d.join(".unpacking");
                     let _ = fs::remove_dir_all(&aside);
                     let _ = fs::create_dir_all(&aside);
-                    let ok = unpack(&file, &aside) && if sub.is_empty() { move_all(&aside, &d) } else { take_place(&aside, &d.join(sub)) };
+                    let ok = unpack(&file, &aside) && settled(&aside) && if sub.is_empty() { move_all(&aside, &d) } else { take_place(&aside, &d.join(sub)) };
                     let _ = fs::remove_dir_all(&aside);
                     if !ok {
                         return Err(format!("{} couldn't be unpacked.", part_name(p)));
@@ -788,7 +791,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                     // and comes only once its files are really on the drive.
                     let to = d.join(into);
                     let ok = fs::create_dir_all(&to).is_ok() && unpack_with(&file, &to, *strip, keep, skip);
-                    let _ = Command::new("sync").arg("-f").arg(&to).status();
+                    settled(&to);
                     let kept = ok && stamp(&d, p).is_some_and(|s| s.parent().is_some_and(|x| fs::create_dir_all(x).is_ok()) && fs::write(&s, b"").is_ok());
                     if !kept {
                         return Err(format!("{} couldn't be unpacked. Is the drive full?", part_name(p)));
@@ -846,6 +849,13 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())?;
     util::sync_dir(&d);
     Ok(())
+}
+
+/// Everything written there is really on the drive. True always, for an older
+/// `sync` or a drive that can't is no reason to refuse an add-on.
+fn settled(d: &Path) -> bool {
+    let _ = Command::new("sync").arg("-f").arg(d).status();
+    true
 }
 
 /// The mark that one of several archives for a folder is unpacked.
