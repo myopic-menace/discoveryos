@@ -1,27 +1,23 @@
-# Local AI: document skills
+# Local AI: comparing and checking documents
 
-With Skills enabled, attach two versions of a document to a Local AI chat (or
-add them to the same project) and ask what changed. A local tool-capable model
-can use the built-in comparison skill. It identifies inserted and removed
-extracted text lines, counts them across both entire documents, and reports
-their line numbers. It can request the next set of changes when needed.
-A changed line is counted as one removal and one addition.
+Attach two versions of a document to a Local AI chat (or add them to its
+project) and ask what changed. Local AI finds the changed lines itself and the
+model only tells about them: how many were taken out and put in, how many
+stayed the same, and for each place what it said and what it says now.
 
-For example, attach a revised letter and say, “Check that it contains
-‘Your appointment is confirmed’ and does not contain ‘provisional date’.”
-The document checklist skill tests literal wording across the extracted text
-and reports a count, example line numbers, and a result for each check. The
-model doesn't need to recount the matches.
+- Spacing, blank lines and where a PDF breaks its lines don't count.
+- One word more in a PDF's paragraph moves every line after it. Then the words
+  are compared, so only the word that changed is told.
+- File names may be written loosely ("lease 2026" for `Lease_2026.pdf`). Two
+  files with the same name are taken in the order they were attached.
 
-These skills use the existing document readers for TXT, Markdown, PDF, DOCX,
-ODT and RTF. They check extracted text, not the original visual layout, not
-images, and not whether a requirement was met in meaning or in law. A scanned
-document without readable text may not work. Exact phrase checks are
-case-sensitive. Attach different filenames if two copies share a name.
+Ask "does it say 'no pets are allowed' anywhere?" and it looks for those words
+in the whole document, whatever the capitals and however the lines run on, and
+says on which lines they stand. It doesn't judge what they mean.
 
-The comparison supports at most 256 KB and 2,000 extracted lines per document.
-The checklist supports at most 256 KB of extracted text, with up to 20 literal
-phrases of up to 180 bytes. Neither skill changes the source files or runs
-arbitrary commands. They're not offered to online models, and an online
-model cannot invoke them by asking for the tool by name. The ordinary
-attachment and project-sharing behavior is otherwise unchanged.
+It reads TXT, Markdown, PDF, DOCX, ODT and RTF, up to 256 KB of text and 2,000
+lines each, and up to 20 phrases at once. It reads words only, not pictures,
+layout or a scan. Nothing in the files is changed.
+
+Only models on this computer can use it, with the Skills tool on. The code is
+`crates/discovery-core/src/localai_workflows.rs`.

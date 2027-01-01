@@ -102,7 +102,7 @@ impl App {
                     rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Forget(n.clone())))))));
                 }
                 c = c.push(section("Things it remembers", rows));
-                c = c.push(section("Looking back", vec![switch("Recall earlier chats", "In Offline only, find relevant words you wrote in this project (or in chats outside projects). Not for actions, private chats or added tools. Answers may quote earlier chats.", self.prefs.recall_chats, Some(Msg::PrefRecallChats))]));
+                c = c.push(section("Looking back", vec![switch("Use earlier chats", if self.prefs.extra_tools.is_empty() { "Finds what you wrote before when it fits your question. Only while Offline only is on." } else { "Finds what you wrote before when it fits your question. Only while Offline only is on and you have no added tools." }, self.prefs.recall_chats, Some(Msg::PrefRecallChats))]));
                 let r = extras::ratings(&self.home);
                 let about = "Thumbs under an answer shape how long the next ones are and how they look.";
                 let (said, about) = if r.is_empty() { ("Nothing yet".to_string(), about) } else { (extras::taste_words(&r), about) };

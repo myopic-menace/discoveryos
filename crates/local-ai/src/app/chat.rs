@@ -174,7 +174,7 @@ impl App {
     /// all is as usual: answers come from this computer, every tool is on.
     pub(super) fn tools_bar(&self) -> Vec<Element<'_, Msg>> {
         let mut out: Vec<Element<Msg>> = Vec::new();
-        let odd = if self.online() { Some(("Online", Tone::Warn)) } else if self.prefs.offline { Some(("Offline only", Tone::Plain)) } else { None };
+        let odd = if self.online() { Some((if self.share_about || self.share_project { "Online, sharing once" } else { "Online" }, Tone::Warn)) } else if self.prefs.offline { Some(("Offline only", Tone::Plain)) } else { None };
         if let Some((words, tone)) = odd {
             let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
             if self.narrow() {
@@ -347,6 +347,23 @@ impl App {
                 let (from, tone) = if self.online() { ("Answers come over the internet", Tone::Warn) } else { ("Answers come from this computer", Tone::Good) };
                 let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
                 c = c.push(container(row![container(mark).center_x(16), small(from)].spacing(12).align_y(Alignment::Center)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
+                if let Some(m) = self.model().filter(|m| m.online && !self.auto()) {
+                    let to = m.name.rsplit(" \u{b7} ").next().unwrap_or(&m.name);
+                    let mut rows = Vec::new();
+                    if !self.chat.temporary {
+                        rows.push(("About you and memories", "What you told Local AI to remember", self.share_about, Msg::ShareAbout as fn(bool) -> Msg));
+                    }
+                    if !self.chat.project.is_empty() {
+                        rows.push(("This project's files", "Its instructions and documents", self.share_project, Msg::ShareProject));
+                    }
+                    if !rows.is_empty() {
+                        c = c.push(container(column![bold(format!("Share with {to} once")), small("Only for your next question. Otherwise these stay here.")].spacing(2)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
+                        for (name, what, on, msg) in rows {
+                            c = c.push(ui::menu_item(row![label(name, what), toggler(on).on_toggle(msg)].spacing(12).align_y(Alignment::Center), Some(msg(!on))));
+                        }
+                        c = c.push(ui::rule());
+                    }
+                }
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
                 for (k, name, what) in discovery_core::localai_tools::SWITCHES {
                     let (on, why) = self.tool_state(k);
@@ -387,7 +404,7 @@ impl App {
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
-            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)))
+            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet. What Local AI remembers about you, and your projects' files, stay on this computer.", p.label)))
             .primary_action(go("Use online model", Some(Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))))
             .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
         Some(d.into())

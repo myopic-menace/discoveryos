@@ -256,6 +256,10 @@ fn must(t: &str, all: &[&str]) -> Wrong {
     all.iter().filter(|w| !w.split('|').any(|x| t.contains(x))).map(|w| format!("missing: {w}")).collect()
 }
 
+fn used(g: &Got, tool: &str) -> Wrong {
+    if g.tools.iter().any(|t| t == tool) { Vec::new() } else { vec![format!("didn't use {tool}")] }
+}
+
 fn mustnt(t: &str, none: &[&str]) -> Wrong {
     let t = flat(t);
     none.iter().filter(|w| t.contains(**w)).map(|w| format!("wrong: {w}")).collect()
@@ -401,6 +405,33 @@ const JOBS: &[Job] = &[
         let f = s.put("lease.txt", &lease());
         let g = s.ask_with("List every fee in this lease with its amount.", &[f]);
         must(&g.text, &["35", "50", "$15|15 a month|15/month|15 per", "85", "120"])
+    }),
+    ("compare-leases", |s| {
+        let new = lease().replace("75 days of notice", "90 days of notice").replace("parking fee of $15", "parking fee of $20").replace("The rent is $1,340", "The rent is $1,415");
+        let g = s.ask_with("What changed between the two versions of my lease?", &[s.put("lease-2026.txt", &lease()), s.put("lease-2027.txt", &new)]);
+        [must(&g.text, &["1340", "1415", "75", "90", "$15", "$20", "6 lines|3 lines|three"]), mustnt(&g.text, &["late fee of", "$85", "$120"]), used(&g, "compare_documents")].concat()
+    }),
+    ("compare-letters", |s| {
+        let old = "Dear Ms. Okafor,\n\nYour appointment is on Tuesday, January 12 at 9:30.\nPlease bring your insurance card.\nParking is free.\n\nHillside Clinic";
+        let new = "Dear Ms. Okafor,\n\nYour appointment is on Thursday, January 14 at 9:30.\nPlease bring your insurance card and a photo ID.\n\nHillside Clinic";
+        let g = s.ask_with("The clinic sent the letter again. Is anything different in the new one?", &[s.put("letter.txt", old), s.put("letter new.txt", new)]);
+        [must(&g.text, &["thursday", "14", "photo id", "parking"]), mustnt(&g.text, &["no differences"])].concat()
+    }),
+    ("check-words", |s| {
+        let f = s.put("lease.txt", &lease());
+        let g = s.ask_with("Does this lease have the words \u{201c}security cameras\u{201d} in it anywhere? And \u{201c}registered letter\u{201d}?", &[f]);
+        must(&g.text, &["registered letter", "not|n't|no "])
+    }),
+    ("look-back", |s| {
+        localai::save_prefs(&s.home, &localai::Prefs { offline: true, recall_chats: true, ..Default::default() }).unwrap();
+        for (title, words) in [("Kitchen paint", "We went with Juniper Mist for the kitchen walls, two coats, and plain white for the trim."), ("Dinner", "What goes well with roast carrots for dinner?"), ("Tires", "My bike takes 700x38 tires.")] {
+            let mut c = Chat::new("", "", s.effort);
+            c.title = title.into();
+            c.msgs = vec![Msg::ask(words), Msg { text: "Good to know.".into(), ..Default::default() }];
+            localai::save_chat(&s.home, &c).unwrap();
+        }
+        let g = s.ask("Which paint color did we use in the kitchen?");
+        [must(&g.text, &["juniper mist"]), used(&g, "recalled_chats")].concat()
     }),
     ("two-quotes", |s| {
         let a = s.put("quote-hartley.txt", "Hartley Roofing, quote 2291\nNew roof on the shed: $4,180\nTaking away the old roof: $320\nPermit: $95\nValid until 15 January 2027.");

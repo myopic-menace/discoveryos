@@ -2093,3 +2093,53 @@ fn earlier_chat_recall_is_opt_in_and_persists() {
     assert!(!a.prefs.recall_chats && !ai::load_prefs(&a.home).recall_chats);
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn what_is_shared_online_goes_with_one_question_only() {
+    let mut a = app("share-once");
+    a.models = vec![ai::Model { id: "online:test/big".into(), name: "big \u{b7} ChatGPT".into(), online: true, ..Default::default() }, ai::Model { id: "here".into(), name: "Here".into(), ..Default::default() }];
+    a.chat.model = a.models[0].id.clone();
+    let _ = a.update(Msg::ShareAbout(true));
+    let _ = a.update(Msg::ShareProject(true));
+    assert!(a.share_about && a.share_project);
+    // What a stand-in service gets, asked twice.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::create_dir_all(a.home.join(".config/discovery/keys")).unwrap();
+    std::fs::write(a.home.join(".config/discovery/keys/test.key"), "sk-test-1234567890abcdef").unwrap();
+    let url = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+    online::save(&a.home, &online::Online { services: vec![online::Service { id: "test".into(), name: "Test".into(), url, models: vec!["big".into()] }] }).unwrap();
+    ai::remember(&a.home, "Has two cats").unwrap();
+    let mut p = ai::new_project(&a.home, "Recipes").unwrap();
+    p.instructions = "One vegetarian.".into();
+    ai::save_project(&a.home, &p).unwrap();
+    a.chat.project = p.id.clone();
+    for shared in [true, false] {
+        a.busy = None;
+        a.draft = text_editor::Content::with_text("What could we cook?");
+        let _ = a.update(Msg::Send);
+        assert!(!a.share_about && !a.share_project, "off again once it is sent");
+        let (mut s, _) = l.accept().unwrap();
+        let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+        let (mut line, mut len) = (String::new(), 0);
+        while std::io::BufRead::read_line(&mut r, &mut line).unwrap() > 2 {
+            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") { len = v.trim().parse().unwrap(); }
+            line.clear();
+        }
+        let mut b = vec![0; len];
+        std::io::Read::read_exact(&mut r, &mut b).unwrap();
+        let b = String::from_utf8(b).unwrap();
+        assert!(b.contains("What could we cook?"));
+        assert_eq!((b.contains("Has two cats"), b.contains("One vegetarian")), (shared, shared), "{b}");
+        let _ = std::io::Write::write_all(&mut s, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    }
+    a.busy = None;
+    let _ = a.update(Msg::ShareAbout(true));
+    // Another model, or another chat, was not what it was shared with.
+    let _ = a.update(Msg::PickModel(Pick { id: "here".into(), label: "Here".into() }));
+    assert!(!a.share_about && !a.share_project);
+    a.chat.model = a.models[0].id.clone();
+    let _ = a.update(Msg::ShareAbout(true));
+    let _ = a.update(Msg::NewChat);
+    assert!(!a.share_about);
+    let _ = std::fs::remove_dir_all(&a.home);
+}

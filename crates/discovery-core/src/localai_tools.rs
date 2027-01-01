@@ -779,14 +779,13 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));
         }
     }
-    // Built-in executable skills: only available for suitable attached/project
-    // files, with no interpreter or extra model call needed.
+    // Comparing and checking documents, when there are some here.
     let (compare, review) = crate::localai_workflows::offered(ctx);
     if compare {
-        add(crate::localai_workflows::COMPARE, "skills", "Compare two attached or project documents, listing exact changed text lines with counts. Use this instead of guessing changes. Call again with next_change to see more.", obj(json!({ "before": s("Exact old file name"), "after": s("Exact new file name"), "from_change": {"type": "integer"} }), &["before", "after"]));
+        add(crate::localai_workflows::COMPARE, "skills", "Compare two documents attached to this chat or in its project: what changed from the older to the newer one, complete and exact. Use it for any question about what is different or new between two versions, even when you can read both. With next_change, call again for the rest.", obj(json!({ "before": s("The older file's name"), "after": s("The newer file's name"), "from_change": {"type": "integer"} }), &["before", "after"]));
     }
     if review {
-        add(crate::localai_workflows::REVIEW, "skills", "Check an attached or project document for literal required or forbidden phrases, giving counts and extracted line numbers. Use for exact wording checks; not a check of meaning.", obj(json!({ "name": s("Exact file name"), "checks": {"type": "array", "items": obj(json!({"text": s("Literal phrase"), "expected": {"type": "string", "enum": ["present", "absent"]}}), &["text", "expected"])} }), &["name", "checks"]));
+        add(crate::localai_workflows::REVIEW, "skills", "Look whether certain words stand in a document attached to this chat or in its project, and on which lines. Use it when the person asks if a document has, mentions or leaves out given words. It doesn't judge meaning.", obj(json!({ "name": s("The file's name"), "checks": {"type": "array", "items": obj(json!({"text": s("The words to look for"), "expected": {"type": "string", "enum": ["present", "absent"]}}), &["text", "expected"])} }), &["name", "checks"]));
     }
     if !vaults.is_empty() {
         let names: Vec<String> = vaults.iter().map(|v| v.name.clone()).collect();

@@ -237,6 +237,12 @@ pub struct Chat {
     /// model on this computer is asked to be careful rather than inventive.
     #[serde(skip)]
     pub exact: bool,
+    /// What an online model may see for this one question: what Local AI
+    /// knows about the person, and the project. Never kept.
+    #[serde(skip)]
+    pub share_about: bool,
+    #[serde(skip)]
+    pub share_project: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -2575,15 +2581,31 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     } else if chat.effort == 0 {
         s.push_str("\nKeep it short and quick.");
     }
-    if !chat.temporary {
+    // Online models get what is known about the person, and the project, only
+    // when that was shared for this question (Everett, Jan 1 2027).
+    let knows = !model.online || chat.share_about;
+    let shown = project.filter(|_| !model.online || chat.share_project);
+    if knows && !chat.temporary {
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
     }
-    if !prefs.about.trim().is_empty() {
+    if knows && !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
     }
     let notes = if chat.temporary { Vec::new() } else { memory(home) };
+    // Said only when something stays back, so it isn't guessed at or denied.
+    let about = !knows && (!notes.is_empty() || !prefs.about.trim().is_empty());
+    let kept = match (about, project.is_some() && shown.is_none()) {
+        (true, true) => "what Local AI remembers about the person, and this project's instructions and files,",
+        (true, false) => "what Local AI remembers about the person",
+        (false, true) => "this project's instructions and files",
+        _ => "",
+    };
+    if !kept.is_empty() {
+        s.push_str(&format!("\n\nFor privacy, {kept} stayed on their computer and can't be seen here. Only if the question needs it, say so, and that it can be shared for one question under Tools."));
+    }
+    let notes = if knows { notes } else { Vec::new() };
     if chat.temporary {
         s.push_str("\n\nThis is a private chat: nothing in it is saved or remembered.");
     }
@@ -2606,7 +2628,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         for g in &chat.tools_off { effective.set_tool(g, false); }
         s.push_str(&crate::localai_show::prompt_lines(home, &effective));
     }
-    if let Some(p) = project {
+    if let Some(p) = shown {
         s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
         if !p.instructions.trim().is_empty() {
             s.push_str(&format!(" Its instructions:\n{}", p.instructions.trim()));
@@ -2763,6 +2785,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     let mut left = (room / 3).clamp(1_500, 8_000);
     let mut seen: Vec<&str> = Vec::new();
+    // The same switches as the tools for it, and never for an online model.
+    let look = !req.model.online && !c.exact && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("skills") && !c.tools_off.iter().any(|t| t == "skills");
+    for a in c.msgs[i].attachments.iter().filter(|a| look && !a.image) {
+        seen.push(&a.path);
+        if let Some(s) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok().and_then(|x| crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text)) {
+            t.push_str(&format!("\n\n{s}"));
+        }
+    }
     for (k, m) in c.msgs[..i].iter().enumerate().rev() {
         let most = file_share(m, room);
         for a in m.attachments.iter().filter(|a| !a.image) {
@@ -2771,6 +2801,11 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
             seen.push(&a.path);
             let Ok(x) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop) else { continue };
+            if look {
+                if let Some(s) = crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text) {
+                    t.push_str(&format!("\n\n{s}"));
+                }
+            }
             // The sums that went with the first question don't have the rows
             // that this one is about.
             if let Some(s) = crate::localai_read::worked_out(&a.name, &x, &c.msgs[i].text).filter(|s| s.contains(crate::localai_read::NAMED) && s.len() < 6_000) {
@@ -3060,6 +3095,8 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
+    // Kept back from its tools too, which would read the files for it.
+    let project = project.filter(|_| !req.model.online || req.chat.share_project);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
     ctx.trail.borrow_mut().model = Some(req.model.clone());
     let mut wanted = wanted_tools(&req.home, &req.chat);
@@ -3892,7 +3929,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // A saved chat is historical evidence, never new authorization. Treat
         // it as private/outside text with the same safeguards as a read file.
         ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
-        emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at relevant earlier chats".into(), links: vec![] }));
+        emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at earlier chats".into(), links: vec![], failed: false }));
     }
     let mut effort = req.chat.effort;
     if req.carry_on {
@@ -6749,6 +6786,37 @@ mod tests {
             assert!(s.contains(want), "{want}");
         }
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn an_online_model_knows_nobody_until_it_is_shared() {
+        let h = tmp_home("share-once");
+        remember(&h, "Has two cats").unwrap();
+        let mut p = new_project(&h, "Recipes").unwrap();
+        p.instructions = "One vegetarian in the family.".into();
+        save_project(&h, &p).unwrap();
+        let src = h.join("pantry.txt");
+        fs::write(&src, "rice, lentils").unwrap();
+        add_project_file(&h, &p.id, &src).unwrap();
+        let prefs = Prefs { about: "Lives in Mesa".into(), ..Default::default() };
+        let mut c = Chat::new(&p.id, "m", 1);
+        let online = Model { online: true, tools: true, ..Default::default() };
+        for (about, project) in [(false, false), (true, false), (false, true), (true, true)] {
+            (c.share_about, c.share_project) = (about, project);
+            let s = system_prompt(&h, &c, &online, &prefs, Some(&p));
+            assert!(["Has two cats", "Lives in Mesa"].iter().all(|w| s.contains(w) == about), "{s}");
+            assert!(["Recipes", "One vegetarian", "rice, lentils", "pantry"].iter().all(|w| s.contains(w) == project), "{s}");
+            assert_eq!(s.contains("stayed on their computer"), !(about && project));
+        }
+        // Never kept with the chat, and nothing said when nothing stays back.
+        let back: Chat = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert!(!back.share_about && !back.share_project);
+        let empty = tmp_home("share-none");
+        assert!(!system_prompt(&empty, &Chat::new("", "m", 1), &online, &Prefs::default(), None).contains("stayed on their"));
+        // The model on this computer has all of it, as before.
+        let s = system_prompt(&h, &back, &Model::default(), &prefs, Some(&p));
+        assert!(s.contains("Has two cats") && s.contains("rice, lentils"));
+        let _ = (fs::remove_dir_all(&h), fs::remove_dir_all(&empty));
     }
 
     /// A stand-in Ollama whose download breaks off: it is asked again.

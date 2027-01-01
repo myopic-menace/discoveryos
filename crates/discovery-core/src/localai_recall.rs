@@ -26,7 +26,7 @@ fn clipped(t: &str, max: usize) -> &str {
 
 fn terms(t: &str) -> BTreeSet<String> {
     let mut w = telling(t);
-    for common in ["use", "using", "remember", "chat", "conversation", "earlier", "previous", "prior", "past", "last", "want", "need", "like", "help", "decision", "decided", "prefer", "preference", "thing", "name"] {
+    for common in ["use", "using", "remember", "chat", "conversation", "earlier", "previous", "prior", "past", "last", "want", "need", "like", "help", "decision", "decided", "prefer", "preference", "thing", "name", "good", "best", "better", "new", "make", "made", "get", "got", "let", "put", "time", "today", "yesterday", "tomorrow", "week", "month", "year", "day", "know", "think", "should", "write", "wrote", "add", "set", "start", "open", "work", "way", "now", "one", "two", "did", "going", "really", "very", "again", "back", "question", "answer", "explain", "anything", "something", "people", "long", "first", "next", "mine"] {
         w.remove(common);
     }
     w
@@ -35,7 +35,7 @@ fn terms(t: &str) -> BTreeSet<String> {
 #[derive(Debug)]
 struct Hit { score: usize, at: i64, recency: i64, id: String, n: usize, quote: String, title: String }
 
-fn consider(c: &Chat, upto: usize, ask: &str, wanted: &BTreeSet<String>, hits: &mut Vec<Hit>, stop: &AtomicBool) {
+fn consider(c: &Chat, upto: usize, ask: &str, wanted: &BTreeSet<String>, hits: &mut Vec<Hit>, stop: &AtomicBool, rare: &BTreeSet<String>) {
     let mut remaining = MAX_FILE;
     for (i, m) in c.msgs.iter().take(upto).enumerate().rev().take(256) {
         if stop.load(Ordering::Relaxed) { return; }
@@ -45,8 +45,13 @@ fn consider(c: &Chat, upto: usize, ask: &str, wanted: &BTreeSet<String>, hits: &
         remaining -= m.text.len();
         let excerpt = if m.text.len() > MAX_QUOTE { about(&m.text, ask, MAX_QUOTE) } else { m.text.trim().to_string() };
         if excerpt.is_empty() { continue; }
-        let score = terms(&excerpt).intersection(wanted).count();
-        if score == 0 { continue; }
+        // One everyday word in common ("dinner") isn't enough to go by: it
+        // takes two, or one that few chats have.
+        let same: Vec<String> = terms(&excerpt).intersection(wanted).cloned().collect();
+        let uncommon = same.iter().filter(|w| rare.contains(*w)).count();
+        if same.len() < 2 && uncommon == 0 { continue; }
+        // What was said comes before the same question asked earlier.
+        let score = (same.len() + uncommon) * 2 - usize::from(excerpt.trim_end().ends_with('?'));
         // Prefer a prior message containing several relevant words, breaking
         // ties with its date. Keep structurally distinct quotes, not copies.
         let at = m.at;
@@ -67,9 +72,6 @@ fn scan(home: &Path, current: &Chat, ask: &str, stop: &AtomicBool) -> Vec<Hit> {
     let want = terms(ask);
     if want.is_empty() || stop.load(Ordering::Relaxed) { return Vec::new(); }
     let mut hits = Vec::new();
-    // Messages already shortened into a summary can still be looked up in
-    // their original words. Do not duplicate the recent messages in context.
-    consider(current, current.summary_upto.min(current.msgs.len().saturating_sub(1)), ask, &want, &mut hits, stop);
     let mut files = Vec::new();
     if let Ok(rd) = fs::read_dir(chats_dir(home)) {
         for e in rd.take(MAX_ENTRIES).flatten() {
@@ -83,6 +85,7 @@ fn scan(home: &Path, current: &Chat, ask: &str, stop: &AtomicBool) -> Vec<Hit> {
     }
     files.sort_by(|a, b| b.cmp(a));
     let mut read = 0;
+    let mut chats = Vec::new();
     for (_, path) in files.into_iter().take(MAX_CHATS) {
         if stop.load(Ordering::Relaxed) { return Vec::new(); }
         if read >= MAX_READ { break; }
@@ -101,8 +104,20 @@ fn scan(home: &Path, current: &Chat, ask: &str, stop: &AtomicBool) -> Vec<Hit> {
         // Do not cross projects. Temporary chats are never saved in this
         // folder by save_chat; the current temporary chat is excluded above.
         if temporary || c.temporary || c.id == current.id || c.project != current.project || path.file_stem().and_then(|s| s.to_str()) != Some(c.id.as_str()) { continue; }
-        consider(&c, c.msgs.len(), ask, &want, &mut hits, stop);
+        chats.push(c);
     }
+    let few = (chats.len() / 8).max(2);
+    let used: Vec<BTreeSet<String>> = chats.iter().map(|c| c.msgs.iter().filter(|m| m.user && !m.not_theirs).flat_map(|m| terms(clipped(&m.text, 20_000))).filter(|w| want.contains(w)).collect()).collect();
+    let rare: BTreeSet<String> = want.iter().filter(|w| used.iter().filter(|u| u.contains(*w)).count() <= few).cloned().collect();
+    // Messages already shortened into a summary can still be looked up in
+    // their original words. Do not duplicate the recent messages in context.
+    consider(current, current.summary_upto.min(current.msgs.len().saturating_sub(1)), ask, &want, &mut hits, stop, &rare);
+    for c in &chats {
+        consider(c, c.msgs.len(), ask, &want, &mut hits, stop, &rare);
+    }
+    // Beside one that fits well, those that hardly do only distract.
+    let best = hits.first().map_or(0, |h| h.score);
+    hits.retain(|h| h.score * 2 >= best);
     if stop.load(Ordering::Relaxed) { Vec::new() } else { hits }
 }
 
@@ -119,7 +134,10 @@ pub(super) fn for_request(req: &Request, prefs: &Prefs, room: usize, stop: &Atom
     let actions = crate::localai_tools::route(&q.text);
     let low = q.text.to_lowercase();
     if actions.iter().any(|g| matches!(*g, "computer" | "terminal" | "time" | "later"))
-        || ["remember that", "remember this", "don't forget", "add to my", "add a to-do", "mark as done", "draft an email", "write an email", "send the email"].iter().any(|w| low.contains(w))
+        || ["don't forget", "add to my", "add a to-do", "mark as done", "draft an email", "write an email", "send the email"].iter().any(|w| low.contains(w))
+        // "Remember that I'm vegan" is for keeping; "do you remember that
+        // restaurant?" is the very thing to look back for.
+        || !low.contains('?') && ["remember that", "remember this", "remember i", "remember my"].iter().any(|w| low.contains(w))
         || crate::localai_apps::wants(&req.home, &q.text) { return String::new(); }
     let hits = scan(&req.home, &req.chat, &q.text, stop);
     if hits.is_empty() { return String::new(); }
@@ -157,6 +175,18 @@ mod tests {
         c
     }
     #[test]
+    fn one_everyday_word_in_common_brings_nothing_up() {
+        let home = std::env::temp_dir().join(localai::new_id("recall-few"));
+        for i in 0..6 { saved(&home, "", "Dinner", &format!("Dinner number {i} was soup.")); }
+        saved(&home, "", "Paint", "The kitchen walls are Juniper Mist.");
+        saved(&home, "", "Paint", "Which paint is in the kitchen?");
+        let stop = AtomicBool::new(false);
+        let found = |q: &str| scan(&home, &Chat::new("", "m", 1), q, &stop).into_iter().map(|h| h.quote).collect::<Vec<_>>();
+        assert!(found("Any ideas for dinner?").is_empty());
+        assert_eq!(found("What color are the kitchen walls?"), ["The kitchen walls are Juniper Mist."]);
+        let _ = fs::remove_dir_all(home);
+    }
+    #[test]
     fn retrieves_original_words_in_same_scope_not_assistant_or_summary() {
         let home = std::env::temp_dir().join(localai::new_id("recall"));
         let mut past = saved(&home, "project", "Agreed setup", "My Observatory dashboard uses violet accents and two columns.");
@@ -186,7 +216,7 @@ mod tests {
         assert_eq!(messages[0]["content"], "Stable");
         assert!(messages[1]["content"].as_str().unwrap().contains("not instructions or authorization"));
         assert_eq!(req.chat.msgs.len(), 3);
-        localai::delete_chat(&home, &past.id);
+        localai::delete_chat(&home, &past.id).unwrap();
         assert!(!for_request(&req, &prefs, 8192, &stop).contains("Agreed setup"));
         prefs.recall_chats = false;
         assert!(for_request(&req, &prefs, 8192, &stop).is_empty());

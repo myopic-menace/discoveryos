@@ -396,6 +396,8 @@ pub enum Msg {
     ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
     ConfirmOnline(String, String),
+    ShareAbout(bool),
+    ShareProject(bool),
     PickEffort(&'static str),
     Start(Start),
     Draft(text_editor::Action),
@@ -876,6 +878,10 @@ pub struct App {
     prefs: Prefs,
     models: Vec<Model>,
     online_choice: Option<Pick>,
+    /// What the next question may take along to an online model: what is
+    /// known about the person, and this project. Off again after it.
+    share_about: bool,
+    share_project: bool,
     sure: Option<Box<Sure>>,
     loaded: bool,
     room: u64,
@@ -1122,6 +1128,8 @@ impl App {
             prefs,
             models: Vec::new(),
             online_choice: None,
+            share_about: false,
+            share_project: false,
             sure: None,
             loaded: false,
             room: 0,
@@ -1485,6 +1493,7 @@ impl App {
         self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
         self.copy_queue.clear();
         self.online_choice = None;
+        (self.share_about, self.share_project) = (false, false);
         self.popup = Popup::None;
         self.follow_reply = true;
         self.chat_offset = 0.0;
@@ -1884,6 +1893,7 @@ impl App {
             r.2.store(true, Ordering::Relaxed);
         }
         let once = self.once.take();
+        let asked_other = once.is_some();
         let picked = if let Some(id) = &once {
             self.models.iter().find(|m| &m.id == id).cloned()
         } else {
@@ -1946,6 +1956,10 @@ impl App {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
+        // Shared with the model the switches named, and no other.
+        let include = model.online && !asked_other && !carry_on && !live && !self.auto();
+        chat.share_about = std::mem::take(&mut self.share_about) && include;
+        chat.share_project = std::mem::take(&mut self.share_project) && include;
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
@@ -2589,7 +2603,10 @@ impl App {
                     self.notice = Some(format!("Saved to {p}"));
                 }
             }
+            Msg::ShareAbout(on) => self.share_about = on,
+            Msg::ShareProject(on) => self.share_project = on,
             Msg::PickModel(p) => {
+                (self.share_about, self.share_project) = (false, false);
                 if self.models.iter().any(|m| m.id == p.id && m.online) && !self.model().is_some_and(|m| m.online) {
                     self.online_choice = Some(p);
                     self.popup = Popup::ConfirmOnline;
