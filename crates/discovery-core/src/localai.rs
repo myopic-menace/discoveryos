@@ -113,7 +113,8 @@ pub struct Msg {
     pub user: bool,
     pub text: String,
     /// When a question was asked (0 in chats from before 5.143), or a job's
-    /// answer was begun (from 5.151; 0 for other answers).
+    /// or the phone's answer was begun (0 for other answers, and for the
+    /// phone's before 5.173), which tells two with the same words apart.
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -316,9 +317,23 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
     load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
 }
 
-/// When a saved chat was last written, to notice that something else wrote it.
-pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
-    fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).and_then(|m| m.modified()).ok()
+/// When a saved chat was last written, and which file it is, to notice that
+/// something else wrote it: two writes can carry the same time.
+pub type Stamp = (std::time::SystemTime, u64);
+
+pub fn chat_stamp(home: &Path, id: &str) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).ok()?;
+    Some((m.modified().ok()?, m.ino()))
+}
+
+/// Held from looking at a saved chat to having written it. The window, the
+/// jobs' runner and the phone's service are programs of their own: an answer
+/// one of them wrote in between was gone for good (5.173). Where no lock can
+/// be had (a full drive) it goes on without. Never take it twice at once.
+#[must_use]
+pub fn chat_turn(home: &Path) -> Option<fs::File> {
+    crate::localai_mend::turn(&data_dir(home).join("chats.lock")).ok()
 }
 
 /// How a job's answer is signed: "Qwen4 35B · overnight".
@@ -326,8 +341,10 @@ pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " 
 
 /// Answers a job (overnight, helpers) or a message from the phone wrote into the saved chat while a
 /// window had it open: they join the window's copy, each with the question
-/// it answers, before whatever is being asked right now. True when any came.
-pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
+/// it answers, before whatever is being asked right now. `writing`: the last
+/// message of ours is an answer still being written, and has to stay last.
+/// True when any came.
+pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
@@ -346,6 +363,8 @@ pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
     }
     // What was asked since the two copies parted stays last.
     let same = ours.msgs.iter().zip(&saved.msgs).take_while(|(a, b)| a.user == b.user && a.text.starts_with(b.text.as_str())).count();
+    let now = ours.msgs.iter().rposition(|m| m.user).filter(|_| writing).unwrap_or(ours.msgs.len());
+    let same = same.min(now);
     ours.msgs.splice(same..same, new);
     true
 }
@@ -1986,7 +2005,7 @@ fn tell_apart(models: &mut [Model]) {
     let alike: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
     for (m, _) in models.iter_mut().zip(alike).filter(|x| x.1) {
         let tag = m.id.rsplit_once(':').map_or("latest", |x| x.1);
-        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(&w[w.len().min(1)..]).is_some()).collect();
+        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(w.get(1..).unwrap_or("")).is_some()).collect();
         if !rest.is_empty() {
             m.name = format!("{} {}", m.label(), rest.join("-").to_uppercase());
             m.size.clear();

@@ -361,7 +361,7 @@ fn as_commas(text: &str) -> Option<String> {
     let cells = |l: &str| -> Vec<String> {
         if bars {
             let l = l.trim();
-            let l = if lead { &l[l.len().min(1)..] } else { l };
+            let l = if lead { l.strip_prefix('|').unwrap_or(l) } else { l };
             return l.strip_suffix('|').unwrap_or(l).split('|').map(|c| c.trim().replace("**", "")).collect();
         }
         l.trim().replace('\t', "  ").split("  ").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
@@ -401,6 +401,7 @@ fn a_table_typed_with_spaces_or_bars_gets_its_columns() {
     assert_eq!(as_commas("| A | B |\n|---|---|\n| x, y | 007 |\n| z | =SUM(1,2) |").unwrap(), "A,B\n\"x, y\",007\nz,\"=SUM(1,2)\"\n");
     assert_eq!(as_commas("Item | Amount\n---|---\nRent | $1,340.00\nPhone | $25.00\nTotal | $1,365.00").unwrap(), want);
     assert_eq!(as_commas("Bill | When | Cost\nRent | Monthly | $1,340\nPhone | Monthly | $25\n   | Total | $1,365").unwrap(), "Bill,When,Cost ($)\nRent,Monthly,1340\nPhone,Monthly,25\n,Total,1365\n");
+    assert_eq!(as_commas("\u{c9}cole budget\n\n| Item | Amount |\n|---|---|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| Total | $1,365.00 |").unwrap(), want);
     assert_eq!(row_as_commas("| Phone | $25.00 |\n| Net | 45 |"), "Phone,25.00\nNet,45");
     assert_eq!(row_as_commas("Phone        $1,025.00"), "Phone,1025.00");
     for as_is in ["Item,Amount\nRent,1340\nPhone,25\n", "a,  b\nc,  d\ne,  f\n", "Dear Ana\nHello  there\nBye", "Item  Amount\nRent  1\nTax  2  3\n"] {

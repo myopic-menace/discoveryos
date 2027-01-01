@@ -373,11 +373,22 @@ fn lay_out(home: &Path, p: &Project, f: &Files) -> Result<PathBuf, String> {
     crate::util::write_atomic(&app.join("Cargo.lock"), &lock, 0o600).map_err(|e| e.0)?;
     if !w.join("target").exists() {
         if let Some(warm) = kit.warm() {
-            let _ = Command::new("cp").args(["-r", "--reflink=auto", "--preserve=timestamps"]).arg(warm).arg(w.join("target")).status();
+            warmed(&warm, &w);
         }
         fs::create_dir_all(w.join("target")).map_err(bad)?;
     }
     Ok(w)
+}
+
+/// The crates compiled already, whole or not at all: with half of one there,
+/// the compiler takes it for finished and the app never builds again.
+fn warmed(warm: &Path, w: &Path) {
+    let (half, done) = (w.join("target.half"), w.join("target"));
+    let _ = fs::remove_dir_all(&half).or_else(|_| fs::remove_file(&half));
+    let whole = Command::new("cp").args(["-r", "--reflink=auto", "--preserve=timestamps"]).arg(warm).arg(&half).status().is_ok_and(|s| s.success());
+    if !whole || fs::rename(&half, &done).is_err() {
+        let _ = fs::remove_dir_all(&half);
+    }
 }
 
 /// The box the compiler runs in.
@@ -864,6 +875,35 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool, asi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_crates_come_whole_or_not_at_all() {
+        let d = std::env::temp_dir().join(format!("discovery-warm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("warm/deps")).unwrap();
+        fs::write(d.join("warm/deps/a.rlib"), "whole").unwrap();
+        // Left by a copy that was cut off.
+        fs::create_dir_all(d.join("work/target.half/deps")).unwrap();
+        fs::write(d.join("work/target.half/deps/b.rlib"), "ha").unwrap();
+        // A copy that stops halfway: nothing may be written past 1 KB.
+        fs::write(d.join("warm/deps/big.rlib"), vec![7; 4096]).unwrap();
+        let small = Command::new("prlimit").args(["--fsize=1024", "--", std::env::current_exe().unwrap().to_str().unwrap(), "--exact", "localai_build_native::tests::half_a_copy", "--ignored"]).env("WARM_TEST", &d).output().unwrap();
+        assert!(small.status.success(), "{small:?}");
+        assert!(!d.join("work/target").exists() && !d.join("work/target.half").exists());
+        warmed(&d.join("warm"), &d.join("work"));
+        assert_eq!(fs::read(d.join("work/target/deps/big.rlib")).unwrap().len(), 4096);
+        assert!(d.join("work/target/deps/a.rlib").exists() && !d.join("work/target/deps/b.rlib").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Started by the test above, with little room.
+    #[test]
+    #[ignore]
+    fn half_a_copy() {
+        if let Some(d) = std::env::var_os("WARM_TEST").map(PathBuf::from) {
+            warmed(&d.join("warm"), &d.join("work"));
+        }
+    }
 
     #[test]
     fn each_missing_java_name_is_said_once_and_first() {

@@ -723,6 +723,63 @@ fn a_report_never_lands_in_the_answer_being_written() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// The helpers' wrap-up, or a job's answer, comes into the chat whose next
+/// answer is being written: the words still coming stay in their own answer.
+#[test]
+fn a_job_done_while_an_answer_comes_keeps_the_two_apart() {
+    for away in [false, true] {
+        let mut a = app(&format!("job-amid-{away}"));
+        a.chat.msgs = vec![Turn::ask("Split it up"), Turn { text: "Handed out.".into(), ..Default::default() }, Turn::ask("And why?"), Turn::default()];
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let id = a.chat.id.clone();
+        let _ = a.update(Msg::Engine(Event::Text("Because ".into())));
+        a.keep_unfinished();
+        if away {
+            let _ = a.update(Msg::NewChat);
+            assert_ne!(a.chat.id, id);
+        }
+        let mut there = ai::load_chat(&a.home, &id).unwrap();
+        there.msgs.push(Turn::ask("(Written when the helpers were done.)"));
+        there.msgs.push(Turn { text: "All parts are done.".into(), by: "Q \u{b7} wrap-up".into(), at: 5, ..Default::default() });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ai::save_chat(&a.home, &there).unwrap();
+        if away { a.with_elsewhere(|a| a.keep_unfinished()) } else { a.keep_unfinished() }
+        let _ = a.update(Msg::Engine(Event::Text("it is faster.".into())));
+        let _ = a.update(Msg::Engine(Event::Done(None)));
+        let said: Vec<String> = ai::load_chat(&a.home, &id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+        assert_eq!(said[2..], ["(Written when the helpers were done.)", "All parts are done.", "And why?", "Because it is faster."], "{away}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+/// A job (a program of its own) reads the chat, and the window saves before
+/// the job has written its answer: each waits for the other, so both stay.
+#[test]
+fn a_job_and_the_window_saving_at_once_lose_nothing() {
+    let mut a = app("job-at-once");
+    a.chat.msgs = vec![Turn::ask("One"), Turn { text: "First.".into(), ..Default::default() }];
+    a.reparse();
+    a.save();
+    let (home, id) = (a.home.clone(), a.chat.id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = std::thread::spawn(move || {
+        let _turn = ai::chat_turn(&home);
+        let mut c = ai::load_chat(&home, &id).unwrap();
+        tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        c.msgs.push(Turn { text: "The job's answer.".into(), by: "Q \u{b7} overnight".into(), at: 5, ..Default::default() });
+        ai::save_chat(&home, &c).unwrap();
+    });
+    rx.recv().unwrap();
+    a.chat.msgs.push(Turn::ask("Two"));
+    a.save();
+    job.join().unwrap();
+    let said: Vec<String> = ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+    assert!(said.iter().any(|t| t == "Two") && said.iter().any(|t| t == "The job's answer."), "{said:?}");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
 #[test]
 fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");
@@ -1210,6 +1267,24 @@ fn a_shown_job_is_looked_over_saved_and_done_again() {
     let _ = a.update(Msg::SkillName("Month end".into()));
     let _ = a.update(Msg::SkillSave);
     assert_eq!(show::shown(&a.home, &a.prefs).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["month-end"]);
+    // Switched off, it stays off under another name. And when the note that
+    // it was looked over can't be written, Save works the next time.
+    let _ = a.update(Msg::SkillOn("month-end".into(), false));
+    let _ = a.update(Msg::SkillEdit("month-end".into()));
+    let _ = a.update(Msg::SkillName("Month over".into()));
+    // What came with it, or was put beside it, comes along.
+    std::fs::write(sk::find(&a.home, "month-end").unwrap().dir.join("words.md"), "mine").unwrap();
+    let note = ai::data_dir(&a.home).join("shown.json");
+    std::fs::rename(&note, a.home.join("aside")).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.as_ref().is_some_and(|f| f.error.is_some()));
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::rename(a.home.join("aside"), &note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.is_none() && a.prefs.skills_off == ["month-over"] && ai::load_prefs(&a.home).skills_off == ["month-over"]);
+    assert_eq!(sk::extra_files(&sk::find(&a.home, "month-over").unwrap()), ["words.md"]);
+    assert!(sk::find(&a.home, "month-end").is_none() && show::is_shown(&a.home, &sk::find(&a.home, "month-over").unwrap()));
     let _ = a.update(Msg::NewChat);
     assert!(a.sheet == Sheet::None, "Ctrl + N leaves the settings");
     // Stopped, or the window closed: nothing comes of it later.

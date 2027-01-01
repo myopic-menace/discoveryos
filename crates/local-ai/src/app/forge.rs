@@ -180,8 +180,13 @@ impl App {
             }
             ForgeMsg::FolderPicked(p) => {
                 if let Some(p) = p {
-                    self.forge.settings.folder = p.join("App code").display().to_string();
+                    let (old, had) = (code::dir(&h), code::here(&h).len());
+                    let new = code::in_folder(&p);
+                    self.forge.settings.folder = new.display().to_string();
                     self.forge.error = code::keep_settings(&h, &self.forge.settings).err();
+                    if self.forge.error.is_none() && had > 0 && new != old {
+                        self.notice = Some(format!("What's saved from now on goes to {}. The code that was here stays in {}: move it over yourself if you changed something in it.", new.display(), old.display()));
+                    }
                     return self.read_forge();
                 }
             }

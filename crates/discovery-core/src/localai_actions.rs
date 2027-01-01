@@ -91,7 +91,7 @@ fn plain_words(s: &Step) -> String {
         }
         "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::who(&s.to), s.subject),
         "add_todo" => format!("Add to Today: {}", s.text),
-        "save_skill" => format!("Save the skill \u{201c}{}\u{201d}: {}", crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
+        "save_skill" => format!("{} the skill \u{201c}{}\u{201d}: {}", if s.to == THERE { "Change" } else { "Save" }, crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
         "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
         "run_command" => format!("Run the command `{}`", s.text.trim()),
@@ -390,6 +390,23 @@ fn plan_file(home: &Path, chat: &str) -> PathBuf {
     localai::data_dir(home).join("plans").join(format!("{safe}.json"))
 }
 
+/// In `to` of a skill to save: the person has one of this name, which changes.
+const THERE: &str = "there";
+
+/// A skill saved over one that is there: what it said before is kept where the
+/// earlier copies of files are.
+fn save_skill(home: &Path, s: &Step) -> Result<(), String> {
+    use crate::localai_skills as skills;
+    if let Some(old) = skills::own(home, &s.path) {
+        let to = home.join(".local/share/discovery/ai-changes").join(util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true)).join("skills").join(&old.name).join("SKILL.md");
+        let made = to.exists() || to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && util::copy_whole(&old.dir.join("SKILL.md"), &to).is_ok();
+        if !made {
+            return Err("its earlier steps couldn't be kept safe first, so nothing was changed".into());
+        }
+    }
+    skills::save(home, &s.path, &s.subject, &s.text).map(|_| ())
+}
+
 /// The plan with whole paths. Models write "~/Documents/list.txt" and
 /// "Documents/list.txt" too: looked for as it stands, that is never there,
 /// and the card said "Make" over a file it was about to change.
@@ -407,6 +424,9 @@ pub fn whole(home: &Path, p: &Plan) -> Plan {
         if s.action == "move" {
             s.to = full(&s.to);
         }
+    }
+    for s in p.steps.iter_mut().filter(|s| s.action == "save_skill") {
+        s.to = if crate::localai_skills::own(home, &s.path).is_some() { THERE.into() } else { String::new() };
     }
     p
 }
@@ -499,7 +519,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                 crate::localai_today::send(&acc, &crate::localai_today::Draft { to: s.to.clone(), subject, body: s.text.clone(), ..Default::default() })
             }
             "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
-            "save_skill" => crate::localai_skills::save(home, &s.path, &s.subject, &s.text).map(|_| ()),
+            "save_skill" => save_skill(home, s),
             // "Copy it, then delete the first one": never the second without the first.
             "run_command" if out.iter().any(|r: &(String, bool, String)| !r.1) => Err("not run, because a step before it didn't work".into()),
             "run_command" => {
@@ -577,6 +597,24 @@ mod tests {
 
     fn do_it(h: &Path, chat: &str) -> Vec<(String, bool, String)> {
         carry_out(h, chat, &pending(h, chat).unwrap())
+    }
+
+    #[test]
+    fn a_skill_that_is_there_is_changed_openly_and_kept() {
+        let h = std::env::temp_dir().join(format!("actions-skill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let plan = |t: &str| Plan { steps: vec![Step { action: "save_skill".into(), path: "My letters".into(), subject: "When I write a letter.".into(), text: t.into(), ..Default::default() }], ..Default::default() };
+        propose(&h, "c", &plan("1. Be short.")).unwrap();
+        let first = report(&do_it(&h, "c"));
+        assert!(first.contains("Save the skill") && !first.contains("ai-changes"), "{first}");
+        propose(&h, "c", &plan("1. Be long.")).unwrap();
+        assert!(words(&pending(&h, "c").unwrap().steps[0]).starts_with("Change the skill"));
+        let then = report(&do_it(&h, "c"));
+        assert!(then.contains("ai-changes"), "{then}");
+        assert_eq!(crate::localai_skills::own(&h, "my-letters").unwrap().body, "1. Be long.");
+        let kept = fs::read_dir(h.join(".local/share/discovery/ai-changes")).unwrap().flatten().next().unwrap().path().join("skills/my-letters/SKILL.md");
+        assert!(fs::read_to_string(kept).unwrap().contains("Be short."));
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
