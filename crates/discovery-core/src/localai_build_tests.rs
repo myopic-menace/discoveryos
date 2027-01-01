@@ -699,6 +699,13 @@ fn what_is_plain_goes_straight_to_forge() {
     p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
     keep(&home, &mut p, None).unwrap();
     assert_eq!(act(&["a", "carry on building"]).as_deref(), Some("carry_on"));
+    // Try again and Continue, after a build that broke off.
+    assert_eq!(act(&["a", "looks good to me, go ahead"]).as_deref(), Some("carry_on"));
+    let mut c = chat(&["a", ""]);
+    c.msgs[1].user = false;
+    assert!(pressed_on(&home, &c).is_none());
+    c.msgs[1].tools.push(ToolNote { name: "build_app".into(), ..Default::default() });
+    assert_eq!(pressed_on(&home, &c).unwrap()["action"], "carry_on");
     // A change, right after it was handed over or by its name.
     p.pieces[0].state = State::Done;
     keep(&home, &mut p, None).unwrap();

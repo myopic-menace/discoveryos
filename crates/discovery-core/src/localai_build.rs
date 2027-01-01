@@ -2114,8 +2114,11 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     if let Some(p) = pending(home, &chat.id) {
         return (calls_off(t) || p.stage == Stage::Plan && yes(t) || !asks).then(|| json!({ "action": "answer" }));
     }
-    if just_on(t) && projects(home).iter().any(|p| p.chat == chat.id && p.unfinished()) {
-        return Some(json!({ "action": "carry_on" }));
+    // "Carry on", or what set off a build that was broken off, once more.
+    if let Some(p) = half(home, chat) {
+        if just_on(t) || yes(t) || p.asks.last().is_some_and(|a| a.contains(t)) {
+            return Some(json!({ "action": "carry_on", "app": p.name }));
+        }
     }
     // Right after an app was handed over, or by its name: a change to it.
     let handed = handed(home, chat);
@@ -2144,6 +2147,17 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     let thing = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w))?;
     let between = &w[verb + 1..verb + 1 + thing];
     (between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document"].contains(w))).then(|| json!({ "action": "new" }))
+}
+
+/// The app of this chat whose building was broken off.
+fn half(home: &Path, chat: &crate::localai::Chat) -> Option<Project> {
+    projects(home).into_iter().find(|p| !chat.id.is_empty() && p.chat == chat.id && !p.waiting() && p.unfinished())
+}
+
+/// Continue was pressed under an answer that was building: it builds on.
+pub fn pressed_on(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
+    chat.msgs.last().filter(|m| !m.user && m.tools.iter().any(|t| t.name == "build_app"))?;
+    half(home, chat).map(|p| json!({ "action": "carry_on", "app": p.name }))
 }
 
 /// The app the last answer of this chat handed over.

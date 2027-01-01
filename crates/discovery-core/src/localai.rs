@@ -3344,8 +3344,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     // Plainly for Forge: no model has to find that out first.
-    if !req.carry_on && m.tools && !no_screen(&req.chat) {
-        if let Some(args) = crate::localai_build::at_once(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+    if m.tools && !no_screen(&req.chat) {
+        let plain = if req.carry_on { crate::localai_build::pressed_on } else { crate::localai_build::at_once };
+        if let Some(args) = plain(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
             let r = run_tool(ctx, "build_app", &args, wanted, emit);
             if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
                 emit(Event::Text(w));
