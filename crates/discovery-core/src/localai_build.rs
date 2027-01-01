@@ -2107,6 +2107,32 @@ pub fn nudge(home: &Path, chat: &str, text: &str) -> Option<&'static str> {
     wants(home, chat, text).then_some(NUDGE)
 }
 
+/// What is plain without a model: an app asked for outright, the answer to
+/// its questions, a yes to its plan, or "carry on building". Saves the minute
+/// a model needs to come to the same, and it can't come to anything else.
+pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
+    let last = chat.msgs.last().filter(|m| m.user && !m.not_theirs && m.attachments.is_empty())?;
+    let t = last.text.trim();
+    let asks = t.ends_with('?');
+    if let Some(p) = pending(home, &chat.id) {
+        return (calls_off(t) || p.stage == Stage::Plan && yes(t) || !asks).then(|| json!({ "action": "answer" }));
+    }
+    if just_on(t) && projects(home).iter().any(|p| p.chat == chat.id && p.goes_on()) {
+        return Some(json!({ "action": "carry_on" }));
+    }
+    // With more said before it, the model puts together what is meant.
+    if chat.msgs.iter().filter(|m| m.user).count() > 1 || !own_name(home, t).is_empty() || projects(home).iter().any(|p| t.to_lowercase().contains(&p.name.to_lowercase())) || !wants(home, &chat.id, t) {
+        return None;
+    }
+    let low = t.to_lowercase();
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let verb = w.iter().take(6).position(|w| ["make", "build", "create"].contains(w))?;
+    // "Make me an app that ..." and not "make a list of apps for ...".
+    let thing = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w))?;
+    let between = &w[verb + 1..verb + 1 + thing];
+    (between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document"].contains(w))).then(|| json!({ "action": "new" }))
+}
+
 /// The app this chat is still talking over, if there is one.
 fn pending(home: &Path, chat: &str) -> Option<Project> {
     projects(home).into_iter().find(|p| p.waiting() && !chat.is_empty() && p.chat == chat)

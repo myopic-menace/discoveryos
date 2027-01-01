@@ -641,6 +641,8 @@ impl App {
         let mut col = Column::new().spacing(8);
         let right: Element<Msg> = if going.is_some() {
             btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
+        } else if self.addon_next.contains(&key) {
+            row![small("Next in line"), btn("Cancel", Some(Msg::AddonNotNext(key)))].spacing(10).align_y(Alignment::Center).into()
         } else if addons::ready(&self.home, key) {
             row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
         } else {
@@ -654,7 +656,7 @@ impl App {
             if begun {
                 r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));
             }
-            r.push(go(says, self.addon.is_none().then_some(get))).into()
+            r.push(go(says, Some(get))).into()
         };
         // The button says how much is downloaded.
         let room = format!("Takes about {takes} on the drive");

@@ -339,6 +339,22 @@ fn a_hung_engine_keeps_nothing_awake_and_nothing_running() {
 }
 
 #[test]
+fn what_forge_can_fetch_waits_its_turn() {
+    let mut a = app("line");
+    for k in ["guide-web", "rust", "android", "rust", "guide-cosmic"] {
+        let _ = a.update(Msg::AddonGet(k));
+    }
+    assert!(a.addon.as_ref().unwrap().0 == "guide-web" && a.addon_next == ["rust", "android", "guide-cosmic"]);
+    let _ = a.update(Msg::AddonNotNext("android"));
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(Some("No internet.".into()))));
+    assert!(a.addon.as_ref().unwrap().0 == "rust" && a.addon_next == ["guide-cosmic"] && a.notice.as_deref() == Some("No internet."));
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(None)));
+    assert!(a.addon.as_ref().unwrap().0 == "guide-cosmic" && a.addon_next.is_empty());
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(None)));
+    assert!(a.addon.is_none());
+}
+
+#[test]
 fn a_download_stops_keeping_the_computer_awake_without_the_charger() {
     let mut a = app("unplugged");
     a.prefs = Prefs::default();

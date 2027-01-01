@@ -2424,7 +2424,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         }
     }
     if model.tools && !chat.spoken {
-        if let Some(g) = crate::localai_make::guide(chat) {
+        // An app for Forge isn't written out as one page.
+        let forge = !no_screen(chat) && crate::localai_build::nudge(home, &chat.id, chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| &m.text)).is_some();
+        if let Some(g) = crate::localai_make::guide(chat).filter(|_| !forge) {
             s.push_str(&g);
         }
     }
@@ -2592,7 +2594,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
-    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && load_prefs(home).tool_on("fix") {
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && !crate::localai_build::wants(home, chat_id, &m.text) && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);
@@ -3527,6 +3529,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     // says so too): a few words instead of a bare "…".
     if !ollama_loaded(&m.id) {
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
+    }
+    // Plainly for Forge: no model has to find that out first.
+    if !req.carry_on && m.tools && !no_screen(&req.chat) {
+        if let Some(args) = crate::localai_build::at_once(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+            let r = run_tool(ctx, "build_app", &args, wanted, emit);
+            if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
+                emit(Event::Text(w));
+                return Ok(());
+            }
+            msgs.push(json!({ "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": "build_app", "arguments": args } }] }));
+            msgs.push(json!({ "role": "tool", "tool_name": "build_app", "content": r.to_string() }));
+        }
     }
     let mut pad = LongJob::new(req);
     for round in 0..LONG_ROUNDS {

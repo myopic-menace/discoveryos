@@ -818,3 +818,31 @@ fn an_app_half_put_in_the_menu_gets_no_double() {
     assert!(p.name == "Plants" && crate::localai_extras::apps(&h).len() == 1, "{} {:?}", p.name, crate::localai_extras::apps(&h));
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn what_is_plain_goes_straight_to_forge() {
+    let home = std::env::temp_dir().join(format!("forge-plain-{}", std::process::id()));
+    let chat = |l: &[&str]| crate::localai::Chat { id: "c1".into(), msgs: l.iter().map(|t| crate::localai::Msg { user: true, text: t.to_string(), ..Default::default() }).collect(), ..Default::default() };
+    let act = |l: &[&str]| at_once(&home, &chat(l)).map(|v| v["action"].as_str().unwrap().to_string());
+    for t in ["make me an app that keeps track of my plants and tells me what to water", "Could you please build me an Android app that shows my knitting charts and counts the rows?", "Create a music player for my computer with playlists, albums, search and shuffle"] {
+        assert_eq!(act(&[t]).as_deref(), Some("new"), "{t}");
+    }
+    for t in ["make me a list of the best apps for keeping track of plants on my phone", "I need help with an app that keeps crashing whenever I open it on my phone", "write a letter to the maker of an app that took money from me twice", "make a small app that counts days"] {
+        assert_eq!(act(&[t]), None, "{t}");
+    }
+    // With a talk before it the model says what is meant.
+    assert_eq!(act(&["I have forty plants", "make me an app that keeps track of my plants and tells me what to water"]), None);
+    // Its questions, its plan, and a build that was stopped.
+    let mut p = Project { id: "app-1-1-1".into(), name: "Plants".into(), chat: "c1".into(), asks: vec!["x".into()], stage: Stage::Questions, questions: vec!["How many?".into()], ..Default::default() };
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "about forty, you choose the rest"]).as_deref(), Some("answer"));
+    assert_eq!(act(&["a", "what's the weather tomorrow?"]), None);
+    p.stage = Stage::Plan;
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "go"]).as_deref(), Some("answer"));
+    p.stage = Stage::Going;
+    p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "carry on building"]).as_deref(), Some("carry_on"));
+    let _ = fs::remove_dir_all(&home);
+}
