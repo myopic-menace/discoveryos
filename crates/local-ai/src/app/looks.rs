@@ -285,6 +285,26 @@ fn every_part_looks_right() {
     looks::none(out);
 }
 
+/// With a model over the internet, what can be shared with it comes first.
+#[test]
+fn the_tools_menu_online_looks_right() {
+    let mut a = talked("look-share");
+    a.models.push(ai::Model { id: "online:test/big".into(), name: "gpt-5-super-extended-thinking \u{b7} ChatGPT".into(), online: true, ..Default::default() });
+    a.chat.model = "online:test/big".into();
+    a.chat.project = "p1".into();
+    a.share_about = true;
+    a.chat.temporary = false;
+    let mut out = Vec::new();
+    // Everything the bar can say at once, beside a long name.
+    let mut full = talked("look-share-full");
+    full.models = a.models.clone();
+    (full.chat.model, full.chat.temporary, full.share_about) = (a.chat.model.clone(), true, true);
+    full.chat.tools_off = vec!["memory".into(), "search".into(), "weather".into()];
+    look_after("everything in the bar", full, Msg::Popup(Popup::None), &mut out);
+    look_after("tools menu online", a, Msg::Popup(Popup::Tools), &mut out);
+    looks::none(out);
+}
+
 /// With only a keyboard: Tab goes through every page, and what it is on can
 /// always be seen; in a menu the arrows go through it and come round again.
 #[test]

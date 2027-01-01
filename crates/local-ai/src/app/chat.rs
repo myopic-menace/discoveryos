@@ -167,7 +167,8 @@ impl App {
     /// How wide the model's name may be, so that what stands beside it keeps
     /// its place: a long name is cut off, the rest never is.
     fn name_room(&self) -> f32 {
-        (self.beside_chats() - if self.narrow() { 150.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
+        // The bar goes over the list of chats too.
+        (if self.narrow() { self.beside_chats() - 150.0 - ui::px(90.0) } else { self.width - 420.0 - ui::px(160.0) }).clamp(60.0, 320.0)
     }
 
     /// The tools of this chat, and what is out of the ordinary. No words means
