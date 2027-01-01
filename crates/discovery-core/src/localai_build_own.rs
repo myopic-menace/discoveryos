@@ -139,7 +139,7 @@ impl Code {
                     if hit(&low) {
                         // Where something is made comes before where it's used, tests last.
                         let made = ["function ", "class ", "const ", "void ", "id=", "."].iter().any(|w| low.trim_start().starts_with(w));
-                        let rank = if n.starts_with("test") { 4 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 3 } else if defines(l, exact) { 0 } else { 1 + usize::from(!made) };
+                        let rank = if n.starts_with("test") { 4 } else if n.ends_with(".css") { 2 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 3 } else if defines(l, exact) { 0 } else { 1 + usize::from(!made) };
                         v.push((rank, n.to_string(), i + 1, around(l, &want)));
                     }
                 }
@@ -155,15 +155,52 @@ impl Code {
                 how = " (not word for word; lines with all of its words)".into();
             }
         }
+        // "S.food in app.js to find today's entries", "foodCopy or copyFood":
+        // what was said about the words isn't in the code.
         if v.is_empty() {
+            let meant = meant(words);
+            let got: String = meant.iter().filter(|m| m.as_str() != words.trim()).map(|m| self.find(f, m)).filter(|r| !r.contains(": nowhere.") && !r.contains(": too short")).collect();
+            if !got.is_empty() {
+                return got;
+            }
+        }
+        // "foodPage", where the app says viewFood.
+        if v.is_empty() {
+            let named = parts(exact).iter().map(|w| self.named(f, w)).find(|n| !n.is_empty()).unwrap_or_default();
+            if !named.is_empty() {
+                return format!("\u{201c}{words}\u{201d}: nowhere.\n{named}");
+            }
             return format!("\u{201c}{words}\u{201d}: nowhere. Try one word of it, or what a programmer would call it.\n");
         }
         v.sort_by_key(|x| x.0);
         let more = v.len().saturating_sub(12);
+        let most = if more > 100 { 6 } else { 12 };
         // Not all from one file.
         let mut of: BTreeMap<String, usize> = BTreeMap::new();
-        let picked: Vec<String> = v.iter().filter(|x| { let k = of.entry(x.1.clone()).or_default(); *k += 1; *k <= 6 }).take(12).map(|x| format!("  {}:{}: {}", x.1, x.2, x.3)).collect();
-        format!("\u{201c}{words}\u{201d}{how}:\n{}\n{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
+        let picked: Vec<String> = v.iter().filter(|x| { let k = of.entry(x.1.clone()).or_default(); *k += 1; *k <= 6 }).take(most).map(|x| format!("  {}:{}: {}", x.1, x.2, x.3)).collect();
+        // A word that is everywhere says nothing; the functions called after it do.
+        let named = if more > 0 && !want.contains(' ') { self.named(f, &want) } else { String::new() };
+        format!("\u{201c}{words}\u{201d}{how}:\n{}\n{named}{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
+    }
+
+    /// The functions with this word in their name, and where they are.
+    fn named(&self, f: &Files, word: &str) -> String {
+        let (word, mut out, mut n) = (word.to_lowercase(), String::new(), 0);
+        for file in self.all(f).filter(|n| !n.starts_with("test") && (n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".java"))) {
+            let Some(t) = self.text(f, file).filter(|t| t.to_lowercase().contains(&word)) else { continue };
+            let mut here = Vec::new();
+            for (i, l) in t.lines().enumerate() {
+                let Some(name) = makes(l).filter(|x| x.to_lowercase().contains(&word)) else { continue };
+                n += 1;
+                if n <= 40 {
+                    here.push(format!("{name} {}", i + 1));
+                }
+            }
+            if !here.is_empty() {
+                out.push_str(&format!("  {file}: {}\n", here.join(", ")));
+            }
+        }
+        if out.is_empty() { out } else { format!("  Functions with \u{201c}{word}\u{201d} in the name, and their lines:\n{out}") }
     }
 
     /// The place that makes a name looked for, start to end, when there is
@@ -456,22 +493,27 @@ impl Work<'_> {
         let text = |n: usize| json!({ "type": "string", "maxLength": n });
         let shape = json!({ "type": "object", "properties": {
             "so_far": text(1100),
+            "missing": text(400),
             "find": { "type": "array", "maxItems": 4, "items": text(60) },
             "open": { "type": "array", "maxItems": 4, "items": { "type": "object", "properties": { "file": text(120), "from": { "type": "integer" }, "to": { "type": "integer" } }, "required": ["file", "from", "to"] } },
             "needs": { "type": "array", "maxItems": 5, "items": text(60) },
             "enough": { "type": "boolean" }
-        }, "required": ["so_far", "needs", "find", "open", "enough"] });
+        }, "required": ["so_far", "missing", "needs", "find", "open", "enough"] });
+        let mut missing = String::new();
         let mut needs: Vec<String> = Vec::new();
         for round in 0..LOOKS {
             let seen = code.shown(f, &spots, open_room(room));
-            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, as far as it matters for this change. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"missing\": what this change can't be written without and what stands neither in the open lines nor under Found. Empty when there is nothing.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files, exactly as they stand there and nothing about them: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n{}", if missing.is_empty() { String::new() } else { format!("What was missing before these lines were open: {missing}\nLook for each of it in them first: what stands there isn't missing any more.\n") }) }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
             let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
             so_far = clean(v["so_far"].as_str().unwrap_or(""), 1100);
+            missing = clean(v["missing"].as_str().unwrap_or(""), 400);
             results.clear();
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
-                results.push_str(&code.find(f, w));
+                // "Food", "food", "foodPage": the same lines need saying once.
+                let new: String = code.find(f, w).lines().filter(|l| !l.starts_with("  ") || l.starts_with("  Functions") || !results.contains(*l)).map(|l| format!("{l}\n")).collect();
+                results.push_str(&new);
                 let opened = code.open_home(f, &mut spots, w);
                 news |= !opened.is_empty();
                 results.push_str(opened);
@@ -480,6 +522,12 @@ impl Work<'_> {
             let guess = |o: &Value| round == 0 && code.text(f, o["file"].as_str().unwrap_or("").trim_start_matches("./")).is_some_and(|t| t.lines().count() > 400);
             for o in v["open"].as_array().into_iter().flatten().filter(|o| !guess(o)) {
                 let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
+                // Asked for once more, though it stands there: said, and left in its place.
+                let file = o["file"].as_str().unwrap_or("").trim_start_matches("./");
+                if spots.iter().any(|s| s.file == file && s.from <= n("from") && n("to") > 0 && n("to") <= s.to && seen.contains(&format!("### {file}, lines {} to ", s.from))) {
+                    results.push_str(&format!("{file} {}-{} is open above already: read it there.\n", n("from"), n("to")));
+                    continue;
+                }
                 let had = spots.clone();
                 match add(&mut spots, &code, f, Spot { file: o["file"].as_str().unwrap_or("").trim_start_matches("./").into(), from: n("from"), to: n("to") }) {
                     Ok(()) => news |= spots != had,
@@ -496,7 +544,7 @@ impl Work<'_> {
                 break;
             }
             needs = now;
-            if v["enough"].as_bool() == Some(true) && !spots.is_empty() && (!news || round > 0) {
+            if (v["enough"].as_bool() == Some(true) || round > 1 && v["missing"].as_str().is_some_and(|m| m.trim().is_empty())) && !spots.is_empty() && (!news || round > 0) {
                 break;
             }
             if !news && results.is_empty() {
@@ -526,19 +574,52 @@ impl Work<'_> {
     /// and does it open here at all?
     pub(super) fn before_own(&mut self, p: &mut Project, f: &Files) -> Result<(), String> {
         self.say(format!("Running {}'s own tests as it is now\u{2026}", p.name));
-        let (app, out) = lay_out(self.home, p, f)?;
-        let r = native::android(self.home, &app, &out, &["check", "/app", "--out", "/out"], 600, self.stop)?;
-        if !r.ok {
-            return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", p.name, clean(&r.words(), 300)));
-        }
-        p.failing = failing(&native::android(self.home, &app, &out, &["test", "/app", "--out", "/out"], 1500, self.stop)?.printed).into_iter().map(|x| x.0).collect();
-        if !p.web {
-            let mut t = Tried::default();
-            native::run_steps(self.home, &app, &out, &Files::new(), self.stop, &mut t)?;
-            p.opens = t.broken.is_empty();
-        }
+        // A big app has minutes of these.
+        let was = p.clone();
+        let (failing, opens) = self.beat(|home, stop| -> Result<_, String> {
+            let (app, out) = lay_out(home, &was, f)?;
+            let r = native::android(home, &app, &out, &["check", "/app", "--out", "/out"], 600, stop)?;
+            if !r.ok {
+                return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", was.name, clean(&r.words(), 300)));
+            }
+            let failing = failing(&native::android(home, &app, &out, &["test", "/app", "--out", "/out"], 1500, stop)?.printed).into_iter().map(|x| x.0).collect();
+            let mut opens = was.opens;
+            if !was.web {
+                let mut t = Tried::default();
+                native::run_steps(home, &app, &out, &Files::new(), stop, &mut t)?;
+                opens = t.broken.is_empty();
+            }
+            Ok((failing, opens))
+        })?;
+        (p.failing, p.opens) = (failing, opens);
         Ok(())
     }
+}
+
+/// The telling words of a name: "food" of foodPage.
+fn parts(name: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![String::new()];
+    for c in name.chars() {
+        if c.is_uppercase() || !c.is_alphanumeric() {
+            v.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            v.last_mut().unwrap().extend(c.to_lowercase());
+        }
+    }
+    v.retain(|w| w.len() > 3 && !["page", "screen", "view", "list", "button", "show", "render", "draw", "card", "item", "items", "today", "handler", "action", "data", "click", "text", "open", "make", "with"].contains(&w.as_str()));
+    v
+}
+
+/// The words to look for out of a whole sentence about them.
+fn meant(words: &str) -> Vec<String> {
+    let mut t = words;
+    for cut in [" in app", " in the ", " in assets", " to find", " to see", " as a ", " where ", " (", " - ", ".js ", ".java "] {
+        if let Some(i) = t.find(cut).filter(|i| *i > 1) {
+            t = &t[..i];
+        }
+    }
+    t.split(" or ").flat_map(|x| x.split(", ")).map(|x| x.trim().to_string()).filter(|x| x.chars().count() > 2).take(4).collect()
 }
 
 /// The app's folder in the scratch folder: the saved code, and what was
@@ -923,6 +1004,10 @@ mod tests {
         let more = Files::from([("assets/web/js/app.js".to_string(), format!("function brandNew() {{\n  save();\n}}\n{}", c.text(&f, "assets/web/js/app.js").unwrap()))]);
         assert!(elsewhere(&c, &more, "Error: x at feel (app.js:203:35)") && !elsewhere(&c, &more, "Error: x at brandNew (app.js:2:3)") && !elsewhere(&c, &more, "3 problems"));
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
+        assert_eq!(c.find(&f, "sleepCard in app.js to find the card for sleep"), c.find(&f, "sleepCard"));
+        assert_eq!(c.find(&f, "zebraCard or sleepCard as a possible name"), c.find(&f, "sleepCard"));
+        assert!(c.find(&f, "sleepPage").contains("sleepCard "), "{}", c.find(&f, "sleepPage"));
+        assert_eq!(meant("foodday in app.js to find where foodday"), ["foodday"]);
         let mut s = Vec::new();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 225, to: 260 }).unwrap();

@@ -535,6 +535,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
     loop {
         let Some(job) = next_job(jobs(home), only_scheduled) else { break };
         let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.id == job.id).for_each(|j| j.started = util::now_unix()));
+        let turn = localai::chat_turn(home);
         let mut chat = localai::load_chat(home, &job.chat).unwrap_or_else(|| {
             let mut c = Chat::new("", &model.id, 2);
             c.title = localai::title_for(&job.task);
@@ -548,6 +549,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
             // On the drive too, so the answer joins the question it belongs to.
             let _ = localai::save_chat(home, &chat);
         }
+        drop(turn);
         chat.msgs.push(Msg { user: false, at: began, by: format!("{} \u{00b7} {}", model.label(), if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
         ask.msgs.pop();

@@ -285,7 +285,7 @@ pub fn shortcuts(app: &str, web: bool) -> &'static str {
     } else if ["calc", "excel"].iter().any(|w| a.contains(w)) && !a.contains("calculator") {
         "arrows and tab move from cell to cell, ctrl+home the first cell, ctrl+end the last, f2 change a cell, ctrl+s save, ctrl+f find, ctrl+z undo"
     } else if a.contains("settings") {
-        "ctrl+f search the settings, tab and shift+tab move, space presses"
+        "ctrl+f search the settings, down and up (with times) move the slider that was clicked last, tab and shift+tab move, space presses"
     } else {
         ""
     }
