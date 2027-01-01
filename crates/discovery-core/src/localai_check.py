@@ -223,8 +223,14 @@ g = sys.modules["__main__"].__dict__
 g.update(__file__="answer.py", __saw__=saw)
 try:
     exec(program, g)
-except SystemExit:
-    pass
+except SystemExit as e:
+    # A clean exit is normal. A nonzero status may be an intentional error
+    # path (for example argparse without its required arguments), so we
+    # cannot verify this run, but must not report it as a successful check.
+    if e.code is not None and not (isinstance(e.code, int) and e.code == 0):
+        if isinstance(e.code, int):
+            end("cannot", f"it exited with status {e.code}")
+        end("cannot", f"it exited with a nonzero status: {str(e.code)[:200]}")
 except BaseException as e:
     end(*judge(e))
 
