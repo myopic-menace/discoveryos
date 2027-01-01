@@ -1576,6 +1576,84 @@ pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
 }
 
 /// Mark done (or not done again).
+/// The to-dos of their own that these words may be about: "I've called the
+/// dentist, so that's done", with "call the dentist" still open.
+pub fn told_done(home: &Path, said: &str) -> Vec<String> {
+    let s = format!(" {} ", said.to_lowercase().replace('\u{2019}', "'"));
+    const DONE: [&str; 18] = [" done", " finished", "i've ", " i have ", " we've ", " already ", " called ", " bought ", " paid ", " returned ", " sent ", " got ", " took ", " booked ", " ordered ", " brought ", " went ", " picked up "];
+    const NOT_YET: [&str; 8] = ["have to ", "need to ", "n't ", " not ", "remind ", " add ", "should ", "going to "];
+    if s.len() > 600 || s.trim_end().ends_with('?') || !DONE.iter().any(|d| s.contains(d)) || NOT_YET.iter().any(|d| s.contains(d)) {
+        return Vec::new();
+    }
+    load(home).open().filter(|i| i.kind == "todo" && i.draft.is_none()).filter(|i| { let n = shares(&i.title, &s); n > 0 && n * 2 >= weighty(&i.title).len() }).map(|i| i.title.clone()).take(4).collect()
+}
+
+/// The words of a to-do that say what it is about.
+fn weighty(t: &str) -> Vec<String> {
+    let all: Vec<String> = t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 && !["the", "and", "for", "with", "from", "this", "that", "today", "tomorrow", "call", "get", "make", "about", "her", "his", "our", "your"].contains(w)).map(str::to_string).collect();
+    if all.is_empty() { t.to_lowercase().split_whitespace().map(str::to_string).collect() } else { all }
+}
+
+/// How many of them are in these words, whatever their ending.
+fn shares(title: &str, said: &str) -> usize {
+    let said: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    weighty(title).iter().filter(|w| { let n = w.chars().count(); let stem: String = w.chars().take(if n > 5 { n - 2 } else { n }).collect(); said.iter().any(|s| s.starts_with(stem.as_str())) }).count()
+}
+
+/// The open item that words like "dentist call" stand for. Err: the titles,
+/// when it could be more than one.
+pub fn open_one(t: &Today, want: &str) -> std::result::Result<Option<Item>, Vec<String>> {
+    let want = want.trim().to_lowercase();
+    if want.is_empty() {
+        return Ok(None);
+    }
+    if let Some(i) = t.open().find(|i| i.title.to_lowercase() == want) {
+        return Ok(Some(i.clone()));
+    }
+    let close: Vec<&Item> = t.open().filter(|i| { let n = i.title.to_lowercase(); n.contains(&want) || want.contains(&n) }).collect();
+    let close = if close.is_empty() {
+        let most = t.open().map(|i| shares(&i.title, &want)).max().unwrap_or(0);
+        t.open().filter(|i| most > 0 && shares(&i.title, &want) == most).collect()
+    } else {
+        close
+    };
+    match close.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        // The same to-do twice: either one.
+        [one, rest @ ..] if rest.iter().all(|i| i.title.eq_ignore_ascii_case(&one.title)) => Ok(Some((*one).clone())),
+        more => Err(more.iter().take(6).map(|i| i.title.clone()).collect()),
+    }
+}
+
+#[test]
+fn a_finished_to_do_is_known_by_its_words() {
+    let home = std::env::temp_dir().join(format!("discovery-told-done-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    for t in ["buy milk", "call the dentist", "return the drill to Tom", "pay the water bill", "pay the phone bill"] {
+        add_todo(&home, t).unwrap();
+    }
+    for (said, want) in [
+        ("I've called the dentist, so that's done.", vec!["call the dentist"]),
+        ("Tom got his drill back", vec!["return the drill to Tom"]),
+        ("I bought the milk already", vec!["buy milk"]),
+        ("I have to call the dentist", vec![]),
+        ("I haven't called the dentist", vec![]),
+        ("Did I call the dentist already?", vec![]),
+        ("I've finished my book", vec![]),
+    ] {
+        assert_eq!(told_done(&home, said), want, "{said}");
+    }
+    let t = load(&home);
+    let one = |w: &str| open_one(&t, w).map(|i| i.map(|i| i.title));
+    assert_eq!(one("dentist call"), Ok(Some("call the dentist".into())));
+    assert_eq!(one("milk"), Ok(Some("buy milk".into())));
+    assert_eq!(one("the water bill is paid"), Ok(Some("pay the water bill".into())));
+    assert_eq!(one("bill").unwrap_err().len(), 2);
+    assert_eq!((one("the car"), one("")), (Ok(None), Ok(None)));
+    let _ = fs::remove_dir_all(&home);
+}
+
 pub fn set_done(home: &Path, id: &str, done: bool, outcome: &str) -> util::Result<()> {
     edit_list(home, |t| {
         if let Some(i) = t.items.iter_mut().find(|i| i.id == id) {

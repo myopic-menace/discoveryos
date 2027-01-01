@@ -1059,9 +1059,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     Err(e) => err(&e.to_string(), "Couldn't add it"),
                 },
                 "done" => {
-                    let want = a("text").to_lowercase();
-                    let t = td::load(ctx.home);
-                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).cloned();
+                    let hit = match td::open_one(&td::load(ctx.home), &a("text")) {
+                        Ok(i) => i,
+                        Err(more) => return err(&format!("That could be any of these, so nothing was ticked off: {}. Call it again with the whole title of the one the person means, or ask them.", more.join("; ")), "More than one on Today fits"),
+                    };
                     match hit {
                         Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
                         Some(i) => {

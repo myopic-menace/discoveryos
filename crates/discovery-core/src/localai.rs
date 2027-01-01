@@ -2327,8 +2327,12 @@ fn about_time(text: &str) -> bool {
 /// the model needn't read the chat again because its tools changed (5.143).
 fn wanted_tools(home: &Path, chat: &Chat) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for m in &chat.msgs {
+    let newest = chat.msgs.iter().rposition(|m| m.user);
+    for (i, m) in chat.msgs.iter().enumerate() {
         let mut asked = if m.user { tools::route(&m.text) } else { Vec::new() };
+        if Some(i) == newest && !m.not_theirs && !asked.contains(&"today") && !crate::localai_today::told_done(home, &m.text).is_empty() {
+            asked.push("today");
+        }
         if m.user && !asked.contains(&"computer") && crate::localai_apps::wants(home, &m.text) {
             asked.push("computer");
         }
@@ -2369,6 +2373,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if c.msgs.iter().rposition(|m| m.user) != Some(i) {
         return t;
     }
+    // "I've called the dentist": models were glad to hear it, and the to-do
+    // stayed. Their list isn't shown to an online model unasked.
+    if req.model.tools && !req.model.online && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("today") && !c.tools_off.iter().any(|t| t == "today") {
+        let done = crate::localai_today::told_done(&req.home, &c.msgs[i].text);
+        if !done.is_empty() {
+            t.push_str(&format!("\n\n(From the app, not the person: still open on their to-do list: \u{201c}{}\u{201d}. If their words mean that it is done, call today_list now with action done and that title, then answer.)", done.join("\u{201d}, \u{201c}")));
+        }
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -2383,6 +2395,11 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
             seen.push(&a.path);
             let Ok(x) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop) else { continue };
+            // The sums that went with the first question don't have the rows
+            // that this one is about.
+            if let Some(s) = crate::localai_read::worked_out(&a.name, &x, &c.msgs[i].text).filter(|s| s.contains(crate::localai_read::NAMED) && s.len() < 6_000) {
+                t.push_str(&format!("\n\n{}: {s}", a.name));
+            }
             if k >= from && x.chars().count() <= most {
                 continue;
             }
@@ -3534,7 +3551,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
                     // The whole changed file is in the answer: put it in the file.
@@ -3546,6 +3563,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     calls.push(json!({ "function": { "name": "edit_file", "arguments": args } }));
                 } else if !told_undone {
                     told_undone = true;
+                    wanted.extend(n.group().filter(|g| !wanted.contains(g)));
                     emit(Event::TakeBack(text.clone()));
                     match (n, change_it_now(&req.chat, tl.iter().any(|t| t.name == "edit_file"))) {
                         // With its own "Done, I've added it" before it, the
@@ -3932,6 +3950,8 @@ enum NotDone {
     Change,
     File,
     Search,
+    Listed,
+    Timer,
 }
 
 impl NotDone {
@@ -3941,11 +3961,24 @@ impl NotDone {
             NotDone::Change => "edit_file",
             NotDone::File => "save_file",
             NotDone::Search => "web_search",
+            NotDone::Listed => "today_list",
+            NotDone::Timer => "set_timer",
+        }
+    }
+
+    /// The tools this needs, when the question's own words didn't bring them.
+    fn group(self) -> Option<&'static str> {
+        match self {
+            NotDone::Listed => Some("today"),
+            NotDone::Timer => Some("time"),
+            _ => None,
         }
     }
 
     fn nudge(self) -> &'static str {
         match self {
+            NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
             NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
             NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Call save_file now with its name and whole content.",
@@ -3959,6 +3992,8 @@ impl NotDone {
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
             NotDone::File | NotDone::Search => None,
+            NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
+            NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
 }
@@ -3974,6 +4009,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    if let Some(n) = said_set(&t, &q, chat, &used).filter(|_| !acted && !planned && !asks_back) {
+        return Some(n);
+    }
     // "I'll move all three for you", and then nothing.
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
         return Some(NotDone::Plan);
@@ -4010,6 +4048,28 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
     (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
+}
+
+/// "I'll remind you at five", "Added to your to-do list", with nothing set or
+/// added: worse than a wrong answer, because they count on it.
+fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    // Asked about one, not for one; or told that it can't.
+    if q.trim_end().ends_with('?') && !["can you", "could you", "will you", "would you", "please"].iter().any(|w| q.contains(w)) || has(&["n't ", "cannot", "not able", "unable"]) {
+        return None;
+    }
+    let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    // Made in an earlier answer, and only spoken of again.
+    let before = |w: &[&str]| chat.msgs.iter().rev().take(4).any(|m| m.tools.iter().any(|x| w.contains(&x.name.as_str())));
+    const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
+    let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set"]);
+    let want = q_has(&["remind", "timer", "timers", "alarm", "reminder", "wake"]);
+    if set && want && !used(&CLOCK) && !used(&["today_list", "stopwatch"]) && !before(&CLOCK) && !["timer app", "page", "program", "code"].iter().any(|w| q.contains(w)) {
+        return Some(NotDone::Timer);
+    }
+    let list = has(&["to-do list", "to do list", "todo list", "to-dos", "today list"]);
+    let did = has(&["added", "i've put", "are now on", "is now on", "ticked", "crossed", "checked off", "marked", "removed", "taken off"]);
+    (list && did && q_has(&["add", "put", "tick", "cross", "done", "finished", "remove", "mark", "check", "remind"]) && !used(&["today_list", "add_todo", "add_to"]) && !before(&["today_list"])).then_some(NotDone::Listed)
 }
 
 /// "The spreadsheet now looks like this:" and the changed file in a block:
@@ -6275,6 +6335,21 @@ mod tests {
         }
         let mut c = ask("Can you add milk to it?", &[]);
         c.msgs[1].attachments.push(Attachment { name: "list.txt".into(), ..Default::default() });
+        // Nothing was set or listed.
+        for (q, a, want) in [
+            ("Remind me to take the bread out in 20 minutes", "Okay! I'll remind you in 20 minutes.", Some(NotDone::Timer)),
+            ("Set a timer for 5 minutes", "Your timer is set for 5 minutes.", Some(NotDone::Timer)),
+            ("Is my timer still running?", "Your timer is running.", None),
+            ("Remind me how to set a timer", "Open the clock and press Timer.", None),
+            ("Set a timer for 5 minutes", "I can't set a timer here.", None),
+            ("Write a web page with a timer", "The page has a button to set a timer.", None),
+            ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
+            ("What makes a good to-do list?", "Items that are added early.", None),
+        ] {
+            let c = ask(q, &[]);
+            assert_eq!(not_done(a, &c, &[], false), want, "{q}");
+            assert_eq!(not_done(a, &c, &["set_timer {}".into(), "today_list {}".into()], false), None, "{q}");
+        }
         assert_eq!(not_done("Sure, I added milk.", &c, &[], false), Some(NotDone::Change));
         let museum = ask("Is the museum open? Please look it up.", &[]);
         assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));

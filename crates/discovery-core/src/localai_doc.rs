@@ -1044,7 +1044,7 @@ mod tests {
         }
         if crate::office::available() {
             let t = crate::office::text(&f).expect("the office app reads it");
-            for w in ["Garden plan", "tulips & co", "<roses>", "Rose | red", "Slow is fine."] {
+            for w in ["Garden plan", "tulips & co", "<roses>", "Rose / red", "3. Water", "Slow is fine."] {
                 assert!(t.contains(w), "{w} in {t}");
             }
         }

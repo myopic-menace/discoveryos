@@ -348,7 +348,11 @@ fn page_text(html: &str) -> String {
                 let to = put(&mut out, &mut tables);
                 to.push_str(&format!("\n\n{} ", "#".repeat(n)));
             }
-            ("ol", false) => lists.push(Some(0)),
+            ("ol", false) => {
+                // A list that goes on after something in between keeps counting.
+                let from = tag.split("start=\"").nth(1).and_then(|n| n.split('"').next()?.parse::<usize>().ok()).unwrap_or(1);
+                lists.push(Some(from.clamp(1, 1_000_000) - 1));
+            }
             ("ul", false) => lists.push(None),
             ("ol" | "ul", true) => {
                 lists.pop();

@@ -450,6 +450,9 @@ fn a_statement_as_a_pdf_adds_up() {
     assert!(by_place("Some words here.\nAnd more, 12.50 in all.\n\n").is_none());
 }
 
+/// How the sums of just the rows a question is about begin.
+pub const NAMED: &str = "Rows this question names";
+
 fn sums_of(t: &str, ask: &str) -> Option<String> {
     const MOST: usize = 2_000;
     let head = t.lines().find(|l| !l.trim().is_empty())?;
@@ -528,7 +531,7 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).collect();
         let what = what.join(" and ");
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
-        parts.insert(0, format!("Rows this question names ({what}): {} rows, {}", hit.len(), each.join("; ")));
+        parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
     let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
     for (g, by_month) in groups {
