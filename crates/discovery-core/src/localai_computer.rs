@@ -1750,7 +1750,8 @@ const DONE_FROM: &str = "\nSteps so far";
 /// Did the last step come to nothing? (from the steps told to the model)
 fn stuck(prompt: &str) -> bool {
     let last = prompt.lines().rfind(|l| l.split_once(". ").is_some_and(|(n, _)| n.parse::<u32>().is_ok()));
-    last.is_some_and(|l| l.contains("(not done: ") || l.contains(NO_CHANGE))
+    // A part of the answer that was left out takes no thinking to fill in.
+    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named"))
 }
 
 impl Eyes for LocalEyes {
@@ -2381,6 +2382,28 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     Ok((shot, seen))
 }
 
+/// A click on something by its name, with the place left out: where it is, is
+/// asked on its own. (Told of it, the model left it out again and again.)
+fn with_place(answer: String, shot: &Shot, eyes: &mut dyn Eyes, stop: &AtomicBool) -> String {
+    let Some(mut v) = answer.find('{').zip(answer.rfind('}')).filter(|(a, b)| a < b).and_then(|(a, b)| serde_json::from_str::<Value>(&answer[a..=b]).ok()) else { return answer };
+    let clicks = matches!(v["action"].as_str().unwrap_or(""), "click" | "double_click" | "right_click" | "hover" | "left_click");
+    let target = v["target"].as_str().unwrap_or("").trim().to_string();
+    if !clicks || target.is_empty() || stopped(stop) || !["x", "y", "point", "coordinate"].iter().all(|k| v[*k].is_null()) || v["number"].as_f64().is_some_and(|n| n >= 1.0) {
+        return answer;
+    }
+    let question = format!(
+        "This is the whole screen. Where is the middle of this: \u{201c}{target}\u{201d}?\n\
+         Answer with JSON only: {{\"there\": true if you see it here, else false, \"x\": 0-1000 across this picture, \"y\": 0-1000 down it}}"
+    );
+    match eyes.closer(&question, &smaller(&shot.png), stop) {
+        Some((true, x, y)) if x > 0.0 && y > 0.0 => {
+            (v["x"], v["y"]) = (json!(x), json!(y));
+            v.to_string()
+        }
+        _ => answer,
+    }
+}
+
 /// "Open Brave" with the address beside it, or an address without its
 /// https:// : the page is what is meant. The browser's name stays as where.
 fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
@@ -2766,6 +2789,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let _ = fs::remove_file(stop_file());
             return End::Stopped;
         }
+        let answer = with_place(answer, &shot, eyes, stop);
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
         let step = read_step(&answer).map(|x| with_address(x, desk)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
@@ -4952,6 +4976,30 @@ mod tests {
         let s = Session { task: "make one there".into(), before: first.into(), ..Default::default() };
         let p = prompt(&with_said(&s), &[], None, false, "", 1, "");
         assert!(p.contains("make one there") && p.contains("Just before, they asked: \u{201c}Make a folder"));
+    }
+
+    #[test]
+    fn a_click_without_a_place_is_looked_for() {
+        struct Finds(Option<(bool, f64, f64)>);
+        impl Eyes for Finds {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Err(String::new())
+            }
+            fn closer(&mut self, q: &str, _: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
+                assert!(q.contains("Save as..."));
+                self.0
+            }
+        }
+        let shot = FakeDesk { did: vec![] }.look().unwrap();
+        let go = |a: &str, found| read_step(&with_place(a.into(), &shot, &mut Finds(found), &AtomicBool::new(false)));
+        let bare = r#"{"action":"click","target":"Save as...","undoable":true}"#;
+        let s = go(bare, Some((true, 300.0, 200.0))).unwrap();
+        assert_eq!((s.x, s.y, s.undoable), (Some(300.0), Some(200.0), Some(true)));
+        assert!(go(bare, Some((false, 0.0, 0.0))).is_err() && go(bare, None).is_err());
+        // With a place or a number nothing is asked.
+        assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
+        assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
+        assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
     }
 
     #[test]
