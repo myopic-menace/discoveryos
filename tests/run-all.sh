@@ -107,6 +107,8 @@ echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== dev boxes"
 bash tests/boxes.sh | tail -1
+echo "== Local AI negative expected values"
+python3 tests/local-ai-check-signed.py | tail -1
 echo "== Android app files"
 bash tests/android.sh | tail -1
 echo "== zip and tar files"
