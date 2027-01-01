@@ -483,6 +483,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
          - A window too small to work in: double_click the empty part of its title bar, and it fills the screen.\n\
+         - A slider: click its handle, then the key down makes it less and up makes it more; times says how far (20 is a clear change).\n\
          - A setting that already shows, in the settings themselves, what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
@@ -1712,6 +1713,9 @@ struct Look<'a, F> {
     keep_alive: &'static str,
 }
 
+/// What an answer is when the model thought until its room ran out.
+const NO_ROOM: &str = "(no room left)";
+
 /// Where the part of the prompt begins that changes with each step.
 const DONE_FROM: &str = "\nSteps so far";
 
@@ -1733,7 +1737,15 @@ impl Eyes for LocalEyes {
         // Qwen3 VL thinks a few hundred words before every step, also when
         // asked not to, which makes each one take several times as long. Its
         // thinking is closed for it, unless the last step came to nothing.
-        if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") && !stuck(prompt) {
+        if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") {
+            if stuck(prompt) {
+                let got = self.ask(&self.model, false, messages.clone(), &answer_form(), 2000, stop)?;
+                if got != NO_ROOM || stopped(stop) {
+                    return Ok(got);
+                }
+                // It was still thinking when its room ran out, and would be
+                // the next time too: now without.
+            }
             messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
         }
         self.ask(&self.model, false, messages, &answer_form(), 3000, stop)
@@ -1814,6 +1826,9 @@ impl LocalEyes {
                     if let Ok(v) = serde_json::from_str::<Value>(l) {
                         out.push_str(v["message"]["content"].as_str().unwrap_or(""));
                         wrong.push_str(v["error"].as_str().unwrap_or(""));
+                        if v["done_reason"] == "length" && out.trim().is_empty() {
+                            out = NO_ROOM.into();
+                        }
                         if out.trim_end().ends_with('}') && serde_json::from_str::<Value>(&out).is_ok() {
                             whole.store(true, Ordering::Relaxed);
                         }
@@ -2249,6 +2264,10 @@ fn same_step(ok: &Step, now: &Step) -> bool {
 /// tries something else instead of the same click again.
 const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
 
+/// Told when a click on a slider's handle changed nothing to see. Sliders in
+/// COSMIC hear these keys while the mouse is on them.
+const SLIDER: &str = " (the slider is chosen now: move it with the keys down for less or up for more, and times)";
+
 /// The size of the small picture that tells whether the screen changed.
 const GLANCE: (u32, u32) = (640, 360);
 
@@ -2632,11 +2651,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if last.action != "wait" && last.action != "other_screen" && same_screen(old, new) {
                 idle += 1;
                 if idle >= 4 {
-                    let last = s.done.last().map(|d| d.replace(NO_CHANGE, "")).unwrap_or_default();
+                    let last = s.done.last().map(|d| d.replace(NO_CHANGE, "").replace(SLIDER, "")).unwrap_or_default();
                     return End::Failed(format!("It tried several things, but nothing changed on the screen, so it stopped there. The last one was: {}.", clip(&last, 120)));
                 }
                 if let Some(d) = s.done.last_mut() {
-                    d.push_str(NO_CHANGE);
+                    d.push_str(if last.action == "click" && contains_word(&last.target.to_lowercase(), "slider") { SLIDER } else { NO_CHANGE });
                 }
                 // The keys put no box up, so its words would land somewhere
                 // else (in the search box of Files, once).
@@ -3733,7 +3752,7 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     }
     s.started = crate::util::now_unix();
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
-    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE))).collect::<String>()).unwrap_or_default();
+    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE).trim_end_matches(SLIDER))).collect::<String>()).unwrap_or_default();
     if v.get("waiting_for_ok").is_some() {
         format!("{}{steps}", w)
     } else if v.get("stopped").is_some() {
@@ -4069,6 +4088,10 @@ mod tests {
         assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
         assert_eq!(s.steps, 4);
         assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // A click on a slider's handle is the first half of moving it.
+        let mut eyes = Script(vec![r#"{"action":"click","x":1,"y":1,"target":"Repeat rate slider","undoable":true}"#], vec![]);
+        run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut Still(0), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(eyes.1[1].contains("the slider is chosen now") && !stuck(&eyes.1[1]));
         // Keys that put up no box: the words that went with them stay out.
         let both = "{\"action\":\"type\",\"text\":\"Garden\",\"keys\":\"ctrl+shift+n\",\"app\":\"Files\",\"undoable\":true}";
         let mut s = Session { task: "x".into(), ..Default::default() };
