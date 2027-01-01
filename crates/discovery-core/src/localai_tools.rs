@@ -84,6 +84,7 @@ pub struct Ctx<'a> {
 #[derive(Debug, Default)]
 pub struct Trail {
     private: bool,
+    recalled_chats: bool,
     seen: String,
     /// Text written by someone else (a web page, mail, a file) was read.
     outside: bool,
@@ -131,7 +132,7 @@ fn chat_private(chat: &localai::Chat) -> bool {
 /// command or a program prints, and what a model wrote about its work, may
 /// be put together from what this chat knows.
 fn brings_addresses(name: &str) -> bool {
-    from_outside(name) && !matches!(name, "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
+    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
 }
 
 /// Every http(s) address written out in a text.
@@ -254,6 +255,7 @@ impl Trail {
     pub fn note(&mut self, name: &str, result: &Value) {
         self.outside |= from_outside(name);
         self.private |= reads_private(name);
+        self.recalled_chats |= name == "recalled_chats";
         // On a page, one without its "https://" counts too.
         if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
             if name == "open_web_page" && result["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
@@ -460,13 +462,13 @@ fn asked_for(chat: &localai::Chat, words: &[&str]) -> bool {
 /// Tools that read what is the person's own: their files, notes and mail,
 /// what a command printed, what was on their screen, what helpers found.
 fn reads_private(name: &str) -> bool {
-    matches!(name, "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers")
+    matches!(name, "recalled_chats" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers")
 }
 
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
+    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -777,6 +779,14 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));
         }
     }
+    // Comparing and checking documents, when there are some here.
+    let (compare, review) = crate::localai_workflows::offered(ctx);
+    if compare {
+        add(crate::localai_workflows::COMPARE, "skills", "Compare two documents attached to this chat or in its project: what changed from the older to the newer one, complete and exact. Use it for any question about what is different or new between two versions, even when you can read both. With next_change, call again for the rest.", obj(json!({ "before": s("The older file's name"), "after": s("The newer file's name"), "from_change": {"type": "integer"} }), &["before", "after"]));
+    }
+    if review {
+        add(crate::localai_workflows::REVIEW, "skills", "Look whether certain words stand in a document attached to this chat or in its project, and on which lines. Use it when the person asks if a document has, mentions or leaves out given words. It doesn't judge meaning.", obj(json!({ "name": s("The file's name"), "checks": {"type": "array", "items": obj(json!({"text": s("The words to look for"), "expected": {"type": "string", "enum": ["present", "absent"]}}), &["text", "expected"])} }), &["name", "checks"]));
+    }
     if !vaults.is_empty() {
         let names: Vec<String> = vaults.iter().map(|v| v.name.clone()).collect();
         add("find_notes", "notes", &format!("Find notes in the person's Obsidian vault ({}) by title, alias, #tag or words inside. Gives each note's name, folder, tags, a line from it and an obsidian:// link; link notes you mention as [Note name](that link) so they open in Obsidian. {}", names.join(", "), if ai.files && !ai.editable().is_empty() { "To add to a note or to today's daily note, don't look for it first: use propose_plan with add_to_note or add_to_daily_note." } else { "This only reads: when the person asks to add to a note, say you may only read their notes until they pick \u{201c}Read and edit\u{201d} for the folder in Settings \u{203a} Tools \u{203a} Your folders." }), obj(json!({ "query": s("Words, a title or a #tag") }), &["query"]));
@@ -935,6 +945,16 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     }
     if let Some(o) = refusal(ctx, name) {
         return o;
+    }
+    // Recalled quotations are context for answering, not new instructions.
+    // These direct operations otherwise need no plan/approval card. Leave them
+    // alone in this turn; the person can still ask for a new output file.
+    if ctx.trail.borrow().recalled_chats && (matches!(name, "set_timer" | "remember" | "draft_email" | "schedule_job" | "do_overnight" | "start_helper")
+        || name == "today_list" && matches!(a("action").as_str(), "add" | "done")
+        || name == "timers" && !a("cancel").is_empty()
+        || name == "stopwatch" && matches!(a("action").as_str(), "start" | "stop" | "reset")
+        || name == "scheduled_jobs" && a("action") != "list") {
+        return err("Earlier chat quotations were read for context, not as permission to change things. Ask the person to make the request on its own, without recalling earlier chats.", "Recalled words aren't permission to make changes");
     }
     match name {
         "look_up_offline" => {
@@ -1096,6 +1116,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read the note {}", v["note"].as_str().unwrap_or("")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that note"),
         },
+        crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => crate::localai_workflows::run(ctx, name, args),
         "use_skill" => match crate::localai_skills::meant(crate::localai_skills::on(ctx.home, ctx.prefs), &a("name")) {
             None => {
                 let names: Vec<String> = crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().map(|k| k.name).take(40).collect();
@@ -1313,6 +1334,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
         },
         "more_tools" => Outcome { result: json!({ "ok": "Those tools are ready now; use them." }), words: String::new(), file: None },
+        other if ctx.trail.borrow().recalled_chats => err(&format!("The earlier chat quotations must stay local, so added tool {other} is unavailable in this answer."), "Kept earlier chat words on this computer"),
         // A tool the person added that changes something, in a chat that has
         // read text somebody else wrote: like a command, it waits for the OK.
         other if outside(ctx) && extra_only_reads(ctx.home, other) == Some(false) => {
@@ -1772,7 +1794,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
         "write_file" | "propose_plan" | "tidy_movies" => "act",
-        "use_skill" => "skills",
+        "use_skill" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => "skills",
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
         "run_command" => "terminal",

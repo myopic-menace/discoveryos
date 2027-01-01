@@ -2026,6 +2026,42 @@ fn a_tool_taken_out_while_it_is_asked_stays_out() {
 }
 
 #[test]
+fn a_folded_line_opens_where_something_went_wrong_and_closes_once_done() {
+    let mut a = app("folds");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins));
+    assert!(a.unfolded.is_empty());
+    a.mail.preset = "gmail";
+    let _ = a.update(Msg::MailSaved(Err("That password wasn't accepted.".into())));
+    assert!(a.unfolded.contains("mail"));
+    let _ = a.update(Msg::Fold("calendar"));
+    let _ = a.update(Msg::CalText("not an address".into()));
+    let _ = a.update(Msg::CalAdd);
+    assert!(a.unfolded.contains("calendar") && a.mail.cal_error.is_some());
+    let _ = a.update(Msg::CalText("https://cal.example/mine.ics".into()));
+    let _ = a.update(Msg::CalAdd);
+    assert!(!a.unfolded.contains("calendar") && a.account.calendars.len() == 1);
+    let x = ai::ExtraTool { name: "one".into(), kind: "mcp".into(), url: "http://127.0.0.1:1/one".into(), token: String::new() };
+    let _ = a.update(Msg::McpAdded(x.clone(), Err("It didn't answer.".into())));
+    assert!(a.unfolded.contains("own-tool"));
+    let _ = a.update(Msg::McpAdded(x, Ok(2)));
+    assert!(!a.unfolded.contains("own-tool"));
+    // Each opens and closes by a press, at every width.
+    for w in [1100.0, 400.0] {
+        let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+        for (tab, lines) in [(Tab::Checkins, vec!["mail", "calendar"]), (Tab::Tools, vec!["own-tool"]), (Tab::General, vec!["keys"])] {
+            let _ = a.update(Msg::OpenSettingsAt(tab));
+            a.unfolded.clear();
+            whole(&a);
+            for l in &lines {
+                let _ = a.update(Msg::Fold(l));
+            }
+            whole(&a);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_made_files_menu_opens_on_one_card_and_closes_once_used() {
     let mut a = app("file-menu");
     let f = a.home.join("Tip calculator.html").display().to_string();
@@ -2079,5 +2115,67 @@ fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
     assert!(a.popup == Popup::Sure && jobs::all(&a.home).len() == 1);
     let _ = a.update(Msg::SureYes);
     assert!(a.popup == Popup::None && jobs::all(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn earlier_chat_recall_is_opt_in_and_persists() {
+    let mut a = app("recall-setting");
+    a.prefs = Prefs::default();
+    assert!(!a.prefs.recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(true));
+    assert!(a.prefs.recall_chats && ai::load_prefs(&a.home).recall_chats);
+    let _ = a.update(Msg::PrefRecallChats(false));
+    assert!(!a.prefs.recall_chats && !ai::load_prefs(&a.home).recall_chats);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_is_shared_online_goes_with_one_question_only() {
+    let mut a = app("share-once");
+    a.models = vec![ai::Model { id: "online:test/big".into(), name: "big \u{b7} ChatGPT".into(), online: true, ..Default::default() }, ai::Model { id: "here".into(), name: "Here".into(), ..Default::default() }];
+    a.chat.model = a.models[0].id.clone();
+    let _ = a.update(Msg::ShareAbout(true));
+    let _ = a.update(Msg::ShareProject(true));
+    assert!(a.share_about && a.share_project);
+    // What a stand-in service gets, asked twice.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::create_dir_all(a.home.join(".config/discovery/keys")).unwrap();
+    std::fs::write(a.home.join(".config/discovery/keys/test.key"), "sk-test-1234567890abcdef").unwrap();
+    let url = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+    online::save(&a.home, &online::Online { services: vec![online::Service { id: "test".into(), name: "Test".into(), url, models: vec!["big".into()] }] }).unwrap();
+    ai::remember(&a.home, "Has two cats").unwrap();
+    let mut p = ai::new_project(&a.home, "Recipes").unwrap();
+    p.instructions = "One vegetarian.".into();
+    ai::save_project(&a.home, &p).unwrap();
+    a.chat.project = p.id.clone();
+    for shared in [true, false] {
+        a.busy = None;
+        a.draft = text_editor::Content::with_text("What could we cook?");
+        let _ = a.update(Msg::Send);
+        assert!(!a.share_about && !a.share_project, "off again once it is sent");
+        let (mut s, _) = l.accept().unwrap();
+        let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+        let (mut line, mut len) = (String::new(), 0);
+        while std::io::BufRead::read_line(&mut r, &mut line).unwrap() > 2 {
+            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") { len = v.trim().parse().unwrap(); }
+            line.clear();
+        }
+        let mut b = vec![0; len];
+        std::io::Read::read_exact(&mut r, &mut b).unwrap();
+        let b = String::from_utf8(b).unwrap();
+        assert!(b.contains("What could we cook?"));
+        assert_eq!((b.contains("Has two cats"), b.contains("One vegetarian")), (shared, shared), "{b}");
+        let _ = std::io::Write::write_all(&mut s, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    }
+    a.busy = None;
+    let _ = a.update(Msg::ShareAbout(true));
+    // Another model, or another chat, was not what it was shared with.
+    let _ = a.update(Msg::PickModel(Pick { id: "here".into(), label: "Here".into() }));
+    assert!(!a.share_about && !a.share_project);
+    a.chat.model = a.models[0].id.clone();
+    let _ = a.update(Msg::ShareAbout(true));
+    let _ = a.update(Msg::NewChat);
+    assert!(!a.share_about);
     let _ = std::fs::remove_dir_all(&a.home);
 }

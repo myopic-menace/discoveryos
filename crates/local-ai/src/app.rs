@@ -396,6 +396,8 @@ pub enum Msg {
     ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
     ConfirmOnline(String, String),
+    ShareAbout(bool),
+    ShareProject(bool),
     PickEffort(&'static str),
     Start(Start),
     Draft(text_editor::Action),
@@ -438,6 +440,7 @@ pub enum Msg {
     PrefDefault(Pick),
     PrefKeep(u32),
     PrefOffline(bool),
+    PrefRecallChats(bool),
     Forget(ai::Note),
     ToolUrl(String),
     ToolName(String),
@@ -675,7 +678,8 @@ pub enum Msg {
     PlaceFound(Option<extras::Place>),
     BriefLoaded(extras::Brief),
     BriefMore,
-    KeysOpen,
+    /// A line that opens: its name in `unfolded`.
+    Fold(&'static str),
     BriefClose,
     SettingsTab(Tab),
     CancelTimer(String),
@@ -875,6 +879,10 @@ pub struct App {
     prefs: Prefs,
     models: Vec<Model>,
     online_choice: Option<Pick>,
+    /// What the next question may take along to an online model: what is
+    /// known about the person, and this project. Off again after it.
+    share_about: bool,
+    share_project: bool,
     sure: Option<Box<Sure>>,
     loaded: bool,
     room: u64,
@@ -974,7 +982,8 @@ pub struct App {
     /// The whole brief is shown, not only its three lines.
     brief_open: bool,
     /// The keyboard shortcuts in Settings are unfolded.
-    keys_open: bool,
+    /// The lines pressed open in Settings: "keys", "mail", "calendar", "own-tool", "servers".
+    unfolded: std::collections::BTreeSet<&'static str>,
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
     today: td::Today,
@@ -1121,6 +1130,8 @@ impl App {
             prefs,
             models: Vec::new(),
             online_choice: None,
+            share_about: false,
+            share_project: false,
             sure: None,
             loaded: false,
             room: 0,
@@ -1194,7 +1205,7 @@ impl App {
             addon_next: Vec::new(),
             brief: None,
             brief_open: false,
-            keys_open: false,
+            unfolded: Default::default(),
             today: td::Today::default(),
             plan: None,
             plan_running: false,
@@ -1484,6 +1495,7 @@ impl App {
         self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
         self.copy_queue.clear();
         self.online_choice = None;
+        (self.share_about, self.share_project) = (false, false);
         self.popup = Popup::None;
         self.follow_reply = true;
         self.chat_offset = 0.0;
@@ -1883,6 +1895,7 @@ impl App {
             r.2.store(true, Ordering::Relaxed);
         }
         let once = self.once.take();
+        let asked_other = once.is_some();
         let picked = if let Some(id) = &once {
             self.models.iter().find(|m| &m.id == id).cloned()
         } else {
@@ -1945,6 +1958,10 @@ impl App {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
+        // Shared with the model the switches named, and no other.
+        let include = model.online && !asked_other && !carry_on && !live && !self.auto();
+        chat.share_about = std::mem::take(&mut self.share_about) && include;
+        chat.share_project = std::mem::take(&mut self.share_project) && include;
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
@@ -2588,7 +2605,10 @@ impl App {
                     self.notice = Some(format!("Saved to {p}"));
                 }
             }
+            Msg::ShareAbout(on) => self.share_about = on,
+            Msg::ShareProject(on) => self.share_project = on,
             Msg::PickModel(p) => {
+                (self.share_about, self.share_project) = (false, false);
                 if self.models.iter().any(|m| m.id == p.id && m.online) && !self.model().is_some_and(|m| m.online) {
                     self.online_choice = Some(p);
                     self.popup = Popup::ConfirmOnline;
@@ -3181,6 +3201,11 @@ impl App {
                 }
                 return self.load_models();
             }
+            Msg::PrefRecallChats(on) => {
+                let mut next = self.prefs.clone();
+                next.recall_chats = on;
+                if !self.commit_prefs(next) { return Task::none(); }
+            }
             Msg::Forget(note) => {
                 if let Err(e) = ai::forget_note(&self.home, &note) {
                     self.notice = Some(format!("That memory couldn't be removed ({e})."));
@@ -3200,6 +3225,7 @@ impl App {
                     if !self.commit_prefs(next) { return Task::none(); }
                     self.tool_url.clear();
                     self.tool_name.clear();
+                    self.unfolded.remove("own-tool");
                 } else {
                     self.notice = Some("A tool's address starts with http:// or https://".into());
                 }
@@ -3246,9 +3272,13 @@ impl App {
                             if !self.commit_prefs(next) { return Task::none(); }
                         }
                         self.mcp = McpForm::default();
+                        self.unfolded.remove("own-tool");
                         self.notice = Some(format!("{} added, with {n} tool{}.", x.name, if n == 1 { "" } else { "s" }));
                     }
-                    Err(e) => self.mcp.error = Some(e),
+                    Err(e) => {
+                        self.mcp.error = Some(e);
+                        self.unfolded.insert("own-tool");
+                    }
                 }
             }
             Msg::McpRefresh(i) => {
@@ -3288,6 +3318,7 @@ impl App {
                         next.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url, token: String::new() });
                     }
                     if !self.commit_prefs(next) { return Task::none(); }
+                    self.unfolded.remove("own-tool");
                 }
             }
             Msg::ToolFile(None) => {}
@@ -4381,11 +4412,16 @@ impl App {
                         Ok(()) => {
                             self.account = acc;
                             self.mail = MailForm::default();
+                            self.unfolded.remove("mail");
                             self.notice = Some("Your mail is connected. Local AI reads it, and sends only when you press Send.".into());
                         }
                         Err(e) => self.mail.error = Some(format!("Couldn't keep the sign-in: {e}")),
                     },
                     Err(e) => self.mail.error = Some(e),
+                }
+                // Folded up meanwhile: what went wrong is inside.
+                if self.mail.error.is_some() {
+                    self.unfolded.insert("mail");
                 }
             }
             Msg::GetBridge => {
@@ -4418,6 +4454,7 @@ impl App {
                                 self.account = acc;
                                 self.mail.cal.clear();
                                 self.mail.cal_error = None;
+                                self.unfolded.remove("calendar");
                             }
                             Err(e) => self.mail.cal_error = Some(format!("Couldn't keep it: {e}")),
                         }
@@ -4777,6 +4814,7 @@ impl App {
                 Ok(l) => {
                     self.phone.error = None;
                     self.phone.servers.clear();
+                    self.unfolded.remove("servers");
                     self.phone.state.servers = l.clone();
                     self.notice = Some(if l.is_empty() { "SimpleX's own servers are used for phones you link from now on.".into() } else { "Your servers are used for phones you link from now on. A phone that is linked already moves over when you remove it and link it again.".into() });
                 }
@@ -4822,7 +4860,11 @@ impl App {
                 }
             }
             Msg::BriefMore => self.brief_open = !self.brief_open,
-            Msg::KeysOpen => self.keys_open = !self.keys_open,
+            Msg::Fold(name) => {
+                if !self.unfolded.remove(name) {
+                    self.unfolded.insert(name);
+                }
+            }
             Msg::BriefClose => {
                 self.brief = None;
                 extras::brief_seen(&self.home, &mut self.prefs);

@@ -1,6 +1,17 @@
 {
-  "version": "5.175",
+  "version": "5.176",
   "history": [
+    {
+      "version": "5.176",
+      "date": "2027-01-01",
+      "changes": [
+        "Attach two versions of a document and ask what changed: Local AI finds the changed lines itself, says what each was and is now, and how many are the same. It can also tell whether a document has certain words in it",
+        "New in Settings, Memory and taste: \"Use earlier chats\" lets an answer use what you wrote in an older chat. It is off until you switch it on, and only works while Offline only is on",
+        "Online models no longer get what Local AI remembers about you, or your project's files. \"Share once\" at the top of the tools menu sends them with your next question only",
+        "Four quieter screens: the tools menu in a chat, Check-ins, adding your own tool, and the phone's servers take one line each, with the rest inside",
+        "Two answers from jobs or your phone that come in at the same second both stay in an open chat"
+      ]
+    },
     {
       "version": "5.175",
       "date": "2027-01-01",

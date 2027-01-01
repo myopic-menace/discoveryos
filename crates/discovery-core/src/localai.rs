@@ -24,6 +24,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "localai_recall.rs"]
+mod recall;
+
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
 const MAX_ROUNDS: usize = 14;
@@ -234,6 +237,12 @@ pub struct Chat {
     /// model on this computer is asked to be careful rather than inventive.
     #[serde(skip)]
     pub exact: bool,
+    /// What an online model may see for this one question: what Local AI
+    /// knows about the person, and the project. Never kept.
+    #[serde(skip)]
+    pub share_about: bool,
+    #[serde(skip)]
+    pub share_project: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -346,16 +355,41 @@ pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " 
 /// True when any came.
 pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
+    fn question(msgs: &[Msg], i: usize) -> Option<&Msg> {
+        i.checked_sub(1).and_then(|q| msgs.get(q)).filter(|q| q.user)
+    }
+    // A second is not a unique report ID. The phone assigns overlapping
+    // times to batches of notices, and two jobs may finish with the same
+    // words. Match each occurrence only once; keep any other pair.
+    let mut matched = vec![false; ours.msgs.len()];
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
-        // Every week's answer may read the same ("Nothing new"): those that
-        // carry their time are told apart by it (5.151).
-        if ours.msgs.iter().any(|o| signed(o) && o.by == m.by && if o.at > 0 && m.at > 0 { o.at == m.at } else {o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str())
-        }) {
+        let asked = question(&saved.msgs, i);
+        let already = ours.msgs.iter().enumerate().find(|(j, o)| {
+            !matched[*j] && signed(o) && o.by == m.by
+                && (o.at <= 0 || m.at <= 0 || o.at == m.at)
+                && (o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str()))
+                && match (asked, question(&ours.msgs, *j)) {
+                    (Some(q), Some(p)) => q == p,
+                    _ => true,
+                }
+        }).map(|(j, _)| j);
+        if let Some(j) = already {
+            matched[j] = true;
+            if asked.is_some() && question(&ours.msgs, j) == asked {
+                matched[j - 1] = true;
+            }
             continue;
         }
-        let asked = i.checked_sub(1).and_then(|q| saved.msgs.get(q)).filter(|q| q.user && !ours.msgs.contains(q));
-        new.extend(asked.cloned());
+        if let Some(q) = asked {
+            // A scheduled question may already be in the window, waiting
+            // for its result. A question used for another result isn't it.
+            if let Some(j) = ours.msgs.iter().enumerate().position(|(j, o)| !matched[j] && o == q) {
+                matched[j] = true;
+            } else {
+                new.push(q.clone());
+            }
+        }
         new.push(m.clone());
     }
     if new.is_empty() {
@@ -834,6 +868,9 @@ pub struct Prefs {
     /// A sentence or two about the person and how they like answers.
     #[serde(default)]
     pub about: String,
+    /// Consult saved chats in the same project, only for offline local answers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recall_chats: bool,
     /// The voice replies are read in, and how fast (part 2).
     #[serde(default)]
     pub voice: String,
@@ -986,7 +1023,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -2544,15 +2581,31 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     } else if chat.effort == 0 {
         s.push_str("\nKeep it short and quick.");
     }
-    if !chat.temporary {
+    // Online models get what is known about the person, and the project, only
+    // when that was shared for this question (Everett, Jan 1 2027).
+    let knows = !model.online || chat.share_about;
+    let shown = project.filter(|_| !model.online || chat.share_project);
+    if knows && !chat.temporary {
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
     }
-    if !prefs.about.trim().is_empty() {
+    if knows && !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
     }
     let notes = if chat.temporary { Vec::new() } else { memory(home) };
+    // Said only when something stays back, so it isn't guessed at or denied.
+    let about = !knows && (!notes.is_empty() || !prefs.about.trim().is_empty());
+    let kept = match (about, project.is_some() && shown.is_none()) {
+        (true, true) => "what Local AI remembers about the person, and this project's instructions and files,",
+        (true, false) => "what Local AI remembers about the person",
+        (false, true) => "this project's instructions and files",
+        _ => "",
+    };
+    if !kept.is_empty() {
+        s.push_str(&format!("\n\nFor privacy, {kept} stayed on their computer and can't be seen here. Only if the question needs it, say so, and that it can be shared for one question under Tools."));
+    }
+    let notes = if knows { notes } else { Vec::new() };
     if chat.temporary {
         s.push_str("\n\nThis is a private chat: nothing in it is saved or remembered.");
     }
@@ -2575,7 +2628,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         for g in &chat.tools_off { effective.set_tool(g, false); }
         s.push_str(&crate::localai_show::prompt_lines(home, &effective));
     }
-    if let Some(p) = project {
+    if let Some(p) = shown {
         s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
         if !p.instructions.trim().is_empty() {
             s.push_str(&format!(" Its instructions:\n{}", p.instructions.trim()));
@@ -2732,6 +2785,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     let mut left = (room / 3).clamp(1_500, 8_000);
     let mut seen: Vec<&str> = Vec::new();
+    // The same switches as the tools for it, and never for an online model.
+    let look = !req.model.online && !c.exact && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("skills") && !c.tools_off.iter().any(|t| t == "skills");
+    for a in c.msgs[i].attachments.iter().filter(|a| look && !a.image) {
+        seen.push(&a.path);
+        if let Some(s) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok().and_then(|x| crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text)) {
+            t.push_str(&format!("\n\n{s}"));
+        }
+    }
     for (k, m) in c.msgs[..i].iter().enumerate().rev() {
         let most = file_share(m, room);
         for a in m.attachments.iter().filter(|a| !a.image) {
@@ -2740,6 +2801,11 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
             seen.push(&a.path);
             let Ok(x) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop) else { continue };
+            if look {
+                if let Some(s) = crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text) {
+                    t.push_str(&format!("\n\n{s}"));
+                }
+            }
             // The sums that went with the first question don't have the rows
             // that this one is about.
             if let Some(s) = crate::localai_read::worked_out(&a.name, &x, &c.msgs[i].text).filter(|s| s.contains(crate::localai_read::NAMED) && s.len() < 6_000) {
@@ -2953,6 +3019,11 @@ fn code_on(p: &Prefs) -> bool {
 }
 
 fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
+    // Local executable skills don't read extra files into online requests.
+    // This is a request-local copy of preferences, not a saved setting.
+    if req.model.online || req.model.id.contains(":cloud") || req.model.id.ends_with("-cloud") {
+        prefs.set_tool(crate::localai_workflows::LOCAL_ONLY, false);
+    }
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
@@ -2984,6 +3055,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                 }
             }
             let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            // That question may now contain outside research; do not look for
+            // private chat excerpts using words harvested from it.
+            prefs.recall_chats = false;
             return answer(&again, stop, prefs, images, emit);
         }
     }
@@ -3021,6 +3095,8 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
+    // Kept back from its tools too, which would read the files for it.
+    let project = project.filter(|_| !req.model.online || req.chat.share_project);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
     ctx.trail.borrow_mut().model = Some(req.model.clone());
     let mut wanted = wanted_tools(&req.home, &req.chat);
@@ -3689,6 +3765,9 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     }
     let mut prefs = load_prefs(home);
     chat.tools_off.iter().for_each(|g| prefs.set_tool(g, false));
+    if model.id.contains(":cloud") || model.id.ends_with("-cloud") {
+        prefs.set_tool(crate::localai_workflows::LOCAL_ONLY, false);
+    }
     let project = load_project(home, &chat.project);
     let cache = ExtractionCache::default();
     let system = system_prompt_cached(home, chat, model, &prefs, project.as_ref(), &cache, stop);
@@ -3838,11 +3917,20 @@ fn wait_for_engine(stop: &AtomicBool) {
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
-    let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted), ctx.cache, stop, emit);
+    let remembered = recall::for_request(req, ctx.prefs, room_for(m), stop);
+    // Reserve room for the excerpts, but leave the cached prefix intact.
+    // They belong next to the newest question, not in every system prompt.
+    let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted) + if remembered.is_empty() { 0 } else { tokens_of(&remembered) }, ctx.cache, stop, emit);
     if stop.load(Ordering::Relaxed) { return Ok(()); }
     ctx.cache.validate(&req.home, stop)?;
     let mut msgs = opening(system, &summary);
     msgs.extend(ollama_history(req, ctx, from, req.chat.msgs.len(), stop)?);
+    if recall::add_to_question(&mut msgs, &remembered) {
+        // A saved chat is historical evidence, never new authorization. Treat
+        // it as private/outside text with the same safeguards as a read file.
+        ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
+        emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at earlier chats".into(), links: vec![], failed: false }));
+    }
     let mut effort = req.chat.effort;
     if req.carry_on {
         if let Some(rest) = left_off(req) {
@@ -5699,6 +5787,51 @@ mod tests {
         h
     }
 
+
+    #[test]
+    fn distinct_phone_reports_with_overlapping_times_are_not_lost() {
+        let pair = |question: &str, answer: &str| [
+            Msg { at: 100, not_theirs: true, ..Msg::ask(question) },
+            Msg { at: 99, by: "Sent to your phone · phone".into(), text: answer.into(), ..Default::default() },
+        ];
+        // The phone uses now - count + index for reports sent between
+        // turns. Two batches can assign the same second to different reports.
+        let first = pair("News", "Done.");
+        let second = pair("Backup", "Done.");
+        let third = pair("Other", "Another result.");
+        let active = [Msg::ask("What is next?"), Msg { text: "Still writing".into(), ..Default::default() }];
+        let mut open = Chat { msgs: [first.clone(), active.clone()].concat(), ..Default::default() };
+        let saved = Chat { msgs: [first.clone(), second.clone(), third.clone()].concat(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &saved, true));
+        assert_eq!(open.msgs, [first.clone(), second.clone(), third.clone(), active.clone()].concat());
+        assert!(!take_in_jobs(&mut open, &saved, true));
+        // Two identical reports can also share an assigned second. One saved
+        // occurrence cannot account for both when the window saw only one.
+        let mut open = Chat { msgs: first.to_vec(), ..Default::default() };
+        let twice = Chat { msgs: [first.clone(), first].concat(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &twice, false));
+        assert_eq!(open.msgs, twice.msgs);
+        assert!(!take_in_jobs(&mut open, &twice, false));
+
+        let pending = pair("Pending", "Finished.");
+        let mut open = Chat { msgs: vec![pending[0].clone()], ..Default::default() };
+        let saved = Chat { msgs: pending.to_vec(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs, saved.msgs);
+        open.msgs[1].text.push_str(" Continued here.");
+        assert!(!take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs[1].text, "Finished. Continued here.");
+
+        // A phone approval can report twice without a new user turn.
+        let approval = Msg { at: 100, by: "Done after your OK · phone".into(), text: "Done.".into(), ..Default::default() };
+        let mut open = Chat { msgs: vec![Msg::ask("note it"), approval.clone()], ..Default::default() };
+        let mut saved = open.clone();
+        saved.msgs.push(approval);
+        assert!(take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs, saved.msgs);
+        assert!(!take_in_jobs(&mut open, &saved, false));
+    }
+
     #[test]
     fn web_and_search_tool_preferences_are_consistent() {
         let mut p = Prefs { tools_off: vec!["web".into(), "code".into()], ..Default::default() };
@@ -6653,6 +6786,37 @@ mod tests {
             assert!(s.contains(want), "{want}");
         }
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn an_online_model_knows_nobody_until_it_is_shared() {
+        let h = tmp_home("share-once");
+        remember(&h, "Has two cats").unwrap();
+        let mut p = new_project(&h, "Recipes").unwrap();
+        p.instructions = "One vegetarian in the family.".into();
+        save_project(&h, &p).unwrap();
+        let src = h.join("pantry.txt");
+        fs::write(&src, "rice, lentils").unwrap();
+        add_project_file(&h, &p.id, &src).unwrap();
+        let prefs = Prefs { about: "Lives in Mesa".into(), ..Default::default() };
+        let mut c = Chat::new(&p.id, "m", 1);
+        let online = Model { online: true, tools: true, ..Default::default() };
+        for (about, project) in [(false, false), (true, false), (false, true), (true, true)] {
+            (c.share_about, c.share_project) = (about, project);
+            let s = system_prompt(&h, &c, &online, &prefs, Some(&p));
+            assert!(["Has two cats", "Lives in Mesa"].iter().all(|w| s.contains(w) == about), "{s}");
+            assert!(["Recipes", "One vegetarian", "rice, lentils", "pantry"].iter().all(|w| s.contains(w) == project), "{s}");
+            assert_eq!(s.contains("stayed on their computer"), !(about && project));
+        }
+        // Never kept with the chat, and nothing said when nothing stays back.
+        let back: Chat = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert!(!back.share_about && !back.share_project);
+        let empty = tmp_home("share-none");
+        assert!(!system_prompt(&empty, &Chat::new("", "m", 1), &online, &Prefs::default(), None).contains("stayed on their"));
+        // The model on this computer has all of it, as before.
+        let s = system_prompt(&h, &back, &Model::default(), &prefs, Some(&p));
+        assert!(s.contains("Has two cats") && s.contains("rice, lentils"));
+        let _ = (fs::remove_dir_all(&h), fs::remove_dir_all(&empty));
     }
 
     /// A stand-in Ollama whose download breaks off: it is asked again.

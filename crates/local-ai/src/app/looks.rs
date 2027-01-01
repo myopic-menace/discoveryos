@@ -285,6 +285,25 @@ fn every_part_looks_right() {
     looks::none(out);
 }
 
+/// With a model over the internet, what can be shared with it comes first.
+#[test]
+fn the_tools_menu_online_looks_right() {
+    let mut a = talked("look-share");
+    a.models.push(ai::Model { id: "online:test/big".into(), name: "gpt-5-super-extended-thinking \u{b7} ChatGPT".into(), online: true, ..Default::default() });
+    a.chat.model = "online:test/big".into();
+    a.chat.project = "p1".into();
+    a.share_about = true;
+    let mut out = Vec::new();
+    // Everything the bar can say at once: none of it is pushed out.
+    let mut full = talked("look-share-full");
+    full.models = vec![ai::Model { id: "online:test/big".into(), name: "GPT-5.5 \u{b7} ChatGPT".into(), online: true, ..Default::default() }];
+    (full.chat.model, full.chat.temporary, full.share_about) = (a.chat.model.clone(), true, true);
+    full.chat.tools_off = vec!["memory".into(), "search".into(), "weather".into()];
+    look_after("everything in the bar", full, Msg::Popup(Popup::None), &mut out);
+    look_after("tools menu online", a, Msg::Popup(Popup::Tools), &mut out);
+    looks::none(out);
+}
+
 /// With only a keyboard: Tab goes through every page, and what it is on can
 /// always be seen; in a menu the arrows go through it and come round again.
 #[test]
@@ -747,7 +766,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     let empty = || used("draw");
     add("brief", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), weather: Some(extras::Weather { place: "Denver".into(), now: "clear, 31\u{b0}F, wind 4 mph".into(), days: vec!["Today: partly cloudy, 24 to 45\u{b0}F".into(), "Tomorrow: snow, 18 to 30\u{b0}F, 80% chance of snow".into(), "Sunday: clear, 20 to 41\u{b0}F".into()] }), done: vec![("Summarize the tax papers".into(), "c1".into())], ready: vec![("Weekly review".into(), "c2".into())], timers: vec!["Tea".into()], today: 3, events: vec!["9:00 AM \u{b7} Dentist".into(), "All day \u{b7} Sam's birthday".into()] }), empty);
     add("brief-open", |a, _| { a.brief_open = true; a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), weather: Some(extras::Weather { place: "Denver".into(), now: "clear, 31\u{b0}F, wind 4 mph".into(), days: vec!["Today: partly cloudy, 24 to 45\u{b0}F".into()] }), today: 3, events: vec!["9:00 AM \u{b7} Dentist".into()], ..Default::default() }); }, empty);
-    add("keys-open", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::General)); let _ = a.update(Msg::KeysOpen); }, empty);
+    add("keys-open", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::General)); let _ = a.update(Msg::Fold("keys")); }, empty);
     add("plans-menu", |a, _| {
         let w = jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() };
         jobs::save(&a.home, "", "The news about the things I follow, in a few short lines", "Do it", w, "c1").unwrap();
@@ -779,8 +798,8 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     add("today-why", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); let _ = a.update(Msg::TodayOpen("m2".into())); }, talk);
     add("today-edit", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); a.today_edit = Some(("m1".into(), text_editor::Content::with_text("Hi Ana,\n\n3 works for me."))); }, talk);
     add("checkins-used", |a, now| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); mail(a, now); a.prefs.checkins = true; }, empty);
-    add("checkins-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.mail.preset = "proton"; a.mail.error = Some("That password wasn't accepted. Use the one Bridge shows, not your Proton password.".into()); a.mail.cal_error = Some("That isn't a calendar's address.".into()); }, empty);
-    add("checkins-gmail", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.mail.preset = "gmail"; }, empty);
+    add("checkins-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.unfolded.extend(["mail", "calendar"]); a.mail.preset = "proton"; a.mail.error = Some("That password wasn't accepted. Use the one Bridge shows, not your Proton password.".into()); a.mail.cal_error = Some("That isn't a calendar's address.".into()); }, empty);
+    add("checkins-gmail", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.unfolded.insert("mail"); a.mail.preset = "gmail"; }, empty);
     fn linked(a: &mut App, phones: bool, code: bool) {
         let d = discovery_core::localai_addons::dir(&a.home, "phone");
         std::fs::create_dir_all(&d).unwrap();
@@ -797,6 +816,10 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         }
     }
     add("phone-linked", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, true, false); }, empty);
+    add("phone-servers", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, true, false); a.unfolded.insert("servers"); }, empty);
+    add("phone-own", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, true, false); a.unfolded.insert("servers"); a.phone.state.servers = vec!["smp://k@my.server".into()]; }, empty);
+    add("checkins-open", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.unfolded.extend(["mail", "calendar"]); }, empty);
+    add("tools-own", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); a.unfolded.insert("own-tool"); }, empty);
     add("phone-code", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, false, true); }, empty);
     add("plans-used", |a, _| {
         for (n, w) in [jobs::When { time: 1020, days: vec![4], every_other: Some(0), ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, date: "2030-01-15".into(), ..Default::default() }].into_iter().enumerate() {

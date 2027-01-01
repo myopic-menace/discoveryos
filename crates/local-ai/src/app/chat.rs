@@ -167,15 +167,43 @@ impl App {
     /// How wide the model's name may be, so that what stands beside it keeps
     /// its place: a long name is cut off, the rest never is.
     fn name_room(&self) -> f32 {
-        (self.beside_chats() - if self.narrow() { 150.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
+        let words = |n: usize| 16.0 + ui::px(8.0) * n as f32;
+        let narrow = self.narrow();
+        let beside = [
+            self.odd().filter(|_| !narrow).map_or(0, |(w, _)| w.len()),
+            if self.chat.temporary { "Private".len() } else { 0 },
+            match self.tools_out() {
+                0 => 0,
+                _ if narrow => "3 off".len(),
+                _ => "3 tools off".len(),
+            },
+        ];
+        let beside: f32 = beside.into_iter().filter(|n| *n > 0).map(words).sum();
+        // The bar goes over the list of chats too.
+        (if narrow { self.beside_chats() - 120.0 - ui::px(50.0) } else { self.width - 250.0 - ui::px(50.0) } - beside).clamp(60.0, 320.0)
+    }
+
+    /// Where answers come from, when that isn't as usual.
+    fn odd(&self) -> Option<(&'static str, Tone)> {
+        if self.online() {
+            Some((if self.share_about || self.share_project { "Online, sharing once" } else { "Online" }, Tone::Warn))
+        } else if self.prefs.offline {
+            Some(("Offline only", Tone::Plain))
+        } else {
+            None
+        }
+    }
+
+    /// Only what was switched off for this chat: what isn't set up is as usual.
+    fn tools_out(&self) -> usize {
+        discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k) == (false, None)).count()
     }
 
     /// The tools of this chat, and what is out of the ordinary. No words means
     /// all is as usual: answers come from this computer, every tool is on.
     pub(super) fn tools_bar(&self) -> Vec<Element<'_, Msg>> {
         let mut out: Vec<Element<Msg>> = Vec::new();
-        let odd = if self.online() { Some(("Online", Tone::Warn)) } else if self.prefs.offline { Some(("Offline only", Tone::Plain)) } else { None };
-        if let Some((words, tone)) = odd {
+        if let Some((words, tone)) = self.odd() {
             let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
             if self.narrow() {
                 out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
@@ -186,8 +214,7 @@ impl App {
         if self.chat.temporary {
             out.push(body("Private").tone(Tone::Warn).into());
         }
-        // Only what was switched off for this chat: what isn't set up is as usual.
-        let off = discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k) == (false, None)).count();
+        let off = self.tools_out();
         let mut face = Row::new().spacing(8).align_y(Alignment::Center).push(symbol("preferences-other-symbolic", 16, Tone::Plain));
         if off > 0 {
             let words = if self.narrow() { format!("{off} off") } else { format!("{off} tool{} off", if off == 1 { "" } else { "s" }) };
@@ -347,15 +374,34 @@ impl App {
                 let (from, tone) = if self.online() { ("Answers come over the internet", Tone::Warn) } else { ("Answers come from this computer", Tone::Good) };
                 let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
                 c = c.push(container(row![container(mark).center_x(16), small(from)].spacing(12).align_y(Alignment::Center)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
+                if let Some(m) = self.model().filter(|m| m.online && !self.auto()) {
+                    let to = m.name.rsplit(" \u{b7} ").next().unwrap_or(&m.name);
+                    let mut rows = Vec::new();
+                    if !self.chat.temporary {
+                        rows.push(("About you and memories", "What you told Local AI to remember", self.share_about, Msg::ShareAbout as fn(bool) -> Msg));
+                    }
+                    if !self.chat.project.is_empty() {
+                        rows.push(("This project's files", "Its instructions and documents", self.share_project, Msg::ShareProject));
+                    }
+                    if !rows.is_empty() {
+                        c = c.push(container(column![bold(format!("Share with {to} once")), small("Only for your next question. Otherwise these stay here.")].spacing(2)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
+                        for (name, what, on, msg) in rows {
+                            c = c.push(ui::menu_item(row![label(name, what), toggler(on).on_toggle(msg)].spacing(12).align_y(Alignment::Center), Some(msg(!on))));
+                        }
+                        c = c.push(ui::rule());
+                    }
+                }
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
-                for (k, name, what) in discovery_core::localai_tools::SWITCHES {
+                // One line each: only what can't be used says why.
+                for (k, name, _) in discovery_core::localai_tools::SWITCHES {
                     let (on, why) = self.tool_state(k);
                     let press = why.is_none().then_some(Msg::ChatTool(k, !on));
                     let tg = toggler(on).on_toggle_maybe(why.is_none().then_some(move |v| Msg::ChatTool(k, v)));
-                    c = c.push(ui::menu_item(row![symbol(tool_icon(k), 16, Tone::Plain), label(name, why.unwrap_or(what)), tg].spacing(12).align_y(Alignment::Center), press));
+                    let words = why.map_or_else(|| body(name).width(Length::Fill).into(), |w| label(name, w));
+                    c = c.push(ui::menu_item(row![symbol(tool_icon(k), 16, Tone::Plain), words, tg].spacing(12).align_y(Alignment::Center), press));
                 }
                 c = c.push(ui::rule());
-                let offline = row![symbol("airplane-mode-symbolic", 16, Tone::Plain), label("Offline only", "Nothing leaves this computer: web search, weather and online models pause"), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline)];
+                let offline = row![symbol("airplane-mode-symbolic", 16, Tone::Plain), body("Offline only").width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline)];
                 c = c.push(ui::menu_item(offline.spacing(12).align_y(Alignment::Center), Some(Msg::PrefOffline(!self.prefs.offline))));
                 c = c.push(more("Choose library books, folders and more\u{2026}", Msg::OpenSettingsAt(Tab::Tools)));
             }
@@ -387,7 +433,7 @@ impl App {
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
-            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)))
+            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet. What Local AI remembers about you, and your projects' files, stay on this computer.", p.label)))
             .primary_action(go("Use online model", Some(Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))))
             .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
         Some(d.into())
