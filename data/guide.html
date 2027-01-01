@@ -466,7 +466,7 @@ Local AI, <a href="#78-claude-helpers">7.8</a>)</td>
 </tr>
 <tr class="even">
 <td><strong>Report a bug</strong></td>
-<td>Ground Control › <strong>Get help</strong> › <strong>Report a
+<td>Ground Control › <strong>Help and guide</strong> › <strong>Report a
 bug</strong>, or <code>discovery bug "what went wrong"</code> (once an
 AI is set up, <a href="#79-report-a-bug">7.9</a>)</td>
 </tr>
@@ -489,7 +489,7 @@ notice, or <code>discovery ai stop</code></td>
 </tr>
 <tr class="even">
 <td><strong>Get remote help from someone</strong></td>
-<td>Ground Control → <strong>Get help</strong> → <strong>Set up remote
+<td>Ground Control → <strong>Help and guide</strong> → <strong>Set up remote
 help</strong></td>
 </tr>
 <tr class="odd">
@@ -6430,10 +6430,11 @@ joins once you have one) and a <strong>Fix a problem</strong> link</td>
 <td><strong>Check for updates</strong>, with progress, then
 <strong>Restart now</strong> or <strong>Later</strong>. It also finds a
 newer DiscoveryOS build and offers <strong>Upgrade now</strong>.
-<strong>Firmware</strong>, <strong>Older versions</strong> with
-<strong>Go back to this</strong> (it says the computer goes back at the
-next restart and offers <strong>Restart now</strong>), and the weekly
-and hotspot switches</td>
+<strong>When updates happen</strong> opens the weekly and hotspot
+switches, <strong>Firmware</strong> checks when you ask, and
+<strong>Versions</strong> lists the kept ones with <strong>Go back to
+this</strong> (it says the computer goes back at the next restart and
+offers <strong>Restart now</strong>)</td>
 </tr>
 <tr class="odd">
 <td><strong>Fix a problem</strong></td>
@@ -6441,7 +6442,7 @@ and hotspot switches</td>
 button. Then <strong>Go back a version</strong>, <strong>Undo last
 package change</strong>, <strong>Put settings back</strong>,
 <strong>Free up space</strong> and <strong>Restart into
-recovery</strong>. Folded under <strong>More fixes</strong>: Wake from
+recovery</strong>: press one to read what it does and start it. Folded under <strong>More fixes</strong>: Wake from
 sleep, Repair the app store, Repair the startup menu, Reset to how it
 was installed, and the responsive scheduler switch. Folded under
 <strong>Every check</strong>: every line of the health check. Everything
@@ -6460,23 +6461,26 @@ added, plus <strong>Find more icon sets</strong>)</td>
 services</strong> (AppArmor), and whether Ground Control opens at
 sign-in. A <strong>Secure Boot</strong> row with the next step,
 <strong>Mouse buttons</strong>, <strong>Microphone</strong> (with a
-test) and <strong>App permissions</strong>. A change asks for your
-password, and questions are asked right there</td>
+test), <strong>TV hotspot</strong> and <strong>App permissions</strong>.
+The small <strong>i</strong> on a row says what it does. A change asks
+for your password, and questions are asked right there</td>
 </tr>
 <tr class="even">
-<td><strong>Change your apps</strong></td>
-<td>The installer's app and use case lists again, with what you already
-have ticked. Tick more to add them. <strong>Open the COSMIC
-Store</strong> below it for anything else</td>
+<td><strong>Your apps</strong></td>
+<td><strong>Change your apps</strong> opens the installer's app and use
+case lists again, with what you already have ticked. Tick more to add
+them. <strong>Open the COSMIC Store</strong> below it for anything else.
+Android and Dev boxes open from here too</td>
 </tr>
 <tr class="odd">
-<td><strong>Android</strong></td>
+<td><strong>Android</strong> (in Your apps)</td>
 <td>Start or stop Android, its switches (phone-chip apps, shared copy
 and paste, stop by itself, own windows), which Android apps show in your
-app list, shared folders and <strong>Reset Android</strong></td>
+app list, shared folders and, in the three dots, <strong>Reset
+Android</strong></td>
 </tr>
 <tr class="even">
-<td><strong>Dev boxes</strong></td>
+<td><strong>Dev boxes</strong> (in Your apps)</td>
 <td>The Ubuntu, Fedora, Debian and Arch (AUR) boxes, a terminal in each,
 and the space they use</td>
 </tr>
@@ -6484,8 +6488,9 @@ and the space they use</td>
 <td><strong>AI helpers</strong></td>
 <td>Claude beside Local AI: add or remove your Claude key, choose who
 answers, set a monthly limit and ask a question (<a
-href="#78-claude-helpers">7.8</a>). Below that, Local AI's folders, read
-or edit, and where models are kept</td>
+href="#78-claude-helpers">7.8</a>). <strong>Settings</strong> at the
+bottom holds who answers, the limit, Local AI's folders, read or edit,
+and where models are kept</td>
 </tr>
 <tr class="even">
 <td><strong>Back up your files</strong></td>
@@ -6494,7 +6499,7 @@ on a USB or second drive and what goes on it (<a
 href="#9-getting-files-back">Section 9</a>)</td>
 </tr>
 <tr class="odd">
-<td><strong>Get help</strong></td>
+<td><strong>Help and guide</strong></td>
 <td><strong>Set up remote help</strong> installs
 <strong>RustDesk</strong> the first time (about 45 MB). Read its ID and
 one-time password to the person helping you, and they can see your
@@ -6502,7 +6507,7 @@ screen. <strong>Report a bug</strong> is here too once an AI is set
 up</td>
 </tr>
 <tr class="even">
-<td><strong>Guide and what's new</strong></td>
+<td><strong>Guide and what's new</strong> (in Help and guide)</td>
 <td>Opens this guide from the computer itself (works offline), replays
 the tour, and lists what changed in every build</td>
 </tr>
@@ -7709,11 +7714,11 @@ newer model is a one-line change: put, for example,
 <p>Only there once an AI is set up: a Claude key, or Local AI with a
 model downloaded. Until then Ground Control and
 <code>discovery help</code> don't mention it.</p>
-<p><strong>In Ground Control:</strong> <strong>Get help › Report a
-bug</strong>. Type what went wrong in one sentence ("the Wi-Fi drops
+<p><strong>In Ground Control:</strong> <strong>Help and guide › Report
+a bug</strong>. Type what went wrong in one sentence ("the Wi-Fi drops
 after the laptop wakes up") and click <strong>Make the report</strong>.
-Untick <strong>Have the AI write it up</strong> to save only the cleaned
-logs.</p>
+Pick <strong>Without the AI, logs only</strong> in the three dots to save
+only the cleaned logs.</p>
 <p><strong>What happens:</strong></p>
 <ol type="1">
 <li>From your sentence Discovery guesses the topic (Wi-Fi, updates,
@@ -7905,7 +7910,7 @@ one.</p>
 <p>Ground Control has buttons for all of this: <strong>Fix a
 problem</strong> › <strong>Undo last package change</strong> and
 <strong>Go back a version</strong>, and <strong>Updates</strong> ›
-<strong>Older versions</strong> › <strong>Go back to this</strong>.</p>
+<strong>Versions</strong> › <strong>Go back to this</strong>.</p>
 <p>Before every <code>sudo pacman -S</code> or <code>-R</code>,
 Discovery takes a read-only copy of the system. It costs almost no
 space.</p>
@@ -10069,7 +10074,7 @@ restart, tell whoever looks after the computer.</li>
 <li>The output of <code>discovery doctor</code>.</li>
 </ol>
 <p>Easier still, if someone can look at it with you: open <strong>Ground
-Control</strong> → <strong>Get help from someone</strong>, and read them
+Control</strong> → <strong>Help and guide</strong>, and read them
 the ID and one-time password it shows. They can then see your screen and
 help directly.</p>
 <hr />
