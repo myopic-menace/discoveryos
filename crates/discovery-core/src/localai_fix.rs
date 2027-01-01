@@ -762,6 +762,77 @@ fn report() -> Option<Report> {
     Report::load(&l).or(old)
 }
 
+/// How full the drive with their files is, and what takes the most room
+/// there: "nothing is wrong with the space" was all there was to say before.
+fn space(home: &Path, f: &mut Found) {
+    let Some((free, total)) = util::avail_and_total(home) else { return };
+    let size = util::human_size;
+    let most = biggest(home, std::time::Duration::from_secs(6));
+    let list = most.iter().take(5).map(|(n, b)| format!("{n} {}", size(*b))).collect::<Vec<_>>().join(", ");
+    let list = if list.is_empty() { String::new() } else { format!(" What takes the most room in the home folder: {list}.") };
+    if f.causes.iter().any(|c| { let t = c.title.to_lowercase(); t.contains("drive") || t.contains("room") }) {
+        // The health check has said so already.
+        if !list.is_empty() {
+            f.fine(list.trim());
+        }
+    } else if free < 3 << 30 || free / (total / 100).max(1) < 3 {
+        f.causes.push(Cause { title: format!("The drive is nearly full: {} of {} left", size(free), size(total)), means: format!("Apps can't save, and everything gets slow.{list} Old files there, and the Trash, are the first place to look."), sure: true, fix: None });
+    } else {
+        f.fine(format!("The drive has room: {} of {} left.{list}", size(free), size(total)));
+    }
+}
+
+/// The folders of the home folder by size, the biggest first. Links and other
+/// drives aren't followed. Nothing when it takes too long to be sure.
+fn biggest(home: &Path, most: std::time::Duration) -> Vec<(String, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let end = std::time::Instant::now() + most;
+    let Ok(drive) = fs::symlink_metadata(home).map(|m| m.dev()) else { return Vec::new() };
+    let (mut out, mut seen): (Vec<(String, u64)>, std::collections::HashSet<u64>) = Default::default();
+    let (trash, mut thrown) = (home.join(".local/share/Trash"), 0u64);
+    let mut hidden = 0;
+    for top in fs::read_dir(home).into_iter().flatten().flatten() {
+        let name = top.file_name().to_string_lossy().into_owned();
+        let (mut bytes, mut look) = (0u64, vec![top.path()]);
+        while let Some(p) = look.pop() {
+            if std::time::Instant::now() > end {
+                return Vec::new();
+            }
+            let Ok(m) = fs::symlink_metadata(&p) else { continue };
+            if m.dev() != drive || m.nlink() > 1 && m.is_file() && !seen.insert(m.ino()) {
+                continue;
+            }
+            if p.starts_with(&trash) { thrown += m.blocks() * 512 } else { bytes += m.blocks() * 512 }
+            if m.is_dir() {
+                look.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+            }
+        }
+        match name.as_str() {
+            n if n.starts_with('.') => hidden += bytes,
+            _ => out.push((name, bytes)),
+        }
+    }
+    out.extend([("apps' own data".to_string(), hidden), ("the Trash".to_string(), thrown)]);
+    out.retain(|x| x.1 >= 50 << 20);
+    out.sort_by_key(|x| std::cmp::Reverse(x.1));
+    out
+}
+
+#[test]
+fn the_biggest_folders_are_named() {
+    let h = std::env::temp_dir().join(format!("discovery-biggest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    for (d, mb) in [("Videos/Trips", 90), ("Music", 60), (".cache/x", 70), ("Notes", 1), (".local/share/Trash/files", 65)] {
+        fs::create_dir_all(h.join(d)).unwrap();
+        fs::write(h.join(d).join("f"), vec![1u8; mb << 20]).unwrap();
+    }
+    let _ = std::os::unix::fs::symlink("/usr", h.join("link"));
+    let l = biggest(&h, std::time::Duration::from_secs(30));
+    assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Videos", "apps' own data", "the Trash", "Music"], "{l:?}");
+    assert!(biggest(&h, std::time::Duration::ZERO).is_empty());
+    let _ = fs::remove_dir_all(&h);
+}
+
 /// Look in these areas. `said`: the problem in the person's words.
 pub fn look(e: &Eyes, areas: &[&str], app: &str, said: &str, report: Option<&Report>, stop: &AtomicBool) -> (Found, Vec<String>) {
     let mut f = Found::default();
@@ -782,6 +853,7 @@ pub fn look(e: &Eyes, areas: &[&str], app: &str, said: &str, report: Option<&Rep
     if has("mouse") { mouse(e, &mut f) }
     if has("clock") || has("internet") { clock(e, &mut f) }
     let also = report.map(|r| from_report(r, areas, !app.is_empty(), &mut f)).unwrap_or_default();
+    if has("space") && go() { space(&e.home, &mut f) }
     // What is certain first, and of that what can be put right.
     f.causes.sort_by_key(|c| (!c.sure, c.fix.is_none()));
     (f, also)
