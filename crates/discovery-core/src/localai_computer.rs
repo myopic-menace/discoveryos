@@ -401,7 +401,7 @@ pub fn words(s: &Step) -> String {
         "click" => format!("Click{at}{inapp}"),
         "double_click" => format!("Double-click{at}{inapp}"),
         "right_click" => format!("Right-click{at}{inapp}"),
-        "type" => format!("Type \u{201c}{}\u{201d}{}", clip(&s.text, 60), if at.is_empty() { inapp } else { format!(" into{at}{inapp}") }),
+        "type" => format!("Type \u{201c}{}\u{201d}{}{}", clip(&s.text.trim_end().lines().map(str::trim_end).collect::<Vec<_>>().join(" \u{21b5} "), 60), if at.is_empty() { inapp } else { format!(" into{at}{inapp}") }, if s.text.ends_with('\n') { ", and press Enter" } else { "" }),
         "key" => {
             let times = match s.times.unwrap_or(1) { 0 | 1 => String::new(), n => format!(" {n} times") };
             format!("Press {}{times}{inapp}", s.keys.split('+').map(cap).filter(|k| !k.is_empty()).collect::<Vec<_>>().join(" + "))
@@ -461,6 +461,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - Prefer the keyboard where it is surer: in a calculator, type the whole sum (48*3.99) and press enter, instead of clicking its buttons.\n\
          - Say honestly whether a step can be undone. Clicking a menu, a tab, a text box or a calculator's button can be undone (true). Sending, posting, buying, deleting, submitting, installing and closing without saving cannot (false).\n\
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
+         - A page that first asks about cookies: press the answer that allows the least (Reject all, only what is needed), then go on.\n\
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
          - A window too small to work in: double_click the empty part of its title bar, and it fills the screen.\n\
@@ -2288,6 +2289,31 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     Ok((shot, seen))
 }
 
+/// "Open Brave" with the address beside it, or an address without its
+/// https:// : the page is what is meant. The browser's name stays as where.
+fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
+    if s.action != "open" || s.app.contains("://") {
+        return s;
+    }
+    let page = |t: &str| -> Option<String> {
+        let t = t.trim();
+        let host = t.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("");
+        let (name, end) = host.rsplit_once('.')?;
+        let ok = !t.contains(char::is_whitespace) && !name.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) && (2..=12).contains(&end.len()) && end.chars().all(|c| c.is_ascii_alphabetic());
+        ok.then(|| if t.contains("://") { t.to_string() } else { format!("https://{t}") })
+    };
+    // An app can have a dot in its name too.
+    let beside = [&s.text, &s.target].into_iter().filter(|t| t.contains("://")).find_map(|t| page(t));
+    if desk.app_called(&s.app).is_none() {
+        if let Some(a) = page(&s.app) {
+            s.app = a;
+        }
+    } else if let Some(a) = beside {
+        s.target = std::mem::replace(&mut s.app, a);
+    }
+    s
+}
+
 /// May it open this web page? Only one the person named, by its address or,
 /// for a site's front page, by its name ("YouTube" is youtube.com): an address
 /// read on the screen could be a trap, or carry something of theirs away.
@@ -2536,7 +2562,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         }
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
-        let step = read_step(&answer).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
+        let step = read_step(&answer).map(|x| with_address(x, desk)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
             Some(why) => Err(why),
             None if x.action == "open" && x.app.contains("://") && !may_go_to(s, &x.app) => Err("Only web addresses the person gave can be opened.".into()),
             // Done before the first step ("it is dark already", from the
@@ -2850,7 +2876,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let mut browser = None;
         let did = match step.action.as_str() {
             "open" if step.app.contains("://") => {
-                let named = std::iter::once(&s.task).chain(&s.said).chain(&s.opened).map(String::as_str).collect::<Vec<_>>().join("\n");
+                // The last one named counts: the model's own word for it only
+                // where the person named that one as well.
+                let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n");
+                let meant = Some(step.target.as_str()).filter(|t| !t.is_empty() && asked.to_lowercase().contains(&t.to_lowercase())).unwrap_or("");
+                let named = format!("{}\n{}\n{asked}\n{meant}", step.target, s.opened.join("\n"));
                 desk.open_page(&step.app, &named).map(|b| {
                     browser = b;
                     true
@@ -2963,7 +2993,7 @@ fn by_name(step: &mut Step, list: Option<&[Named]>, shot: &Shot, desk: &dyn Desk
     let list = list.unwrap_or_default();
     if let Some(n) = step.number {
         match list.iter().find(|x| x.n == n) {
-            Some(x) if names::fits(&step.target, x) => {
+            Some(x) if names::fits(&step.target, x) || !final_name(&real_name(x)) && names::only_described(&step.target, x, list) => {
                 if x.off {
                     return Err(format!("{} is greyed out, so it can't be used now", x.name));
                 }
@@ -3733,6 +3763,21 @@ mod tests {
     }
 
     #[test]
+    fn an_address_beside_the_browser_is_the_page() {
+        let d = Named1::new();
+        let go = |app: &str, text: &str| {
+            let s = with_address(Step { action: "open".into(), app: app.into(), text: text.into(), ..Default::default() }, &d);
+            (s.app, s.target)
+        };
+        assert_eq!(go("Firefox", "https://youtube.com"), ("https://youtube.com".into(), "Firefox".into()));
+        assert_eq!(go("youtube.com", ""), ("https://youtube.com".into(), String::new()));
+        assert_eq!(go("Firefox", "the youtube.com page").0, "Firefox");
+        assert_eq!(go("notes.txt file", "").0, "notes.txt file");
+        let typed = Step { action: "type".into(), text: "milk\neggs\n".into(), ..Default::default() };
+        assert!(words(&typed).starts_with("Type \u{201c}milk \u{21b5} eggs\u{201d}") && words(&typed).ends_with("press Enter"), "{}", words(&typed));
+    }
+
+    #[test]
     fn a_site_can_be_named_by_its_name() {
         let s = Session { task: "Go to YouTube in Brave, then look at Wikipedia's front page".into(), ..Default::default() };
         for yes in ["https://youtube.com", "https://www.youtube.com/", "https://wikipedia.org", "http://brave.com"] {
@@ -4361,6 +4406,12 @@ mod tests {
         let (_, did, _, asked) = go(click(r#""target":"the Reply button","number":1"#));
         assert_eq!(did[0], ("Click the Reply button in Firefox".to_string(), 230, 110));
         assert!(asked[0].contains("1 button \u{201c}Reply\u{201d}") && asked[0].contains("ctrl+l the address bar"), "{}", asked[0]);
+        // What it looks like goes through by its number, when no other fits.
+        let (_, did, s, _) = go(click(r#""target":"the curved arrow icon","number":1"#));
+        assert_eq!(did.len(), 1, "{:?}", s.done);
+        // Never for something final.
+        let (end, did, ..) = go(click(r#""target":"the bin icon","number":2"#));
+        assert!(did.is_empty() && !matches!(end, End::Ask(_)), "{end:?}");
         // A line off: nothing is pressed, and the model hears what is there.
         let (_, did, s, _) = go(click(r#""target":"the Reply button","number":2"#));
         assert!(did.is_empty() && s.done[0].contains("Delete mail"), "{did:?} {:?}", s.done);

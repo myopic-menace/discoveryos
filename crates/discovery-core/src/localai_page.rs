@@ -196,6 +196,10 @@ impl Session {
         c.args(["--headless", "--no-remote", "--new-instance", "--profile"]).arg(&profile).args(["--remote-debugging-port", "0", "about:blank"]);
         c.env("MOZ_HEADLESS", "1").env("MOZ_CRASHREPORTER_DISABLE", "1");
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        // Nobody would ever close it otherwise, and it can't be seen.
+        if flatpak.is_none() {
+            util::die_with_us(&mut c);
+        }
         let mut child = match c.spawn() {
             Ok(c) => c,
             Err(e) => {

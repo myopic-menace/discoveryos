@@ -1,6 +1,19 @@
 {
-  "version": "5.171",
+  "version": "5.172",
   "history": [
+    {
+      "version": "5.172",
+      "date": "2027-01-01",
+      "changes": [
+        "Local AI at your computer: asking for \"the first video\" or \"the gear icon\" works, opening a site in the browser you named no longer stops at an empty window, and cookie questions get the answer that allows the least",
+        "Read aloud, answers no longer spell out program code, tables or long web addresses",
+        "Nothing is lost when Local AI is cut off or the drive is full: files are changed whole or not at all, scheduled jobs are not skipped, and Forge keeps your answers and your own changes to its code",
+        "Forge starts right away when you ask for an app, its downloads wait in line by themselves, and an app that couldn't be finished says why and can go on",
+        "Removing a memory, mail account, calendar, phone, tool or project file asks first. Settings uses fewer words, and dates read the same everywhere",
+        "A model counts as downloaded only once it really is, edits no longer lose text, and apps from the AUR never replace your own commands",
+        "The light theme uses the font Jost, like the dark one"
+      ]
+    },
     {
       "version": "5.171",
       "date": "2026-12-31",

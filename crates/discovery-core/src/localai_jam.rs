@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// How it is looked at: the time between two looks, and how many quiet ones
@@ -97,7 +97,7 @@ pub fn base(url: &str) -> Option<&str> {
 
 /// Is the model in memory? Only a plain yes counts.
 pub fn in_memory(base: &str, model: &str) -> bool {
-    let o = Command::new("curl").args(["-sS", "--max-time", "4", &format!("{base}/api/ps")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let o = crate::localai::ollama_curl().args(["-sS", "--max-time", "4", &format!("{base}/api/ps")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
     let v: Value = o.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
     v["models"].as_array().is_some_and(|a| a.iter().any(|m| m["name"] == model || m["model"] == model))
 }
@@ -106,7 +106,7 @@ pub fn in_memory(base: &str, model: &str) -> bool {
 pub fn free(base: &str, model: &str) -> bool {
     crate::util::log(&format!("Local AI: Ollama stood still with {model}; taking it out of memory and asking again"));
     let body = json!({ "model": model, "keep_alive": 0 }).to_string();
-    let o = Command::new("curl").args(["-sSf", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{base}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let o = crate::localai::ollama_curl().args(["-sSf", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{base}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     // It is gone a moment later.
     for _ in 0..20 {
         if !in_memory(base, model) {
