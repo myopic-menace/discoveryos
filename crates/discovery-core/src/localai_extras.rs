@@ -1124,15 +1124,15 @@ pub fn is_kept_app(home: &Path, file: &Path) -> bool {
     file.parent() == Some(&apps_dir(home)) && file.extension().is_some_and(|e| e == "html")
 }
 
-/// Is there an app of this name in the menu?
-pub fn app_there(home: &Path, name: &str) -> bool {
-    apps_dir(home).join(format!("{}.html", app_slug(name))).exists()
+/// Where an app of this name is kept.
+pub fn app_place(home: &Path, name: &str) -> std::path::PathBuf {
+    apps_dir(home).join(format!("{}.html", app_slug(name)))
 }
 
 /// Put an app the builder made in the menu, over the version before: at the
 /// same place, so what was entered in it is still there.
 pub fn put_app(home: &Path, name: &str, html: &str) -> std::result::Result<std::path::PathBuf, String> {
-    let to = apps_dir(home).join(format!("{}.html", app_slug(name)));
+    let to = app_place(home, name);
     std::fs::create_dir_all(apps_dir(home)).map_err(|e| e.to_string())?;
     crate::util::write_atomic(&to, html.as_bytes(), 0o600).map_err(|e| e.to_string())?;
     menu_entry(home, name, &app_slug(name), &to)?;

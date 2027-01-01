@@ -204,12 +204,12 @@ impl App {
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 if !cfg!(test) {
                     std::thread::spawn(move || {
-                        let r = code::list(&h, &stop).map(|l| {
+                        let r = caught(|| code::list(&h, &stop).map(|l| {
                             let l: Vec<code::Listed> = l.into_iter().filter(|x| !skip.contains(&x.name)).collect();
                             code::save_all(&h, &l, &stop, &mut |i, n| {
                                 let _ = tx.unbounded_send(ForgeMsg::At(format!("{} of {}: {n}", i + 1, l.len())));
                             })
-                        });
+                        })).unwrap_or_else(|| Err(TRIPPED.into()));
                         let _ = tx.unbounded_send(ForgeMsg::Saved(r));
                     });
                 }
