@@ -1213,7 +1213,65 @@ pub(crate) fn run_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::
 }
 
 fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let converted = ext == "pdf" || OFFICE_EXT.contains(&ext.as_str());
+    if let Some(text) = converted.then(|| KEPT_TEXT.get(p, stamp)).flatten() {
+        return Ok(text);
+    }
+    let r = extract_anew(p, stamp, stop);
+    if let (true, Ok(text)) = (converted, &r) {
+        KEPT_TEXT.put(p, stamp, text);
+    }
+    r
+}
+
+/// The same, kept nowhere: for going through many files once.
+fn extract_anew(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
     extract_document_with(p, stamp, stop, |program| util::have(program).then(|| PathBuf::from(program)))
+}
+
+/// The text of documents that were converted, for the next question about
+/// them: each one went through the office app or pdftotext again at every
+/// question, and while it was typed. Only in this program's memory, for half
+/// an hour after it was last needed, and never for a file that is gone or
+/// was changed.
+struct KeptText(std::sync::Mutex<Vec<KeptDoc>>);
+struct KeptDoc {
+    path: PathBuf,
+    stamp: FileStamp,
+    text: Arc<str>,
+    at: std::time::Instant,
+}
+static KEPT_TEXT: KeptText = KeptText(std::sync::Mutex::new(Vec::new()));
+const KEPT_TEXT_TIME: std::time::Duration = std::time::Duration::from_secs(1800);
+const KEPT_TEXT_LIMIT: usize = 32 << 20;
+const KEPT_TEXT_FILES: usize = 64;
+
+impl KeptText {
+    /// What is still good, the one needed longest ago first.
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<KeptDoc>> {
+        let mut k = util::held(&self.0);
+        k.retain(|d| d.at.elapsed() < KEPT_TEXT_TIME && FileStamp::at(&d.path).ok().as_ref() == Some(&d.stamp));
+        k
+    }
+
+    fn get(&self, p: &Path, stamp: &FileStamp) -> Option<Arc<str>> {
+        let mut k = self.list();
+        let i = k.iter().position(|d| d.path == p && d.stamp == *stamp)?;
+        let d = KeptDoc { at: std::time::Instant::now(), ..k.remove(i) };
+        let text = d.text.clone();
+        k.push(d);
+        Some(text)
+    }
+
+    fn put(&self, p: &Path, stamp: &FileStamp, text: &Arc<str>) {
+        let mut k = self.list();
+        k.retain(|d| d.path != p);
+        k.push(KeptDoc { path: p.into(), stamp: stamp.clone(), text: text.clone(), at: std::time::Instant::now() });
+        while k.iter().map(|d| d.text.len()).sum::<usize>() > KEPT_TEXT_LIMIT || k.len() > KEPT_TEXT_FILES {
+            k.remove(0);
+        }
+    }
 }
 
 // Inject converter lookup, not PATH or process-wide environment, in tests.
@@ -1399,7 +1457,7 @@ pub fn index_text(p: &Path, stop: &AtomicBool) -> ExtractResult {
     if OCR_IMAGE_EXT.contains(&ext.as_str()) {
         return ocr_image(p, &stamp, stop);
     }
-    match extract_document(p, &stamp, stop) {
+    match extract_anew(p, &stamp, stop) {
         Err(ExtractError::Empty) if ext == "pdf" => ocr_pdf(p, &stamp, stop),
         r => r,
     }
@@ -5459,6 +5517,37 @@ mod tests {
         let fresh = ExtractionCache::default();
         assert!(!user_text(&c.msgs[0], &h, &c.id, false, 16_384, true, &fresh, &stop).contains("a private document"));
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_documents_text_is_kept_until_it_changes() {
+        let d = std::env::temp_dir().join(format!("discovery-kept-text-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let kept = KeptText(std::sync::Mutex::new(Vec::new()));
+        let (a, b) = (d.join("a.pdf"), d.join("b.pdf"));
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let (sa, sb) = (FileStamp::at(&a).unwrap(), FileStamp::at(&b).unwrap());
+        kept.put(&a, &sa, &Arc::from("text of a"));
+        kept.put(&b, &sb, &Arc::from("text of b"));
+        assert_eq!(kept.get(&a, &sa).as_deref(), Some("text of a"));
+        // Changed: not that text any more, and it isn't kept either.
+        fs::write(&a, "another").unwrap();
+        assert!(kept.get(&a, &FileStamp::at(&a).unwrap()).is_none() && kept.get(&a, &sa).is_none());
+        assert_eq!(kept.list().len(), 1);
+        // Gone with its file.
+        fs::remove_file(&b).unwrap();
+        assert!(kept.list().is_empty());
+        // Too much: the one needed longest ago goes.
+        let half: Arc<str> = "x".repeat(KEPT_TEXT_LIMIT / 2).into();
+        for n in 0..3 {
+            let f = d.join(format!("{n}.pdf"));
+            fs::write(&f, "x").unwrap();
+            kept.put(&f, &FileStamp::at(&f).unwrap(), &half);
+        }
+        assert_eq!(kept.list().iter().map(|d| d.path.file_name().unwrap().to_owned()).collect::<Vec<_>>(), ["1.pdf", "2.pdf"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
