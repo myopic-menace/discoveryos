@@ -1335,6 +1335,47 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
     Ok((out.trim().to_string(), cut || halt.load(Ordering::Relaxed)))
 }
 
+/// What `tick` hears while the model is away.
+const AWAY: usize = usize::MAX;
+
+/// Seconds between the tries when the model's engine is gone: it may be
+/// starting again after an update, or after it ran out of memory.
+const TRIES: [u64; 7] = [3, 10, 20, 30, 60, 60, 60];
+
+/// Is it the engine that fell away, and not the question that was wrong?
+fn fell_away(e: &str) -> bool {
+    let e = e.to_lowercase();
+    ["couldn't connect", "connection broke off", "unexpectedly stopped", "has terminated", "connection refused", "connection reset", "unexpected eof", "server busy"].iter().any(|w| e.contains(w))
+}
+
+/// `talk`, and again when the engine fell away in the middle of it: a build
+/// of an hour doesn't end over that.
+fn steady(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, notes: &mut String, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+    again(&TRIES, stop, &mut || {
+        notes.clear();
+        let r = talk(model, msgs, think, format, stop, notes, tick);
+        if r.as_ref().err().is_some_and(|e| fell_away(e)) {
+            tick(AWAY, false);
+        }
+        r
+    })
+}
+
+fn again<T>(waits: &[u64], stop: &AtomicBool, go: &mut dyn FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut waits = waits.iter();
+    let mut r = go();
+    while let Some(s) = r.as_ref().err().filter(|e| fell_away(e)).and_then(|_| waits.next()) {
+        for _ in 0..s * 5 {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        r = go();
+    }
+    r
+}
+
 fn msg(role: &str, text: impl Into<String>) -> Value {
     json!({ "role": role, "content": text.into() })
 }
@@ -1459,20 +1500,22 @@ impl Work<'_> {
         let emit = &mut *self.emit;
         let mut last = std::time::Instant::now();
         let mut tick = |n: usize, thinking: bool| {
-            if last.elapsed().as_millis() > 1500 {
+            if n == AWAY {
+                emit(Event::Status(format!("{doing}: the model stopped answering, trying again\u{2026}")));
+            } else if last.elapsed().as_millis() > 1500 {
                 last = std::time::Instant::now();
                 emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
         };
         let mut notes = String::new();
-        let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
+        let (text, cut) = steady(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
         // The same thought aloud, where a line for each mistake was asked for.
         if format.is_none() && cut && all_talk(&text) {
-            return talk(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
+            return steady(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
         }
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
-            return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
+            return steady(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
         }
         Ok((text, cut))
     }

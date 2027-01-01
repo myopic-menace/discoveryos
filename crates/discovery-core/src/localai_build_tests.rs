@@ -728,3 +728,21 @@ fn a_question_is_never_cut_in_the_middle() {
     assert_eq!(q("How do you add a plant? (pick it, type it)"), "How do you add a plant? (pick it, type it)");
     assert!(q(&"How do you add it, by hand? ".repeat(30)).ends_with(['.', '?']));
 }
+
+#[test]
+fn a_build_outlives_an_engine_that_starts_again() {
+    let stop = AtomicBool::new(false);
+    let mut n = 0;
+    let mut go = || {
+        n += 1;
+        match n { 1 => Err("Couldn't connect (7): refused".to_string()), 2 => Err("llama runner process has terminated: signal: killed".into()), _ => Ok(n) }
+    };
+    assert_eq!(again(&[0, 0, 0], &stop, &mut go), Ok(3));
+    // Something wrong with the question is said at once, and it ends at last.
+    let mut n = 0;
+    assert!(again(&[0, 0], &stop, &mut || -> Result<(), String> { n += 1; Err("model not found".into()) }).is_err() && n == 1);
+    n = 0;
+    assert!(again(&[0, 0], &stop, &mut || -> Result<(), String> { n += 1; Err("The connection broke off (x)".into()) }).is_err() && n == 3);
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(again(&[9], &stop, &mut || -> Result<(), String> { Err("Couldn't connect (7)".into()) }), Err("stopped".into()));
+}
