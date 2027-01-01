@@ -456,7 +456,7 @@ fn desktop_keys(task: &str) -> &'static str {
     let w = |l: &[&str]| t.split(|c: char| !c.is_alphanumeric()).any(|x| l.contains(&x));
     match (w(&["music", "song", "songs", "track", "volume", "louder", "quieter", "mute", "unmute", "sound", "brightness", "brighter", "dimmer", "pause", "resume"]), w(&["window", "windows", "workspace", "workspaces", "monitor", "fullscreen", "side", "tile", "tiling"])) {
         (true, _) => "\nKeys for what is playing, whatever is in front (action key): playpause, next_track, previous_track, mute, volume_up, volume_down, brightness_up, brightness_down. times says how often.\n",
-        (_, true) => "\nKeys for the window in front (action key): super+m fills the screen or back, super+shift+left and super+shift+right move it to that side, super+1 to super+9 show a workspace, super+shift+1 to super+shift+9 take the window there, super+shift+alt+right moves it to the next screen, super+y turns tiling on or off.\n",
+        (_, true) => "\nKeys for the window in front (action key): super+m fills the screen or back, super+shift+left and super+shift+right put it on that half (from the other half it takes two; a window that fills its place alone and won't move: super+g first), super+1 to super+9 show a workspace, super+shift+1 to super+shift+9 take the window there, super+shift+alt+right moves it to the next screen, super+y turns tiling on or off.\n",
         _ => "",
     }
 }

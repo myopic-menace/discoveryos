@@ -1723,6 +1723,8 @@ impl App {
                 // It is about to work on the screen: its own chat has to be there.
                 if screen_taken {
                     there.stop.store(true, Ordering::Relaxed);
+                    let words = format!("\u{201c}{}\u{201d} needed the screen while a private chat, voice or a recording was on, so it stopped. Ask again there.", there.chat.title);
+                    self.notice = Some(words);
                     return Task::none();
                 }
                 let back = self.bring_back();
@@ -1741,7 +1743,8 @@ impl App {
                 self.with_elsewhere(|a| a.save());
                 self.elsewhere = None;
                 self.checkpoint_dirty = false;
-                if !gone {
+                // What the person stopped themselves needs no word.
+                if !gone && !stopped {
                     let words = if failed { "Your answer didn't finish" } else { "Your answer is ready" };
                     if self.away || !self.focused {
                         self.tell(words, &title);
@@ -2019,9 +2022,10 @@ impl App {
         if self.at_work() {
             return task;
         }
-        if let Some(e) = &self.elsewhere {
+        // Not when the person stopped it: they know.
+        if let Some(e) = self.elsewhere.as_ref().filter(|e| !e.stop.load(Ordering::Relaxed)) {
             self.tell("Your answer didn't finish", &e.chat.title);
-        } else if self.busy.is_some() && !self.chat.temporary {
+        } else if self.busy.as_ref().is_some_and(|b| !b.load(Ordering::Relaxed)) && !self.chat.temporary {
             self.tell("Your answer didn't finish", &self.chat.title);
         }
         self.wind_down();
