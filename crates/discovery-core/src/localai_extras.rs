@@ -182,7 +182,7 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
     let now = util::now_unix();
     let tonight = crate::localai_today::start_of_today() + 86400;
     let events = t.events.iter().filter(|e| e.start < tonight && (e.end > now || e.all_day)).map(|e| format!("{}{}", if e.all_day { "All day".to_string() } else { util::fmt_time(e.start, "%-I:%M %p", true) }, format!(" \u{00b7} {}", e.title))).collect();
-    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %-d %B", true), weather, done, ready, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
+    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %B %-d", true), weather, done, ready, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
 }
 
 /// The brief was seen: not again today, and finished jobs are told.
@@ -453,6 +453,34 @@ pub fn cancel_job(home: &Path, id: &str) {
     let _ = change_jobs(home, |js| js.retain(|j| j.id != id));
 }
 
+fn add_job_question(chat: &mut Chat, job: &Job, began: i64) {
+    let note = if job.wrap {
+        "(Written when the helpers were done.)".to_string()
+    } else if !job.parent.is_empty() {
+        HELPER_NOTE.to_string()
+    } else {
+        "(Asked to be done overnight.)".to_string()
+    };
+    if !job.schedule.is_empty() {
+        // Replace only the generated question left by an interrupted run.
+        // A user's new question may start with the same words as the job.
+        if chat.msgs.last().is_some_and(|m| m.user && m.at > 0 && m.not_theirs == job.outside
+            && m.text == crate::localai_schedule::question(job, m.at).text)
+        {
+            chat.msgs.pop();
+        }
+        chat.msgs.push(crate::localai_schedule::question(job, began));
+    } else {
+        // A helper's chat normally already holds its exact task. An ordinary
+        // unanswered question, however, may have been typed long after this
+        // job was queued. Never substitute it for the queued instructions.
+        let text = format!("{}\n\n{note}", job.task);
+        if !chat.msgs.last().is_some_and(|m| m.user && m.text == text && m.not_theirs == job.outside) {
+            chat.msgs.push(Msg { not_theirs: job.outside, ..Msg::ask(text) });
+        }
+    }
+}
+
 /// Do the jobs that are waiting, one after another (the night timer runs
 /// this). Each answer goes into the chat it was asked in.
 pub fn run_jobs(home: &Path) -> usize {
@@ -514,25 +542,11 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         });
         let scheduled = !job.schedule.is_empty();
         let began = util::now_unix();
-        let note = if job.wrap {
-            "(Written when the helpers were done.)".to_string()
-        } else if !job.parent.is_empty() {
-            HELPER_NOTE.to_string()
-        } else {
-            "(Asked to be done overnight.)".to_string()
-        };
         let there_before = chat.id == job.chat;
-        // Asked before and never answered (the engine was away): asked anew.
-        if scheduled && chat.msgs.last().is_some_and(|m| m.user && m.text.starts_with(&job.task)) {
-            chat.msgs.pop();
-        }
-        // A helper's chat already holds its task.
+        add_job_question(&mut chat, &job, began);
         if scheduled {
-            chat.msgs.push(crate::localai_schedule::question(&job, began));
             // On the drive too, so the answer joins the question it belongs to.
             let _ = localai::save_chat(home, &chat);
-        } else if !chat.msgs.last().is_some_and(|m| m.user) {
-            chat.msgs.push(Msg { not_theirs: job.outside, ..Msg::ask(format!("{}\n\n{note}", job.task)) });
         }
         chat.msgs.push(Msg { user: false, at: began, by: format!("{} \u{00b7} {}", model.label(), if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
@@ -887,6 +901,47 @@ mod tests {
     }
 
     #[test]
+    fn overnight_jobs_answer_the_queued_task_not_an_unanswered_turn() {
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs.push(Msg::ask("How tall is the fictional lighthouse?"));
+        let job = Job { task: "Compare the three fictional invoices.".into(), outside: true, ..Default::default() };
+        // Model must receive its own queued task even if today's chat ended
+        // on an unanswered question. The old question is still retained.
+        add_job_question(&mut chat, &job, 100);
+        assert_eq!(chat.msgs.len(), 2);
+        assert_eq!(chat.msgs[0].text, "How tall is the fictional lighthouse?");
+        assert_eq!(chat.msgs[1].text, "Compare the three fictional invoices.\n\n(Asked to be done overnight.)");
+        assert!(chat.msgs[1].not_theirs);
+    }
+
+    #[test]
+    fn an_existing_helper_task_is_not_duplicated_but_wrapups_are_not_skipped() {
+        let mut chat = Chat::new("", "m", 1);
+        let job = Job { task: "Compare hotels.".into(), parent: "parent".into(), ..Default::default() };
+        chat.msgs.push(Msg::ask(format!("{}\n\n{HELPER_NOTE}", job.task)));
+        add_job_question(&mut chat, &job, 100);
+        assert_eq!(chat.msgs.len(), 1);
+        chat.msgs.push(Msg::ask("An unrelated question."));
+        let wrap = Job { task: "Bring findings together.".into(), parent: "parent".into(), wrap: true, outside: true, ..Default::default() };
+        add_job_question(&mut chat, &wrap, 101);
+        assert_eq!(chat.msgs.len(), 3);
+        assert!(chat.msgs[2].text.starts_with("Bring findings together."));
+        assert!(chat.msgs[2].not_theirs);
+    }
+    #[test]
+    fn a_scheduled_retry_replaces_only_its_generated_question() {
+        let job = Job { task: "Find the latest fixture.".into(), schedule: "weekly".into(), ..Default::default() };
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs.push(Msg::ask("Find the latest fixture. Is the old one archived?"));
+        add_job_question(&mut chat, &job, 100);
+        assert_eq!(chat.msgs.len(), 2);
+        add_job_question(&mut chat, &job, 200);
+        assert_eq!(chat.msgs.len(), 2);
+        assert_eq!(chat.msgs[0].text, "Find the latest fixture. Is the old one archived?");
+        assert_eq!(chat.msgs[1], crate::localai_schedule::question(&job, 200));
+    }
+
+    #[test]
     fn jobs_wait_until_done() {
         let h = home("jobs");
         let j = add_job(&h, "c1", "Summarize the PDFs in Documents/Taxes").unwrap();
@@ -1069,15 +1124,15 @@ pub fn is_kept_app(home: &Path, file: &Path) -> bool {
     file.parent() == Some(&apps_dir(home)) && file.extension().is_some_and(|e| e == "html")
 }
 
-/// Is there an app of this name in the menu?
-pub fn app_there(home: &Path, name: &str) -> bool {
-    apps_dir(home).join(format!("{}.html", app_slug(name))).exists()
+/// Where an app of this name is kept.
+pub fn app_place(home: &Path, name: &str) -> std::path::PathBuf {
+    apps_dir(home).join(format!("{}.html", app_slug(name)))
 }
 
 /// Put an app the builder made in the menu, over the version before: at the
 /// same place, so what was entered in it is still there.
 pub fn put_app(home: &Path, name: &str, html: &str) -> std::result::Result<std::path::PathBuf, String> {
-    let to = apps_dir(home).join(format!("{}.html", app_slug(name)));
+    let to = app_place(home, name);
     std::fs::create_dir_all(apps_dir(home)).map_err(|e| e.to_string())?;
     crate::util::write_atomic(&to, html.as_bytes(), 0o600).map_err(|e| e.to_string())?;
     menu_entry(home, name, &app_slug(name), &to)?;

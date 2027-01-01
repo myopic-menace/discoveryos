@@ -209,11 +209,11 @@ pub fn step_of(line: &str) -> Option<(u32, u32)> {
 
 /// Ask Ollama to set its models aside, so the graphics card is free.
 fn free_the_card() {
-    let Some(ps) = Command::new("curl").args(["-s", "--max-time", "5", &format!("{}/api/ps", localai::OLLAMA)]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return };
+    let Some(ps) = crate::localai::ollama_curl().args(["-s", "--max-time", "5", &format!("{}/api/ps", localai::OLLAMA)]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return };
     for m in ps["models"].as_array().cloned().unwrap_or_default() {
         if let Some(name) = m["name"].as_str() {
             let body = json!({ "model": name, "keep_alive": 0 }).to_string();
-            let _ = Command::new("curl").args(["-s", "--max-time", "20", "-o", "/dev/null", "-d", &body, &format!("{}/api/generate", localai::OLLAMA)]).status();
+            let _ = crate::localai::ollama_curl().args(["-s", "--max-time", "20", "-o", "/dev/null", "-d", &body, &format!("{}/api/generate", localai::OLLAMA)]).status();
         }
     }
 }

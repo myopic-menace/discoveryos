@@ -441,6 +441,7 @@ pub enum Msg {
     McpAdd,
     McpAdded(ai::ExtraTool, Result<usize, String>),
     McpRefresh(usize),
+    McpRefreshed(String, Result<usize, String>),
     McpHelper(&'static str),
     /// A big download: Get it (true) or Not now (false).
     PullAnswer(bool),
@@ -527,6 +528,7 @@ pub enum Msg {
     /// "can it see the screen?" for using the computer.
     ComputerSays(String),
     ComputerOn,
+    ComputerNotNow,
     SeeScreen,
     /// The person's answer on the computer card: go ahead, or stop.
     Computer(bool),
@@ -931,6 +933,8 @@ pub struct App {
     pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
+    /// A paused download is being removed; don’t start or move a download yet.
+    pull_dropping: Option<String>,
     /// Downloads that aren't finished, as kept on the drive: the paused ones,
     /// and the one that is going (so that nothing is lost with the power).
     halves: Vec<ai::Half>,
@@ -1146,6 +1150,7 @@ impl App {
             pull_ask: None,
             pull_name: String::new(),
             pulling: None,
+            pull_dropping: None,
             halves: Vec::new(),
             place: Default::default(),
             forge: Default::default(),
@@ -2062,7 +2067,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.pull_dropping.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -2081,7 +2086,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -3131,7 +3136,17 @@ impl App {
                     self.mcp.busy = true;
                     let h = self.home.clone();
                     let x2 = x.clone();
-                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
+                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpRefreshed(x.name.clone(), r));
+                }
+            }
+            // Taken out while it was asked: it stays out.
+            Msg::McpRefreshed(name, r) => {
+                self.mcp.busy = false;
+                if self.prefs.extra_tools.iter().any(|t| t.name == name) {
+                    self.notice = Some(match r {
+                        Ok(n) => format!("{name} was looked through again: {n} tool{}.", if n == 1 { "" } else { "s" }),
+                        Err(e) => e,
+                    });
                 }
             }
             Msg::AddToolFile => return Task::perform(pick_one(), Msg::ToolFile),
@@ -3240,7 +3255,7 @@ impl App {
                 // Over 30 GB: say the size first and wait for Get it (5.126).
                 let id = id.trim().to_string();
                 if let Some(o) = ai::offers().into_iter().find(|o| o.id == id).filter(|o| o.gb >= 30.0) {
-                    if self.pulling.is_none() {
+                    if self.pulling.is_none() && self.pull_dropping.is_none() {
                         self.pull_ask = Some((id, o.gb));
                     }
                     return Task::none();
@@ -3248,6 +3263,10 @@ impl App {
                 return self.update(Msg::PullNow(id));
             }
             Msg::PullNow(id) => {
+                if self.pull_dropping.is_some() {
+                    self.notice = Some("Wait for the paused download to finish being removed, then try again.".into());
+                    return Task::none();
+                }
                 if self.moving.is_some() {
                     self.notice = Some("Your models are being moved. Get this one when that's done.".into());
                 }
@@ -3345,10 +3364,18 @@ impl App {
                 }
             }
             Msg::PullDrop(id) => {
-                let Some(h) = self.halves.iter().find(|h| h.id == id).filter(|_| self.pulling.as_ref().is_none_or(|p| p.0 != id)) else { return Task::none() };
-                let import = ai::offers().into_iter().find(|o| o.id == id).and_then(|o| o.import);
+                if self.pulling.is_some() || self.moving.is_some() || self.pull_dropping.is_some() || !self.halves.iter().any(|h| h.id == id) { return Task::none(); }
+                let offers = ai::offers();
+                let mut import = offers.iter().find(|o| o.id == id).and_then(|o| o.import.clone());
+                // The staging directory of imports is also keyed by hash.
+                let shared_import = |sha: &str| offers.iter().filter(|o| o.id != id && self.halves.iter().any(|h| h.id == o.id))
+                    .filter_map(|o| o.import.as_ref()).any(|other| other.files.iter().any(|f| f.sha256.eq_ignore_ascii_case(sha)));
+                if let Some(i) = &mut import {
+                    i.files.retain(|f| !shared_import(&f.sha256));
+                }
                 // The engine's pieces belong to its own account: that takes the password.
-                let files = h.files.clone();
+                let files = ai::unshared_half_files(&self.halves, &id);
+                self.pull_dropping = Some(id.clone());
                 return Task::perform(
                     async move {
                         std::thread::spawn(move || match import {
@@ -3367,8 +3394,10 @@ impl App {
                 );
             }
             Msg::PullDropped(id, ok) => {
+                if self.pull_dropping.as_ref() != Some(&id) { return Task::none(); }
+                self.pull_dropping = None;
                 // Without the password it stays as it was.
-                if ok && self.pulling.as_ref().is_none_or(|p| p.0 != id) {
+                if ok {
                     self.halves.retain(|h| h.id != id);
                     ai::save_halves(&self.home, &self.halves);
                     return self.read_place();
@@ -3832,6 +3861,7 @@ impl App {
                     self.notice = Some(w);
                 }
             }
+            Msg::ComputerNotNow => self.offer_computer = false,
             Msg::ComputerOn => {
                 self.offer_computer = false;
                 let on = self.update(Msg::PrefTool("computer", true));
@@ -3904,7 +3934,7 @@ impl App {
                 self.chat.learning = false;
                 self.save_switch();
                 if self.chat.research {
-                    self.notice = Some("Research is on for this chat: each question gets a plan, several searches and pages read, then a report with numbered sources. It takes a few minutes.".into());
+                    self.notice = Some("Research is on: each question takes a few minutes and ends in a report with sources.".into());
                 }
             }
             Msg::Snap => {
@@ -4389,13 +4419,16 @@ impl App {
                     let say = |m| {
                         let _ = tx.unbounded_send(m);
                     };
-                    match show::watch(&home, &over, &mut |w| say(w.map_or(Msg::ShowReady, |w| Msg::ShowSays(w.into())))) {
+                    let whole = caught(|| match show::watch(&home, &over, &mut |w| say(w.map_or(Msg::ShowReady, |w| Msg::ShowSays(w.into())))) {
                         show::Watched::Done(acts) => {
                             say(Msg::ShowSeen);
                             say(Msg::ShowWritten(show::write_down(&home, &model, acts, &stop, &mut |w| say(Msg::ShowSays(w.into())))));
                         }
                         show::Watched::Cancelled => say(Msg::ShowOver(None)),
                         show::Watched::Failed(e) => say(Msg::ShowOver(Some(e))),
+                    });
+                    if whole.is_none() {
+                        say(Msg::ShowOver(Some(TRIPPED.into())));
                     }
                 });
                 return Task::run(rx, |m| m);
@@ -6124,7 +6157,8 @@ impl cosmic::Application for App {
 
     fn header_start(&self) -> Vec<Element<'_, Msg>> {
         if self.sheet == Sheet::Settings {
-            return vec![];
+            // With the side put away, its way back would be too.
+            return if self.core.nav_bar_active() { vec![] } else { vec![icon_btn("go-previous-symbolic", "Back to chats", false, Some(Msg::Sheet(Sheet::None)))] };
         }
         // With the side put away, a new chat is still one press.
         let mut v = if self.core.nav_bar_active() { vec![] } else { vec![icon_btn("list-add-symbolic", "New chat", false, Some(Msg::NewChat))] };

@@ -164,7 +164,8 @@ pub struct Project {
     /// The whole was held against what was asked for, once.
     #[serde(default)]
     pub reviewed: bool,
-    /// Its pieces are made, but it couldn't be put where it opens from.
+    /// Its pieces are made, but it wasn't put where it opens from: that
+    /// didn't work, or the computer went off first.
     #[serde(default)]
     pub owed: bool,
     /// Versions made of a phone app so far.
@@ -211,7 +212,9 @@ impl Project {
     }
     /// "Carry on building" has something to do.
     pub fn goes_on(&self) -> bool {
-        self.unfinished() || self.owed
+        // (Builds that earlier versions left cut off don't say they are owed.)
+        let never = self.stage == Stage::Going && self.made.is_empty() && self.pieces.iter().any(|p| matches!(p.state, State::Done | State::Shaky));
+        self.unfinished() || self.owed || never
     }
     /// It waits for an answer or a yes before anything is built.
     pub fn waiting(&self) -> bool {
@@ -1891,6 +1894,8 @@ impl Work<'_> {
             p.pieces[i].state = state;
             p.pieces[i].trouble = trouble;
             p.pieces[i].seconds += t.elapsed().as_secs();
+            // Until it is handed over, which is minutes away.
+            p.owed |= state != State::LeftOut;
             keep(self.home, p, Some(&f))?;
             if state != State::LeftOut {
                 remember(self.home, p, &title)?;
@@ -1944,19 +1949,23 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     if p.kind != Kind::Own && f.keys().all(|n| is_test(n)) {
         return Err("There's nothing to open yet.".into());
     }
-    let (html, _) = page_of(home, p, &f, false);
     let to = match p.kind {
         Kind::Desktop => {
             if p.made.is_empty() {
                 // Another app of that name keeps it.
                 let name = p.name.clone();
                 let mut n = 2;
-                while crate::localai_extras::app_there(home, &p.name) {
+                while crate::localai_extras::app_place(home, &p.name).exists() {
                     p.name = format!("{name} {n}");
                     n += 1;
                 }
+                // Its place from here on: cut off halfway, the next try
+                // would take its own half for another app.
+                p.made = crate::localai_extras::app_place(home, &p.name).display().to_string();
+                p.owed = true;
+                keep(home, p, None)?;
             }
-            let (html, _) = if p.made.is_empty() { page_of(home, p, &f, false) } else { (html, Lines::new()) };
+            let (html, _) = page_of(home, p, &f, false);
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
         Kind::Cosmic | Kind::Native | Kind::Own => {
@@ -1972,6 +1981,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
         Kind::Android => {
             let to = if p.made.is_empty() { folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).replace('_', "-"))) } else { PathBuf::from(&p.made) };
             fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+            let (html, _) = page_of(home, p, &f, false);
             util::write_atomic(&to, &crate::localai_apk::make(home, &to, &html)?, 0o644).map_err(|e| e.0)?;
             to
         }
@@ -2416,13 +2426,19 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         if p.stage == Stage::Plan && ["no", "nope", "not really", "not quite", "no not really"].contains(&plain_words(&newest).join(" ").as_str()) {
             return say("What should be different? Or say \u{201c}never mind\u{201d} and I won't build it.".into());
         }
-        if p.stage == Stage::Questions {
-            let q = p.questions.join("\n");
-            p.asks[0].push_str(&format!("\n\nThey were asked:\n{q}\nThey answered: {newest}"));
+        let more = if p.stage == Stage::Questions {
+            format!("\n\nThey were asked:\n{}\nThey answered: {newest}", p.questions.join("\n"))
         } else {
             let had: Vec<&str> = p.pieces.iter().map(|x| x.title.as_str()).collect();
-            let had = format!("\n\nThey were shown a plan ({}) and said about it: {newest}", had.join("; "));
-            p.asks[0].push_str(&had);
+            format!("\n\nThey were shown a plan ({}) and said about it: {newest}", had.join("; "))
+        };
+        // Kept at once: when the planning breaks off, "try again" mustn't
+        // take the place of what they answered.
+        if !p.asks[0].ends_with(&more) {
+            p.asks[0].push_str(&more);
+            if let Err(e) = keep(ctx.home, &mut p, None) {
+                return no(&e, "Couldn't keep your answer");
+            }
         }
         return propose(p, &mut w);
     }

@@ -634,7 +634,10 @@ fn pressing_everything_in_local_ai() {
         for (n, start) in starts.iter().enumerate() {
             let mut cat = looks::Cat::new(seed * 1000 + n as u64);
             let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][cat.dice.roll(3)];
-            let mut c = looks::in_window(talked("pressing"), size);
+            // Forge with apps in it, and a paused download under Models.
+            let mut of = if matches!(start, Some(Msg::OpenSettingsAt(Tab::Forge))) { forge("pressing", seed % 2 == 1) } else { talked("pressing") };
+            of.halves = vec![ai::Half { id: "gemma4:12b".into(), done: 3_100_000_000, total: 9_000_000_000, files: Vec::new() }];
+            let mut c = looks::in_window(of, size);
             let tell = |c: &mut cosmic::app::cosmic::Cosmic<App>, m: Msg| {
                 let _ = c.update(cosmic::Action::App(m));
             };
@@ -672,6 +675,157 @@ fn pressing_everything_in_local_ai() {
     looks::none(out);
 }
 
+/// Moments a screen is rarely in: at work, stopped, asked, set up and full.
+fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
+    let now = discovery_core::util::now_unix();
+    let mut v: Vec<(&'static str, Box<dyn Fn() -> App>)> = Vec::new();
+    let mut add = |name: &'static str, on: fn(&mut App, i64), base: fn() -> App| {
+        v.push((name, Box::new(move || {
+            let mut a = base();
+            a.now = now;
+            on(&mut a, now);
+            a.reparse();
+            a
+        })));
+    };
+    let talk = || {
+        let mut a = short("draw");
+        a.chat.msgs.truncate(2);
+        a.chat.skill_offer = false;
+        (a.chat.msgs[0].text, a.chat.msgs[1].text) = ("Which of my bills went up this year?".into(), "The **electric bill** went up the most: $14 a month more than in January.\n\n- Water went up $2\n- Internet stayed the same".into());
+        a.chat.msgs[1].by = "Qwen4 35B".into();
+        a
+    };
+    add("now-waiting", |a, _| { a.chat.msgs[1].text.clear(); a.busy = Some(Default::default()); a.asked_at = Some(std::time::Instant::now()); a.status = "Getting the model ready\u{2026}".into(); }, talk);
+    add("now-thinking", |a, _| { a.chat.msgs[1].text.clear(); a.chat.msgs[1].thinking = "Bills.".into(); a.busy = Some(Default::default()); a.chat.msgs[1].tools = vec![ai::ToolNote { name: "search".into(), words: "Looked through your files for \u{201c}electric bill\u{201d}".into(), ..Default::default() }, ai::ToolNote { name: "search".into(), words: "Couldn't open example.org".into(), failed: true, ..Default::default() }]; }, talk);
+    add("now-drawing", |a, _| { a.chat.msgs[1].text.clear(); a.busy = Some(Default::default()); a.status = "Drawing your picture, step 2 of 4".into(); }, talk);
+    add("now-stopped", |a, _| { a.chat.msgs[1].stopped = true; a.chat.msgs[1].sources = vec![ai::Source { path: "/home/x/Documents/Bills/Electric bill December.pdf".into(), page: 2 }, ai::Source { path: "/home/x/Documents/Bills/Water.pdf".into(), page: 0 }]; }, talk);
+    add("now-error", |a, _| { a.chat.msgs[1].text.clear(); a.chat.msgs[1].error = "The model stopped answering. Try again, or pick a smaller one.".into(); }, talk);
+    add("now-files", |a, _| {
+        let d = a.home.join("made");
+        std::fs::create_dir_all(&d).unwrap();
+        a.chat.msgs[1].files = ["Tip calculator.html", "Budget for the holiday in the mountains, second version.xlsx"].iter().map(|n| { std::fs::write(d.join(n), vec![b'x'; 4200]).unwrap(); d.join(n).display().to_string() }).collect();
+        let f = a.chat.msgs[1].files[1].clone();
+        a.saved.insert(f, "/home/x/Downloads/Budget.xlsx".into());
+    }, talk);
+    add("now-plan", |a, _| {
+        let s = |action: &str, path: &str, to: &str, subject: &str, text: &str| act::Step { action: action.into(), path: path.into(), to: to.into(), subject: subject.into(), text: text.into() };
+        a.plan = Some(act::Plan { summary: "Put the bills in order and tell Sam".into(), steps: vec![s("make_folder", "/home/x/Documents/Bills/2026", "", "", ""), s("move", "/home/x/Downloads/Electric bill December.pdf", "/home/x/Documents/Bills/2026/Electric bill December.pdf", "", ""), s("send_email", "", "Sam <sam@example.org>", "The electric bill", "Hi Sam,\n\nThe electric bill went up by $14 a month.\n\nThanks"), s("run_command", "", "", "", "ls -la ~/Documents/Bills/2026")], made: 1 });
+    }, talk);
+    add("now-computer", |a, _| {
+        a.prefs.computer = true;
+        a.computer = Some(pc::Session { task: "Write to the neighbors, then put the date in the calendar".into(), done: vec!["Opened Thunderbird".into(), "Wrote the message".into()], waiting: Some(pc::Step { action: "click".into(), target: "the Send button".into(), app: "Thunderbird".into(), ..Default::default() }), ..Default::default() });
+    }, talk);
+    add("now-offer", |a, _| a.offer_computer = true, talk);
+    add("now-skill", |a, _| a.chat.skill_offer = true, talk);
+    add("now-helpers", |a, _| {
+        let j = |title: &str, done, started, error: &str| extras::Job { id: title.into(), chat: "c1".into(), task: title.into(), title: title.into(), done, started, error: error.into(), made: 1, ..Default::default() };
+        a.helpers = vec![j("Read the 2025 bills", true, 1, ""), j("Read the 2026 bills, with the ones from the old apartment", false, 1, ""), j("Compare them", false, 0, ""), j("Look up the new prices", true, 1, "No connection")];
+    }, talk);
+    add("now-timers", |a, now| {
+        let t = |id: &str, label: &str, ends, started| extras::Timer { id: id.into(), label: label.into(), ends, started, ..Default::default() };
+        a.timers = vec![t("a", "Tea", now + 245, 0), t("b", "Pasta for everyone", now - 2, 0), t("stopwatch", "Stopwatch", 0, now - 75)];
+        a.pending = ["Lease agreement for the apartment above the bakery.pdf", "Photo.jpg"].map(|n| ai::Attachment { name: n.into(), path: format!("/x/{n}"), image: n.ends_with("jpg") }).into();
+        a.draft = text_editor::Content::with_text("Compare these two, and tell me which of them says how long the lease goes on for.\nKeep it short.");
+    }, talk);
+    add("now-recording", |a, _| a.recording = Some(recorder(&a.home)), talk);
+    add("now-throwaway", |a, _| { a.recording = Some(recorder(&a.home)); a.recording_sure = true; a.recording_trouble = Some(discovery_core::mic::Problem::Unplugged.what()); }, talk);
+    add("now-voice", |a, _| { a.level = 0.5; a.voice = Some(Voice { live: true, stop: Default::default(), speaking: Default::default(), phase: Phase::Listening, before: None }); }, talk);
+    add("now-notes", |a, _| {
+        a.chat.msgs[0].attachments = vec![ai::Attachment { name: "Recording, Thursday, December 24, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
+        a.chat.msgs[1].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
+    }, talk);
+    let empty = || used("draw");
+    add("brief", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), weather: Some(extras::Weather { place: "Denver".into(), now: "clear, 31\u{b0}F, wind 4 mph".into(), days: vec!["Today: partly cloudy, 24 to 45\u{b0}F".into(), "Tomorrow: snow, 18 to 30\u{b0}F, 80% chance of snow".into(), "Sunday: clear, 20 to 41\u{b0}F".into()] }), done: vec![("Summarize the tax papers".into(), "c1".into())], ready: vec![("Weekly review".into(), "c2".into())], timers: vec!["Tea".into()], today: 3, events: vec!["9:00 AM \u{b7} Dentist".into(), "All day \u{b7} Sam's birthday".into()] }), empty);
+    add("brief-bare", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), ..Default::default() }), empty);
+    fn mail(a: &mut App, now: i64) {
+        a.account = td::Account { preset: "gmail".into(), address: "sam@example.org".into(), calendars: vec!["https://calendar.example.org/private-abc/basic.ics".into()], ..Default::default() };
+        let i = |id: &str, kind: &str, title: &str, why: &str, from: &str, done, outcome: &str, draft: Option<td::Draft>| td::Item { id: id.into(), kind: kind.into(), title: title.into(), why: why.into(), from: from.into(), made: now, done, outcome: outcome.into(), draft };
+        a.today = td::Today {
+            checked: now - 600,
+            quiet: "12 other new mails are newsletters and receipts.".into(),
+            items: vec![
+                i("m1", "mail", "Can you come at 3 instead of 2 on Friday?", "They need an answer by tonight", "Ana Pereira", 0, "", Some(td::Draft { to: "Ana Pereira <ana@example.org>".into(), subject: "Re: Friday".into(), body: "Hi Ana,\n\n3 works for me. See you Friday.\n\nSam".into(), ..Default::default() })),
+                i("m2", "mail", "The water will be off on Monday from 9 to 12", "Fill a few bottles before", "City Water", 0, "", None),
+                i("t1", "todo", "Call the bank about the card", "", "", 0, "", None),
+                i("t2", "todo", "Buy stamps", "", "", now, "", None),
+                i("m3", "mail", "The invoice for the roof", "", "Hill Roofing", now, "Sent", None),
+            ],
+            events: vec![td::CalEvent { title: "Dentist".into(), start: now + 7200, end: now + 10800, place: "12 Main Street".into(), ..Default::default() }, td::CalEvent { title: "Sam's birthday".into(), start: now + 86400, end: now + 172_800, all_day: true, ..Default::default() }, td::CalEvent { title: "Lunch with the whole family, grandparents and cousins too".into(), start: now + 2 * 86400, end: now + 2 * 86400 + 60, ..Default::default() }],
+            ..Default::default()
+        };
+    }
+    add("today-used", |a, now| { mail(a, now); let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); }, talk);
+    add("today-edit", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); a.today_edit = Some(("m1".into(), text_editor::Content::with_text("Hi Ana,\n\n3 works for me."))); }, talk);
+    add("checkins-used", |a, now| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); mail(a, now); a.prefs.checkins = true; }, empty);
+    add("checkins-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.mail.preset = "proton"; a.mail.error = Some("That password wasn't accepted. Use the one Bridge shows, not your Proton password.".into()); a.mail.cal_error = Some("That isn't a calendar's address.".into()); }, empty);
+    add("checkins-gmail", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.mail.preset = "gmail"; }, empty);
+    fn linked(a: &mut App, phones: bool, code: bool) {
+        let d = discovery_core::localai_addons::dir(&a.home, "phone");
+        std::fs::create_dir_all(&d).unwrap();
+        let l = discovery_core::localai_addons::phone_library(&a.home);
+        std::fs::create_dir_all(l.parent().unwrap()).unwrap();
+        std::fs::write(l, "x").unwrap();
+        std::fs::write(d.join(".ready"), "x").unwrap();
+        (a.prefs.phone, a.phone.running) = (true, true);
+        if phones {
+            a.phone.state.phones = vec![phone::Phone { id: 1, name: "Sam's phone".into(), since: 1_798_000_000, ..Default::default() }];
+        }
+        if code {
+            a.phone.code = Some(("x".into(), cosmic::widget::svg::Handle::from_memory(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path fill="#fff" d="M0 0h10v10H0z"/><path d="M1 1h3v3H1zM6 1h3v3H6zM1 6h3v3H1zM6 6h1v1H6z"/></svg>"##.to_vec())));
+        }
+    }
+    add("phone-linked", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, true, false); }, empty);
+    add("phone-code", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Phone)); linked(a, false, true); }, empty);
+    add("plans-used", |a, _| {
+        for (n, w) in [jobs::When { time: 1020, days: vec![4], every_other: Some(0), ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, date: "2030-01-15".into(), ..Default::default() }].into_iter().enumerate() {
+            jobs::save(&a.home, "", ["Weekly review", "The news about the things I follow, in a few short lines", "Bills"][n], "Do it", w, "").unwrap();
+        }
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    }, empty);
+    add("plans-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules)); let _ = a.update(Msg::PlanNew); let _ = a.update(Msg::PlanKind(Repeat::Week)); let _ = a.update(Msg::PlanDays(vec![4])); let _ = a.update(Msg::PlanTime("5 PM".into())); }, empty);
+    add("skill-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); let _ = a.update(Msg::SkillNew); }, empty);
+    add("tools-added", |a, _| {
+        let t = |name: &str, kind: &str, url: &str| ai::ExtraTool { name: name.into(), kind: kind.into(), url: url.into(), token: String::new() };
+        a.prefs.extra_tools = vec![t("Home lights", "server", "http://localhost:9000"), t("Maps", "mcp", "npx -y some-maps-server")];
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+        a.mcp = McpForm { name: "Git".into(), target: "https://tools.example.org/mcp".into(), error: Some("It didn't answer. Check the address.".into()), ..Default::default() };
+        a.prefs.extra_tools = vec![t("Home lights", "server", "http://localhost:9000"), t("Maps", "mcp", "npx -y some-maps-server")];
+    }, empty);
+    add("folders-used", |a, _| {
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+        let _ = a.update(Msg::ToolPage(Some("files")));
+        a.folders.folders = vec!["Documents".into(), "Work/Clients/The one with the long name".into()];
+        a.index = Some(discovery_core::localai_index::Status { model: true, files: 900, with_text: 812, passages: 9000, updated: 1_798_000_000, running: false, progress: None, scans: false });
+    }, empty);
+    add("folders-new", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); let _ = a.update(Msg::ToolPage(Some("files"))); a.index = Some(discovery_core::localai_index::Status { model: false, files: 0, with_text: 0, passages: 0, updated: 0, running: false, progress: None, scans: true }); }, empty);
+    add("online-used", |a, _| {
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
+        a.online.services = vec![online::Service { id: "openai".into(), name: "ChatGPT".into(), url: "https://api.example.org/v1".into(), models: vec!["gpt-6".into(), "gpt-6-mini".into()] }];
+        a.online_open = true;
+        a.on.offer = Some(("openai".into(), ["gpt-6", "gpt-6-mini", "gpt-5-codex", "o5"].map(String::from).into(), vec!["gpt-6".into()]));
+    }, empty);
+    add("online-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Models)); a.online_open = true; a.on.preset = "other"; a.on.error = Some("The key wasn't accepted.".into()); }, empty);
+    add("voice-used", |a, _| {
+        let (tts, d) = (discovery_core::localai_addons::voice_files(&a.home).tts, discovery_core::localai_addons::dir(&a.home, "voice"));
+        std::fs::create_dir_all(tts.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(tts, "x").unwrap();
+        std::fs::write(d.join(".ready"), "x").unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Voice));
+    }, empty);
+    add("memory-used", |a, _| {
+        ai::remember(&a.home, "Grows tomatoes in zone 5b, in raised beds").unwrap();
+        ai::remember(&a.home, "Has a sister called Ana").unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Memory));
+    }, empty);
+    add("project-used", |a, _| {
+        for n in ["Floor plan.txt", "Quotes from the three builders, with what each one includes.txt"] { let f = a.home.join(n); std::fs::write(&f, "x").unwrap(); ai::add_project_file(&a.home, "p1", &f).unwrap(); }
+        let _ = a.update(Msg::Sheet(Sheet::Project("p1".into())));
+        a.proj_text = text_editor::Content::with_text("The house is from 1920. Prices in dollars.");
+    }, talk);
+    v
+}
 
 /// Pictures of every screen the way the person's own desktop draws it:
 /// DRAW=folder, and a HOME that has the shipped look in it. ONLY=word draws
@@ -773,6 +927,9 @@ fn draw_every_screen() {
     all.push(("shown-list".into(), Box::new(shown), None));
     all.push(("shown-writing".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() }); a }), None));
     all.push(("shown-form".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: String::new() }); a }), Some(Msg::ShowWritten(Ok(sk::Draft { name: "Household costs".into(), when: "When I ask to add this month to the household costs".into(), steps: "1. Open Firefox and type the month (this time it was December 2026) into the box Month.\n2. Click Download statement.\n3. Open Calc and click Insert row.\n4. Type the month, the rent and the food into the new row (this time it was December, 900 and 431).\n5. Click Save.".into() })))));
+    for (name, make) in moments() {
+        all.push((name.into(), make, Some(Msg::Focus(true))));
+    }
     // PART=2/4 draws every fourth screen, to share the work between several runs.
     let (part, of) = std::env::var("PART").ok().and_then(|p| p.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))).unwrap_or((0, 1));
     for (_, (name, make, then)) in all.iter().filter(|x| x.0.contains(&only)).enumerate().filter(|(n, _)| n % of == part) {

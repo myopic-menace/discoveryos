@@ -390,7 +390,29 @@ fn plan_file(home: &Path, chat: &str) -> PathBuf {
     localai::data_dir(home).join("plans").join(format!("{safe}.json"))
 }
 
+/// The plan with whole paths. Models write "~/Documents/list.txt" and
+/// "Documents/list.txt" too: looked for as it stands, that is never there,
+/// and the card said "Make" over a file it was about to change.
+pub fn whole(home: &Path, p: &Plan) -> Plan {
+    let full = |t: &str| {
+        let mut f = crate::ai::meant(home, t).display().to_string();
+        if t.ends_with('/') && !f.ends_with('/') {
+            f.push('/');
+        }
+        f
+    };
+    let mut p = p.clone();
+    for s in p.steps.iter_mut().filter(|s| matches!(s.action.as_str(), "write_file" | "make_folder" | "move")) {
+        s.path = full(&s.path);
+        if s.action == "move" {
+            s.to = full(&s.to);
+        }
+    }
+    p
+}
+
 pub fn propose(home: &Path, chat: &str, p: &Plan) -> util::Result<()> {
+    let p = &whole(home, p);
     let f = plan_file(home, chat);
     // No two plans of a chat carry the same time: an OK is for one of them.
     let last = pending(home, chat).map_or(0, |old| old.made);
@@ -544,7 +566,7 @@ pub fn report(results: &[(String, bool, String)]) -> String {
         s.push_str("\n\nTo have the old names back: the + under the question box, Tidy movies, Undo.");
     }
     if results.iter().any(|r| r.1 && r.0.starts_with("Change")) {
-        s.push_str("\n\nFiles that were changed can be put back from their earlier copies (Ground Control \u{203a} AI helpers \u{203a} Undo changes).");
+        s.push_str("\n\nThe earlier copies of files that were changed are kept in `~/.local/share/discovery/ai-changes`, by day and time.");
     }
     s
 }
@@ -555,6 +577,22 @@ mod tests {
 
     fn do_it(h: &Path, chat: &str) -> Vec<(String, bool, String)> {
         carry_out(h, chat, &pending(h, chat).unwrap())
+    }
+
+    #[test]
+    fn the_report_says_where_the_earlier_copy_is() {
+        let h = std::env::temp_dir().join(format!("actions-earlier-{}", std::process::id()));
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        fs::write(h.join("Documents/a.txt"), "old").unwrap();
+        propose(&h, "c", &Plan { steps: vec![Step { action: "write_file".into(), path: "~/Documents/a.txt".into(), text: "new".into(), ..Default::default() }], ..Default::default() }).unwrap();
+        // And the card said that there is a file already.
+        assert_eq!(words(&pending(&h, "c").unwrap().steps[0]), "Change Documents/a.txt (1 word)");
+        let r = report(&do_it(&h, "c"));
+        let said = r.split('`').nth(1).and_then(|p| p.strip_prefix("~/")).unwrap_or_else(|| panic!("{r}"));
+        let day = fs::read_dir(h.join(said)).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(fs::read_to_string(day.join(h.join("Documents/a.txt").strip_prefix("/").unwrap())).unwrap(), "old");
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]

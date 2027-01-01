@@ -43,9 +43,21 @@ if [ "${#inside[@]}" = 1 ] && [ -d "${inside[0]}" ] && [ ! -L "${inside[0]}" ]; 
 fi
 to=$where/$name
 n=2
-while [ -e "$to" ] || [ -L "$to" ]; do to="$where/$name $n"; n=$((n + 1)); done
 chmod u+rwx "$from"
-mv -T -- "$from" "$to" || { note "$base could not be unpacked" "Nothing can be written there."; exit 1; }
+while :; do
+    if [ ! -e "$to" ] && [ ! -L "$to" ]; then
+        # Another extraction can take this name after the test. No-clobber
+        # prevents replacing even an empty directory in that window.
+        if mv -nT -- "$from" "$to" && [ ! -e "$from" ]; then
+            break
+        fi
+        if [ ! -e "$to" ] && [ ! -L "$to" ]; then
+            note "$base could not be unpacked" "Nothing can be written there."
+            exit 1
+        fi
+    fi
+    to="$where/$name $n"; n=$((n + 1))
+done
 rm -rf "$part"
 kill "$say" 2>/dev/null
 trap - EXIT

@@ -101,8 +101,12 @@ if command -v shellcheck >/dev/null; then
 else
     echo "  shellcheck not installed, skipped"
 fi
+echo "== Local AI code checker exit status"
+python3 tests/local-ai-check-exit.py | tail -1
 echo "== the ISO build takes the ISO it made"
 bash tests/iso-pick.sh | tail -1
+echo "== Local AI code checker output size"
+python3 tests/local-ai-check-output.py | tail -1
 echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== dev boxes"
@@ -113,6 +117,8 @@ echo "== zip and tar files"
 bash tests/archives.sh | tail -1
 echo "== Power Saver on battery"
 bash tests/power.sh | tail -1
+echo "== moving AI models preserves the original if verification fails"
+bash tests/model-move.sh | tail -1
 echo "== memory settings for compressed memory"
 bash tests/memory.sh | tail -1
 echo "== apps set up in the background (stand-in programs)"
