@@ -89,7 +89,7 @@ fn every_step_can_be_gone_back_to() {
     assert!(one.is_some() && Turn::take(&h, &p.id).is_none());
     drop(one);
     assert!(Turn::take(&h, &p.id).is_some());
-    delete(&h, &p.id);
+    delete(&h, &p.id).unwrap();
     assert!(projects(&h).is_empty() && crate::localai_extras::apps(&h).is_empty());
     let _ = fs::remove_dir_all(&h);
 }
@@ -194,7 +194,7 @@ fn a_real_model_builds_it() {
             eprintln!("[{:>5}s] {}", t.elapsed().as_secs(), n.words);
         }
     };
-    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new() };
+    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
     for ask in asks.split('|').map(str::trim) {
         let there = projects(&home).pop();
         let mut p = match there {
@@ -227,7 +227,7 @@ fn a_real_model_builds_it() {
         let r = w.build(&mut p);
         let to = hand_over(&home, &mut p);
         let change = p.pieces.iter().map(|x| x.change).max().unwrap();
-        eprintln!("[{:>5}s] {r:?} {to:?}\n{}", t.elapsed().as_secs(), report(&p, change, p.unfinished(), to.is_ok()));
+        eprintln!("[{:>5}s] {r:?} {to:?}\n{}", t.elapsed().as_secs(), report(&p, change, p.unfinished(), to.is_ok(), None));
         let t = try_out(&home, &p, &files(&home, &p.id), &stop).unwrap();
         for (i, b) in t.pictures.iter().enumerate() {
             fs::write(home.join(format!("screen-{i}.png")), b).unwrap();
@@ -283,7 +283,7 @@ fn a_real_app_is_changed() {
         crate::localai_code::give_key(&home, &app, Path::new(file), word).unwrap();
     }
     let mut emit = |_: Event| {};
-    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new() };
+    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
     let t = std::time::Instant::now();
     w.before_own(&mut p, &Files::new()).unwrap();
     eprintln!("[{:?}] web {} opens {} failing {:?}\n{}", t.elapsed(), p.web, p.opens, p.failing, p.summary);
@@ -394,9 +394,9 @@ fn an_app_goes_by_the_guide() {
         let t = try_out(&home, &p, &f, &stop).unwrap();
         assert!(t.fine(), "{t:?}");
         fs::write(home.join("guided-android.png"), &t.pictures[0]).unwrap();
-        delete(&home, &p.id);
+        let _ = delete(&home, &p.id);
     }
-    delete(&home, &p.id);
+    let _ = delete(&home, &p.id);
 }
 
 #[test]
@@ -785,4 +785,93 @@ fn gone_means_the_word_itself() {
     let p = Project { id: "app-gone".into(), name: "Plants".into(), ..Default::default() };
     let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.broken.is_empty() && t.passed == 2 && t.failed.len() == 1 && t.failed[0].1.contains("is still there, in"), "{t:?}");
+}
+
+#[test]
+fn a_word_in_a_wish_calls_nothing_off_and_carries_nothing_on() {
+    for t in ["stop", "No, cancel that please.", "never mind the app", "Actually, don\u{2019}t build it", "forget it, thanks"] {
+        assert!(calls_off(t), "{t}");
+    }
+    for t in ["a stopwatch, you choose the rest", "add a cancel button", "it should stop at midnight", "don't build the charts", "stop asking for my name in it"] {
+        assert!(!calls_off(t), "{t}");
+    }
+    for t in ["carry on building", "Continue, please", "ok, carry on with the plants app", "can you finish it now"] {
+        assert!(just_on(t), "{t}");
+    }
+    for t in ["add a resume button", "make me a resume app", "the timer should continue", "it doesn't resume"] {
+        assert!(!just_on(t), "{t}");
+    }
+    assert!(could_be("Plants", "plant tracker") && could_be("Plants", "the app") && could_be("Plants", "") && !could_be("Plants", "Calendar"));
+}
+
+fn empty(tag: &str) -> PathBuf {
+    let h = std::env::temp_dir().join(format!("discovery-build-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    fs::create_dir_all(&h).unwrap();
+    h
+}
+
+#[test]
+fn an_app_being_built_is_not_deleted() {
+    let h = empty("busy");
+    let (mut p, f) = plants();
+    keep(&h, &mut p, Some(&f)).unwrap();
+    let turn = Turn::take(&h, &p.id).unwrap();
+    assert!(delete(&h, &p.id).unwrap_err().contains("being built") && load(&h, &p.id).is_some());
+    drop(turn);
+    delete(&h, &p.id).unwrap();
+    assert!(!folder(&h, &p.id).exists());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn an_app_that_cannot_be_put_together_says_so_and_can_go_on() {
+    let h = empty("owed");
+    let (mut p, f) = plants();
+    p.pieces = vec![Piece { n: 1, title: "a list".into(), state: State::Done, ..Default::default() }];
+    p.chat = "c1".into();
+    keep(&h, &mut p, Some(&f)).unwrap();
+    // Where small apps go can't be made.
+    let apps = localai::data_dir(&h).join("apps");
+    fs::write(&apps, "in the way").unwrap();
+    let (to, trouble) = give(&h, &mut p);
+    let said = report(&p, 0, p.unfinished(), to.is_some(), trouble.as_deref());
+    assert!(said.contains("couldn't be put together") && !said.contains("is ready"), "{said}");
+    assert!(load(&h, &p.id).unwrap().goes_on() && wants(&h, "c1", "carry on building"));
+    fs::remove_file(&apps).unwrap();
+    let (to, trouble) = give(&h, &mut p);
+    assert!(to.unwrap().is_file() && trouble.is_none() && !load(&h, &p.id).unwrap().goes_on());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_piece_is_never_half_old_and_half_new() {
+    let h = empty("half");
+    let (mut p, f) = plants();
+    keep(&h, &mut p, Some(&f)).unwrap();
+    let mut next = f.clone();
+    next.insert("plants.js".into(), "const a = 1;".into());
+    next.insert("zz.js".into(), "const b = a;".into());
+    // Something stops it on the way: a folder where a file goes.
+    fs::create_dir_all(folder(&h, &p.id).join("src/zz.js/x")).unwrap();
+    fs::write(folder(&h, &p.id).join("next.json"), serde_json::to_string(&next).unwrap()).unwrap();
+    fs::write(folder(&h, &p.id).join("src/plants.js"), "const a = 1;").unwrap();
+    assert!(files(&h, &p.id) == next);
+    keep(&h, &mut p, Some(&next)).unwrap();
+    assert!(files(&h, &p.id) == next && !folder(&h, &p.id).join("next.json").exists());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn long_work_says_that_it_goes_on() {
+    let stop = AtomicBool::new(false);
+    let mut said = Vec::new();
+    let mut emit = |e: Event| if let Event::Status(s) = e { said.push(s) };
+    let mut w = Work { home: Path::new("/nowhere"), model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
+    w.say("Trying it out\u{2026}");
+    let r = w.beat(|_, _| {
+        std::thread::sleep(BEAT * 5 / 2);
+        7
+    });
+    assert!(r == 7 && said == ["Trying it out\u{2026}", "Trying it out\u{2026} 1 min", "Trying it out\u{2026} 2 min"], "{said:?}");
 }

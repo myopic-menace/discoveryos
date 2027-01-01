@@ -845,10 +845,10 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
 
 /// The finished program, taken out of the scratch folder; that goes, being
 /// gigabytes, and is made again from the kit when the app changes.
-pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<PathBuf, String> {
+pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool, aside: &mut String) -> Result<PathBuf, String> {
     match p.kind {
         Kind::Native => return finish_native(home, p, f, stop),
-        Kind::Own => return build::own::finish(home, p, f, stop),
+        Kind::Own => return build::own::finish(home, p, f, stop, aside),
         _ => {}
     }
     compile(home, p, f, stop)??;

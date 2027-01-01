@@ -164,6 +164,9 @@ pub struct Project {
     /// The whole was held against what was asked for, once.
     #[serde(default)]
     pub reviewed: bool,
+    /// Its pieces are made, but it couldn't be put where it opens from.
+    #[serde(default)]
+    pub owed: bool,
     /// Versions made of a phone app so far.
     #[serde(default)]
     pub version: u32,
@@ -186,6 +189,9 @@ pub struct Project {
     pub guided: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready: Vec<String>,
+    /// Something to be told with the next report; not kept.
+    #[serde(skip)]
+    pub aside: String,
     #[serde(default)]
     pub created: i64,
     #[serde(default)]
@@ -202,6 +208,10 @@ impl Project {
     }
     pub fn unfinished(&self) -> bool {
         self.stage == Stage::Going && self.pieces.iter().any(|p| p.state == State::Todo)
+    }
+    /// "Carry on building" has something to do.
+    pub fn goes_on(&self) -> bool {
+        self.unfinished() || self.owed
     }
     /// It waits for an answer or a yes before anything is built.
     pub fn waiting(&self) -> bool {
@@ -260,7 +270,9 @@ fn is_test(n: &str) -> bool {
 
 /// The app's files as they were last kept. Links are never followed.
 pub fn files(home: &Path, id: &str) -> Files {
-    read_folder(&folder(home, id).join("src"))
+    // Cut off while they were being written: as they were meant to be.
+    let next = util::read_opt(&folder(home, id).join("next.json")).and_then(|t| serde_json::from_str(&t).ok());
+    next.unwrap_or_else(|| read_folder(&folder(home, id).join("src")))
 }
 
 pub(crate) fn read_folder(d: &Path) -> Files {
@@ -324,7 +336,13 @@ fn keep(home: &Path, p: &mut Project, f: Option<&Files>) -> Result<(), String> {
                 p.order.push(n.clone());
             }
         }
+        // All of it in one file first: on a full drive nothing has changed
+        // then, and no piece is ever half old and half new.
+        fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        let t = serde_json::to_string(f).map_err(|e| e.to_string())?;
+        util::write_atomic(&d.join("next.json"), t.as_bytes(), 0o600).map_err(|e| e.0)?;
         write_folder(&d.join("src"), f)?;
+        fs::remove_file(d.join("next.json")).map_err(|e| e.to_string())?;
     }
     p.updated = util::now_unix();
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -364,17 +382,23 @@ pub fn points(home: &Path, id: &str) -> Vec<Point> {
 /// Remember the app as it is now. The note is written last: a point cut off
 /// halfway isn't one.
 fn remember(home: &Path, p: &Project, words: &str) -> Result<(), String> {
+    remember_these(home, p, &files(home, &p.id), words).map(|_| ())
+}
+
+/// The same with other files than it has: the number of the point.
+fn remember_these(home: &Path, p: &Project, f: &Files, words: &str) -> Result<u32, String> {
     let old = points(home, &p.id);
     let last = fs::read_dir(points_dir(home, &p.id)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok()).max();
-    let to = points_dir(home, &p.id).join((last.unwrap_or(0) + 1).to_string());
-    write_folder(&to.join("src"), &files(home, &p.id))?;
+    let n = last.unwrap_or(0) + 1;
+    let to = points_dir(home, &p.id).join(n.to_string());
+    write_folder(&to.join("src"), f)?;
     let put = |name: &str, t: String| util::write_atomic(&to.join(name), t.as_bytes(), 0o600).map_err(|e| e.0);
     put("project.json", serde_json::to_string_pretty(p).map_err(|e| e.to_string())?)?;
     put("point.json", json!({ "words": clean(words, 120), "at": util::now_unix() }).to_string())?;
     for x in old.iter().take((old.len() + 1).saturating_sub(POINTS)) {
         let _ = fs::remove_dir_all(points_dir(home, &p.id).join(x.n.to_string()));
     }
-    Ok(())
+    Ok(n)
 }
 
 fn at_point(home: &Path, id: &str, n: u32) -> Option<(Project, Files)> {
@@ -423,22 +447,31 @@ fn as_now(home: &Path, p: &Project) -> Result<Files, String> {
 /// Go back to a point from the app's page in Settings: what to say of it.
 pub fn back_to(home: &Path, id: &str, n: u32) -> Result<String, String> {
     let p = load(home, id).ok_or("That app isn't here any more.")?;
-    let _turn = Turn::take(home, id).ok_or("This app is being built right now. Stop that first.")?;
+    let _turn = Turn::take(home, id).ok_or(BUSY)?;
     let (mut p, to) = go_back(home, &p, Some(n))?;
-    hand_over(home, &mut p)?;
-    Ok(format!("{} is back to how it was at \u{201c}{to}\u{201d}.", p.name))
+    let (_, trouble) = give(home, &mut p);
+    Ok(match trouble {
+        Some(e) => format!("{} is back to how it was at \u{201c}{to}\u{201d}, but it couldn't be put together: {e} Say \u{201c}carry on building\u{201d} in its chat to try that again.", p.name),
+        None => format!("{} is back to how it was at \u{201c}{to}\u{201d}.{}", p.name, p.aside),
+    })
 }
 
-pub fn delete(home: &Path, id: &str) {
+const BUSY: &str = "This app is being built right now. Stop that first.";
+
+/// Everything of an app goes. Not while it's being built: the next piece
+/// would put half of it back.
+pub fn delete(home: &Path, id: &str) -> Result<(), String> {
     if let Some(p) = load(home, id) {
+        let _turn = Turn::take(home, id).ok_or(BUSY)?;
         if p.kind == Kind::Desktop && !p.made.is_empty() {
             crate::localai_extras::remove_app(home, &p.name);
         }
         if p.kind == Kind::Cosmic {
             crate::localai_extras::remove_cosmic(home, id);
         }
-        let _ = fs::remove_dir_all(folder(home, id));
+        fs::remove_dir_all(folder(home, id)).map_err(|e| format!("Not all of it could be deleted: {e}"))?;
     }
+    Ok(())
 }
 
 /// A finished COSMIC app: its program, and the folder it keeps things in.
@@ -636,7 +669,8 @@ fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tri
 
 fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
     let (html, lines) = page_of(home, p, f, true);
-    let t = page::try_out(&html, p.kind == Kind::Android, stop)?;
+    // The browser itself can trip. Hours of work don't end over that.
+    let t = page::try_out(&html, p.kind == Kind::Android, stop).or_else(|e| if stop.load(Ordering::Relaxed) { Err(e) } else { page::try_out(&html, p.kind == Kind::Android, stop) })?;
     let mut out = Tried { broken: t.unread, looks: t.looks, passed: t.passed.len(), pictures: t.pictures, ..Default::default() };
     for (e, at) in t.errors {
         let e = e.trim_start_matches("Error: ").to_string();
@@ -1482,11 +1516,42 @@ struct Work<'a> {
     emit: &'a mut dyn FnMut(Event),
     /// Pictures of the app the model has looked at.
     seen: Vec<Vec<u8>>,
+    /// What it was last said to be at.
+    said: String,
 }
+
+/// How often long work that says nothing shows that it goes on.
+const BEAT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 200 } else { 60_000 });
 
 impl Work<'_> {
     fn say(&mut self, w: impl Into<String>) {
-        (self.emit)(Event::Status(w.into()));
+        self.said = w.into();
+        (self.emit)(Event::Status(self.said.clone()));
+    }
+    /// Do something that can take most of an hour without a word (a build
+    /// and all of an app's tests), saying each minute that it goes on. Half
+    /// an hour of silence counts as a hung engine, and a Local AI without a
+    /// window ends then.
+    fn beat<T: Send>(&mut self, f: impl FnOnce(&Path, &AtomicBool) -> T + Send) -> T {
+        let (home, stop) = (self.home, self.stop);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let t = s.spawn(move || {
+                let r = f(home, stop);
+                drop(tx);
+                r
+            });
+            let mut minutes = 0;
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(BEAT) as Result<(), _> {
+                minutes += 1;
+                let w = format!("{} {minutes} min", self.said);
+                (self.emit)(Event::Status(w));
+            }
+            t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
+    }
+    fn tried(&mut self, p: &Project, f: &Files) -> Result<Tried, String> {
+        self.beat(|home, stop| try_out(home, p, f, stop))
     }
     fn note(&mut self, w: impl Into<String>) {
         (self.emit)(Event::Tool(ToolNote { name: "build_app".into(), words: w.into(), ..Default::default() }));
@@ -1637,7 +1702,7 @@ impl Work<'_> {
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
         let known: Vec<(String, String)> = if p.kind != Kind::Own && p.pieces.iter().any(|x| x.state == State::Shaky) {
             self.say(format!("{}\u{2026}", doing("trying out what is there")));
-            try_out(self.home, p, base, self.stop)?.failed.iter().map(|(f, w)| (f.clone(), which(w).to_string())).collect()
+            self.tried(p, base)?.failed.iter().map(|(f, w)| (f.clone(), which(w).to_string())).collect()
         } else {
             Vec::new()
         };
@@ -1692,11 +1757,11 @@ impl Work<'_> {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
-                    let mut t = try_out(self.home, p, &now, self.stop)?.without(&known);
+                    let mut t = self.tried(p, &now)?.without(&known);
                     if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
-                        if let Some(f) = native::put_right(self.home, p, &now, self.stop)? {
+                        if let Some(f) = self.beat(|home, stop| native::put_right(home, p, &now, stop))? {
                             now = f;
-                            t = try_out(self.home, p, &now, self.stop)?.without(&known);
+                            t = self.tried(p, &now)?.without(&known);
                         }
                     }
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
@@ -1895,7 +1960,9 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
         Kind::Cosmic | Kind::Native | Kind::Own => {
-            let to = native::finish(home, p, &f, &AtomicBool::new(false))?;
+            let mut aside = String::new();
+            let to = native::finish(home, p, &f, &AtomicBool::new(false), &mut aside)?;
+            p.aside = aside;
             p.version += 1;
             if p.kind == Kind::Cosmic {
                 crate::localai_extras::put_cosmic(home, &p.id, &native::app_id(p), &p.name)?;
@@ -1912,6 +1979,20 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     p.made = to.display().to_string();
     keep(home, p, None)?;
     Ok(to)
+}
+
+/// Hand it over, and when that fails though there is an app, why: kept with
+/// it, so that carrying on tries it again.
+fn give(home: &Path, p: &mut Project) -> (Option<PathBuf>, Option<String>) {
+    p.aside.clear();
+    let r = hand_over(home, p);
+    let some = p.pieces.iter().any(|x| matches!(x.state, State::Done | State::Shaky));
+    let trouble = r.as_ref().err().filter(|_| some).map(|e| if e.ends_with(['.', '!', '?']) { e.clone() } else { format!("{e}.") });
+    if p.owed != trouble.is_some() {
+        p.owed = trouble.is_some();
+        let _ = keep(home, p, None);
+    }
+    (r.ok(), trouble)
 }
 
 /// What the person reads before anything is planned.
@@ -1943,17 +2024,14 @@ fn yes(t: &str) -> bool {
     w.len() <= 12 && w.iter().all(|x| YES.contains(&x.as_str()) || WITH.contains(&x.as_str())) && (w.iter().any(|x| YES.contains(&x.as_str())) || w.join(" ").contains("do it"))
 }
 
-/// Not after all: that and nothing else. "A stop button, please" is an answer.
+/// Not after all: that and nothing else.
 fn calls_off(t: &str) -> bool {
-    let w = plain_words(t);
-    let lead = ["no", "actually", "oh", "ok", "okay", "please", "sorry", "hmm", "you", "know", "what", "just", "let's", "wait"];
-    let at = w.iter().position(|x| !lead.contains(&x.as_str())).unwrap_or(w.len());
-    let rest = w[at..].join(" ");
-    let with = ["it", "that", "this", "please", "the", "app", "plan", "build", "building", "for", "now", "thanks", "thank", "you", "about", "anymore", "any", "more", "i", "changed", "my", "mind", "don't", "need", "want"];
-    if rest.is_empty() {
-        return false;
-    }
-    ["never mind", "nevermind", "forget it", "forget about it", "cancel", "don't build", "do not build", "not now", "thanks", "stop"].iter().filter(|p| **p != "thanks" || w[..at].contains(&"no".to_string())).any(|p| rest.strip_prefix(p).is_some_and(|r| (r.is_empty() || r.starts_with(' ')) && r.split_whitespace().all(|x| with.contains(&x))))
+    let t: String = t.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
+    // Nothing else in it: "a cancel button" and "a stopwatch" are wishes.
+    const REST: [&str; 50] = ["it", "that", "this", "please", "thanks", "thank", "you", "sorry", "ok", "okay", "oh", "no", "nope", "actually", "then", "now", "the", "app", "plan", "project", "all", "i", "i've", "changed", "my", "mind", "just", "let's", "building", "build", "for", "on", "second", "thought", "don't", "do", "not", "want", "need", "anymore", "any", "more", "after", "here", "hey", "wait", "yet", "today", "everything", "never"];
+    let gone = ["never mind", "nevermind", "forget it", "forget about it", "cancel", "don't build", "do not build", "not now", "no thanks", "stop"];
+    gone.iter().any(|w| t.contains(&format!(" {w} ")) && t.replacen(&format!(" {w} "), " ", 1).split_whitespace().all(|x| REST.contains(&x)))
 }
 
 /// They want it made without being asked first.
@@ -1964,12 +2042,14 @@ fn no_questions(t: &str) -> bool {
 
 /// What came of it, in the app's words and not the model's: only what was
 /// really built and tried.
-fn report(p: &Project, change: u32, stopped: bool, opens: bool) -> String {
+fn report(p: &Project, change: u32, stopped: bool, opens: bool, trouble: Option<&str>) -> String {
     let mine: Vec<&Piece> = p.pieces.iter().filter(|x| x.change == change).collect();
     let of = |s: State| mine.iter().filter(|x| x.state == s).map(|x| format!("- {}", x.title)).collect::<Vec<_>>();
     let (done, shaky, out, todo) = (of(State::Done), of(State::Shaky), of(State::LeftOut), of(State::Todo));
     let mut s = String::new();
-    if stopped {
+    if let Some(e) = trouble {
+        s.push_str(&format!("**{} is made, but it couldn't be put together for you.** {e} Nothing is lost: say \u{201c}carry on building\u{201d} to try that again.\n", p.name));
+    } else if stopped {
         s.push_str(&format!("**Stopped.** {} of {} pieces of {} are done and kept.{} Say \u{201c}carry on building\u{201d} whenever you like.\n", mine.len() - todo.len(), mine.len(), p.name, if opens { " It opens with what is there so far." } else { "" }));
     } else if done.is_empty() && shaky.is_empty() {
         s.push_str(&format!("**{} couldn't be made.** {}\n", if change == 0 { p.name.clone() } else { "This change".into() }, if change == 0 { "Nothing the model wrote worked. Try asking for less at first, then adding to it, or pick a bigger model." } else { "The app is as it was before." }));
@@ -1987,6 +2067,9 @@ fn report(p: &Project, change: u32, stopped: bool, opens: bool) -> String {
     }
     if opens && p.kind == Kind::Own && mine.iter().any(|x| matches!(x.state, State::Done | State::Shaky)) {
         s.push_str(&own::words(p));
+    }
+    if !p.aside.is_empty() {
+        s.push_str(&format!("\n\n{}", p.aside.trim()));
     }
     if opens && !stopped {
         s.push_str(match p.kind {
@@ -2026,13 +2109,24 @@ fn meant(home: &Path, chat: &str, name: &str) -> Option<Project> {
     if let Some(p) = own::begin(home, name) {
         return Some(p);
     }
-    all.iter().find(|p| !chat.is_empty() && p.chat == chat).or(if all.len() == 1 { all.first() } else { None }).cloned()
+    all.iter().find(|p| !chat.is_empty() && p.chat == chat).or(if all.len() == 1 { all.first().filter(|p| could_be(&p.name, name)) } else { None }).cloned()
+}
+
+/// Could the only app there is be the one they mean? Not when they call it
+/// something else altogether: then it's asked, never changed.
+fn could_be(app: &str, said: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !["the", "my", "a", "an", "app", "apps", "it", "its", "this", "that", "one", "program", "application", "last", "first", "only", "new", "forge"].contains(w)).map(str::to_string).collect::<Vec<_>>();
+    let (a, s) = (words(app), words(said));
+    let stem = |w: &str| w.chars().take(4).collect::<String>();
+    a.is_empty() || s.is_empty() || s.iter().any(|x| a.iter().any(|y| stem(x) == stem(y)))
 }
 
 /// "Carry on building", "keep going": no new ask.
 fn just_on(t: &str) -> bool {
-    let t = t.trim().to_lowercase();
-    t.split_whitespace().count() <= 8 && ["carry on", "keep going", "keep building", "go on", "continue", "resume", "finish it", "finish the app", "finish building"].iter().any(|w| t.contains(w))
+    let t = t.trim().to_lowercase().replace('\u{2019}', "'");
+    // "Add a resume button" is a wish.
+    let wish = t.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| ["a", "an", "add", "change", "make", "button", "should", "fix", "remove", "when", "instead", "but", "let", "doesn't", "isn't", "won't", "can't"].contains(&w));
+    !wish && t.split_whitespace().count() <= 8 && ["carry on", "keep going", "keep building", "go on", "continue", "resume", "finish it", "finish the app", "finish building"].iter().any(|w| t.contains(w))
 }
 
 /// Does this message ask for an app big enough for the builder, or go on
@@ -2040,7 +2134,7 @@ fn just_on(t: &str) -> bool {
 pub fn wants(home: &Path, chat: &str, text: &str) -> bool {
     let t = format!(" {} ", text.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
-    if just_on(text) && projects(home).iter().any(|p| p.chat == chat && p.unfinished()) {
+    if just_on(text) && projects(home).iter().any(|p| p.chat == chat && p.goes_on()) {
         return true;
     }
     if has(&[" add ", " change ", " fix ", " make ", " remove ", " update ", " put ", " show ", " move ", " rename ", " should ", " doesn't ", " isn't "]) && (!own_name(home, text).is_empty() || !made_name(home, text).is_empty()) {
@@ -2151,7 +2245,7 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
 
 /// The app of this chat whose building was broken off.
 fn half(home: &Path, chat: &crate::localai::Chat) -> Option<Project> {
-    projects(home).into_iter().find(|p| !chat.id.is_empty() && p.chat == chat.id && !p.waiting() && p.unfinished())
+    projects(home).into_iter().find(|p| !chat.id.is_empty() && p.chat == chat.id && !p.waiting() && p.goes_on())
 }
 
 /// Continue was pressed under an answer that was building: it builds on.
@@ -2243,7 +2337,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     if act == "new" && there.as_ref().is_some_and(|p| p.kind == Kind::Own && same_name(&p.from, &named)) {
         act = "change".into();
     }
-    if just_on(&newest) && there.as_ref().is_some_and(|p| p.unfinished()) {
+    if just_on(&newest) && there.as_ref().is_some_and(|p| p.goes_on()) {
         act = "carry_on".into();
     }
     // Asked for in the words of a page or a file, not the person's own.
@@ -2259,16 +2353,16 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     if !outside && !what.is_empty() && own.len() > 1 && !ask.contains(&what) {
         ask.push_str(&format!("\n\n(In short: {})", what.chars().take(2000).collect::<String>()));
     }
-    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new() };
+    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new(), said: String::new() };
     let done = |p: &mut Project, r: Result<(), String>, change: u32, w: &mut Work| -> Outcome {
         if let Err(e) = r {
             return Outcome { result: json!({ "error": e, "note": "What was done so far is kept. The person can say carry on building." }), words: "The build ended early".into(), file: None };
         }
         w.say("Putting the app together\u{2026}");
-        let to = hand_over(w.home, p);
-        let said = report(p, change, p.unfinished(), to.is_ok());
+        let (to, trouble) = w.beat(|home, _| give(home, p));
+        let said = report(p, change, p.unfinished(), to.is_some(), trouble.as_deref());
         ctx.trail.borrow_mut().last_words = Some(said.clone());
-        Outcome { result: json!({ "report": said }), words: String::new(), file: to.ok().map(|t| t.display().to_string()) }
+        Outcome { result: json!({ "report": said }), words: String::new(), file: to.map(|t| t.display().to_string()) }
     };
     let failed = |e: &str| if e == "stopped" { no("The person stopped this.", "Stopped") } else { no(e, "Couldn't plan the app") };
     let say = |t: String| {
@@ -2303,7 +2397,9 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     // Still being talked over: the person's own message is the answer.
     if let Some(mut p) = talked {
         if calls_off(&newest) {
-            delete(ctx.home, &p.id);
+            if let Err(e) = delete(ctx.home, &p.id) {
+                return no(&e, "Couldn't call it off");
+            }
             return say("All right, I won't build it.".into());
         }
         if p.stage == Stage::Plan && yes(&newest) {
@@ -2327,10 +2423,11 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
             let Some(_turn) = Turn::take(ctx.home, &p.id) else { return no("This app is being built right now.", "It's being built right now") };
             match go_back(ctx.home, &p, args["point"].as_u64().filter(|n| *n > 0).map(|n| n as u32)) {
                 Ok((mut p, to)) => {
-                    let made = hand_over(ctx.home, &mut p);
-                    let more = if p.unfinished() { " Say \u{201c}carry on building\u{201d} to make the pieces after it again." } else { "" };
+                    w.say("Putting the app together\u{2026}");
+                    let (made, trouble) = w.beat(|home, _| give(home, &mut p));
+                    let more = if let Some(e) = trouble { format!("\n\nBut it couldn't be put together for you: {e} Say \u{201c}carry on building\u{201d} to try that again.") } else if p.unfinished() { " Say \u{201c}carry on building\u{201d} to make the pieces after it again.".into() } else { p.aside.clone() };
                     ctx.trail.borrow_mut().last_words = Some(format!("**{} is back to how it was at \u{201c}{to}\u{201d}.** What you entered in it is still there, and you can undo this too.{more}", p.name));
-                    Outcome { result: json!({ "undone": true }), words: format!("Took {} back to \u{201c}{to}\u{201d}", p.name), file: made.ok().map(|t| t.display().to_string()) }
+                    Outcome { result: json!({ "undone": true }), words: format!("Took {} back to \u{201c}{to}\u{201d}", p.name), file: made.map(|t| t.display().to_string()) }
                 }
                 Err(e) => no(&e, "Nothing to take back"),
             }
@@ -2345,13 +2442,13 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         }
         ("carry_on", Some(mut p)) => {
             let Some(_turn) = Turn::take(ctx.home, &p.id) else { return no("This app is being built right now.", "It's being built right now") };
-            if !p.unfinished() {
+            if !p.goes_on() {
                 return no(&format!("{} is finished: there is nothing to carry on with. Ask the person what should change.", p.name), "Nothing left to build");
             }
             if let Err(e) = as_now(ctx.home, &p) {
                 return no(&e, "Couldn't carry on");
             }
-            let change = p.pieces.iter().find(|x| x.state == State::Todo).map_or(0, |x| x.change);
+            let change = p.pieces.iter().find(|x| x.state == State::Todo).or(p.pieces.last()).map_or(0, |x| x.change);
             w.note(format!("Carrying on with {}: {} of {} pieces are done", p.name, p.pieces.len() - p.count(State::Todo), p.pieces.len()));
             let r = w.build(&mut p);
             done(&mut p, r, change, &mut w)
