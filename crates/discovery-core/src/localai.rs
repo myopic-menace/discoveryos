@@ -2415,7 +2415,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
-    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && !crate::localai_build::wants(home, chat_id, &m.text) && load_prefs(home).tool_on("fix") {
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && crate::localai_build::nudge(home, chat_id, &m.text).is_none() && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);

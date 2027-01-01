@@ -698,5 +698,32 @@ fn what_is_plain_goes_straight_to_forge() {
     p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
     keep(&home, &mut p, None).unwrap();
     assert_eq!(act(&["a", "carry on building"]).as_deref(), Some("carry_on"));
+    // A change, right after it was handed over or by its name.
+    p.pieces[0].state = State::Done;
+    keep(&home, &mut p, None).unwrap();
+    let after = |t: &str| {
+        let mut c = chat(&["a", "", t]);
+        (c.msgs[1].user, c.msgs[1].text) = (false, "**Plants is ready.** Waters them.".into());
+        at_once(&home, &c).map(|v| v["action"].as_str().unwrap().to_string())
+    };
+    for t in ["can you also show when I last watered each one?", "make the text bigger", "Thanks! Now add a place for notes", "the list should start with the driest one", "I want to change the green to blue"] {
+        assert_eq!(after(t).as_deref(), Some("change"), "{t}");
+    }
+    assert_eq!(after("undo that").as_deref(), Some("undo"));
+    for t in ["thank you so much", "what should I give a fern?", "make me a poster about ferns", "how do I open it?", "show me the weather for tomorrow"] {
+        assert_eq!(after(t), None, "{t}");
+    }
+    assert_eq!(act(&["add a photo of each plant to Plants"]).as_deref(), Some("change"));
+    assert_eq!(act(&["add a photo of each one to my holiday page"]), None);
+    assert!(nudge(&home, "c1", "make the buttons bigger").is_some_and(|n| n == CHANGE) && nudge(&home, "c2", "make the buttons bigger").is_none());
     let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_question_is_never_cut_in_the_middle() {
+    let q = |s: &str| question(s, "a plant app");
+    assert_eq!(q("How do you add a plant? (pick it, photograph it, type a"), "How do you add a plant? (pick it, photograph it)");
+    assert_eq!(q("How do you add a plant? (pick it, phot"), "How do you add a plant?");
+    assert_eq!(q("How do you add a plant? (pick it, type it)"), "How do you add a plant? (pick it, type it)");
+    assert!(q(&"How do you add it, by hand? ".repeat(30)).ends_with(['.', '?']));
 }
