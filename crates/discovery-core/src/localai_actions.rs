@@ -376,6 +376,14 @@ pub fn meant_by(home: &Path, g: &crate::ai::Guard, guess: &Path, to_change: bool
     found
 }
 
+/// The one file with this very name but for its spaces, dashes and big
+/// letters: "The_Salt_Road.pdf" for "The Salt Road.pdf".
+pub fn same_but_written_otherwise(like: &[PathBuf], guess: &Path) -> Option<PathBuf> {
+    let plain = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>()).unwrap_or_default();
+    let mut same = like.iter().filter(|p| plain(p) == plain(guess));
+    same.next().filter(|_| same.next().is_none()).cloned()
+}
+
 /// How many lines a new text would take out of a file, when that can't be
 /// what was asked: any at all when something is only to be added, or more
 /// than half of them.

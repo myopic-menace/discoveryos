@@ -1481,8 +1481,9 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
 
 /// A document in a shared folder, by way of the program that can read it.
 fn read_document_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
-    match g.existing(asked, ctx.home) {
-        Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
+    let there = g.existing(asked, ctx.home).or_else(|e| crate::localai_actions::same_but_written_otherwise(&crate::localai_actions::meant_by(ctx.home, g, Path::new(asked), false), Path::new(asked)).ok_or(e));
+    match there {
+        Ok(p) => match ctx.cache.shared(ctx.home, &p.to_string_lossy(), ctx.stop) {
             Ok(t) => {
                 let mut o = read_on(ctx, &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &t, args);
                 o.result["path"] = json!(p.display().to_string());
@@ -3246,6 +3247,7 @@ mod tests {
         let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         let r = run(&ctx, "read_file", &json!({ "path": f.display().to_string() })).result;
+        assert!(run(&ctx, "read_file", &json!({ "path": "Documents/dishwasher.docx" })).result["text"].as_str().is_some_and(|t| t.contains("CD6")));
         let t = r["text"].as_str().unwrap_or_else(|| panic!("{r}"));
         assert!(t.contains("CD6-44817") && t.contains("| Door | 40 |"), "{t}");
         let _ = std::fs::remove_dir_all(&home);
