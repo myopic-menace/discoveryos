@@ -1184,7 +1184,18 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
             return Err(format!("{n} was dropped into this chat, it isn't in the person's folders. Nothing was laid out. Call edit_file with the name {n} and the changes: they get the changed file right away, with no plan."));
         }
     }
-    if let Err((why, unread)) = crate::localai_actions::check(ctx.home, p, &seen) {
+    let moved: Vec<String> = p.steps.iter().filter(|s| s.action == "move").map(|s| crate::ai::meant(ctx.home, &s.path)).filter(|f| f.exists()).map(|f| f.display().to_string()).collect();
+    let checked = crate::localai_actions::check(ctx.home, p, &seen);
+    // A plan sent again after something was wrong with it, with fewer files
+    // than before: small models drop the step that was refused.
+    let mut gone: Vec<String> = ctx.trail.borrow().done.keys().filter_map(|k| k.strip_prefix("to move ")).filter(|f| !moved.iter().any(|m| m == f)).map(|f| name(Path::new(f))).collect();
+    gone.sort();
+    if checked.is_err() {
+        ctx.trail.borrow_mut().done.extend(moved.iter().map(|f| (format!("to move {f}"), Value::Null)));
+    } else if !gone.is_empty() && first("fewer files".into()) {
+        return Err(format!("The plan you sent before also moved {}, and this one leaves {} out. Nothing was laid out yet. If the person asked for {0}, call propose_plan again with every step: these and the ones it has now. If not, send this plan again as it is.", gone.join(", "), if gone.len() == 1 { "it" } else { "them" }));
+    }
+    if let Err((why, unread)) = checked {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
         return Err(match text_of(&f).filter(|t| t.len() <= 8_000) {
@@ -3125,6 +3136,57 @@ mod tests {
         for name in ["dice", "calculate"] {
             assert_eq!(t.iter().filter(|t| t.name == name).count(), 1, "{name}");
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A Word file in a shared folder came back as "not a text file", and the
+    /// answer was that it couldn't be read.
+    #[test]
+    fn a_word_file_in_a_shared_folder_is_read() {
+        if !crate::office::available() {
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("discovery-tools-word-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"] }).to_string()).unwrap();
+        let f = home.join("Documents/Dishwasher.docx");
+        std::fs::write(&f, crate::localai_doc::docx("Dishwasher", &crate::localai_doc::read("# Dishwasher\n\nSerial number CD6-44817.\n\n| Part | Price |\n|---|---|\n| Door | 40 |\n| Pump | 25 |\n"), true, &|_| None)).unwrap();
+        let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let r = run(&ctx, "read_file", &json!({ "path": f.display().to_string() })).result;
+        let t = r["text"].as_str().unwrap_or_else(|| panic!("{r}"));
+        assert!(t.contains("CD6-44817") && t.contains("| Door | 40 |"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// "The invoices into Documents/Invoices and the photos into a Photos
+    /// folder inside Downloads": the Photos folder was put beside Downloads,
+    /// refused, and the next plan left the photos out without a word.
+    #[test]
+    fn a_plan_put_right_keeps_every_file() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-fewer-{}", std::process::id()));
+        for d in [".config/discovery", "Documents", "Downloads"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        for f in ["a.pdf", "b.jpg", "c.jpg"] {
+            std::fs::write(home.join("Downloads").join(f), f).unwrap();
+        }
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents", "Downloads"], "edit": true }).to_string()).unwrap();
+        let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let at = |p: &str| home.join(p).display().to_string();
+        let step = |f: &str, to: &str| json!({ "action": "move", "path": at(&format!("Downloads/{f}")), "to": at(to) });
+        let plan = |steps: Vec<Value>| run(&ctx, "propose_plan", &json!({ "summary": "s", "steps": steps })).result;
+        let e = plan(vec![step("a.pdf", "Documents/Invoices/"), step("b.jpg", "Photos/"), step("c.jpg", "Photos/")]);
+        let e = e["error"].as_str().unwrap();
+        assert!(e.contains(&at("Downloads/Photos")) && e.contains(&at("Documents")), "{e}");
+        let fewer = vec![step("a.pdf", "Documents/Invoices/")];
+        let e = plan(fewer.clone());
+        assert!(e["error"].as_str().unwrap().contains("b.jpg, c.jpg"), "{e}");
+        // Sent again as it is, it's what was wanted.
+        assert_eq!(plan(fewer)["waiting_for_ok"], true);
+        assert_eq!(plan(vec![step("a.pdf", "Documents/Invoices/"), step("b.jpg", "Downloads/Photos/"), step("c.jpg", "Downloads/Photos/")])["waiting_for_ok"], true);
         let _ = std::fs::remove_dir_all(&home);
     }
 

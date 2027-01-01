@@ -270,7 +270,17 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
     let may = |path: &str| -> Result<(), String> {
         let full = crate::ai::meant(home, path);
         let first = full.ancestors().take_while(|p| !p.exists()).last().unwrap_or(&full).to_path_buf();
-        g.writable(&first.to_string_lossy(), home).map(|_| ())
+        g.writable(&first.to_string_lossy(), home).map(|_| ()).map_err(|e| {
+            // "Outside" alone made models drop the step, and the files it was
+            // for stayed behind unsaid. So: where it may be instead.
+            let from = p.steps.iter().filter(|s| s.action == "move").map(|s| crate::ai::meant(home, &s.path)).filter(|f| f.exists()).filter_map(|f| f.parent().map(Path::to_path_buf)).find(|d| g.writable(&d.join("x").to_string_lossy(), home).is_ok());
+            let places: Vec<String> = ai.editable().iter().map(|f| crate::ai::under(home, f).display().to_string()).take(12).collect();
+            if !e.contains("outside the folders") || places.is_empty() {
+                return e;
+            }
+            let such = from.map(|d| format!(", for example {}", d.join(name(&first)).display())).unwrap_or_default();
+            format!("{e} It has to be inside one of these: {}{such}. Nothing was laid out. Send the whole plan again with that put right, and leave none of the other steps out.", places.join(", "))
+        })
     };
     for s in &p.steps {
         let full = crate::ai::meant(home, &s.path);

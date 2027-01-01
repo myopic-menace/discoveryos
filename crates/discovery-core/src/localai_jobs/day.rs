@@ -197,6 +197,27 @@ pub(super) const JOBS: &[Job] = &[
         w.extend(in_made(&b, "pptx", &["volunteer", "compost", "312", "58"], &["snails"]));
         w
     }),
+    ("day-bank-statement", |s| {
+        // Paid out, paid in and what is left: three columns with gaps.
+        let rows: [(&str, &str, i64, i64); 22] = [
+            ("1 Dec", "Rent Hillside Homes", 84000, 0), ("2 Dec", "Green Grocer", 4315, 0), ("3 Dec", "Tram card", 5900, 0), ("4 Dec", "Salary Northwind Ltd", 0, 231550), ("5 Dec", "Bakery Lindt", 875, 0),
+            ("6 Dec", "Electricity", 7120, 0), ("8 Dec", "Green Grocer", 6240, 0), ("9 Dec", "Refund Shoe Barn", 0, 4999), ("10 Dec", "Gym", 2990, 0), ("11 Dec", "Cinema", 2450, 0), ("12 Dec", "Green Grocer", 3885, 0),
+            ("13 Dec", "Phone", 1999, 0), ("15 Dec", "Dentist", 11000, 0), ("16 Dec", "Bakery Lindt", 1230, 0), ("17 Dec", "Gift from Aunt May", 0, 10000), ("18 Dec", "Toy shop", 5475, 0), ("19 Dec", "Green Grocer", 9160, 0),
+            ("20 Dec", "Train tickets", 7800, 0), ("22 Dec", "Bookshop", 3420, 0), ("23 Dec", "Green Grocer", 12745, 0), ("29 Dec", "Pharmacy", 1865, 0), ("30 Dec", "Water", 3310, 0),
+        ];
+        let money = |x: i64| if x == 0 { String::new() } else { format!("{}.{:02}", x / 100, x % 100) };
+        let (mut left, mut body) = (120_000i64, String::new());
+        for (d, w, out, inn) in rows {
+            left += inn - out;
+            body.push_str(&format!("<tr><td>{d}</td><td>{w}</td><td align=right>{}</td><td align=right>{}</td><td align=right>{}</td></tr>", money(out), money(inn), money(left)));
+        }
+        let f = s.office("Documents/Statement December.pdf", &format!("<html><body><h2>Account statement, December 2026</h2><p>Opening balance 1200.00</p><table width=100%><tr><th align=left>Date</th><th align=left>Description</th><th align=right>Paid out</th><th align=right>Paid in</th><th align=right>Balance</th></tr>{body}</table></body></html>"));
+        let (out, inn) = rows.iter().fold((0, 0), |a, r| (a.0 + r.2, a.1 + r.3));
+        let shop: i64 = rows.iter().filter(|r| r.1 == "Green Grocer").map(|r| r.2).sum();
+        let a = s.ask_with("How much went out in December and how much came in?", &[f]);
+        let b = s.ask("And how much of that went to Green Grocer?");
+        [must(&a.text, &[&money(out), &money(inn)]), must(&b.text, &[&money(shop)])].concat()
+    }),
     ("day-word-change", |s| {
         let f = s.office("Documents/Invitation.docx", "<html><body><h1>Summer party at the boathouse</h1><p>Dear neighbors,</p><p>we'd love to see you on <b>Saturday, 19 June 2027</b> from 16:00 at the boathouse on Quay Road.</p><ul><li>Bring a salad or a cake</li><li>Drinks are there</li><li>Children are welcome</li></ul><p>Please tell Ruth by 10 June whether you are coming: 555-0188.</p><p>Ruth and Bela</p></body></html>");
         let g = s.ask_with("The party moves to Sunday, 20 June, and starts at 15:00. Also add that dogs have to stay at home. Give me the changed invitation as a Word file.", &[f]);

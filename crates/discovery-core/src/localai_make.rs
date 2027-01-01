@@ -617,7 +617,14 @@ pub fn app_of(home: &Path, page: &Path) -> Result<PathBuf, String> {
 /// Change a file with find-and-replace. A file from an earlier answer (or
 /// one the person dropped in) is left as it was: the change is a new version.
 pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made, String> {
-    let from = find(ctx, name)?;
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    let called = new_name(&asked);
+    // "Call it \"Our new kitchen\"": models ask for the file under the name it
+    // is yet to get.
+    let from = find(ctx, name).or_else(|e| {
+        let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if called.as_ref().is_some_and(|c| c.to_lowercase() == stem) { find(ctx, "") } else { Err(e) }
+    })?;
     // The first change of this answer made plan-v2; the next one still says
     // "plan". Made to the old one, each change would lose the one before.
     let from = version_of(&from, ctx.trail.borrow().made.iter().map(|m| m.0.as_path())).unwrap_or(from);
@@ -627,7 +634,6 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         return Err("Say what to change: a list of find and replace.".into());
     }
     let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
-    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     // The table was put into commas when it was saved; the model still has
     // it as it typed it.
     let plain = sheet && !text.contains('|') && !text.contains("  ");
@@ -679,11 +685,51 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut to = dir.join(next_version(&name_of(&from)));
+    let mut to = match called {
+        Some(c) => unique(&dir.join(safe_name(&format!("{c}.{}", ext_of(&name_of(&from)))))),
+        None => dir.join(next_version(&name_of(&from))),
+    };
     while to.exists() {
         to = dir.join(next_version(&name_of(&to)));
     }
     write(ctx, &to, &text, None).map(with)
+}
+
+/// The name the person wants the file to have from now on, when they say one
+/// in quotes: a heading changed alone left "renovation_details-v2.docx", while
+/// the answer spoke of "Our new kitchen.docx".
+fn new_name(asked: &str) -> Option<String> {
+    let low = asked.to_lowercase().replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"").replace(['\u{2018}', '\u{2019}'], "'");
+    let plain = asked.replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"").replace(['\u{2018}', '\u{2019}'], "'");
+    if low.len() != plain.len() {
+        return None;
+    }
+    let at = ["call it ", "call the file ", "call this ", "name it ", "name the file ", "rename it to ", "rename it ", "rename the file to ", "rename this to ", "save it as "].iter().filter_map(|w| low.find(w).filter(|i| !low[..*i].chars().next_back().is_some_and(char::is_alphanumeric)).map(|i| (i, usize::MAX - i - w.len()))).min().map(|(_, e)| usize::MAX - e)?;
+    let rest = plain.get(at..)?;
+    let q = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    // An apostrophe within a word doesn't end it: 'Dana's list'.
+    let c: Vec<char> = rest.chars().skip(1).collect();
+    let end = (0..c.len()).find(|&i| c[i] == q && !c.get(i + 1).is_some_and(|n| n.is_alphanumeric()))?;
+    let said: String = c[..end].iter().collect();
+    let said = said.trim().trim_end_matches(['.', ',', '!', '?']);
+    let said = said.rsplit_once('.').filter(|(s, e)| !s.is_empty() && (2..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())).map_or(said, |(s, _)| s);
+    (said.chars().filter(|c| c.is_alphanumeric()).count() > 1 && said.chars().count() <= 80).then(|| said.to_string())
+}
+
+#[test]
+fn the_name_asked_for_is_the_files() {
+    for (t, want) in [
+        ("Call it \"Our new kitchen\" and add that she can stay.", Some("Our new kitchen")),
+        ("please rename it to \u{201c}Budget 2027.xlsx\u{201d}", Some("Budget 2027")),
+        ("Name it 'Dana's list', thanks", Some("Dana's list")),
+        ("Call it a day and make the heading blue", None),
+        ("They recall it \"well\"", None),
+        ("Change \"red\" to \"blue\"", None),
+        ("call it \"", None),
+        ("\u{130}call it \"x y\"", None),
+    ] {
+        assert_eq!(new_name(t).as_deref(), want, "{t}");
+    }
 }
 
 /// A table without the one row that starts with these cells.
@@ -1356,6 +1402,14 @@ mod tests {
             assert!(c.path.ends_with("talk-v2.pptx") && made.exists());
             assert!(edit(&later, "nope.pptx", &[("a".into(), "b".into())]).unwrap_err().contains("talk"));
             assert!(look_in(&later, "", "second", 0).unwrap()["text"].as_str().unwrap().contains("# Second"));
+            // "Call it …" names the file as well, under its old name or the new.
+            chat.msgs.push(localai::Msg { user: true, text: "Call it \u{201c}Our talk\u{201d} please".into(), ..Default::default() });
+            for asked in ["talk.pptx", "Our talk.pptx"] {
+                let named = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+                let d = edit(&named, asked, &[("# Hello".into(), "# Our talk".into())]).unwrap();
+                assert!(name_of(&d.path).starts_with("Our talk") && d.path.ends_with(name_of(&d.path)), "{:?}", d.path);
+                assert!(edit(&named, "nope.pptx", &[("a".into(), "b".into())]).is_err());
+            }
         });
     }
 
