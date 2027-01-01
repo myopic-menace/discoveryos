@@ -168,7 +168,7 @@ fn address(file: &str) -> String {
 /// Open a made page like an app: in a window of its own where the browser
 /// can, else as a page. What it keeps is the same either way.
 pub fn page(file: &str) {
-    let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+    let quiet = |c: &mut Command| discovery_core::util::let_go(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).is_some();
     let said = |c: &mut Command| c.stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let browser = said(Command::new("xdg-settings").args(["get", "default-web-browser"])).filter(|b| b.ends_with(".desktop") && !b.contains('/'));
     let home = std::env::var("HOME").unwrap_or_default();
