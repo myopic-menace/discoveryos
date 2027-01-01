@@ -661,7 +661,7 @@ impl App {
         if s.paused && !s.needs.is_empty() {
             col = col.push(body(s.needs.clone()));
         } else if s.paused {
-            col = col.push(small("Paused, because you took the mouse, pressed Pause or called this window up. Go ahead carries on from where things are now."));
+            col = col.push(small("Paused. Go ahead carries on from where things are now."));
         } else if s.to_start {
             col = col.push(small("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it."));
         } else if let Some(st) = &s.waiting {
@@ -685,7 +685,7 @@ impl App {
         let col = column![
             bold("Let Local AI use the computer?"),
             small("It looks at your screen and clicks and types in your apps when you ask. It checks with you before anything that can't be undone."),
-            ui::ending(vec![go("Turn it on", Some(Msg::ComputerOn))]),
+            ui::ending(vec![quiet("Not now", Some(Msg::ComputerNotNow)), go("Turn it on", Some(Msg::ComputerOn))]),
         ].spacing(8);
         Some(card(col).max_width(620).into())
     }

@@ -370,13 +370,15 @@ impl App {
             "computer" | "terminal" => {
                 let every = p.check_every_step;
                 let ask = row![seg(!every, "What can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
-                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me before", "Shared by using the computer and running commands. When it can't tell whether a step can be undone, it asks.", None), Item::Row(ask.into())];
+                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me before", "Counts for using the computer and for running commands", Some(ask.into()))];
                 if k == "computer" {
                     let (best, why) = pc::suited_here();
+                    // By the names the model list shows.
+                    let called = |id: &str| self.models.iter().find(|m| m.id == id).map_or_else(|| { let (n, s) = ai::friendly(id, ""); format!("{n} {s}").trim().to_string() }, |m| m.label());
                     let model_row = match pc::eyes_model(&self.home) {
-                        Some(m) if m.starts_with(best) => self.item(format!("Sees the screen with {m}"), why, None),
-                        Some(m) => self.item(format!("Sees the screen with {m}"), format!("{best} suits this computer better: {why}"), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
-                        None => self.item("Needs a model that sees pictures", format!("{best} suits this computer: {why}"), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
+                        Some(m) if m.starts_with(best) => self.item(format!("Sees the screen with {}", called(&m)), why, None),
+                        Some(m) => self.item(format!("Sees the screen with {}", called(&m)), format!("{} suits this computer better: {why}", called(best)), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
+                        None => self.item("Needs a model that sees pictures", format!("{} suits this computer: {why}", called(best)), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
                     };
                     rows.push(model_row);
                     // A bigger model leads long jobs, where there is room for one.
@@ -393,18 +395,20 @@ impl App {
                     }
                 }
                 if k == "computer" {
-                    rows.push(switch("Listen while it works", if voice::ready(&self.home) { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change, as it goes" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, !p.computer_deaf, Some(Msg::ComputerListens)));
+                    // Nothing listens without the voice add-on, so it doesn't show as on.
+                    let hears = voice::ready(&self.home);
+                    rows.push(switch("Listen while it works", if hears { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, hears && !p.computer_deaf, hears.then_some(Msg::ComputerListens)));
                 }
                 if k == "computer" {
-                    rows.push(self.item("See the screen", "COSMIC asks once whether apps may take screenshots. If that was turned down, it asks again.", Some(btn("Ask again", Some(Msg::SeeScreen)))));
+                    rows.push(self.item("See the screen", "If you turned down COSMIC's question about screenshots, have it ask again", Some(btn("Ask again", Some(Msg::SeeScreen)))));
                 }
                 if k == "computer" {
-                    rows.push(switch("Icon in the panel", "Give it a job, see what it's doing, answer it and stop it from there, also with its window closed", panel::icon_is_in(&self.home), Some(Msg::PanelIcon)));
+                    rows.push(switch("Icon in the panel", "Give it a job, answer it or stop it from there, also with its window closed", panel::icon_is_in(&self.home), Some(Msg::PanelIcon)));
                 }
                 rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
                 c = c.push(section("", rows));
                 c = c.push(body(if k == "computer" {
-                    "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."
+                    "Pictures of your screen stay on this computer. It never types passwords or codes, and nothing it reads on a page or in mail can give it orders."
                 } else {
                     "Commands that only look (like how full the drive is) run straight away; anything that changes something waits for your OK on a card. It never runs administrator commands: those you type yourself, with your own password."
                 }));

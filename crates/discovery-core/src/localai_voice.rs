@@ -580,6 +580,7 @@ pub fn speakable(md: &str) -> String {
     let mut out = String::new();
     let mut in_code = false;
     let mut said_code = false;
+    let mut in_table = false;
     for line in md.lines() {
         let t = line.trim();
         if t.starts_with("```") {
@@ -590,7 +591,14 @@ pub fn speakable(md: &str) -> String {
             }
             continue;
         }
-        if in_code || t.starts_with('|') || t.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')) && !t.is_empty() {
+        // A table read aloud is a jumble, and passing it over in silence
+        // leaves an answer that is one without a word.
+        let table = !in_code && t.starts_with('|');
+        if table && !in_table {
+            out.push_str("There's a table in the chat. ");
+        }
+        in_table = table;
+        if in_code || table || t.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')) && !t.is_empty() {
             continue;
         }
         let t = t.trim_start_matches(['#', '>', ' ']);
@@ -615,7 +623,8 @@ pub fn speakable(md: &str) -> String {
             }
         }
         s.push_str(rest);
-        let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#')).collect();
+        let s = s.split_whitespace().map(site_only).filter(|w| !w.chars().all(picture_sign)).collect::<Vec<_>>().join(" ");
+        let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#') && !picture_sign(*c)).collect();
         let s = s.trim();
         if s.is_empty() {
             continue;
@@ -627,6 +636,21 @@ pub fn speakable(md: &str) -> String {
         out.push(' ');
     }
     out.trim().to_string()
+}
+
+/// A web address as people say it, "example.com", not letter by letter to
+/// its end.
+fn site_only(word: &str) -> String {
+    let Some(i) = word.find("https://").or_else(|| word.find("http://")) else { return word.to_string() };
+    let rest = word[i..].split_once("://").map_or("", |x| x.1);
+    let site = rest.split(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace() || ")>,;!\"'".contains(c)).next().unwrap_or("");
+    let end: String = word.trim_end().chars().rev().take_while(|c| ").,;:!?>\"'".contains(*c)).collect::<Vec<_>>().into_iter().rev().filter(|c| *c != '>').collect();
+    format!("{}{}{}", word[..i].trim_end_matches('<'), site.trim_start_matches("www.").trim_end_matches(['.', ':']), end)
+}
+
+/// Emoji and the like: the voice would say their long names.
+fn picture_sign(c: char) -> bool {
+    matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
 }
 
 /// Cut text into whole sentences to say, keeping what isn't finished yet.
@@ -883,6 +907,8 @@ mod tests {
         let md = "## Planting\nStart **tomatoes** in [late March](https://x.org).\n\n- Keep them warm\n- Light\n\n```python\nprint(1)\n```\n| a | b |\n|---|---|";
         assert_eq!(speakable("That is $340 \\times 3 = 1{,}020$, or $x^2$."), "That is 340 times 3 = 1,020, or x squared.");
         assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
+        assert_eq!(speakable("Two:\n| a | b |\n|---|---|\n| 1 | 2 |\nDone."), "Two: There's a table in the chat. Done.");
+        assert_eq!(speakable("See https://www.example.com/a/b?c=1, or (http://plums.org/x). \u{1f600} Nice \u{2705}"), "See example.com, or (plums.org). Nice.");
         assert_eq!(speakable(md), "Planting. Start tomatoes in late March. Keep them warm. Light. I've put the code in the chat.");
     }
 

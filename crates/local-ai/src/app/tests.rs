@@ -279,6 +279,8 @@ fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
     a.chat.msgs = vec![Turn::ask("Click the Save button on my screen"), Turn { user: false, text: "It is off.".into(), ..Default::default() }];
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     let _ = a.step(Msg::Engine(Event::Done(None)));
+    let _ = a.step(Msg::ComputerNotNow);
+    assert!(a.offer_card().is_none() && !a.prefs.computer);
     let _ = a.step(Msg::ComputerOn);
     assert!(a.prefs.computer && a.offer_card().is_none());
     let _ = std::fs::remove_dir_all(&a.home);

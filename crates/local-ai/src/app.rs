@@ -527,6 +527,7 @@ pub enum Msg {
     /// "can it see the screen?" for using the computer.
     ComputerSays(String),
     ComputerOn,
+    ComputerNotNow,
     SeeScreen,
     /// The person's answer on the computer card: go ahead, or stop.
     Computer(bool),
@@ -3819,6 +3820,7 @@ impl App {
                     self.notice = Some(w);
                 }
             }
+            Msg::ComputerNotNow => self.offer_computer = false,
             Msg::ComputerOn => {
                 self.offer_computer = false;
                 let on = self.update(Msg::PrefTool("computer", true));
