@@ -4045,6 +4045,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         emit(Event::Text(text.clone()));
                     }
                     calls.push(json!({ "function": { "name": "edit_file", "arguments": args } }));
+                } else if let Some(args) = Some(n).filter(|n| *n == NotDone::When("schedule_job")).and_then(|_| tools::said_change(ctx)) {
+                    emit(Event::TakeBack(text.clone()));
+                    text.clear();
+                    calls.push(json!({ "function": { "name": "schedule_job", "arguments": args } }));
                 } else if !told_undone {
                     told_undone = true;
                     wanted.extend(n.group().filter(|g| !wanted.contains(g)));
