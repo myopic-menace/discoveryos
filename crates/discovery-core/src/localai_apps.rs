@@ -316,6 +316,9 @@ const POLITE: [&str; 25] = [
     "help me ", "please ", "hey ", "ok ", "okay ", "now ", "then ", "and ", "also ", "next ", "first ", "just ", "can you ", "could you ", "would you ", "will you ", "local ai ", "i want you to ", "i need you to ", "i'd like you to ", "id like you to ", "go ahead and ", "try to ", "use my computer to ", "use the computer to ",
 ];
 
+/// What one does in an app that is named after it.
+const DOES: [&str; 39] = ["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set ", "put ", "install ", "uninstall ", "send ", "start ", "watch ", "search ", "google ", "listen "];
+
 /// Does this message ask for something to be done in the person's own apps
 /// ("Open the calculator and...", "click Save", "in Firefox, go to...")?
 /// Only when it clearly does: the person is told in so many words when such
@@ -331,7 +334,7 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
     if asks_for_a_known_site(&t) || asks_for_windows(&t, all) || asks_for_whats_up(&t, all) || opens_a_name(text) {
         return true;
     }
-    let mut opens = false;
+    let (mut opens, mut did) = (false, false);
     // The dots and colons in an address or a file's name don't end a sentence.
     let whole: String = t.char_indices().map(|(i, c)| if matches!(c, '.' | ':' | ',' | '?') && t[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace() && !matches!(n, '"' | '\'' | '\u{201d}')) { '\u{b7}' } else { c }).collect();
     for part in whole.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
@@ -356,13 +359,18 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         }
         // "in Firefox go to...", "in the text editor type..."
         if let Some(what) = after(&["in ", "using ", "with "]) {
+            // "Make a folder called Trips, with the Files app"
+            if did && names_one_app(what, all) {
+                return true;
+            }
             opens |= names_app(what, all);
         }
+        did |= after(&DOES).is_some();
         if asks_for_a_setting(p, &t) {
             return true;
         }
         // "make a folder in the file manager", "pause the song in Spotify"
-        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set ", "put ", "install ", "uninstall ", "send ", "start ", "watch ", "search ", "google ", "listen "]).is_some()
+        if after(&DOES).is_some()
             && [" in ", " into ", " on ", " with ", " using ", " from ", " to "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
             || p.split_once(" on ").and_then(|(_, w)| w.split_once(" to ")).is_some_and(|(w, _)| p.starts_with("send ") && names_one_app(w, all))
         {
@@ -686,6 +694,7 @@ mod tests {
             "Open my Downloads folder",
             "Empty the trash",
             "Minimize everything",
+            "Now make a folder called Trips there too, with the Files app",
             "Close this tab",
             "Can you skip this song please",
             "Pause the music",

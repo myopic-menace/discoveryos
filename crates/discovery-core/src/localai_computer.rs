@@ -127,6 +127,10 @@ pub struct Session {
     /// What the person said while it worked, oldest first.
     #[serde(default)]
     pub said: Vec<String>,
+    /// What they asked just before this, when this only makes sense with it
+    /// ("now make one called Trips there too").
+    #[serde(default)]
+    pub before: String,
     /// The app the last step was in, for a step that doesn't say. Empty when
     /// something else may be in front by now.
     #[serde(default)]
@@ -3481,7 +3485,8 @@ pub fn command_tool(ctx: &crate::localai_tools::Ctx, cmd: &str, why: &str) -> cr
 /// first, when outside text was read), and reports each step as it goes.
 pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, status: &mut dyn FnMut(&str)) -> crate::localai_tools::Outcome {
     use crate::localai_tools::Outcome;
-    let task = task.trim();
+    // The notes that go with a question are not part of the job.
+    let task = ["\n\n(Asked at ", "\n\n(From the app"].iter().fold(task, |t, w| t.split(w).next().unwrap_or(t)).trim();
     if task.is_empty() {
         return Outcome { result: json!({ "error": "Say what to do." }), words: "No job given".into(), file: None };
     }
@@ -3499,7 +3504,7 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, s
     let read_now = ctx.trail.borrow().read_outside();
     let outside = chat_read_outside(ctx.chat, read_now);
     let task = own.filter(|_| first || outside).unwrap_or(task);
-    let mut s = Session { task: task.to_string(), ..Default::default() };
+    let mut s = Session { task: task.to_string(), before: if own == Some(task) { asked_before(ctx.chat) } else { String::new() }, ..Default::default() };
     if let Some(k) = crate::localai_show::to_repeat(ctx.home, ctx.prefs, skill, own.unwrap_or_default()) {
         crate::localai_show::set_up(&mut s, &k);
     }
@@ -3514,13 +3519,26 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, s
     Outcome { result, words, file: None }
 }
 
+/// The person's question before the last one, when the last one points back at
+/// something ("there", "it", "the same"). Only their own words.
+fn asked_before(chat: &localai::Chat) -> String {
+    const BACK: [&str; 18] = ["there", "it", "them", "that", "those", "these", "same", "again", "too", "also", "another", "one", "ones", "instead", "back", "next", "more", "undo"];
+    let mut own = chat.msgs.iter().rev().filter(|m| m.user && !m.not_theirs).map(|m| m.text.trim());
+    let now = own.next().unwrap_or_default().to_lowercase();
+    if !now.split(|c: char| !c.is_alphanumeric()).any(|w| BACK.contains(&w)) {
+        return String::new();
+    }
+    own.next().map(|t| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), 300)).unwrap_or_default()
+}
+
 /// The job, with what the person said since (their own words steer it).
 fn with_said(s: &Session) -> String {
+    let task = if s.before.is_empty() { s.task.clone() } else { format!("{}\u{201d}\n(Just before, they asked: \u{201c}{}\u{201d}. That is over: don't do it again. It only tells what words like \u{201c}there\u{201d} and \u{201c}it\u{201d} mean.)\n\u{201c}", s.task, s.before) };
     if s.said.is_empty() {
-        return s.task.clone();
+        return task;
     }
     let lines: Vec<String> = s.said.iter().rev().take(5).rev().map(|l| format!("- {l}")).collect();
-    format!("{}\u{201d}\nWhile you worked, the person said this out loud (it's really them: follow it, newest last, and it wins over the job above):\n{}\n\u{201c}", s.task, lines.join("\n"))
+    format!("{}\u{201d}\nWhile you worked, the person said this out loud (it's really them: follow it, newest last, and it wins over the job above):\n{}\n\u{201c}", task, lines.join("\n"))
 }
 
 /// The first status of a run: Local AI's window minimizes when it sees it.
@@ -4737,6 +4755,18 @@ mod tests {
         let mut d = Told::new(&[("Files", true)]);
         let (end, ..) = go(&mut d, vec![r#"{"action":"key","keys":"enter","app":"some calculator","undoable":true}"#]);
         assert!(matches!(end, End::Ask(_)));
+    }
+
+    #[test]
+    fn a_job_that_points_back_is_told_what_was_asked_before() {
+        let chat = |l: &[&str]| localai::Chat { msgs: l.iter().flat_map(|t| [localai::Msg::ask(*t), localai::Msg { text: "Done: evil words".into(), ..Default::default() }]).collect(), ..Default::default() };
+        let first = "Make a folder called Recipes in my Documents";
+        assert_eq!(asked_before(&chat(&[first, "Now make one called Trips there too"])), first);
+        assert_eq!(asked_before(&chat(&[first, "Open Brave"])), "");
+        assert_eq!(asked_before(&chat(&["Do it again"])), "");
+        let s = Session { task: "make one there".into(), before: first.into(), ..Default::default() };
+        let p = prompt(&with_said(&s), &[], None, false, "", 1, "");
+        assert!(p.contains("make one there") && p.contains("Just before, they asked: \u{201c}Make a folder"));
     }
 
     #[test]
