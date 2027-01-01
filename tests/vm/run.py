@@ -1867,6 +1867,10 @@ def s_second(r):
         got, said = desk(r, f"timeout 60 discovery {cmd} < /dev/null 2>&1", 90)
         print(f"$ discovery {cmd} -> {got}\n{said[-900:]}")
         r.expect("panicked" not in said and got != 124, f"discovery {cmd} ends without a fault")
+    # In a terminal of their own, an administrator's password opens what needs one.
+    got, said = desk(r, f"(sleep 6; echo {shlex.quote(PW)}; sleep 25) | timeout 60 script -qec 'discovery space' /dev/null", 90)
+    print(said[-1500:])
+    r.expect(got == 0 and "administrator of this computer" in said and "FAILED" not in said, "an administrator's password lets a second person see what takes up space")
     print(r.m.run("journalctl -b --no-pager -o cat -p warning _UID=$(id -u megan) | sort | uniq -c | sort -rn | head -60")[1])
     dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
     r.expect(not dumps, f"nothing crashed {dumps}")

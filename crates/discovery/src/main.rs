@@ -959,9 +959,22 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
         return window::become_admin(args);
     }
     let exe = std::env::current_exe()?;
-    let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
+    // sudo only ever takes an administrator's own password. Anyone else is
+    // asked for an administrator's, as Ground Control does it.
+    let mut argv: Vec<&str> = if util::have("pkexec") && !administrator() {
+        println!("This needs an administrator of this computer. Type their password when asked.");
+        vec!["pkexec", "--keep-cwd", util::path_str(&exe)]
+    } else {
+        vec!["sudo", util::path_str(&exe)]
+    };
     argv.extend(args.iter().map(|s| s.as_str()));
     Ok(child_code(util::run_tty(&argv, &[])?))
+}
+
+/// Is the person running this an administrator (in the group "wheel")? Yes
+/// when that can't be told, so that sudo has its say.
+fn administrator() -> bool {
+    util::run(&["id", "-nG"]).ok().filter(|o| !o.out.trim().is_empty()).is_none_or(|o| o.out.split_whitespace().any(|g| g == "wheel"))
 }
 
 /// A command's exit code as our own. One that was stopped from outside
