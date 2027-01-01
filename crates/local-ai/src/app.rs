@@ -678,7 +678,8 @@ pub enum Msg {
     PlaceFound(Option<extras::Place>),
     BriefLoaded(extras::Brief),
     BriefMore,
-    KeysOpen,
+    /// A line that opens: its name in `unfolded`.
+    Fold(&'static str),
     BriefClose,
     SettingsTab(Tab),
     CancelTimer(String),
@@ -981,7 +982,8 @@ pub struct App {
     /// The whole brief is shown, not only its three lines.
     brief_open: bool,
     /// The keyboard shortcuts in Settings are unfolded.
-    keys_open: bool,
+    /// The lines pressed open in Settings: "keys", "mail", "calendar", "own-tool", "servers".
+    unfolded: std::collections::BTreeSet<&'static str>,
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
     today: td::Today,
@@ -1203,7 +1205,7 @@ impl App {
             addon_next: Vec::new(),
             brief: None,
             brief_open: false,
-            keys_open: false,
+            unfolded: Default::default(),
             today: td::Today::default(),
             plan: None,
             plan_running: false,
@@ -3223,6 +3225,7 @@ impl App {
                     if !self.commit_prefs(next) { return Task::none(); }
                     self.tool_url.clear();
                     self.tool_name.clear();
+                    self.unfolded.remove("own-tool");
                 } else {
                     self.notice = Some("A tool's address starts with http:// or https://".into());
                 }
@@ -3269,9 +3272,13 @@ impl App {
                             if !self.commit_prefs(next) { return Task::none(); }
                         }
                         self.mcp = McpForm::default();
+                        self.unfolded.remove("own-tool");
                         self.notice = Some(format!("{} added, with {n} tool{}.", x.name, if n == 1 { "" } else { "s" }));
                     }
-                    Err(e) => self.mcp.error = Some(e),
+                    Err(e) => {
+                        self.mcp.error = Some(e);
+                        self.unfolded.insert("own-tool");
+                    }
                 }
             }
             Msg::McpRefresh(i) => {
@@ -3311,6 +3318,7 @@ impl App {
                         next.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url, token: String::new() });
                     }
                     if !self.commit_prefs(next) { return Task::none(); }
+                    self.unfolded.remove("own-tool");
                 }
             }
             Msg::ToolFile(None) => {}
@@ -4404,11 +4412,16 @@ impl App {
                         Ok(()) => {
                             self.account = acc;
                             self.mail = MailForm::default();
+                            self.unfolded.remove("mail");
                             self.notice = Some("Your mail is connected. Local AI reads it, and sends only when you press Send.".into());
                         }
                         Err(e) => self.mail.error = Some(format!("Couldn't keep the sign-in: {e}")),
                     },
                     Err(e) => self.mail.error = Some(e),
+                }
+                // Folded up meanwhile: what went wrong is inside.
+                if self.mail.error.is_some() {
+                    self.unfolded.insert("mail");
                 }
             }
             Msg::GetBridge => {
@@ -4441,6 +4454,7 @@ impl App {
                                 self.account = acc;
                                 self.mail.cal.clear();
                                 self.mail.cal_error = None;
+                                self.unfolded.remove("calendar");
                             }
                             Err(e) => self.mail.cal_error = Some(format!("Couldn't keep it: {e}")),
                         }
@@ -4800,6 +4814,7 @@ impl App {
                 Ok(l) => {
                     self.phone.error = None;
                     self.phone.servers.clear();
+                    self.unfolded.remove("servers");
                     self.phone.state.servers = l.clone();
                     self.notice = Some(if l.is_empty() { "SimpleX's own servers are used for phones you link from now on.".into() } else { "Your servers are used for phones you link from now on. A phone that is linked already moves over when you remove it and link it again.".into() });
                 }
@@ -4845,7 +4860,11 @@ impl App {
                 }
             }
             Msg::BriefMore => self.brief_open = !self.brief_open,
-            Msg::KeysOpen => self.keys_open = !self.keys_open,
+            Msg::Fold(name) => {
+                if !self.unfolded.remove(name) {
+                    self.unfolded.insert(name);
+                }
+            }
             Msg::BriefClose => {
                 self.brief = None;
                 extras::brief_seen(&self.home, &mut self.prefs);

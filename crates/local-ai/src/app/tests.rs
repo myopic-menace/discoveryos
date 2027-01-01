@@ -2026,6 +2026,42 @@ fn a_tool_taken_out_while_it_is_asked_stays_out() {
 }
 
 #[test]
+fn a_folded_line_opens_where_something_went_wrong_and_closes_once_done() {
+    let mut a = app("folds");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins));
+    assert!(a.unfolded.is_empty());
+    a.mail.preset = "gmail";
+    let _ = a.update(Msg::MailSaved(Err("That password wasn't accepted.".into())));
+    assert!(a.unfolded.contains("mail"));
+    let _ = a.update(Msg::Fold("calendar"));
+    let _ = a.update(Msg::CalText("not an address".into()));
+    let _ = a.update(Msg::CalAdd);
+    assert!(a.unfolded.contains("calendar") && a.mail.cal_error.is_some());
+    let _ = a.update(Msg::CalText("https://cal.example/mine.ics".into()));
+    let _ = a.update(Msg::CalAdd);
+    assert!(!a.unfolded.contains("calendar") && a.account.calendars.len() == 1);
+    let x = ai::ExtraTool { name: "one".into(), kind: "mcp".into(), url: "http://127.0.0.1:1/one".into(), token: String::new() };
+    let _ = a.update(Msg::McpAdded(x.clone(), Err("It didn't answer.".into())));
+    assert!(a.unfolded.contains("own-tool"));
+    let _ = a.update(Msg::McpAdded(x, Ok(2)));
+    assert!(!a.unfolded.contains("own-tool"));
+    // Each opens and closes by a press, at every width.
+    for w in [1100.0, 400.0] {
+        let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+        for (tab, lines) in [(Tab::Checkins, vec!["mail", "calendar"]), (Tab::Tools, vec!["own-tool"]), (Tab::General, vec!["keys"])] {
+            let _ = a.update(Msg::OpenSettingsAt(tab));
+            a.unfolded.clear();
+            whole(&a);
+            for l in &lines {
+                let _ = a.update(Msg::Fold(l));
+            }
+            whole(&a);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_made_files_menu_opens_on_one_card_and_closes_once_used() {
     let mut a = app("file-menu");
     let f = a.home.join("Tip calculator.html").display().to_string();
