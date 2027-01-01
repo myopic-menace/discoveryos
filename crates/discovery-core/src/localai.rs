@@ -1749,6 +1749,9 @@ fn a_cloud_alias_never_receives_the_local_chat() {
     let mut events = Vec::new();
     run(&req, &stop, &mut |e| events.push(e));
     assert!(events.iter().any(|e| matches!(e, Event::Done(Some(t)) if t == REMOTE_OLLAMA)), "{events:?}");
+    assert_eq!(one_answer(&home, &req.model, "synthetic summary", &stop).unwrap_err(), REMOTE_OLLAMA);
+    assert_eq!(exact_answer(&home, &req.model, "synthetic summary", &json!({"type":"object"}), &stop).unwrap_err(), REMOTE_OLLAMA);
+    assert!(matches!(timed_answer(&req.model.id, json!({})), Err(e) if e == REMOTE_OLLAMA));
     assert!(!crate::localai_index::model_ready());
     assert!(crate::localai_index::embed(&["synthetic passage".into()], &stop).unwrap_err().contains("remote service"));
     let _ = fs::remove_dir_all(home);
@@ -1836,6 +1839,7 @@ pub struct Timed {
 }
 
 pub fn timed_answer(model: &str, options: Value) -> std::result::Result<Timed, String> {
+    if known_remote_ollama(model) { return Err(REMOTE_OLLAMA.into()); }
     let story: String = (1..=60).map(|n| format!("Day {n}: the lighthouse keeper logged the weather, trimmed the lamp, and noted {} ships passing the point. ", n * 7 % 13)).collect();
     let mut opts = options;
     opts["temperature"] = json!(0);
@@ -3139,6 +3143,9 @@ fn count_claude(req: &Request, used_in: u64, used_out: u64) {
 
 /// One answer, not streamed and without tools (for the summary).
 fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBool) -> std::result::Result<String, String> {
+    if !req.model.online && known_remote_ollama(&req.model.id) {
+        return Err(REMOTE_OLLAMA.into());
+    }
     let mut out = String::new();
     if req.model.id.starts_with(crate::localai_online::PREFIX) {
         // ChatGPT, DeepSeek and the rest: their own address and key, never Claude's.
