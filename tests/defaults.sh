@@ -101,6 +101,15 @@ gp() { PATH="$G/bin:$PATH" DISCOVERY_FLATPAK_OVERRIDES="$G/ov" sh iso/airootfs/u
 gp
 check "Zen and Firefox may read udev's notes about controllers (read-only, for every account)" 'grep -qx "override --system --filesystem=/run/udev:ro app.zen_browser.zen" "$G/flatpak.log" && grep -qx "override --system --filesystem=/run/udev:ro org.mozilla.firefox" "$G/flatpak.log"'
 check "a browser that had it taken away by hand keeps it that way" '! grep -q com.brave.Browser "$G/flatpak.log"'
+# The per-app override would take precedence over an explicit global denial.
+: > "$G/flatpak.log"; printf '[Context]\nfilesystems=xdg-download:ro;!/run/udev;\n' > "$G/ov/global"; gp
+check "a global gamepad filesystem denial is not replaced by per-browser grants" '[ ! -s "$G/flatpak.log" ]'
+: > "$G/flatpak.log"; printf '[Context]\nfilesystems=!host:reset;\n' > "$G/ov/global"; gp
+check "a global reset of inherited filesystem permissions is respected" '[ ! -s "$G/flatpak.log" ]'
+rm "$G/ov/global"
+: > "$G/flatpak.log"; printf '[Context]\nfilesystems=!host:reset;\n' > "$G/ov/org.mozilla.firefox"; gp
+check "a per-browser reset is respected without affecting other browsers" '! grep -q org.mozilla.firefox "$G/flatpak.log" && grep -q app.zen_browser.zen "$G/flatpak.log"'
+rm "$G/ov/org.mozilla.firefox"
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
 # Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (the look's colours).
 : > "$G/flatpak.log"
