@@ -1054,6 +1054,9 @@ fn the_model_gets_ready_while_the_question_is_typed() {
     a.chat.msgs = vec![Turn::ask("Explain tides"), Turn { text: "The moon.".into(), by: format!("{}{}", ai::AUTO_SIGN, a.models[0].label()), ..Default::default() }];
     a.get_ready("And ", false);
     assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+    // One that is picked is loaded before a word is typed.
+    let _ = a.update(Msg::PickModel(Pick { id: "small".into(), label: "small".into() }));
+    assert!(a.ready.as_ref().unwrap().0.contains("|small|"));
 }
 
 #[test]

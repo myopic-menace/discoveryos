@@ -2545,6 +2545,10 @@ impl App {
                 if !self.chat.msgs.is_empty() {
                     self.save();
                 }
+                // The one just picked is loaded right away, not at the first words.
+                if !self.auto() {
+                    self.get_ready("", false);
+                }
             }
             Msg::ConfirmOnline(chat, id) => {
                 if self.popup != Popup::ConfirmOnline || self.chat.id != chat || self.prefs.offline
