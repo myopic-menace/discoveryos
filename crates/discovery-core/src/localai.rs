@@ -2710,7 +2710,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.
-    let last = c.msgs[..i].last().filter(|m| !m.user && ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| m.text.contains(w)));
+    let last = c.msgs[..i].last().filter(|m| !m.user && carried_out(&m.text));
     if let Some(m) = last.filter(|_| req.model.tools && !c.msgs[i].not_theirs && tools::asks_for_change(&c.msgs[i].text)) {
         t.push_str("\n\n(From the app, not the person: the plan before this is carried out. If they ask for another change now, nothing is laid out for it yet: call propose_plan again with the new steps.");
         let files = !req.model.online && load_prefs(&req.home).tool_on("files") && !c.tools_off.iter().any(|t| t == "files");
@@ -4104,6 +4104,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
+                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
                         _ => {
                             msgs.push(json!({ "role": "assistant", "content": text }));
                             msgs.push(json!({ "role": "user", "content": n.nudge() }));
@@ -4567,13 +4568,19 @@ impl NotDone {
             NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
-            NotDone::File | NotDone::Search | NotDone::Tools | NotDone::PlanAgain => None,
+            NotDone::File | NotDone::Search | NotDone::Tools => None,
+            NotDone::PlanAgain => Some("Nothing was laid out, so nothing has changed. Ask again, or pick a bigger model."),
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
+}
+
+/// Does this answer end with the report of a plan that was carried out?
+fn carried_out(text: &str) -> bool {
+    ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| text.contains(w))
 }
 
 fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<NotDone> {
@@ -4602,6 +4609,16 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // The same for a list or a note it has just looked up in their folders.
     if !planned && !acted && asks_back && used(&["read_file", "search_my_files", "search_files", "list_folder"]) && tools::asks_for_change(&q) && !q.trim_end().ends_with('?')
         && ["go ahead", "proceed", "these changes", "this change", "the changes", "the change", "me to update", "me to change", "me to save", "me to add", "me to remove", "me to apply"].iter().any(|w| last.contains(w))
+    {
+        return Some(NotDone::Plan);
+    }
+    // "Done, it's now 2026-04 plumber.pdf", said of a file in their folders
+    // right after a plan was carried out, and no plan for it.
+    let after_a_plan = chat.msgs.iter().rposition(|m| m.user).and_then(|i| i.checked_sub(1)).is_some_and(|i| !chat.msgs[i].user && carried_out(&chat.msgs[i].text));
+    let begins: String = t.trim_start().chars().take(200).collect();
+    if !planned && !acted && !asks_back && after_a_plan && tools::asks_for_change(&q) && !q.trim_end().ends_with('?')
+        && (begins.starts_with("done") || ["it's now", "is now", "already", "renamed", "moved", "updated", "changed", "removed", "added", "i've put"].iter().any(|w| begins.contains(w)))
+        && !has(&["can't", "couldn't", "cannot", "could not", "unable", "not able"])
     {
         return Some(NotDone::Plan);
     }
@@ -7299,6 +7316,13 @@ mod tests {
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
+        let mut again = ask("Rename the April invoice to \"2026-04 plumber.pdf\".", &[]);
+        let moved = "Done \u{2014} it's now Documents/Invoices/2026-04 plumber.pdf.";
+        assert_eq!(not_done(moved, &again, &[], false), None, "no plan before it");
+        again.msgs[0].text = "The plan is waiting for your OK.\n\nDone: all 2 steps.\n\n- \u{2713} Move a.pdf to Invoices/a.pdf\n- \u{2713} Move b.pdf to Invoices/b.pdf".into();
+        assert_eq!(not_done(moved, &again, &[], false), Some(NotDone::Plan));
+        assert_eq!(not_done(moved, &again, &[], true), None);
+        assert_eq!(not_done("I couldn't find an April invoice.", &again, &[], false), None);
         // Qwen 4 35B, after it made the slides.
         let slides = ask("Add a last slide that asks for volunteers, and take out the one about what didn't go well.", &["/x/garden.pptx"]);
         let gone = "Done \u{2014} the slide about what didn't go well is gone, and there's now a closing slide asking for a volunteer.";
