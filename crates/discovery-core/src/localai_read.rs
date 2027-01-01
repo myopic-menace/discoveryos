@@ -438,7 +438,7 @@ fn by_place(t: &str) -> Option<String> {
 fn a_statement_as_a_pdf_adds_up() {
     let page = "Account statement, December 2026\nOpening balance 1200.00\n\nDate         Description            Paid out   Paid in   Balance\n1 Dec        Rent Hillside Homes     840.00               360.00\n2 Dec        Green Grocer              43.15              316.85\n4 Dec        Salary Northwind Ltd              2315.50   2632.35\n5 Dec        Bakery Lindt               8.75             2623.60\n             card 1234\n9 Dec        Refund Shoe Barn                    49.99   2673.59\n\u{c}Date         Description            Paid out   Paid in   Balance\n10 Dec       Green Grocer              29.90             2643.69\nClosing balance                                         2643.69\nPage 1 of 1\n";
     let s = worked_out("s.pdf", page, "how much went to Green Grocer?").unwrap();
-    for w in ["6 rows", "Paid out: sum 921.8,", "Paid in: sum 2365.49", "Green Grocer): 2 rows, sum of Paid out 73.05"] {
+    for w in ["6 rows", "Paid out (only 4 of the rows have one): sum 921.8,", "Paid in (only 2 of the rows have one): sum 2365.49", "Green Grocer): 2 rows, sum of Paid out 73.05"] {
         assert!(s.contains(w), "{w} in {s}");
     }
     assert!(worked_out("s.txt", page, "").is_none());
@@ -577,7 +577,8 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     for &c in numbers.iter().take(5) {
         let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
         let sum: f64 = all.iter().sum();
-        parts.push(format!("{}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+        let filled = if all.len() < n { format!(" (only {} of the rows have one)", all.len()) } else { String::new() };
+        parts.push(format!("{}{filled}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
         // A bank's list: what went out and what came in are in one column.
         let out: Vec<f64> = all.iter().copied().filter(|x| *x < 0.0).collect();
         if !out.is_empty() && out.len() < all.len() {
@@ -661,7 +662,7 @@ mod tests {
     fn tables_in_documents_and_on_every_sheet_add_up() {
         let doc = "# Report\nMembers: 58 | 41.\n\n| Item | In | Out |\n|---|---|---|\n| Fees | $2,320 |  |\n| Sale | $1,145 |  |\n| Water |  | $612 |\n| Shed |  | $1,890 |\n| Soil |  | $437 |\n\nMore text.\n| one | two |\n";
         let s = worked_out("r.docx", doc, "what did we spend?").unwrap();
-        assert!(s.starts_with("The table that starts with Item") && s.contains("Out: sum 2939") && s.contains("In: sum 3465"), "{s}");
+        assert!(s.starts_with("The table that starts with Item") && s.contains("Out (only 3 of the rows have one): sum 2939") && s.contains(": sum 3465"), "{s}");
         assert!(!s.contains('\n'), "only the one that adds up: {s}");
         // As a web page's text has them.
         assert!(sums_inside("| What | Price\n| A | 4\n| B | 5\n| C | 6\n| D | 7", "").is_some_and(|s| s.contains("Price: sum 22")));
