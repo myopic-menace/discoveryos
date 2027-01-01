@@ -1991,7 +1991,7 @@ fn tell_apart(models: &mut [Model]) {
     let alike: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
     for (m, _) in models.iter_mut().zip(alike).filter(|x| x.1) {
         let tag = m.id.rsplit_once(':').map_or("latest", |x| x.1);
-        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(&w[w.len().min(1)..]).is_some()).collect();
+        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(w.get(1..).unwrap_or("")).is_some()).collect();
         if !rest.is_empty() {
             m.name = format!("{} {}", m.label(), rest.join("-").to_uppercase());
             m.size.clear();

@@ -914,8 +914,11 @@ impl Desk {
                 return self.say(id, "Alright, nothing was done.");
             }
             let _awake = util::KeepAwake::new("Local AI", "Doing what you asked from your phone");
-            let done = act::report(&act::carry_out(home, &phone.chat, shown));
-            self.join(&phone.chat, vec![Msg { user: false, text: done.clone(), by: format!("Done after your OK{SIGN}"), at: util::now_unix(), ..Default::default() }], None);
+            let mut done = act::report(&act::carry_out(home, &phone.chat, shown));
+            let joined = self.join(&phone.chat, vec![Msg { user: false, text: done.clone(), by: format!("Done after your OK{SIGN}"), at: util::now_unix(), ..Default::default() }], None);
+            if joined == Some(false) {
+                done.push_str(NOT_SAVED);
+            }
             return self.say(id, &for_phone(&done));
         }
 
@@ -1004,12 +1007,16 @@ impl Desk {
         let files: Vec<PathBuf> = a.files.iter().map(PathBuf::from).filter(|f| f.is_file()).collect();
         let mut kept = true;
         if before.is_some() {
-            kept = self.join(&chat.id, told.into_iter().chain([q, a]).collect(), Some((chat.summary.clone(), chat.summary_upto)));
+            let joined = self.join(&chat.id, told.into_iter().chain([q, a]).collect(), Some((chat.summary.clone(), chat.summary_upto)));
+            kept = joined.is_some();
+            if joined == Some(false) {
+                said.push_str(NOT_SAVED);
+            }
         } else {
             chat.msgs.push(a);
             chat.updated = util::now_unix();
             if localai::save_chat(home, &chat).is_err() {
-                said.push_str("\n\n(This chat couldn't be saved on your computer. Is its drive full?)");
+                said.push_str(NOT_SAVED);
             }
         }
         let plan = act::pending(home, &chat.id).filter(|p| Some(p.made) != had_plan);
@@ -1027,18 +1034,16 @@ impl Desk {
         files.iter().for_each(|f| self.hand_over(id, f));
     }
 
-    /// Put these at the end of a saved chat. False when it is gone.
-    fn join(&self, chat: &str, new: Vec<Msg>, summary: Option<(String, usize)>) -> bool {
-        let Some(mut c) = localai::load_chat(&self.home, chat) else { return false };
+    /// Put these at the end of a saved chat. None when it is gone, else
+    /// whether that could be saved.
+    fn join(&self, chat: &str, new: Vec<Msg>, summary: Option<(String, usize)>) -> Option<bool> {
+        let mut c = localai::load_chat(&self.home, chat)?;
         if let Some((words, upto)) = summary.filter(|s| s.1 > c.summary_upto) {
             (c.summary, c.summary_upto) = (words, upto);
         }
         c.msgs.extend(new);
         c.updated = util::now_unix();
-        if let Err(e) = localai::save_chat(&self.home, &c) {
-            eprintln!("chat not saved: {}", e.0);
-        }
-        true
+        Some(localai::save_chat(&self.home, &c).is_ok())
     }
 
     /// What a voice message says. The person sees it too, to know they were
@@ -1066,6 +1071,8 @@ impl Desk {
         }
     }
 }
+
+const NOT_SAVED: &str = "\n\n(This chat couldn't be saved on your computer. Is its drive full?)";
 
 /// How answers from here are signed, so an open window takes them in.
 const SIGN: &str = " \u{00b7} phone";
