@@ -37,12 +37,18 @@ ITEMS=(
   "$HOME/.cache/huggingface|$DEST/Hugging Face"
 )
 
-# Same files on both sides (names, sizes and times), and really on the drive?
+# Same file contents on both sides, and really on the drive?
 # What was there first is deleted after this. "same [sudo] FROM TO"
 same() {
-  local pre=(); [ "$1" = sudo ] && { pre=(sudo); shift; }
+  local pre=() changes line; [ "$1" = sudo ] && { pre=(sudo); shift; }
   "${pre[@]}" sync -f "$2" || return 1
-  [ -z "$("${pre[@]}" rsync -n -i "${RS[@]}" "$1/" "$2/" | grep -v '^\.d' || true)" ]
+  # A read failure with no stdout is not proof of a match. Check rsync's
+  # status before interpreting its output, and compare contents before deletion.
+  changes=$("${pre[@]}" rsync -n -i --checksum "${RS[@]}" "$1/" "$2/") || return 1
+  [ -z "$changes" ] && return 0
+  while IFS= read -r line; do
+    [[ "$line" == .d* ]] || return 1  # ignore directory metadata only
+  done <<< "$changes"
 }
 
 # ---- Stop what uses the models --------------------------------------------

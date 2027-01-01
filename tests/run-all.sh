@@ -117,6 +117,8 @@ echo "== zip and tar files"
 bash tests/archives.sh | tail -1
 echo "== Power Saver on battery"
 bash tests/power.sh | tail -1
+echo "== moving AI models preserves the original if verification fails"
+bash tests/model-move.sh | tail -1
 echo "== memory settings for compressed memory"
 bash tests/memory.sh | tail -1
 echo "== apps set up in the background (stand-in programs)"
