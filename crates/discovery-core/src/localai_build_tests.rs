@@ -249,6 +249,20 @@ fn a_sentence_that_ran_out_of_room_ends_at_a_word() {
     assert_eq!(whole_words("Press  Save", 40), "Press Save");
 }
 
+/// The name of a file inside its code block, and one whose block only ends:
+/// both came in one real answer, and all but the tests was lost.
+#[test]
+fn names_inside_code_blocks_are_read() {
+    let w = read_answer("```js\n### FILE: a.js\nconst a = 1;\n```\n\n### FILE: b-screen.js\nfunction b() {\n  return a;\n}\n```\n\n### TESTS\n```js\ntest('b', t => t.same(b(), 1));\n```\n", true);
+    assert_eq!(w.whole, [("a.js".to_string(), "const a = 1;\n".to_string()), ("b-screen.js".into(), "function b() {\n  return a;\n}\n".into())]);
+    assert_eq!(w.tests.as_deref(), Some("test('b', t => t.same(b(), 1));\n"));
+    let w = read_answer("```js\n### FILE: a.js\n1;\n### FILE: b.js\n2;\n### TESTS\n3;\n```\n", true);
+    assert_eq!((w.whole.len(), w.whole[1].1.as_str(), w.tests.as_deref()), (2, "2;\n", Some("3;\n")));
+    // Words between a name and its block aren't code.
+    let w = read_answer("### FILE: a.js\nThis one is new.\n```\nconst a = 1;\n```\n", true);
+    assert_eq!(w.whole, [("a.js".to_string(), "const a = 1;\n".to_string())]);
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.
@@ -406,6 +420,18 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('words', async t => { await t.tap('Add'); await t.fill('Song', 'Sun'); await t.tap('Save'); await t.see('Got x2'); });\ntest('place', async t => { await t.tap('Add'); await t.fill('Song', 1); await t.tap('Save'); await t.see('Got x2'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // Several of a kind in one form: a new line comes by itself, empty ones aren't kept.
+    f.insert("a-screen.js".into(), "const add = r => form('Recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', required: true, fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number', min: 0 }, { name: 'unit', label: 'Unit', options: ['g', 'ml'] }] }], r, v => { save('r', v); redraw(); });\naddScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => add()), button('Change', () => add(load('r'))), h('p', null, JSON.stringify(load('r', {}).parts || []))] });\n".into());
+    f.insert("tests-01.js".into(), "test('lines', async t => { await t.tap('Add'); await t.fill('Name', 'Pancakes'); await t.tap('Save'); await t.see('Ingredients: add at least one.'); await t.fill('Ingredient 1', 'Flour'); await t.fill('Amount 1', 200); await t.fill('Ingredient 2', 'Milk'); await t.fill('Unit 2', 'ml'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Flour', amount: 200, unit: 'g' }, { what: 'Milk', amount: null, unit: 'ml' }]); await t.tap('Change'); await t.fill('Amount 2', -1); await t.tap('Save'); await t.see('Amount must be at least 0.'); await t.fill('Amount 2', 300); await t.tap('Remove line 1'); await t.fill('Amount 2', 5); await t.tap('Save'); await t.see('Ingredient is missing.'); await t.fill('Ingredient 2', 'Egg'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Milk', amount: 300, unit: 'ml' }, { what: 'Egg', amount: 5, unit: 'g' }]); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine() && t.looks.is_empty(), "{t:?}");
+    if let Some(d) = std::env::var_os("DISCOVERY_TRY_PICTURES") {
+        let (html, _) = page_of(&home, &p, &f, true);
+        let html = html.replace("</body>", "<script>add({ name: 'Pancakes', parts: [{ what: 'Flour', amount: 200 }, { what: 'Milk', amount: 300, unit: 'ml' }] });</script></body>");
+        for (n, size) in [("wide", page::Size::Screen), ("phone", page::Size::Phone)] {
+            fs::write(Path::new(&d).join(format!("rows-{n}.png")), page::look(&html, size).unwrap().picture).unwrap();
+        }
+    }
     // Nothing appended is nothing on the screen.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw(el) { el.append(null, 'One'); el.append(undefined, [card('Two'), false]); } });\n".into());
     f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());

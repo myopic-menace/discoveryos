@@ -122,27 +122,58 @@
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); onYes(); }, 'main')))); };
   const form = (title, fields, values, onsave, more) => {
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
+    const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
+      : f.type === 'textarea' ? h('textarea', { ...p, value: v })
+      : h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
+    // What a box holds, as it is kept, or what is wrong with it.
+    const read = (f, b) => {
+      const raw = f.type === 'checkbox' ? b.checked : typeof b.value === 'string' ? b.value.trim() : b.value;
+      // Typed, but not one the box can read: it would be kept as nothing.
+      if (b.validity && b.validity.badInput) return [null, f.label + (f.type === 'number' ? ' must be a number.' : ' is not complete.'), b];
+      if (f.required && raw === '') return [null, f.label + ' is missing.', b];
+      if (f.type !== 'number') return [raw];
+      if (raw === '') return [null];
+      const x = +raw; if (!Number.isFinite(x)) return [null, f.label + ' must be a number.', b];
+      if (f.min !== undefined && x < f.min) return [null, f.label + ' must be at least ' + f.min + '.', b];
+      if (f.max !== undefined && x > f.max) return [null, f.label + ' must be at most ' + f.max + '.', b];
+      return [x];
+    };
+    // Several of a kind, a line each: there is always an empty one below.
+    const rows = (f, had) => {
+      const el = h('div', { class: 'rows' }), lines = [];
+      const bare = l => l.boxes.every(([c, b]) => c.type === 'checkbox' ? !b.checked : b.tagName === 'SELECT' || !b.value.trim() && !b.validity.badInput);
+      const count = () => { if (!lines.length || !bare(lines[lines.length - 1])) add({}); lines.forEach((l, i) => { for (const [c, b] of l.boxes) b.setAttribute('aria-label', c.label + ' ' + (i + 1)); l.out.setAttribute('aria-label', 'Remove line ' + (i + 1)); l.out.style.visibility = bare(l) && i === lines.length - 1 ? 'hidden' : ''; }); };
+      const add = r => {
+        const l = { had: r, boxes: f.fields.map(c => [c, c.type === 'checkbox' ? h('input', { type: 'checkbox', checked: !!r[c.name] }) : box(c, r[c.name] ?? c.value ?? '', { placeholder: c.placeholder || c.label })]) };
+        l.out = iconButton('close', 'Remove', () => { lines.splice(lines.indexOf(l), 1); l.el.remove(); count(); el.dispatchEvent(new Event('input', { bubbles: true })); });
+        l.el = h('div', { class: 'line' }, l.boxes.map(([c, b]) => c.type === 'checkbox' ? h('label', { class: 'check' }, b, c.label) : b), l.out); lines.push(l); el.append(l.el);
+      };
+      (Array.isArray(had) ? had : []).forEach(r => add(r && typeof r === 'object' ? r : { [f.fields[0].name]: r })); count();
+      el.addEventListener('input', count);
+      // Enter goes on to the next line, it doesn't send the form off.
+      el.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return; e.preventDefault(); const i = lines.findIndex(l => l.el.contains(e.target)); (lines[i + 1] || lines[i]).boxes[0][1].focus(); });
+      el.read = () => {
+        const out = []; for (const l of lines.filter(l => !bare(l))) { const o = { ...l.had }; for (const [c, b] of l.boxes) { const [v, no, at] = read(c, b); if (no) return [null, no, at]; o[c.name] = v; } out.push(o); }
+        return f.required && !out.length ? [null, f.label + ': add at least one.', lines[0].boxes[0][1]] : [out];
+      };
+      return el;
+    };
     const make = f => {
       const v = values[f.name] ?? f.value ?? (f.type === 'checkbox' ? false : ''); let b;
+      if (f.type === 'rows') { b = rows(f, v); boxes[f.name] = [f, b]; return whole[f.name] = h('div', { class: 'field', role: 'group', 'aria-label': f.label }, f.label, b); }
       if (f.type === 'checkbox') { b = h('input', { type: 'checkbox', name: f.name, checked: !!v }); boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'check' }, b, f.label); }
-      const p = { name: f.name, placeholder: f.placeholder || null };
-      if (f.type === 'select' || f.options) { b = h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); })); }
-      else if (f.type === 'textarea') b = h('textarea', { ...p, value: v });
-      else b = h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
+      b = box(f, v, { name: f.name, placeholder: f.placeholder || null });
       boxes[f.name] = [f, b]; return whole[f.name] = h('label', { class: 'field' }, f.label, b);
     };
     // Boxes with a `when` are there only while it holds.
-    const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
+    const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'rows' ? b.read()[0] || [] : f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
     const done = e => {
       e.preventDefault(); const out = { ...values };
       for (const [n, [f, b]] of Object.entries(boxes)) {
         if (whole[n].hidden) { out[n] = null; continue; }
-        const raw = f.type === 'checkbox' ? b.checked : typeof b.value === 'string' ? b.value.trim() : b.value;
-        // Typed, but not one the box can read: it would be kept as nothing.
-        if (b.validity && b.validity.badInput) { wrong.textContent = f.label + (f.type === 'number' ? ' must be a number.' : ' is not complete.'); b.focus(); return; }
-        if (f.required && raw === '') { wrong.textContent = f.label + ' is missing.'; b.focus(); return; }
-        if (f.type === 'number' && raw !== '') { const x = +raw; if (!Number.isFinite(x) || (f.min !== undefined && x < f.min) || (f.max !== undefined && x > f.max)) { wrong.textContent = f.label + (Number.isFinite(x) ? (f.min !== undefined && x < f.min ? ' must be at least ' + f.min + '.' : ' must be at most ' + f.max + '.') : ' must be a number.'); b.focus(); return; } out[n] = x; }
-        else out[n] = f.type === 'number' ? null : raw;
+        const [v, no, at] = f.type === 'rows' ? b.read() : read(f, b);
+        if (no) { wrong.textContent = no; at.focus(); return; }
+        out[n] = v;
       }
       const no = onsave(out); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
     };

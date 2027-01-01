@@ -35,6 +35,8 @@ pub(crate) mod own;
 const KIT_JS: &str = include_str!("../assets/build/kit.js");
 const KIT_CSS: &str = include_str!("../assets/build/kit.css");
 const TRY_JS: &str = include_str!("../assets/build/try.js");
+/// Looks of ready parts that are newer than the look a guide brings.
+const MORE_CSS: &str = "div.field{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.94rem}.rows{display:flex;flex-direction:column;gap:8px}.rows .line{display:flex;gap:6px;align-items:center}.rows .line>*{min-width:0}.rows .line>input,.rows .line>select{flex:1 1 0;font-weight:400}.rows .line>:first-child{flex-grow:2}.rows input[type=number]{appearance:textfield}.rows input::-webkit-inner-spin-button{display:none}";
 const HOW: &str = include_str!("../assets/build/HOW.md");
 
 /// Most pieces a plan may have, for a new app and for a change to one.
@@ -551,7 +553,7 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     };
     let mut s = String::from("<!DOCTYPE html>");
     s.push_str(crate::localai_make::SEALED);
-    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n", esc(&p.name)));
+    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n{MORE_CSS}\n", esc(&p.name)));
     let mut names: Vec<&String> = p.order.iter().filter(|n| f.contains_key(*n)).collect();
     names.extend(f.keys().filter(|n| !p.order.contains(n) && !is_test(n)));
     for n in names.iter().filter(|n| n.ends_with(".css")) {
@@ -805,6 +807,12 @@ fn read_answer(text: &str, web: bool) -> Written {
                     take(w, c);
                 }
                 code = None;
+            } else if let Some(w) = head(l).filter(|_| !bare && l.starts_with("### ")) {
+                // The name stands inside the code block, above what it's for.
+                if let (Some(w), Some(c)) = (&now, code.take().filter(|c| !c.trim().is_empty())) {
+                    take(w, c);
+                }
+                (now, code) = (Some(w), Some(String::new()));
             } else {
                 c.push_str(l);
                 c.push('\n');
@@ -817,6 +825,13 @@ fn read_answer(text: &str, web: bool) -> Written {
             (code, bare) = (Some(format!("{l}\n")), true);
         } else if let Some(w) = head(l) {
             now = Some(w);
+            // Its code goes on right below, and only its end is marked.
+            let next = |from: usize| lines[from..].iter().position(|x| !x.trim().is_empty()).map(|k| from + k);
+            if let (Some(a), Some(z)) = (next(i + 1), lines[i + 1..].iter().position(|x| x.trim_start().starts_with("```") || x.starts_with("### ") || x.starts_with("<<<<<<<")).map(|k| i + 1 + k)) {
+                if a < z && lines[z].trim_end() == "```" && next(z + 1).is_none_or(|k| lines[k].starts_with("### ")) {
+                    code = Some(String::new());
+                }
+            }
         }
     }
     // Cut off inside a file: half a file is worse than none.
@@ -1768,6 +1783,10 @@ impl Work<'_> {
                     told.insert(0, "The answer was too long and was cut off. Write less at a time: smaller files, or EDIT blocks.".into());
                 } else if nothing && told.is_empty() {
                     told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
+                }
+                // Without this it was told what breaks in an app of nothing but tests.
+                if p.kind.web() && !nothing && told.is_empty() && next.keys().all(|n| is_test(n)) {
+                    told.push(format!("Only the tests came through, none of the app's files. Write each under a line `### FILE: {file}` of its own, outside of the code block, with its code in a block below it."));
                 }
                 let mut tried = None;
                 let before = best.as_ref().map(|b| b.0.score());
