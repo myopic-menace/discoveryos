@@ -621,7 +621,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         // deleted it): the answer joins what is there now.
         let (chat, gone) = match localai::load_chat(home, &job.chat) {
             Some(mut now) => {
-                localai::take_in_jobs(&mut now, &chat);
+                localai::take_in_jobs(&mut now, &chat, false);
                 (now, false)
             }
             None => (chat, there_before),

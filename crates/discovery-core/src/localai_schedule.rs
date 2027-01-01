@@ -1030,9 +1030,9 @@ mod tests {
         let week = |n: i64| [Msg { at: n, ..Msg::ask("Anything new?") }, Msg { text: "Nothing new.".into(), at: n, by: format!("M 7B{SIGN}"), ..Default::default() }];
         let mut open = Chat { msgs: week(100).to_vec(), ..Default::default() };
         let saved = Chat { msgs: [week(100), week(200)].concat(), ..Default::default() };
-        assert!(localai::take_in_jobs(&mut open, &saved));
+        assert!(localai::take_in_jobs(&mut open, &saved, false));
         assert_eq!(open.msgs, saved.msgs);
-        assert!(!localai::take_in_jobs(&mut open, &saved));
+        assert!(!localai::take_in_jobs(&mut open, &saved, false));
     }
 
     /// With a real model behind Ollama: DISCOVERY_REAL_MODEL=qwen3.5:4b.

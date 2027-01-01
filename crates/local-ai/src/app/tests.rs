@@ -723,6 +723,36 @@ fn a_report_never_lands_in_the_answer_being_written() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// The helpers' wrap-up, or a job's answer, comes into the chat whose next
+/// answer is being written: the words still coming stay in their own answer.
+#[test]
+fn a_job_done_while_an_answer_comes_keeps_the_two_apart() {
+    for away in [false, true] {
+        let mut a = app(&format!("job-amid-{away}"));
+        a.chat.msgs = vec![Turn::ask("Split it up"), Turn { text: "Handed out.".into(), ..Default::default() }, Turn::ask("And why?"), Turn::default()];
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let id = a.chat.id.clone();
+        let _ = a.update(Msg::Engine(Event::Text("Because ".into())));
+        a.keep_unfinished();
+        if away {
+            let _ = a.update(Msg::NewChat);
+            assert_ne!(a.chat.id, id);
+        }
+        let mut there = ai::load_chat(&a.home, &id).unwrap();
+        there.msgs.push(Turn::ask("(Written when the helpers were done.)"));
+        there.msgs.push(Turn { text: "All parts are done.".into(), by: "Q \u{b7} wrap-up".into(), at: 5, ..Default::default() });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ai::save_chat(&a.home, &there).unwrap();
+        if away { a.with_elsewhere(|a| a.keep_unfinished()) } else { a.keep_unfinished() }
+        let _ = a.update(Msg::Engine(Event::Text("it is faster.".into())));
+        let _ = a.update(Msg::Engine(Event::Done(None)));
+        let said: Vec<String> = ai::load_chat(&a.home, &id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+        assert_eq!(said[2..], ["(Written when the helpers were done.)", "All parts are done.", "And why?", "Because it is faster."], "{away}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
 #[test]
 fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");

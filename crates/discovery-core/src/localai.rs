@@ -113,7 +113,8 @@ pub struct Msg {
     pub user: bool,
     pub text: String,
     /// When a question was asked (0 in chats from before 5.143), or a job's
-    /// answer was begun (from 5.151; 0 for other answers).
+    /// or the phone's answer was begun (0 for other answers, and for the
+    /// phone's before 5.172), which tells two with the same words apart.
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -326,8 +327,10 @@ pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " 
 
 /// Answers a job (overnight, helpers) or a message from the phone wrote into the saved chat while a
 /// window had it open: they join the window's copy, each with the question
-/// it answers, before whatever is being asked right now. True when any came.
-pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
+/// it answers, before whatever is being asked right now. `writing`: the last
+/// message of ours is an answer still being written, and has to stay last.
+/// True when any came.
+pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
@@ -346,6 +349,8 @@ pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
     }
     // What was asked since the two copies parted stays last.
     let same = ours.msgs.iter().zip(&saved.msgs).take_while(|(a, b)| a.user == b.user && a.text.starts_with(b.text.as_str())).count();
+    let now = ours.msgs.iter().rposition(|m| m.user).filter(|_| writing).unwrap_or(ours.msgs.len());
+    let same = same.min(now);
     ours.msgs.splice(same..same, new);
     true
 }

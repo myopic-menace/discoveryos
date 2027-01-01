@@ -915,7 +915,7 @@ impl Desk {
             }
             let _awake = util::KeepAwake::new("Local AI", "Doing what you asked from your phone");
             let done = act::report(&act::carry_out(home, &phone.chat, shown));
-            self.join(&phone.chat, vec![Msg { user: false, text: done.clone(), by: format!("Done after your OK{SIGN}"), ..Default::default() }], None);
+            self.join(&phone.chat, vec![Msg { user: false, text: done.clone(), by: format!("Done after your OK{SIGN}"), at: util::now_unix(), ..Default::default() }], None);
             return self.say(id, &for_phone(&done));
         }
 
@@ -924,7 +924,10 @@ impl Desk {
         let before = Some(&phone.chat).filter(|c| !c.is_empty()).and_then(|c| localai::load_chat(home, c));
         let mut chat = before.clone().unwrap_or_else(|| Chat::new("", "", prefs.default_effort));
         // What was sent there on its own since then belongs to the talk.
-        let told: Vec<Msg> = phone.told.iter().flat_map(|(title, text)| [Msg { not_theirs: true, ..Msg::ask(if title.is_empty() { "What's new?" } else { title.as_str() }) }, Msg { user: false, text: text.clone(), by: format!("Sent to your phone{SIGN}"), ..Default::default() }]).collect();
+        // Each has its time, as all from here do: an open window tells answers
+        // with the same words apart by it ("Done." twice).
+        let (now, n) = (util::now_unix(), phone.told.len() as i64);
+        let told: Vec<Msg> = phone.told.iter().enumerate().flat_map(|(i, (title, text))| [Msg { not_theirs: true, ..Msg::ask(if title.is_empty() { "What's new?" } else { title.as_str() }) }, Msg { user: false, text: text.clone(), by: format!("Sent to your phone{SIGN}"), at: now - n + i as i64, ..Default::default() }]).collect();
         chat.msgs.extend(told.iter().cloned());
         let mut q = Msg::ask(words);
         for w in asked {
@@ -970,7 +973,7 @@ impl Desk {
             }
         }
         let had_plan = act::pending(home, &chat.id).map(|p| p.made);
-        let mut a = Msg { user: false, by: format!("{}{SIGN}", model.label()), ..Default::default() };
+        let mut a = Msg { user: false, by: format!("{}{SIGN}", model.label()), at: q.at, ..Default::default() };
         let mut wrong = None;
         localai::run(&localai::Request { home: home.clone(), chat: ask, model, carry_on: false }, stop, &mut |e| match e {
             Event::Text(t) => a.text.push_str(&t),
@@ -1630,6 +1633,28 @@ mod tests {
         d.turn(3, &[w("no")], &Arc::default());
         assert!(act::pending(&d.home, &c.id).is_none(), "no drops it");
         assert_eq!(d.phone(3).unwrap().plan, 0);
+        let _ = fs::remove_dir_all(&d.home);
+    }
+
+    /// The same plan done twice reads the same. A window that has the chat
+    /// open took the second for the first, and its next save wiped it.
+    #[test]
+    fn a_window_keeps_the_second_of_two_answers_that_read_the_same() {
+        let (d, _) = desk("twice");
+        let step = act::Step { action: "add_todo".into(), ..Default::default() };
+        let mut c = Chat::new("", "", 1);
+        c.msgs.push(Msg::ask("note it"));
+        localai::save_chat(&d.home, &c).unwrap();
+        let mut window = localai::load_chat(&d.home, &c.id).unwrap();
+        for made in [5, 6] {
+            act::propose(&d.home, &c.id, &act::Plan { summary: "x".into(), steps: vec![step.clone()], made }).unwrap();
+            d.change_phone(3, |p| (p.chat, p.plan) = (c.id.clone(), made));
+            d.turn(3, &[Waiting { phone: 3, item: made, text: "yes".into(), ..Default::default() }], &Arc::default());
+            assert!(localai::take_in_jobs(&mut window, &localai::load_chat(&d.home, &c.id).unwrap(), false), "{made}");
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        assert_eq!(window.msgs, localai::load_chat(&d.home, &c.id).unwrap().msgs);
+        assert_eq!(window.msgs.len(), 3);
         let _ = fs::remove_dir_all(&d.home);
     }
 

@@ -2259,7 +2259,7 @@ impl App {
             return;
         }
         if let Some(saved) = ai::load_chat(&self.home, &self.chat.id) {
-            if ai::take_in_jobs(&mut self.chat, &saved) {
+            if ai::take_in_jobs(&mut self.chat, &saved, self.busy.is_some()) {
                 self.reparse();
             }
         }
