@@ -138,6 +138,9 @@ fn get(url: &str, token: Option<&str>, to: &Path, stop: &AtomicBool) -> Result<u
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
     let o = c.wait_with_output().map_err(|e| e.to_string())?;
+    if o.status.code() == Some(23) {
+        return Err("The drive is full. Make room, then try again.".into());
+    }
     if !o.status.success() {
         return Err(format!("GitHub couldn't be reached: {}", String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ")));
     }
@@ -192,7 +195,14 @@ pub fn list(home: &Path, stop: &AtomicBool) -> Result<Vec<Listed>, String> {
 
 /// A folder for what's on its way, on the same drive as the code.
 fn scratch(home: &Path) -> Result<PathBuf, String> {
-    let d = dir(home).join(".forge").join(format!("coming-{}", std::process::id()));
+    let all = dir(home).join(".forge");
+    // Left by one that was cut off: what came of it is no use to anybody.
+    for e in fs::read_dir(&all).into_iter().flatten().flatten() {
+        if e.file_name().to_str().and_then(|n| n.strip_prefix("coming-")?.parse::<u32>().ok()).is_some_and(|p| !Path::new("/proc").join(p.to_string()).exists()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    let d = all.join(format!("coming-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).map_err(|e| format!("The folder for the code couldn't be made: {e}"))?;
     Ok(d)
@@ -214,7 +224,7 @@ pub fn here(home: &Path) -> Vec<String> {
 }
 
 /// Every file under a folder with its length and sum. Links count by where they lead.
-fn sums(d: &Path) -> BTreeMap<String, (u64, u64)> {
+pub(crate) fn sums(d: &Path) -> BTreeMap<String, (u64, u64)> {
     fn fnv(mut h: u64, b: &[u8]) -> u64 {
         for x in b {
             h = (h ^ *x as u64).wrapping_mul(0x100_0000_01b3);
@@ -550,6 +560,8 @@ mod tests {
     #[test]
     fn what_was_changed_here_is_never_written_over() {
         let h = place("save");
+        let left = dir(&h).join(".forge/coming-4999999");
+        fs::create_dir_all(&left).unwrap();
         let app = |pushed: &str| Listed { name: "lumen".into(), owner: "someone".into(), branch: "main".into(), pushed: pushed.into(), ..Default::default() };
         let send = |text: &str| {
             let d = scratch(&h).unwrap().join("app");
@@ -575,6 +587,7 @@ mod tests {
         fs::write(dir(&h).join("lumen (from GitHub)/src/a.js"), "also mine").unwrap();
         assert_eq!(put(&h, &app("5"), &send("five")).unwrap(), Went::Beside("lumen (from GitHub) 2".into()));
         assert!(read("lumen (from GitHub)") == "also mine" && read("lumen") == "mine");
+        assert!(!left.exists(), "what a cut off save left behind");
         // A folder of that name that was there before any of this.
         fs::create_dir_all(dir(&h).join("folio/src")).unwrap();
         fs::write(dir(&h).join("folio/src/a.js"), "old").unwrap();
