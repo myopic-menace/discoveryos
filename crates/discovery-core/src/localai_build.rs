@@ -1746,6 +1746,11 @@ impl Work<'_> {
                         }
                     }
                 }
+                // Only the tests got in: there's nothing to try them on yet.
+                let idle = !wrong.is_empty() && next != now && next.len() >= now.len() && next.iter().all(|(n, t)| is_test(n) || now.get(n) == Some(t));
+                if idle {
+                    now = next.clone();
+                }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
                 if cut {
