@@ -1040,6 +1040,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
             }
+            if name == "search_files" {
+                say_it_is_here(ctx, &a("query"), &mut v);
+            }
             // A guessed name: the ones it may stand for, before "it isn't there".
             if name == "read_file" && v["error"].as_str().is_some_and(|e| e.starts_with("There is nothing at")) {
                 v["error"] = json!(not_there(ctx, &g, &a("path"), v["error"].as_str().unwrap_or("")));
@@ -1388,6 +1391,14 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
 }
 
 /// Did the person drop a file of this name into the chat?
+/// A search for a file that was dropped into this chat: it is here already.
+fn say_it_is_here(ctx: &Ctx, question: &str, result: &mut Value) {
+    let low = question.to_lowercase();
+    if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| low.contains(&a.name.to_lowercase())).filter(|_| result.is_object()) {
+        result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
+    }
+}
+
 fn dropped_in(ctx: &Ctx, name: &str) -> bool {
     ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).any(|a| a.name.eq_ignore_ascii_case(name))
 }
@@ -1934,9 +1945,7 @@ fn not_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, why: &str) -> String 
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
-    if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| question.to_lowercase().contains(&a.name.to_lowercase())).filter(|_| o.result.is_object()) {
-        o.result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
-    }
+    say_it_is_here(ctx, question, &mut o.result);
     if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
         o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
     }

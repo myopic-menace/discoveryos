@@ -2765,7 +2765,7 @@ fn versions(req: &Request, i: usize, room: usize, cache: &ExtractionCache, stop:
         return String::new();
     }
     let read: Vec<(String, Arc<str>)> = files.iter().filter_map(|a| Some((a.name.clone(), cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok()?))).collect();
-    let most = (room / 3).clamp(1_500, 6_000) / (files.len() - 1);
+    let most = (room / 2).clamp(3_500, 8_000) / (files.len() - 1);
     read.windows(2).filter_map(|w| crate::localai_workflows::changed_between((&w[0].0, &w[0].1), (&w[1].0, &w[1].1), &c.msgs[i].text, most)).map(|s| format!("\n\n{s}")).collect()
 }
 

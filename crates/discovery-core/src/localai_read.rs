@@ -600,6 +600,10 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         }
         let low = name.to_lowercase();
         let label = ["id", "no", "nr", "number", "phone", "zip", "code", "year"].iter().any(|w| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+        // "Bill 401, 402, 403": what a row is called, and nothing to add up.
+        let whole: Vec<i64> = full.iter().filter_map(|x| x.parse().ok()).collect();
+        let named_so = ["bill", "invoice", "order", "ref", "reference", "ticket", "account", "receipt", "case", "row", "room", "week"].iter().any(|w| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+        let label = label || whole.len() == full.len() && whole.iter().collect::<BTreeSet<_>>().len() == whole.len() && (named_so || c == 0 && whole.windows(2).all(|w| w[1] == w[0] + 1));
         let month = |x: &String| x.len() >= 10 && x.is_char_boundary(10) && x[..10].split('-').map(|p| (p.len(), p.parse::<u32>().is_ok())).eq([(4, true), (2, true), (2, true)]);
         if full.iter().all(month) {
             days.push(c);
@@ -668,6 +672,26 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
         parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
+    // "Which bills are late?": what was due before today, and isn't paid.
+    let asks_late = ["late", "overdue", "past due", "due", "expired", "expire", "expires", "unpaid", "deadline", "deadlines", "outstanding"].iter().any(|w| said.contains(&format!(" {w} ")));
+    let has = |c: &usize, w: &[&str]| names[*c].to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    if let Some(&d) = days.iter().find(|c| has(c, &["due", "deadline", "expires", "expiry", "expiration", "until", "by", "return"])).filter(|_| asks_late) {
+        let today = crate::util::fmt_time(crate::util::now_unix(), "%Y-%m-%d", true);
+        let open = |x: &str| ["no", "n", "unpaid", "open", "not yet", "not paid", "pending", "false", "outstanding", "", "-"].contains(&x.to_lowercase().as_str());
+        let settled = |x: &str| ["yes", "y", "paid", "done", "true", "settled", "closed", "returned", "x", "\u{2713}"].contains(&x.to_lowercase().as_str());
+        // Only a column in which every cell plainly says one or the other.
+        let paid = (0..names.len()).find(|&c| has(&c, &["paid", "status", "settled", "done", "returned", "closed"]) && rows.iter().all(|r| { let x = cell(r, c); open(&x) || settled(&x) }));
+        let waits: Vec<&Vec<String>> = rows.iter().filter(|r| paid.is_none_or(|p| open(&cell(r, p)))).collect();
+        let name = |r: &Vec<String>| (0..names.len()).filter(|c| *c != d && Some(*c) != paid && !numbers.contains(c)).take(2).map(|c| cell(r, c)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+        let told = |rows: Vec<&&Vec<String>>| -> String {
+            let sums: Vec<String> = numbers.iter().take(2).map(|&c| format!("sum of {} {}", names[c], show(rows.iter().filter_map(|r| number(&cell(r, c))).sum()))).collect();
+            let list: Vec<String> = rows.iter().take(12).map(|r| format!("{} ({})", name(r), cell(r, d))).collect();
+            let more = if rows.len() > 12 { format!(" and {} more", rows.len() - 12) } else { String::new() };
+            if rows.is_empty() { "none".into() } else { format!("{} rows, {}: {}{more}", rows.len(), sums.join("; "), list.join(", ")) }
+        };
+        let still = paid.map_or(String::new(), |p| format!(" and {} still open", names[p]));
+        parts.insert(0, format!("{NAMED} ({} before today, {today}{still}): {}. {} today or later{still}: {}", names[d], told(waits.iter().filter(|r| cell(r, d).get(..10).is_some_and(|x| *x < today[..])).collect()), names[d], told(waits.iter().filter(|r| cell(r, d).get(..10).is_some_and(|x| *x >= today[..])).collect())));
+    }
     let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
     for (g, by_month) in groups {
         for &c in numbers.iter().take(3) {
@@ -703,6 +727,17 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_late_is_told_by_todays_date() {
+        let t = "Bill,Customer,Due,Amount,Paid\n401,Hale,2020-11-03,120.00,yes\n402,Okoye,2020-11-19,310.50,no\n403,Brandt,2020-12-02,89.90,no\n404,Silva,2199-02-11,240.00,no\n405,Hale,2020-12-15,75.00,yes\n";
+        let s = sums(t, "Which bills are late and not paid?").unwrap();
+        assert!(s.contains("Paid still open): 2 rows, sum of Amount 400.4: 402 Okoye (2020-11-19), 403 Brandt (2020-12-02).") && s.contains("today or later and Paid still open: 1 rows, sum of Amount 240: 404 Silva"), "{s}");
+        // Nothing about late when nobody asks, and a gap in the dates is no day.
+        assert!(!sums(t, "How much did Hale pay?").unwrap().contains("before today"));
+        let s = sums(&t.replace("403,Brandt,2020-12-02", "403,Brandt,"), "What is overdue?").unwrap();
+        assert!(s.contains("1 rows, sum of Amount 310.5: 402 Okoye"), "{s}");
+    }
 
     #[test]
     fn tables_in_documents_and_on_every_sheet_add_up() {
