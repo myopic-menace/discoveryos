@@ -859,8 +859,18 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v => v.clone(),
             };
             let list = if list.is_object() { json!([list]) } else { list };
-            let one = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-            let changes: Vec<(String, String)> = list.as_array().map(|l| l.iter().map(|v| (one(v, "find"), one(v, "replace"))).collect()).unwrap_or_default();
+            // An omitted or non-text replacement is not permission to delete.
+            // Check the entire batch before the editor sees any of it.
+            let Some(list) = list.as_array() else {
+                return err("Send changes as a list of find and replace text. Nothing was changed.", "Couldn't change the file");
+            };
+            let mut changes = Vec::with_capacity(list.len());
+            for (i, v) in list.iter().enumerate() {
+                let (Some(find), Some(replace)) = (v["find"].as_str(), v["replace"].as_str()) else {
+                    return err(&format!("Change {} needs both find and replace as text. Use an explicit empty replace only to remove text. Nothing was changed: send all the changes again.", i + 1), "Couldn't change the file");
+                };
+                changes.push((find.to_string(), replace.to_string()));
+            }
             made(crate::localai_make::edit(ctx, &a("name"), &changes), "Changed")
         }
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
@@ -2971,6 +2981,40 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_edit_arguments_leave_the_existing_file_intact() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-incomplete-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let chat = localai::Chat::new("", "m", 1);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let before = "Keep this.\nChange this.\n";
+        let created = run(&ctx, "save_file", &json!({"name":"notes.txt","content":before}));
+        let path = PathBuf::from(created.file.expect("a real file"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        for args in [
+            json!({"name":"notes.txt","changes":[{"find":"Keep this."}]}),
+            json!({"name":"notes.txt","find":"Keep this."}),
+            json!({"name":"notes.txt","changes":[{"find":"Keep this.","replace":7}]}),
+            json!({"name":"notes.txt","changes":[{"find":"Change this.","replace":"Changed."},{"find":"Keep this."}]}),
+            json!({"name":"notes.txt","changes":"[{\"find\":\"Keep this.\"}, {\"find\":\"Change this.\",\"replace\":\"Changed.\"},]"}),
+        ] {
+            assert!(run(&ctx, "edit_file", &args).result["error"].is_string(), "{args}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+        // An explicitly empty replacement is a real removal, not missing data.
+        assert_eq!(run(&ctx, "edit_file", &json!({"name":"notes.txt","find":"Keep this.\n","replace":""})).result["saved"], true);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Change this.\n");
+        // The recoverable complete pairs from small models still work.
+        let args = json!({"name":"notes.txt","changes":"[{\"find\":\"Change this.\",\"replace\":\"Changed.\"},]"});
+        assert_eq!(run(&ctx, "edit_file", &args).result["saved"], true);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Changed.\n");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn switched_off_tools_are_not_run_even_when_a_model_names_them() {
         let chat = localai::Chat::default();
         let stop = std::sync::atomic::AtomicBool::new(false);
@@ -3313,7 +3357,13 @@ fn pairs_in(t: &str) -> Value {
     let (mut rest, mut all) = (t, vec![]);
     while rest.contains("\"find\"") {
         let mut text_of = |key: &str| -> Option<String> {
-            let after = rest[rest.find(key)? + key.len()..].trim_start().strip_prefix(':')?;
+            let at = rest.find(key)?;
+            // The next pair cannot supply the missing second half of this one.
+            // Only salvage a replace that belongs to this same object.
+            if key == "\"replace\"" && (rest[..at].contains("\"find\"") || rest[..at].contains('}')) {
+                return None;
+            }
+            let after = rest[at + key.len()..].trim_start().strip_prefix(':')?;
             let mut read = serde_json::Deserializer::from_str(after).into_iter::<String>();
             let v = read.next()?.ok()?;
             rest = &after[read.byte_offset()..];
