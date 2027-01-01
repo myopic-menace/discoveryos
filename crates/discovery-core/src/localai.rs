@@ -3148,7 +3148,7 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-        let Ok(s) = quick_answer(req, &ask, None, stop) else { break };
+        let Ok(s) = quick_answer(req, &ask, None, SUMMARY_MOST, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
             break;
@@ -3163,14 +3163,14 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
 /// One answer from a model, without tools or a chat (the check-in's mail sorting).
 pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
     let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
-    quick_answer(&req, ask, None, stop)
+    quick_answer(&req, ask, None, ANSWER_MOST, stop)
 }
 
 /// The same for an answer in JSON that keeps to what it was given. A model on
 /// this computer is held to `shape`, a JSON schema; others are only asked.
 pub fn exact_answer(home: &Path, model: &Model, ask: &str, shape: &Value, stop: &AtomicBool) -> std::result::Result<String, String> {
     let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
-    quick_answer(&req, ask, Some(shape), stop)
+    quick_answer(&req, ask, Some(shape), ANSWER_MOST, stop)
 }
 
 /// Claude's address (a stand-in one in tests, which the release build runs without debug_assertions).
@@ -3193,8 +3193,16 @@ fn count_claude(req: &Request, used_in: u64, used_out: u64) {
     }
 }
 
-/// One answer, not streamed and without tools (for the summary).
-fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBool) -> std::result::Result<String, String> {
+/// The most a model on this computer writes, in bytes, when nobody is
+/// watching: notes on a long chat (asked for in under 250 words), and any
+/// other answer. A small model can go on until its memory is full, which took
+/// 19 minutes once, with the person's question waiting behind it.
+const SUMMARY_MOST: usize = 6_000;
+const ANSWER_MOST: usize = 24_000;
+
+/// One answer, not streamed and without tools (for the summary). What a model
+/// on this computer writes past `most` bytes is left out.
+fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, most: usize, stop: &AtomicBool) -> std::result::Result<String, String> {
     if !req.model.online && known_remote_ollama(&req.model.id) {
         return Err(REMOTE_OLLAMA.into());
     }
@@ -3243,11 +3251,31 @@ fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBo
             careful(&mut body["options"]);
             body["format"] = s.clone();
         }
-        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+        // For what a model thinks without showing it.
+        body["options"]["num_predict"] = json!(most / 3 + 3_000);
+        let halt = AtomicBool::new(false);
+        let mut looked_at = 0;
+        stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |l| {
+            if halt.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(v) = serde_json::from_str::<Value>(l) {
                 out.push_str(v["message"]["content"].as_str().unwrap_or(""));
             }
+            if out.len() >= looked_at + 200 {
+                looked_at = out.len();
+                let said = out.rfind("</think>").map_or(out.len(), |i| out.len() - i - 8);
+                if said > most || shape.is_none() && repeating(&out) {
+                    halt.store(true, Ordering::Relaxed);
+                }
+            }
         })?;
+        // Broken off in the middle of a line: that line says nothing for sure.
+        if halt.load(Ordering::Relaxed) && shape.is_none() {
+            if let Some(i) = out.trim_end().rfind('\n') {
+                out.truncate(i);
+            }
+        }
     }
     let t = match out.rfind("</think>") {
         Some(i) => out[i + 8..].trim().to_string(),
@@ -6204,6 +6232,47 @@ mod tests {
         let over = json!({ "content": "The answer is forty-two, as anybody can see from here. ".repeat(30) });
         let (text, end, _) = with_answers("words3", vec![over, json!({ "content": "" })]);
         assert!(text.is_empty() && end.unwrap().contains("without writing an answer"));
+    }
+
+    /// Notes on a long chat end, also when the model would write on for ever.
+    #[test]
+    fn notes_nobody_sees_being_written_come_to_an_end() {
+        use std::io::{BufRead, BufReader};
+        let ask = |line: fn(usize) -> String, most: usize| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            STAND_IN.with(|s| *s.borrow_mut() = format!("http://{}/api/chat", l.local_addr().unwrap()));
+            let t = std::thread::spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut b = vec![0; len];
+                std::io::Read::read_exact(&mut r, &mut b).unwrap();
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                // Far more than anybody waits for, until nobody listens.
+                let wrote = (0..200_000).take_while(|n| writeln!(c, "{}", json!({ "message": { "content": line(*n) } })).is_ok()).count();
+                (serde_json::from_slice::<Value>(&b).unwrap(), wrote)
+            });
+            let req = Request { home: std::env::temp_dir(), chat: Chat::default(), model: Model { id: "small".into(), ..Default::default() }, carry_on: false };
+            let got = quick_answer(&req, "Write notes.", None, most, &AtomicBool::new(false)).unwrap();
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let (body, wrote) = t.join().unwrap();
+            assert!(body["options"]["num_predict"].as_u64().unwrap() > most as u64 / 4 && wrote < 200_000, "{wrote}");
+            got
+        };
+        let notes = ask(|n| format!("- Fact number {n} stays.\n"), SUMMARY_MOST);
+        assert!(notes.starts_with("- Fact number 0 stays.") && notes.ends_with("stays.") && (4_000..=SUMMARY_MOST + 200).contains(&notes.len()), "{}", notes.len());
+        // The same words over and over: stopped long before that.
+        let same = ask(|_| "- The dinner is on Friday, and everybody knows.\n".into(), ANSWER_MOST);
+        assert!(same.len() < 1_000, "{}", same.len());
     }
 
     /// Something going wrong while an answer is read leaves nothing behind:
