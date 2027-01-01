@@ -4953,7 +4953,7 @@ impl App {
                     return Task::none();
                 }
                 if let Err(e) = ai::delete_chat(&self.home, &id) {
-                    self.notice = Some(format!("This chat couldn't be deleted ({e}). Its files have been left alone."));
+                    self.notice = Some(format!("This chat couldn't be deleted ({e}). Nothing in it was removed."));
                     return Task::none();
                 }
                 if id == self.chat.id {

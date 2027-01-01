@@ -181,10 +181,19 @@ fn citation_page(raw: &str) -> String {
 fn cites_page(text: &str, want: &str) -> bool {
     text.lines().any(|line| {
         links_on_line(line).iter().any(|url| citation_page(url) == want)
-        || line.split_whitespace().any(|word| {
-            let mut word = word.trim_matches(['<', '>', '"', '\'', '`', ',', ';', '.', '!', '[', ']']);
-            while word.starts_with('(') && word.ends_with(')') {
-                word = &word[1..word.len()-1];
+        || line.split(|c: char| c.is_whitespace() || "<>\"`[]{}|\u{201c}\u{201d}".contains(c)).any(|word| {
+            // "(see https://a.org/x)." and "**https://a.org/x**" name it too.
+            let mut word = match word.find("https://").or_else(|| word.find("http://")) {
+                Some(at) => &word[at..],
+                None => word.trim_start_matches(['(', '*', '\'']),
+            };
+            loop {
+                let w = word.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '\'']);
+                let w = if w.matches(')').count() > w.matches('(').count() { w.strip_suffix(')').unwrap_or(w) } else { w };
+                if w == word {
+                    break;
+                }
+                word = w;
             }
             citation_page(word) == want
         })
@@ -3555,6 +3564,11 @@ mod tests {
         }
         assert!(trail.source_footer(&chat, "79.\n\nSources:\n- [Price](https://EXAMPLE.org/Item_(thing)#price)").is_none());
         assert!(trail.source_footer(&chat, "79.\n\nSources:\n- [Price](https://www.example.org/longer-page/)").is_none());
+        // However it is written in what was read, or by the person.
+        for said in ["(see https://a.org/x).", "**https://a.org/x**", "It's \u{201c}https://a.org/x\u{201d}, I think", "look at a.org/x, please", "(a.org/x)", "https://a.org/x?"] {
+            chat.msgs[0].text = said.into();
+            assert_eq!(trail.source_footer(&chat, "79.\n\nSources:\n- [Price](https://a.org/x)"), None, "{said}");
+        }
     }
 
     #[test]

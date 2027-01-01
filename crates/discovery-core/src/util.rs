@@ -726,13 +726,18 @@ pub fn copy_whole(src: &Path, dst: &Path) -> Result<()> {
     let res = (|| -> Result<()> {
         fs::copy(src, &tmp)?;
         File::open(&tmp)?.sync_all()?;
-        // Another process may have taken this once-free name during the
-        // copy. Never replace that file, even if it is a dangling symlink.
-        let from = CString::new(tmp.as_os_str().as_bytes()).map_err(|e| Error(e.to_string()))?;
-        let to = CString::new(dst.as_os_str().as_bytes()).map_err(|e| Error(e.to_string()))?;
-        // SAFETY: both names are live, NUL-terminated path strings.
+        // Something else may have taken the name during the copy: what is
+        // there stays, even a link that leads nowhere.
+        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| Error(e.to_string()));
+        let (from, to) = (c(&tmp)?, c(dst)?);
+        // SAFETY: both are valid strings that outlive the call.
         if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
-            return Err(io::Error::last_os_error().into());
+            let e = io::Error::last_os_error();
+            // Some drives (Windows ones, network ones) don't know that way: looked at by hand.
+            if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) || fs::symlink_metadata(dst).is_ok() {
+                return Err(e.into());
+            }
+            fs::rename(&tmp, dst)?;
         }
         sync_dir(dir);
         Ok(())
