@@ -441,6 +441,7 @@ pub enum Msg {
     McpAdd,
     McpAdded(ai::ExtraTool, Result<usize, String>),
     McpRefresh(usize),
+    McpRefreshed(String, Result<usize, String>),
     McpHelper(&'static str),
     /// A big download: Get it (true) or Not now (false).
     PullAnswer(bool),
@@ -3118,7 +3119,17 @@ impl App {
                     self.mcp.busy = true;
                     let h = self.home.clone();
                     let x2 = x.clone();
-                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
+                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpRefreshed(x.name.clone(), r));
+                }
+            }
+            // Taken out while it was asked: it stays out.
+            Msg::McpRefreshed(name, r) => {
+                self.mcp.busy = false;
+                if self.prefs.extra_tools.iter().any(|t| t.name == name) {
+                    self.notice = Some(match r {
+                        Ok(n) => format!("{name} was looked through again: {n} tool{}.", if n == 1 { "" } else { "s" }),
+                        Err(e) => e,
+                    });
                 }
             }
             Msg::AddToolFile => return Task::perform(pick_one(), Msg::ToolFile),
@@ -4359,13 +4370,16 @@ impl App {
                     let say = |m| {
                         let _ = tx.unbounded_send(m);
                     };
-                    match show::watch(&home, &over, &mut |w| say(w.map_or(Msg::ShowReady, |w| Msg::ShowSays(w.into())))) {
+                    let whole = caught(|| match show::watch(&home, &over, &mut |w| say(w.map_or(Msg::ShowReady, |w| Msg::ShowSays(w.into())))) {
                         show::Watched::Done(acts) => {
                             say(Msg::ShowSeen);
                             say(Msg::ShowWritten(show::write_down(&home, &model, acts, &stop, &mut |w| say(Msg::ShowSays(w.into())))));
                         }
                         show::Watched::Cancelled => say(Msg::ShowOver(None)),
                         show::Watched::Failed(e) => say(Msg::ShowOver(Some(e))),
+                    });
+                    if whole.is_none() {
+                        say(Msg::ShowOver(Some(TRIPPED.into())));
                     }
                 });
                 return Task::run(rx, |m| m);

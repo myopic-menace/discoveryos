@@ -164,7 +164,8 @@ pub struct Project {
     /// The whole was held against what was asked for, once.
     #[serde(default)]
     pub reviewed: bool,
-    /// Its pieces are made, but it couldn't be put where it opens from.
+    /// Its pieces are made, but it wasn't put where it opens from: that
+    /// didn't work, or the computer went off first.
     #[serde(default)]
     pub owed: bool,
     /// Versions made of a phone app so far.
@@ -211,7 +212,9 @@ impl Project {
     }
     /// "Carry on building" has something to do.
     pub fn goes_on(&self) -> bool {
-        self.unfinished() || self.owed
+        // (Builds that earlier versions left cut off don't say they are owed.)
+        let never = self.stage == Stage::Going && self.made.is_empty() && self.pieces.iter().any(|p| matches!(p.state, State::Done | State::Shaky));
+        self.unfinished() || self.owed || never
     }
     /// It waits for an answer or a yes before anything is built.
     pub fn waiting(&self) -> bool {
@@ -1835,6 +1838,8 @@ impl Work<'_> {
             p.pieces[i].state = state;
             p.pieces[i].trouble = trouble;
             p.pieces[i].seconds += t.elapsed().as_secs();
+            // Until it is handed over, which is minutes away.
+            p.owed |= state != State::LeftOut;
             keep(self.home, p, Some(&f))?;
             if state != State::LeftOut {
                 remember(self.home, p, &title)?;
@@ -2235,13 +2240,19 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         if p.stage == Stage::Plan && yes(&newest) {
             return begin(p, w);
         }
-        if p.stage == Stage::Questions {
-            let q = p.questions.join("\n");
-            p.asks[0].push_str(&format!("\n\nThey were asked:\n{q}\nThey answered: {newest}"));
+        let more = if p.stage == Stage::Questions {
+            format!("\n\nThey were asked:\n{}\nThey answered: {newest}", p.questions.join("\n"))
         } else {
             let had: Vec<&str> = p.pieces.iter().map(|x| x.title.as_str()).collect();
-            let had = format!("\n\nThey were shown a plan ({}) and said about it: {newest}", had.join("; "));
-            p.asks[0].push_str(&had);
+            format!("\n\nThey were shown a plan ({}) and said about it: {newest}", had.join("; "))
+        };
+        // Kept at once: when the planning breaks off, "try again" mustn't
+        // take the place of what they answered.
+        if !p.asks[0].ends_with(&more) {
+            p.asks[0].push_str(&more);
+            if let Err(e) = keep(ctx.home, &mut p, None) {
+                return no(&e, "Couldn't keep your answer");
+            }
         }
         return propose(p, &mut w);
     }

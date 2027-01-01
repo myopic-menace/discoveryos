@@ -761,3 +761,43 @@ fn long_work_says_that_it_goes_on() {
     });
     assert!(r == 7 && said == ["Trying it out\u{2026}", "Trying it out\u{2026} 1 min", "Trying it out\u{2026} 2 min"], "{said:?}");
 }
+
+#[test]
+fn an_app_cut_off_at_the_very_end_can_go_on() {
+    let h = empty("end");
+    let (mut p, f) = plants();
+    p.pieces = vec![Piece { n: 1, state: State::Done, ..Default::default() }];
+    keep(&h, &mut p, Some(&f)).unwrap();
+    // The computer went off before it was put in the menu.
+    assert!(load(&h, &p.id).unwrap().goes_on());
+    give(&h, &mut p);
+    assert!(!load(&h, &p.id).unwrap().goes_on());
+    // The same with a change to an app that is there.
+    p.owed = true;
+    keep(&h, &mut p, None).unwrap();
+    assert!(load(&h, &p.id).unwrap().goes_on());
+    give(&h, &mut p);
+    assert!(!load(&h, &p.id).unwrap().goes_on());
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// No model answers here, so the planning breaks off each time.
+#[test]
+fn an_answer_to_its_questions_outlives_a_plan_that_broke_off() {
+    if !have_browser() {
+        return;
+    }
+    let h = empty("answers");
+    let mut p = Project { id: "app-q".into(), chat: "c".into(), asks: vec!["plants".into()], stage: Stage::Questions, questions: vec!["How many?".into()], ..Default::default() };
+    keep(&h, &mut p, None).unwrap();
+    let (stop, prefs) = (AtomicBool::new(true), crate::localai::Prefs::default());
+    for said in ["Two of them", "Two of them", "try again"] {
+        let chat = crate::localai::Chat { id: "c".into(), msgs: vec![crate::localai::Msg::ask(said)], ..Default::default() };
+        let ctx = Ctx { home: &h, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &Default::default() };
+        ctx.trail.borrow_mut().model = Some(Model { id: "none".into(), ..Default::default() });
+        tool(&ctx, &json!({"action": "new"}), &mut |_| {});
+    }
+    let asks = load(&h, &p.id).unwrap().asks;
+    assert_eq!(asks[0].matches("They answered: Two of them").count(), 1, "{asks:?}");
+    let _ = fs::remove_dir_all(&h);
+}

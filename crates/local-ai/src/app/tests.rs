@@ -1818,3 +1818,18 @@ fn a_paused_download_waits_with_its_resume_button() {
     assert!(a.halves.is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn a_tool_taken_out_while_it_is_asked_stays_out() {
+    let mut a = app("mcp-out");
+    let x = |n: &str| ai::ExtraTool { name: n.into(), kind: "mcp".into(), url: format!("http://127.0.0.1:1/{n}"), token: String::new() };
+    a.prefs.extra_tools = vec![x("one"), x("two")];
+    a.mcp.name = "half typed".into();
+    let _ = a.update(Msg::McpRefresh(0));
+    let _ = a.update(Msg::RemoveTool(0));
+    let _ = a.update(Msg::McpRefreshed("one".into(), Ok(3)));
+    assert!(a.prefs.extra_tools.len() == 1 && !a.mcp.busy && a.notice.is_none());
+    let _ = a.update(Msg::McpRefreshed("two".into(), Ok(1)));
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("1 tool.")) && a.mcp.name == "half typed");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
