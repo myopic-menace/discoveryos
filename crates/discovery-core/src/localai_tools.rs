@@ -1513,7 +1513,7 @@ pub fn wants_it_stopped(asked: &str) -> bool {
 
 /// "Make that 8 o'clock", "twelve minutes instead": about the one that was
 /// just set, not another. "Remind me to change the filter" is another.
-fn changes_the_last(asked: &str) -> bool {
+pub fn changes_the_last(asked: &str) -> bool {
     let t: String = asked.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
     let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));

@@ -4042,7 +4042,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
-                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
+                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::When(_) | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
                         _ => {
                             msgs.push(json!({ "role": "assistant", "content": text }));
                             msgs.push(json!({ "role": "user", "content": n.nudge() }));
@@ -4459,12 +4459,14 @@ enum NotDone {
     Tools,
     Source,
     PlanAgain,
+    When(&'static str),
 }
 
 impl NotDone {
     fn tool(self) -> &'static str {
         match self {
             NotDone::Plan | NotDone::PlanAgain => "propose_plan",
+            NotDone::When(tool) => tool,
             NotDone::Change => "edit_file",
             NotDone::File => "save_file",
             NotDone::Search => "web_search",
@@ -4480,7 +4482,8 @@ impl NotDone {
     fn group(self) -> Option<&'static str> {
         match self {
             NotDone::Listed => Some("today"),
-            NotDone::Timer => Some("time"),
+            NotDone::Timer | NotDone::When("set_timer") => Some("time"),
+            NotDone::When(_) => Some("later"),
             NotDone::Job => Some("later"),
             _ => None,
         }
@@ -4493,6 +4496,8 @@ impl NotDone {
             NotDone::Source => "(From the app, not the person.) You named a file as the source, but you read no file, so that answer was made up. Call search_my_files now, with the words the person used, and read_file for what it finds. Answer only with what is there, and say so if it isn't.",
             NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
             NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
+            NotDone::When("set_timer") => "(From the app, not the person.) The timer is still as it was. Call set_timer now with the same label and the whole new time. Then answer.",
+            NotDone::When(_) => "(From the app, not the person.) The job still runs when it did: nothing was changed. Call schedule_job now with the same title and task, and the new time and days. Then answer.",
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
             NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
@@ -4511,6 +4516,8 @@ impl NotDone {
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
+            NotDone::When("set_timer") => Some("The timer wasn't changed: the model said so but didn't do it. Ask again, or change it under the clock yourself."),
+            NotDone::When(_) => Some("The job wasn't changed: the model said so but didn't do it. Change it in Settings \u{203a} Schedules."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
@@ -4634,6 +4641,14 @@ fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&st
     let by_the_other_name = used(&["schedule_job"]) && !has(&["couldn't", "could not"]) && asked.iter().any(|a| a.starts_with("schedule_job") && ["remove", "pause", "delete", "stop", "cancel"].iter().any(|w| a.contains(&format!("\"{w}\""))));
     if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !by_the_other_name && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
         return Some(NotDone::Job);
+    }
+    // "Done, I've updated it to 8", and the job or the timer was as before.
+    let newest = || chat.msgs.iter().rev().take(6).flat_map(|m| m.tools.iter().rev()).find_map(|x| ["schedule_job", "set_timer"].into_iter().find(|w| x.name == *w));
+    let begins: String = t.trim_start().chars().take(160).collect();
+    if tools::changes_the_last(q) && !used(&["schedule_job", "set_timer", "today_list", "edit_file", "save_file", "propose_plan"]) && ["done", "updated", "changed", "moved", "it's now", "is now", "set to", "set for", "switched", "i'll "].iter().any(|w| begins.contains(w)) {
+        if let Some(tool) = newest() {
+            return Some(NotDone::When(tool));
+        }
     }
     const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
     let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set", "you'll get a reminder", "you'll be reminded", "i'll wake you", "i'll ping you", "i'll nudge you", "i'll buzz you", "i'll let you know in", "i'll let you know when", "i'll tell you when"]);
@@ -7164,6 +7179,14 @@ mod tests {
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
+        let mut job = ask("Make that 8 o'clock, and Saturdays too.", &[]);
+        let said = "Done. I've updated it to 8 AM every weekday and on Saturdays.";
+        assert_eq!(not_done(said, &job, &[], false), None, "nothing was set before");
+        job.msgs[0].tools.push(ToolNote { name: "schedule_job".into(), ..Default::default() });
+        assert_eq!(not_done(said, &job, &["scheduled_jobs {}".into()], false), Some(NotDone::When("schedule_job")));
+        assert_eq!(not_done(said, &job, &["schedule_job {}".into()], false), None);
+        job.msgs[0].tools[0].name = "set_timer".into();
+        assert_eq!(not_done("Done, it's now 12 minutes.", &job, &[], false), Some(NotDone::When("set_timer")));
         let mut again = ask("Rename the April invoice to \"2026-04 plumber.pdf\".", &[]);
         let moved = "Done \u{2014} it's now Documents/Invoices/2026-04 plumber.pdf.";
         assert_eq!(not_done(moved, &again, &[], false), None, "no plan before it");
