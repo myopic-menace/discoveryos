@@ -837,6 +837,9 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
 ///   empty. The engine then fails on it at every try. That part is noted anew,
 ///   as is what was written in the last moments: it may not have reached the
 ///   drive.
+/// - It notes how far a part came only when it is done or paused. Sixteen parts
+///   of up to 1 GB come at once, so a restart, a crash or a power cut threw
+///   most of an evening's download away. What is really there counts instead.
 pub fn mend_downloads(engine: &Path) {
     let two_months = std::time::Duration::from_secs(60 * 86_400);
     let blobs = engine.join("blobs");
@@ -877,6 +880,30 @@ pub fn drop_pieces(engine: &Path, files: &[String]) {
     }
 }
 
+/// How much of each part is on the drive, from its beginning: the engine makes
+/// the file at its full size, with holes where nothing was written yet. None
+/// where a drive doesn't tell of holes (exFAT, NTFS).
+fn on_drive(data: &Path, total: u64, size: u64) -> Option<Vec<u64>> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(data).ok()?;
+    let seek = |at: u64, whence| {
+        let r = unsafe { libc::lseek(f.as_raw_fd(), at as libc::off_t, whence) };
+        (r >= 0).then_some(r as u64)
+    };
+    if seek(0, libc::SEEK_HOLE)? >= total {
+        return None; // all there, or it can't tell
+    }
+    (0..total.div_ceil(size)).map(|n| {
+        let (from, to) = (n * size, ((n + 1) * size).min(total));
+        // No data at all from here on is an error of its own (ENXIO).
+        match seek(from, libc::SEEK_DATA) {
+            // A part begins in the middle of a block, which counts as data.
+            Some(d) if d == from => Some(seek(from, libc::SEEK_HOLE)?.min(to) - from),
+            _ => Some(0),
+        }
+    }).collect()
+}
+
 /// One download: false when there is nothing in it to go on with.
 fn mend(data: &Path, files: &[PathBuf]) -> bool {
     let total = fs::metadata(data).map(|m| m.len()).unwrap_or(0);
@@ -900,7 +927,8 @@ fn mend(data: &Path, files: &[PathBuf]) -> bool {
         return notes.values().all(|p| p.is_some_and(|p| p[2] == 0));
     }
     let count = total.div_ceil(size);
-    if notes.values().all(Option::is_some) && notes.len() as u64 == count {
+    let there = on_drive(data, total, size);
+    if there.is_none() && notes.values().all(Option::is_some) && notes.len() as u64 == count {
         return true;
     }
     if notes.keys().any(|n| *n >= count) || notes.iter().any(|(n, p)| p.is_some_and(|p| p[0] != n * size)) {
@@ -910,7 +938,14 @@ fn mend(data: &Path, files: &[PathBuf]) -> bool {
     for n in 0..count {
         let f = data.with_file_name(format!("{}-{n}", data.file_name().unwrap_or_default().to_string_lossy()));
         let sure = when(&f).zip(last).is_some_and(|(a, b)| b.duration_since(a).is_ok_and(|d| d.as_secs() > 45));
-        let done = notes.get(&n).copied().flatten().map_or(0, |p| if sure { p[2] } else { 0 });
+        let noted = notes.get(&n).copied().flatten().map_or(0, |p| p[2]);
+        let done = match &there {
+            Some(t) if noted >= size.min(total - n * size) && t[n as usize] >= noted => noted,
+            // A little less, whatever size of blocks the drive counts in.
+            Some(t) => t[n as usize].saturating_sub(4 << 20),
+            None if sure => noted,
+            None => 0,
+        };
         let note = serde_json::json!({ "N": n, "Offset": n * size, "Size": size.min(total - n * size), "Completed": done });
         if util::write_atomic(&f, note.to_string().as_bytes(), 0o644).is_err() {
             return false;
@@ -1180,6 +1215,36 @@ mod tests {
         fs::write(b.join("sha256-bb"), "whole").unwrap();
         mend_downloads(&t);
         assert_eq!(fs::read_dir(&b).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// Cut off in the middle: what each part has on the drive counts, not the
+    /// engine's notes, which still say that nothing came.
+    #[test]
+    fn a_download_cut_off_keeps_what_came() {
+        use std::os::unix::fs::FileExt;
+        let t = scratch("half-holes");
+        let b = t.join("blobs");
+        fs::create_dir_all(&b).unwrap();
+        const M: u64 = 1 << 20;
+        let part = |n: u64| b.join(format!("sha256-aa-partial-{n}"));
+        let f = fs::File::create(b.join("sha256-aa-partial")).unwrap();
+        f.set_len(70 * M).unwrap();
+        // Whole; 12 of 20 MB; nothing; all of the short last one but a hole.
+        for (at, len) in [(0, 20), (20, 12), (60, 6)] {
+            f.write_all_at(&vec![7u8; (len * M) as usize], at * M).unwrap();
+        }
+        f.sync_all().unwrap();
+        for (n, done) in [(0, 20 * M), (1, 0), (2, 20 * M)] {
+            fs::write(part(n), serde_json::json!({ "N": n, "Offset": n * 20 * M, "Size": 20 * M, "Completed": done }).to_string()).unwrap();
+        }
+        fs::write(part(3), "").unwrap();
+        for _ in 0..2 {
+            mend_downloads(&t);
+            let read = |n: u64| serde_json::from_slice::<Value>(&fs::read(part(n)).unwrap()).unwrap();
+            assert_eq!((0..4).map(|n| read(n)["Completed"].as_u64().unwrap() / M).collect::<Vec<_>>(), [20, 8, 0, 2]);
+            assert_eq!((read(3)["Offset"].as_u64(), read(3)["Size"].as_u64()), (Some(60 * M), Some(10 * M)));
+        }
         let _ = fs::remove_dir_all(&t);
     }
 
