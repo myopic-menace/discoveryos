@@ -346,16 +346,41 @@ pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " 
 /// True when any came.
 pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
+    fn question(msgs: &[Msg], i: usize) -> Option<&Msg> {
+        i.checked_sub(1).and_then(|q| msgs.get(q)).filter(|q| q.user)
+    }
+    // A second is not a unique report ID. The phone assigns overlapping
+    // times to batches of notices, and two jobs may finish with the same
+    // words. Match each occurrence only once; keep any other pair.
+    let mut matched = vec![false; ours.msgs.len()];
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
-        // Every week's answer may read the same ("Nothing new"): those that
-        // carry their time are told apart by it (5.151).
-        if ours.msgs.iter().any(|o| signed(o) && o.by == m.by && if o.at > 0 && m.at > 0 { o.at == m.at } else {o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str())
-        }) {
+        let asked = question(&saved.msgs, i);
+        let already = ours.msgs.iter().enumerate().find(|(j, o)| {
+            !matched[*j] && signed(o) && o.by == m.by
+                && (o.at <= 0 || m.at <= 0 || o.at == m.at)
+                && (o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str()))
+                && match (asked, question(&ours.msgs, *j)) {
+                    (Some(q), Some(p)) => q == p,
+                    _ => true,
+                }
+        }).map(|(j, _)| j);
+        if let Some(j) = already {
+            matched[j] = true;
+            if asked.is_some() && question(&ours.msgs, j) == asked {
+                matched[j - 1] = true;
+            }
             continue;
         }
-        let asked = i.checked_sub(1).and_then(|q| saved.msgs.get(q)).filter(|q| q.user && !ours.msgs.contains(q));
-        new.extend(asked.cloned());
+        if let Some(q) = asked {
+            // A scheduled question may already be in the window, waiting
+            // for its result. A question used for another result isn't it.
+            if let Some(j) = ours.msgs.iter().enumerate().position(|(j, o)| !matched[j] && o == q) {
+                matched[j] = true;
+            } else {
+                new.push(q.clone());
+            }
+        }
         new.push(m.clone());
     }
     if new.is_empty() {
@@ -5697,6 +5722,51 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
         h
+    }
+
+
+    #[test]
+    fn distinct_phone_reports_with_overlapping_times_are_not_lost() {
+        let pair = |question: &str, answer: &str| [
+            Msg { at: 100, not_theirs: true, ..Msg::ask(question) },
+            Msg { at: 99, by: "Sent to your phone · phone".into(), text: answer.into(), ..Default::default() },
+        ];
+        // The phone uses now - count + index for reports sent between
+        // turns. Two batches can assign the same second to different reports.
+        let first = pair("News", "Done.");
+        let second = pair("Backup", "Done.");
+        let third = pair("Other", "Another result.");
+        let active = [Msg::ask("What is next?"), Msg { text: "Still writing".into(), ..Default::default() }];
+        let mut open = Chat { msgs: [first.clone(), active.clone()].concat(), ..Default::default() };
+        let saved = Chat { msgs: [first.clone(), second.clone(), third.clone()].concat(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &saved, true));
+        assert_eq!(open.msgs, [first.clone(), second.clone(), third.clone(), active.clone()].concat());
+        assert!(!take_in_jobs(&mut open, &saved, true));
+        // Two identical reports can also share an assigned second. One saved
+        // occurrence cannot account for both when the window saw only one.
+        let mut open = Chat { msgs: first.to_vec(), ..Default::default() };
+        let twice = Chat { msgs: [first.clone(), first].concat(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &twice, false));
+        assert_eq!(open.msgs, twice.msgs);
+        assert!(!take_in_jobs(&mut open, &twice, false));
+
+        let pending = pair("Pending", "Finished.");
+        let mut open = Chat { msgs: vec![pending[0].clone()], ..Default::default() };
+        let saved = Chat { msgs: pending.to_vec(), ..Default::default() };
+        assert!(take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs, saved.msgs);
+        open.msgs[1].text.push_str(" Continued here.");
+        assert!(!take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs[1].text, "Finished. Continued here.");
+
+        // A phone approval can report twice without a new user turn.
+        let approval = Msg { at: 100, by: "Done after your OK · phone".into(), text: "Done.".into(), ..Default::default() };
+        let mut open = Chat { msgs: vec![Msg::ask("note it"), approval.clone()], ..Default::default() };
+        let mut saved = open.clone();
+        saved.msgs.push(approval);
+        assert!(take_in_jobs(&mut open, &saved, false));
+        assert_eq!(open.msgs, saved.msgs);
+        assert!(!take_in_jobs(&mut open, &saved, false));
     }
 
     #[test]
