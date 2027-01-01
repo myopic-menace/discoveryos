@@ -84,5 +84,33 @@
         const at = String((e && e.stack) || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
         return JSON.stringify([name, [String((e && e.message) || e), ...meant.slice(-2)].join(' Mind: '), at.join(' ')]); }
     },
+    // Used for a while by somebody in no order at all, always the same way: what breaks only with two entries, or after a change.
+    async play(seed, ms) {
+      const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = l => l[Math.floor(rnd() * l.length)], did = [], until = performance.now() + ms; let bad = null;
+      const no = e => { const x = e.reason || e.error; if (x && !['NotAllowedError', 'AbortError', 'NotSupportedError'].includes(x.name)) bad = bad || x; };
+      addEventListener('error', no); addEventListener('unhandledrejection', no);
+      addEventListener('click', e => { if (e.target.closest?.('a[href],input[type=file]')) e.preventDefault(); }, true);
+      const value = e => e.tagName === 'SELECT' ? Math.floor(rnd() * e.options.length) : e.type === 'checkbox' ? rnd() < 0.5
+        : e.type === 'number' || e.type === 'range' ? (e.min === '' ? 1 : +e.min) + Math.floor(rnd() * Math.min(20, (e.max === '' ? 99 : +e.max) - (e.min === '' ? 1 : +e.min) + 1))
+        : e.type === 'date' ? addDays(today(), Math.floor(rnd() * 15) - 9) : e.type === 'time' ? '0' + Math.floor(rnd() * 10) + ':30' : e.type === 'month' ? today().slice(0, 7) : e.type === 'color' ? '#336699' : pick(['Apple', 'Bread', 'Coffee', 'Lamp', 'Garden', 'Train']);
+      let same = 0;
+      while (performance.now() < until && did.length < 400 && !bad) {
+        const d = top(), asks = d !== D.body, name = asks ? words(d.querySelector('h2') || d).slice(0, 30) : '';
+        const boxes = [...d.querySelectorAll('input,select,textarea')].filter(e => shown(e) && !e.disabled && !['file', 'radio', 'hidden'].includes(e.type)), press = [...d.querySelectorAll('button,[role=button],[onclick],.item')].filter(e => shown(e) && !e.disabled);
+        const send = asks && press.find(e => e.type === 'submit');
+        try {
+          if (send && boxes.length && rnd() < 0.8 && same < 2) { for (const b of boxes) if (b.isConnected && rnd() < 0.9) await T.fill(b, value(b)); did.push('filled in and saved ' + quote(name)); send.click(); }
+          else if (boxes.length && rnd() < 0.15) { const b = pick(boxes); did.push('typed in a box'); await T.fill(b, value(b)); }
+          else if (press.length) { const e = same >= 2 && press.find(e => /cancel|close/i.test(words(e))) || pick(press); did.push('pressed ' + quote(words(e).slice(0, 30))); e.click(); }
+          else if (asks) d.close(); else break;
+        } catch (e) { if (!/is not a valid value|has no choice/.test(e.message)) bad = bad || e; }
+        await wait(12);
+        same = asks && top() === d ? same + 1 : 0;
+      }
+      await wait(60); removeEventListener('error', no); removeEventListener('unhandledrejection', no);
+      if (!bad) return '[]';
+      const at = String(bad.stack || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
+      return JSON.stringify(['used at random', String(bad.message || bad) + '. It broke when somebody ' + did.slice(-7).join(', then ') + '. This is a check of every app, not one of your tests: put the app right, so that it can\'t happen', at.join(' ')]);
+    },
   };
 })();

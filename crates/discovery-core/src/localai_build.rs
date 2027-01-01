@@ -697,6 +697,8 @@ fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tr
     out.broken.truncate(6);
     for (name, why, at) in t.failed {
         let own = f.iter().find(|(n, t)| is_test(n) && [format!("'{name}'"), format!("\"{name}\""), format!("`{name}`")].iter().any(|q| t.contains(q.as_str()))).map(|x| x.0.clone()).unwrap_or_default();
+        // The newest piece has to put it right, and stands for it if it can't.
+        let own = if name == page::AT_RANDOM { f.keys().rfind(|n| is_test(n)).cloned().unwrap_or_default() } else { own };
         let at = at.into_iter().find_map(|l| place(&html, &lines, l)).map(|w| format!(" ({w})")).unwrap_or_default();
         out.failed.push((own, format!("Test \u{201c}{name}\u{201d}: {why}{at}")));
     }

@@ -263,6 +263,38 @@ fn names_inside_code_blocks_are_read() {
     assert_eq!(w.whole, [("a.js".to_string(), "const a = 1;\n".to_string())]);
 }
 
+/// With DISCOVERY_PAGE_BROWSER. Real code of a model: what was added when is
+/// lost by a change, and the list breaks once there are two. Its tests passed.
+#[test]
+#[ignore = "needs a browser"]
+fn what_breaks_with_two_entries_is_found() {
+    let home = std::env::temp_dir().join(format!("forge-random-{}", std::process::id()));
+    let p = Project { id: "app-random".into(), name: "Recipes".into(), ..Default::default() };
+    let mut f = Files::new();
+    f.insert("recipes.js".into(), "const allRecipes = () => load('recipes', []).sort((a, b) => b.added.localeCompare(a.added));\nfunction saveRecipe(r) {\n  const l = load('recipes', []), i = l.findIndex(x => x.id === r.id);\n  if (i >= 0) l[i] = r; else l.push({ ...r, id: r.id || id(), added: r.added || today() });\n  save('recipes', l);\n}\n".into());
+    f.insert("recipes-screen.js".into(), "function editRecipe(r) {\n  form(r ? 'Change recipe' : 'Add a recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number' }] }], r || { parts: [] }, v => { saveRecipe({ id: r?.id, name: v.name.trim(), parts: v.parts }); redraw(); }, r && { remove() { save('recipes', allRecipes().filter(x => x.id !== r.id)); redraw(); } });\n}\naddScreen({ id: 'recipes', name: 'Recipes', icon: 'book', actions: () => iconButton('add', 'Add a recipe', () => editRecipe()), draw: () => list(allRecipes(), r => ({ title: r.name, onclick: () => editRecipe(r) })) });\n".into());
+    f.insert("tests-01.js".into(), "test('change', async t => { await t.tap('Add a recipe'); await t.fill('Name', 'Soup'); await t.tap('Save'); await t.tap('Soup'); await t.fill('Name', 'Stew'); await t.tap('Save'); await t.see('Stew'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    eprintln!("{t:?}");
+    assert!(t.passed == 1 && t.broken.is_empty() && t.failed.len() == 1 && t.failed[0].0 == "tests-01.js" && t.failed[0].1.contains("recipes.js, line 1"), "{t:?}");
+    let good = f["recipes.js"].replace("l[i] = r;", "l[i] = { ...l[i], ...r };");
+    f.insert("recipes.js".into(), good);
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.fine(), "{t:?}");
+}
+
+/// With DISCOVERY_PAGE_BROWSER: every app of the home folder DISCOVERY_TRY_OUT,
+/// tried out again as it is. What is said now and wasn't then is new in the tester.
+#[test]
+#[ignore = "needs a browser and apps"]
+fn apps_made_before_are_tried_again() {
+    let home = PathBuf::from(std::env::var_os("DISCOVERY_TRY_OUT").expect("set DISCOVERY_TRY_OUT"));
+    for p in projects(&home).iter().filter(|p| p.kind.web()) {
+        let t = std::time::Instant::now();
+        eprintln!("{} ({} pieces): {:?} [{:?}]", p.name, p.pieces.len(), try_page(&home, p, &files(&home, &p.id), &AtomicBool::new(false)), t.elapsed());
+    }
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.

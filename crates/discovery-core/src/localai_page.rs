@@ -452,6 +452,9 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
     Ok(l)
 }
 
+/// The name of the check in which an app is used in no order at all.
+pub const AT_RANDOM: &str = "used at random";
+
 /// What came of trying an app out (see `try_out`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tried {
@@ -575,6 +578,30 @@ pub fn try_out(html: &str, phone: bool, stop: &std::sync::atomic::AtomicBool) ->
             break;
         }
         n += 1;
+    }
+    if t.errors.is_empty() {
+        for seed in [7, 1234] {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            s.until = Instant::now() + Duration::from_secs(20);
+            s.list(clear)?;
+            s.open()?;
+            match s.list(&format!("window.TRY ? TRY.play({seed}, 2500) : '[]'")) {
+                Ok(f) if f.len() == 3 => {
+                    let lines = f[2].split(' ').filter_map(|l| l.parse::<usize>().ok()).map(|l| l.saturating_sub(1)).collect();
+                    t.failed.push((AT_RANDOM.into(), f[1].clone(), lines));
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e == "took too long" => {
+                    t.stuck = Some("When it was used at random for a while, the page stopped answering (a loop that never ends).".into());
+                    return Ok(t);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        s.errors.clear();
     }
     for k in 0..n.max(1) {
         s.until = Instant::now() + Duration::from_secs(12);
