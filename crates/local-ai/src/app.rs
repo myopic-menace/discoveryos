@@ -1968,6 +1968,28 @@ impl App {
         }
     }
 
+    /// A long chat is summed up while its answer is read, so the next
+    /// question doesn't wait for that. Only in the window in use: a game gets
+    /// the whole computer.
+    fn sum_up_ahead(&mut self) {
+        if !self.focused || self.computer_running || self.chat.learning || self.chat.lesson.is_some() {
+            return;
+        }
+        let mut chat = self.chat.clone();
+        self.keep_offline(&mut chat);
+        let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        if let Some((_, _, stop)) = &self.ready {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // Under no question's name: the first word typed gets ready as ever.
+        let stop = Arc::new(AtomicBool::new(false));
+        self.ready = Some((String::new(), std::time::Instant::now(), stop.clone()));
+        if !cfg!(test) {
+            let home = self.home.clone();
+            std::thread::spawn(move || ai::sum_up_ahead(&home, &chat, &model, &stop));
+        }
+    }
+
     /// Would Auto pick this model too if the question turned out a hard one?
     fn either_way(&self, chat: &Chat, model: &Model) -> bool {
         let hard = Chat { effort: 2, ..chat.clone() };
@@ -1984,7 +2006,9 @@ impl App {
         if at.elapsed() >= STAY_READY {
             return Task::none();
         }
-        if at.elapsed().as_secs() >= 45 && !self.answering() && !cfg!(test) {
+        // Once another model is picked, the old one can go.
+        let same = self.model_for(&self.chat).is_none_or(|m| m.id == *id);
+        if same && at.elapsed().as_secs() >= 45 && !self.answering() && !cfg!(test) {
             let id = id.clone();
             std::thread::spawn(move || ai::keep_ready(&id));
         }
@@ -2824,6 +2848,9 @@ impl App {
                         let look = self.models_gone(failed && !stopped);
                         if let Some(u) = &mut self.in_use {
                             u.1 = std::time::Instant::now();
+                        }
+                        if !failed && !stopped {
+                            self.sum_up_ahead();
                         }
                         return Task::batch([back, look, self.follow_end(), self.stay_ready()]);
                     }

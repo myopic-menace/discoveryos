@@ -2888,7 +2888,10 @@ fn to_sum_up(msgs: &[Msg], most: usize) -> Vec<(String, usize)> {
 /// The notes on the start of a long chat, with the files that went by there:
 /// they aren't in what the model reads any more, but can still be looked at.
 fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
-    let (mut summary, from) = sum_up_start(req, system, tools, cache, stop, emit);
+    with_files(req, sum_up_start(req, system, tools, cache, stop, emit))
+}
+
+fn with_files(req: &Request, (mut summary, from): (String, usize)) -> (String, usize) {
     if !summary.is_empty() {
         summary.push_str(&files_before(&req.chat.msgs[..from.min(req.chat.msgs.len())], req.model.tools));
     }
@@ -2920,13 +2923,28 @@ fn files_before(msgs: &[Msg], tools: bool) -> String {
 
 /// `tools`: about how many tokens the tools on offer take, which count too.
 fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
+    // It may have been done while the last answer was being read.
+    let made = if req.model.online { None } else { crate::localai_ahead::ready(&req.chat, &req.model.id, stop) };
+    if let Some((notes, upto)) = &made {
+        emit(Event::Summary(notes.clone(), *upto));
+    }
+    sum_up_from(req, made.unwrap_or_else(|| summed_up(&req.chat)), 100, system, tools, cache, stop, emit)
+}
+
+/// The summary a chat has, and how many messages it stands for.
+fn summed_up(c: &Chat) -> (String, usize) {
+    let from = c.summary_upto.min(c.msgs.len());
+    (if from > 0 { c.summary.clone() } else { String::new() }, from)
+}
+
+/// `full`: at how many hundredths of the room for a chat it is time.
+#[allow(clippy::too_many_arguments)]
+fn sum_up_from(req: &Request, (mut summary, mut from): (String, usize), full: usize, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     let c = &req.chat;
-    let mut from = c.summary_upto.min(c.msgs.len());
-    let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
     let budget = room_for(&req.model) * 6 / 10;
     let text = |m: &Msg| user_text(m, &req.home, &c.id, no_screen(c), room_for(&req.model), req.model.tools, cache, stop);
     let size = |from: usize, summary: &str| tokens_of(system) + tools + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + PICTURE_TOKENS * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
-    if size(from, &summary) <= budget || c.msgs.len() < 4 {
+    if size(from, &summary) <= budget * full / 100 || c.msgs.len() < 4 {
         return (summary, from);
     }
     // Keep the newest messages that fit in half the room; sum up the rest.
@@ -2943,6 +2961,7 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
     if keep <= from {
         return (summary, from);
     }
+    emit(Event::Status("Going over the start of this chat\u{2026}".into()));
     // Everything goes into the summary, a part at a time when it is more than
     // the model can read at once (the end of it used to be left out).
     for (old, upto) in to_sum_up(&c.msgs[from..keep], budget * 3) {
@@ -3041,7 +3060,7 @@ fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBo
             careful(&mut body["options"]);
             body["format"] = s.clone();
         }
-        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+        stream_lines(&answers_at(), &[], &body, stop, &mut |l| {
             if let Ok(v) = serde_json::from_str::<Value>(l) {
                 out.push_str(v["message"]["content"].as_str().unwrap_or(""));
             }
@@ -3215,10 +3234,29 @@ fn think_setting(m: &Model, effort: u8) -> Option<Value> {
 /// question as far as it is typed. Nothing is answered or kept. `stop` ends
 /// the reading (what was read is still used), never a load half way.
 pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
+    get_ready(home, chat, model, false, stop)
+}
+
+/// After an answer, while it is being read: when the chat has grown so long
+/// that its start has to be summed up for the next question, that is done now
+/// and the rest read again. A short chat is left alone.
+pub fn sum_up_ahead(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
+    let words: usize = chat.msgs[chat.summary_upto.min(chat.msgs.len())..].iter().map(|m| tokens_of(&m.text)).sum();
+    let files = chat.msgs.iter().any(|m| !m.attachments.is_empty());
+    if model.online || (!files && words + 4_000 < room_for(model) / 2) || !ollama_loaded(&model.id) {
+        return;
+    }
+    let mut chat = chat.clone();
+    chat.msgs.push(Msg { user: true, ..Default::default() });
+    get_ready(home, &chat, model, true, stop);
+}
+
+/// `after`: only when there is something to sum up.
+fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<AtomicBool>) {
     if model.online || !chat.msgs.last().is_some_and(|m| m.user) || stop.load(Ordering::Relaxed) {
         return;
     }
-    let url = format!("{OLLAMA}/api/chat");
+    let url = answers_at();
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
         let _ = stream_lines(&url, &[], &json!({ "model": model.id, "messages": [], "options": run_options(&model.id) }), &AtomicBool::new(false), &mut quiet);
@@ -3231,14 +3269,29 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     let ctx = Ctx { home, chat_id: &chat.id, chat, stop, prefs: &prefs, project: project.as_ref(), private: chat.temporary, trail: Default::default(), cache: &cache };
     let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(home, chat)) } else { Vec::new() };
     let req = Request { home: home.to_path_buf(), chat: chat.clone(), model: model.clone(), carry_on: false };
-    let from = chat.summary_upto.min(chat.msgs.len() - 1);
-    let mut msgs = opening(&system, if from > 0 { &chat.summary } else { "" });
+    let sizes = tool_defs_claude(&tl).to_string();
+    let have = crate::localai_ahead::ready(chat, &model.id, stop).unwrap_or_else(|| summed_up(chat));
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    // A question on its way doesn't end the summing up: it waits for it.
+    let Some(turn) = crate::localai_ahead::begin(chat, &model.id) else { return };
+    let mut made = false;
+    let got = sum_up_from(&req, have, 90, &system, tokens_of(&sizes), &cache, &turn.stop, &mut |e| {
+        if let Event::Summary(notes, upto) = e {
+            crate::localai_ahead::keep(chat, upto, &notes);
+            made = true;
+        }
+    });
+    let ended = turn.stop.load(Ordering::Relaxed);
+    drop(turn);
+    if ended || after && !made || stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let (summary, from) = with_files(&req, got);
+    let mut msgs = opening(&system, &summary);
     let Ok(past) = ollama_history(&req, &ctx, from, chat.msgs.len() - 1, stop) else { return };
     msgs.extend(past);
-    let words: usize = msgs.iter().map(|m| tokens_of(m["content"].as_str().unwrap_or(""))).sum();
-    if words > room_for(model) * 6 / 10 {
-        return; // the start of the chat is about to be summed up instead
-    }
     let only_opening = msgs.len() == 1;
     let mut options = run_options(&model.id);
     options["num_predict"] = json!(1);
@@ -5921,6 +5974,27 @@ mod tests {
     /// A stand-in Ollama gives these answers one after another (the last one
     /// for the rest): the words shown, how it ended, what it was sent.
     fn with_answers(name: &str, answers: Vec<Value>) -> (String, Option<String>, Vec<Value>) {
+        let seen = stand_in(answers);
+        let h = std::env::temp_dir().join(format!("discovery-loop-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "Is six times seven the same as forty-two?".into(), ..Default::default() }], ..Default::default() };
+        let req = Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let (mut a, mut end) = (Msg::default(), None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => a.text.push_str(&t),
+            Event::TakeBack(t) => a.take_back(&t),
+            Event::Done(e) => end = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        let _ = fs::remove_dir_all(&h);
+        let seen = seen.lock().unwrap().clone();
+        (a.text.trim().to_string(), end, seen)
+    }
+
+    /// The stand-in itself, for this test's thread: what it was sent.
+    fn stand_in(answers: Vec<Value>) -> Arc<std::sync::Mutex<Vec<Value>>> {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         STAND_IN.with(|s| *s.borrow_mut() = format!("http://{}/api/chat", l.local_addr().unwrap()));
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -5952,22 +6026,50 @@ mod tests {
                 let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len() + missing);
             }
         });
-        let h = std::env::temp_dir().join(format!("discovery-loop-{name}-{}", std::process::id()));
+        seen
+    }
+
+    /// A long chat is summed up while its last answer is read: the next
+    /// question only asks, and what was read ahead is what it sends.
+    #[test]
+    fn a_long_chat_is_summed_up_before_the_next_question() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({ "content": "It is called Marigold." })]);
+        let h = std::env::temp_dir().join(format!("discovery-ahead-{}", std::process::id()));
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
-        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "Is six times seven the same as forty-two?".into(), ..Default::default() }], ..Default::default() };
-        let req = Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false };
-        let (mut a, mut end) = (Msg::default(), None);
-        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
-            Event::Text(t) => a.text.push_str(&t),
-            Event::TakeBack(t) => a.take_back(&t),
-            Event::Done(e) => end = e,
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let long = "the river and the boat ".repeat(room_for(&model) / 75);
+        let mut msgs = Vec::new();
+        for i in 0..4 {
+            msgs.push(Msg { user: true, text: format!("Question {i}: {long}"), ..Default::default() });
+            msgs.push(Msg { text: format!("Answer {i}: {long}"), files: vec![format!("/tmp/made-{i}.txt")], ..Default::default() });
+        }
+        let mut chat = Chat { id: "ahead-long".into(), msgs, ..Default::default() };
+        let no = Arc::new(AtomicBool::new(false));
+        sum_up_ahead(&h, &chat, &model, &no);
+        let ahead = seen.lock().unwrap().clone();
+        let sent = ahead.len();
+        assert!((2..4).contains(&sent), "the notes, then one reading: {sent}");
+        assert!(ahead[0]["messages"][0]["content"].as_str().unwrap().contains("Write notes on this conversation"));
+        // Once is enough, and a short chat is left alone.
+        sum_up_ahead(&h, &Chat { msgs: chat.msgs[..2].to_vec(), ..chat.clone() }, &model, &no);
+        assert_eq!(seen.lock().unwrap().len(), sent);
+        chat.msgs.push(Msg { user: true, text: "What is the boat called?".into(), ..Default::default() });
+        let (mut kept, mut said) = (None, String::new());
+        run(&Request { home: h.clone(), chat, model, carry_on: false }, &no, &mut |e| match e {
+            Event::Summary(s, n) => kept = Some((s, n)),
+            Event::Text(t) => said.push_str(&t),
             _ => {}
         });
         STAND_IN.with(|s| s.borrow_mut().clear());
         let _ = fs::remove_dir_all(&h);
-        let seen = seen.lock().unwrap().clone();
-        (a.text.trim().to_string(), end, seen)
+        let all = seen.lock().unwrap().clone();
+        assert_eq!((said.as_str(), all.len()), ("It is called Marigold.", sent + 1));
+        let (notes, upto) = kept.unwrap();
+        assert!(notes.contains("Marigold") && upto >= 4, "{upto}");
+        let (read, asked) = (all[sent - 1]["messages"].as_array().unwrap(), all[sent]["messages"].as_array().unwrap());
+        assert_eq!(read[..], asked[..read.len()]);
     }
 
     /// The engine ends in the middle (an update, a graphics driver after

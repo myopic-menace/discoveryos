@@ -1085,12 +1085,18 @@ fn streamed_answer_lands_in_the_chat_and_is_saved() {
     a.chat.title = ai::title_for("Hi there");
     a.chat.msgs.push(Turn { user: false, by: "M 7B".into(), ..Default::default() });
     a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.focused = true;
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
     let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into(), ..Default::default() })));
     let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
     let _ = a.update(Msg::Engine(Event::CutShort));
     let _ = a.update(Msg::Engine(Event::Done(None)));
     assert!(a.busy.is_none() && a.chat.msgs.last().unwrap().cut);
+    // A long one is summed up now, and the next question's first word still gets the model ready.
+    assert_eq!(a.ready.as_ref().unwrap().0, "");
+    let early = a.ready.as_ref().unwrap().2.clone();
+    a.get_ready("Why is that so, and ", false);
+    assert!(!a.ready.as_ref().unwrap().0.is_empty() && early.load(Ordering::Relaxed));
     let m = a.chat.msgs.last().unwrap();
     assert_eq!(m.text, "It's **42**.");
     assert_eq!(m.thinking, "hmm");
