@@ -4555,7 +4555,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // "What should I change?" and "tell me what it says" want words, no change:
     // the answer's "the fee was added" is about what the file says.
     let wants_words = ws.first().is_some_and(|w| ["what", "which", "how", "why", "who", "when", "where", "is", "are", "was", "were", "does", "do", "did", "should"].contains(w)) || q_has(&["tell", "explain", "summarize", "summary", "translate"]) || ["simpler", "plain words", "other words", "own words"].iter().any(|w| q.contains(w));
-    let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed"].contains(&w)) && !has(&["n't", "cannot", "not ", "unable"]);
+    let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed", "done", "gone", "moved", "renamed", "shortened", "rewritten"].contains(&w) || start.contains("there's now ") || start.contains("now has ") || start.contains("taken out"))
+        // "The slide about what didn't go well is gone" says no such thing.
+        && !has(&["can't", "couldn't", "wasn't", "won't", "haven't", "isn't possible", "don't have", "don't see", "didn't change", "didn't find", "cannot", "could not", "not able", "not changed", "not possible", "not find", "unable"]);
     if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
         return Some(NotDone::Change);
     }
@@ -4611,13 +4613,15 @@ fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&st
         return Some(NotDone::Job);
     }
     const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
-    let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set"]);
-    let want = q_has(&["remind", "timer", "timers", "alarm", "reminder", "wake"]);
+    let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set", "you'll get a reminder", "you'll be reminded", "i'll wake you", "i'll ping you", "i'll nudge you", "i'll buzz you", "i'll let you know in", "i'll let you know when", "i'll tell you when"]);
+    let want = q_has(&["remind", "timer", "timers", "alarm", "reminder", "wake", "ping", "nudge", "buzz"]) || ["let me know when", "let me know in", "tell me when", "tell me in"].iter().any(|w| q.contains(w));
     if set && want && !used(&CLOCK) && !used(&["today_list", "stopwatch"]) && !before(&CLOCK) && !["timer app", "page", "program", "code"].iter().any(|w| q.contains(w)) {
         return Some(NotDone::Timer);
     }
     let list = has(&["to-do list", "to do list", "todo list", "to-dos", "today list"]);
-    let did = has(&["added", "i've put", "are now on", "is now on", "ticked", "crossed", "checked off", "marked", "removed", "taken off"]);
+    // "Milk's on your list." A list that is written out is one of the chat's.
+    let list = list || q.contains("my list") && has(&["your list"]) && !t.lines().skip(1).any(|l| l.trim_start().starts_with(['-', '\u{2022}', '1', '2']));
+    let did = has(&["added", "is on your", "are on your", "'s on your", "it's off", "is off your", "'s off your", "i've put", "are now on", "is now on", "ticked", "crossed", "checked off", "marked", "removed", "taken off"]);
     (list && did && q_has(&["add", "put", "tick", "cross", "done", "finished", "remove", "mark", "check", "remind"]) && !used(&["today_list", "add_todo", "add_to"]) && !before(&["today_list"])).then_some(NotDone::Listed)
 }
 
@@ -7137,6 +7141,12 @@ mod tests {
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
+        // Qwen 4 35B, after it made the slides.
+        let slides = ask("Add a last slide that asks for volunteers, and take out the one about what didn't go well.", &["/x/garden.pptx"]);
+        let gone = "Done \u{2014} the slide about what didn't go well is gone, and there's now a closing slide asking for a volunteer.";
+        assert_eq!(not_done(gone, &slides, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done(gone, &slides, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("I couldn't find that slide, so nothing is done.", &slides, &[], false), None);
         let list = ask("Take the stove off my packing list in Documents and add matches.", &[]);
         let back = "**Updated list:**\n* Tent\n* Matches\n\nWould you like me to make these changes now?";
         assert_eq!(not_done(back, &list, &["search_my_files {}".into()], false), Some(NotDone::Plan));
@@ -7188,6 +7198,11 @@ mod tests {
             ("Remind me how to set a timer", "Open the clock and press Timer.", None),
             ("Set a timer for 5 minutes", "I can't set a timer here.", Some(NotDone::Tools)),
             ("Write a web page with a timer", "The page has a button to set a timer.", None),
+            ("Put milk on my list", "Milk's on your list.", Some(NotDone::Listed)),
+            ("Put milk on my list", "Added it to your list:\n- eggs\n- milk", None),
+            ("Ping me in a quarter of an hour", "Sure, I'll ping you in 15 minutes.", Some(NotDone::Timer)),
+            ("Tell me when 5 minutes have passed", "You'll get a reminder in 5 minutes.", Some(NotDone::Timer)),
+            ("Tell me when the war ended", "It ended in 1945.", None),
             ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
             ("When do I see Anna next?", "I don't have access to your calendar, so I can't tell.", Some(NotDone::Tools)),
             ("What makes a good to-do list?", "Items that are added early.", None),
