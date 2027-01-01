@@ -240,8 +240,36 @@ impl App {
         };
         let mut c = Column::new().spacing(2);
         match p {
+            Popup::Built => {
+                if let Some(p) = self.forge.apps.iter().find(|p| p.id == self.row_menu.1) {
+                    let mut when = format!("Changed {}", discovery_core::util::fmt_time(p.updated, "%B %-d", true));
+                    if p.goes_on() {
+                        when.push_str(". To go on, say \u{201c}carry on building\u{201d} in its chat.");
+                    }
+                    c = c.push(container(small(when)).padding([6, 12]));
+                    c = c.push(ui::menu_item(side_row("edit-undo-symbolic", if self.forge.open.as_ref() == Some(&p.id) { "Hide undo points" } else { "Undo points" }), Some(Msg::Forge(forge::ForgeMsg::Points(p.id.clone())))));
+                    c = c.push(ui::menu_item(side_row("edit-delete-symbolic", "Delete\u{2026}"), Some(sure(&format!("Delete {}?", p.name), "The app, its undo points and all it was made of are gone for good.", "Delete", Msg::Forge(forge::ForgeMsg::Delete(p.id.clone()))))));
+                }
+            }
+            Popup::Plan => {
+                if let Some(s) = jobs::all(&self.home).into_iter().find(|s| s.id == self.row_menu.1) {
+                    c = c.push(container(small(format!("{} \u{b7} {}", s.when.words(), jobs::state(&s, discovery_core::util::now_unix())))).padding([6, 12]));
+                    if !s.chat.is_empty() {
+                        c = c.push(ui::menu_item(side_row("chat-symbolic", "Open its chat"), Some(Msg::OpenChat(s.chat.clone()))));
+                    }
+                    c = c.push(ui::menu_item(side_row("edit-symbolic", "Change"), Some(Msg::PlanEdit(s.id.clone()))));
+                    c = c.push(ui::menu_item(side_row("edit-delete-symbolic", "Remove\u{2026}"), Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
+                }
+            }
+            Popup::Skill => {
+                c = c.push(way("media-record-symbolic", "Show it once", "Do the job while it watches", false, self.showing.is_none().then_some(Msg::ShowOnce)));
+                c = c.push(way("list-add-symbolic", "Add a skill folder\u{2026}", "From other assistants too. Nothing in it is run.", false, Some(Msg::SkillAdd)));
+                c = c.push(way("folder-symbolic", "Open the skills folder", "Yours, as files", false, Some(Msg::SkillFolder)));
+                let offers = !self.prefs.skill_offers_off;
+                c = c.push(way("document-save-symbolic", "Offer to save a skill", "After a job that took many steps", offers, Some(Msg::SkillOffers(!offers))));
+            }
             Popup::File => {
-                let f = &self.file_menu.1;
+                let f = &self.row_menu.1;
                 let path = Path::new(f);
                 let item = |i: &'static str, t: &str, m: Option<Msg>| ui::menu_item(side_row(i, t), m);
                 c = c.push(item("document-save-symbolic", "Save as\u{2026}", Some(Msg::SaveFileAs(f.clone()))));
@@ -777,8 +805,8 @@ impl App {
             small(format!("{kind} \u{b7} {size}")).into()
         };
         let down = icon_btn("folder-download-symbolic", "Download", false, Some(Msg::DownloadFile(f.to_string())));
-        let open = self.popup == Popup::File && self.file_menu.0 == i && self.file_menu.1 == f;
-        let more = self.menu_over(open, Popup::File, icon_btn("view-more-horizontal-symbolic", "More", open, Some(Msg::FileMenu(i, f.to_string()))));
+        let open = self.popup == Popup::File && self.row_menu.0 == i && self.row_menu.1 == f;
+        let more = self.menu_over(open, Popup::File, icon_btn("view-more-horizontal-symbolic", "More", open, Some(Msg::RowMenu(Popup::File, i, f.to_string()))));
         let ends = row![down, more, btn("Open", Some(Msg::OpenFile(f.to_string())))].spacing(4).align_y(Alignment::Center);
         let what = row![symbol(mark, 24, Tone::Plain), column![body(name), under].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
         // Big words in a small window: the buttons go under the name.
@@ -795,7 +823,33 @@ impl App {
     fn brief_card(&self) -> Option<Element<'_, Msg>> {
         let b = self.brief.as_ref()?;
         let mut c = Column::new().spacing(6);
-        c = c.push(row![symbol("weather-clear-symbolic", 24, Tone::Plain), bold(format!("{}. It's {}.", b.hello, b.day)).width(Length::Fill), icon_btn("window-close-symbolic", "Close", false, Some(Msg::BriefClose))].spacing(12).align_y(Alignment::Center));
+        // Three lines: the weather, what's next, what there is to do. The
+        // arrow is there when that isn't all of it.
+        let finished = b.done.len() + b.ready.len();
+        let more = b.weather.as_ref().is_some_and(|w| !w.days.is_empty()) || b.events.len() > 1 || finished > 0 || !b.timers.is_empty();
+        let open = self.brief_open && more;
+        let mut ends = Row::new().spacing(4);
+        if more {
+            ends = ends.push(icon_btn(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, if open { "Less" } else { "All of it" }, false, Some(Msg::BriefMore)));
+        }
+        ends = ends.push(icon_btn("window-close-symbolic", "Close", false, Some(Msg::BriefClose)));
+        c = c.push(row![bold(format!("{}. It's {}.", b.hello, b.day)).width(Length::Fill), ends].spacing(12).align_y(Alignment::Center));
+        if more && !open {
+            let line = |i: &'static str, t: String| row![symbol(i, 16, Tone::Plain), body(t)].spacing(8).align_y(Alignment::Center);
+            if let Some(w) = &b.weather {
+                c = c.push(line("weather-clear-symbolic", format!("{}: {}", w.place, w.now)));
+            }
+            if let Some(e) = b.events.first() {
+                let others = b.events.len() - 1;
+                c = c.push(line("appointment-soon-symbolic", if others > 0 { format!("{e}, and {others} more") } else { e.clone() }));
+            }
+            let words: Vec<String> = [(b.today, if b.today == 1 { "thing to do" } else { "things to do" }), (finished, "finished")].into_iter().filter(|x| x.0 > 0).map(|(n, w)| format!("{n} {w}")).collect();
+            if !words.is_empty() {
+                // Only things to do: straight to them.
+                c = c.push(ui::link("task-due-symbolic", words.join(" \u{b7} "), if words.len() == 1 && b.today > 0 { Msg::Sheet(Sheet::Today) } else { Msg::BriefMore }));
+            }
+            return Some(card(c).into());
+        }
         if let Some(w) = &b.weather {
             c = c.push(body(format!("{}: {} now.", w.place, w.now)));
             for d in &w.days {
@@ -904,9 +958,9 @@ impl App {
         self.menu_over(self.popup == p, p, button)
     }
 
-    fn menu_over<'a>(&'a self, open: bool, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+    pub(super) fn menu_over<'a>(&'a self, open: bool, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
         let mut pop = popover(button).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
-        if open && self.sheet == Sheet::None {
+        if open && self.sheet == if matches!(p, Popup::Built | Popup::Plan | Popup::Skill) { Sheet::Settings } else { Sheet::None } {
             let room = (self.window_height - 120.0).clamp(160.0, 620.0);
             let menu = container(id_container(scrollable(self.menu(p)).spacing(4), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));

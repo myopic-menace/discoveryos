@@ -715,7 +715,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         std::fs::write(&f, vec![b'x'; 4200]).unwrap();
         a.chat.msgs[1].files = vec![f.display().to_string()];
         a.saved.insert(f.display().to_string(), "/home/x/Downloads/Tip calculator.html".into());
-        let _ = a.update(Msg::FileMenu(1, f.display().to_string()));
+        let _ = a.update(Msg::RowMenu(Popup::File, 1, f.display().to_string()));
     }, talk);
     add("now-plan", |a, _| {
         let s = |action: &str, path: &str, to: &str, subject: &str, text: &str| act::Step { action: action.into(), path: path.into(), to: to.into(), subject: subject.into(), text: text.into() };
@@ -746,6 +746,16 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     }, talk);
     let empty = || used("draw");
     add("brief", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), weather: Some(extras::Weather { place: "Denver".into(), now: "clear, 31\u{b0}F, wind 4 mph".into(), days: vec!["Today: partly cloudy, 24 to 45\u{b0}F".into(), "Tomorrow: snow, 18 to 30\u{b0}F, 80% chance of snow".into(), "Sunday: clear, 20 to 41\u{b0}F".into()] }), done: vec![("Summarize the tax papers".into(), "c1".into())], ready: vec![("Weekly review".into(), "c2".into())], timers: vec!["Tea".into()], today: 3, events: vec!["9:00 AM \u{b7} Dentist".into(), "All day \u{b7} Sam's birthday".into()] }), empty);
+    add("brief-open", |a, _| { a.brief_open = true; a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), weather: Some(extras::Weather { place: "Denver".into(), now: "clear, 31\u{b0}F, wind 4 mph".into(), days: vec!["Today: partly cloudy, 24 to 45\u{b0}F".into()] }), today: 3, events: vec!["9:00 AM \u{b7} Dentist".into()], ..Default::default() }); }, empty);
+    add("keys-open", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::General)); let _ = a.update(Msg::KeysOpen); }, empty);
+    add("plans-menu", |a, _| {
+        let w = jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() };
+        jobs::save(&a.home, "", "The news about the things I follow, in a few short lines", "Do it", w, "c1").unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+        let id = jobs::all(&a.home)[0].id.clone();
+        let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id));
+    }, empty);
+    add("skills-menu", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); let _ = a.update(Msg::RowMenu(Popup::Skill, 0, String::new())); }, empty);
     add("brief-bare", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), ..Default::default() }), empty);
     fn mail(a: &mut App, now: i64) {
         a.account = td::Account { preset: "gmail".into(), address: "sam@example.org".into(), calendars: vec!["https://calendar.example.org/private-abc/basic.ics".into()], ..Default::default() };
@@ -928,6 +938,7 @@ fn draw_every_screen() {
         }
     }), None));
     all.push(("forge-used".into(), Box::new(|| forge("draw", false)), None));
+    all.push(("forge-menu".into(), Box::new(|| forge("draw", false)), Some(Msg::RowMenu(Popup::Built, 0, "b".into()))));
     all.push(("forge-busy".into(), Box::new(|| forge("draw", true)), None));
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
