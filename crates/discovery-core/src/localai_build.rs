@@ -1504,7 +1504,7 @@ impl Work<'_> {
                 emit(Event::Status(format!("{doing}: the model stopped answering, trying again\u{2026}")));
             } else if last.elapsed().as_millis() > 1500 {
                 last = std::time::Instant::now();
-                emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
+                emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else if n < 64 || format.is_some() { format!("{doing}: writing it down\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
         };
         let mut notes = String::new();
