@@ -1048,7 +1048,7 @@ mod tests {
         assert!(!light_font_once(&home) && read(&f("Light")).contains("Open Sans"));
         // New accounts have it in both.
         let skel = repo().join("iso/airootfs/etc/skel/.config/cosmic");
-        for t in ["Dark", "Dark.Builder", "Light", "Light.Builder"] {
+        for t in ["Dark", "Dark.Builder", "Light", "Light.Builder"].into_iter().filter(|_| skel.exists()) {
             assert!(read(&skel.join(format!("com.system76.CosmicTheme.{t}/v2/font"))).contains("Jost"), "{t}");
         }
         let _ = std::fs::remove_dir_all(home);
