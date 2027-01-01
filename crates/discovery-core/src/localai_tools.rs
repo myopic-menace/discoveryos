@@ -118,6 +118,23 @@ pub struct Trail {
 /// opened tells whoever wrote them something too.
 const MOST_FOLLOWED: usize = 5;
 
+/// Two versions of a document read one after the other from the person's
+/// folders: what changed goes with the second, found by the app.
+pub fn beside_the_last(ctx: &Ctx, now: &mut Value) {
+    let Some(path) = now["path"].as_str().filter(|_| !now["error"].is_string()).map(PathBuf::from) else { return };
+    if !ctx.prefs.tool_on("skills") || !ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY) {
+        return;
+    }
+    let before: Vec<PathBuf> = ctx.trail.borrow().done.iter().filter(|(k, _)| k.starts_with("read_file ")).filter_map(|(_, v)| v["path"].as_str()).map(PathBuf::from).filter(|p| *p != path).collect();
+    let [other] = before.as_slice() else { return };
+    let read = |p: &Path| ctx.cache.shared(ctx.home, &p.to_string_lossy(), ctx.stop).ok();
+    let (Some(a), Some(b)) = (read(other), read(&path)) else { return };
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(s) = crate::localai_workflows::changed_between((&name(other), &a), (&name(&path), &b), own_words(ctx.chat).next_back().unwrap_or(""), 4_000) {
+        now["compared"] = json!(s);
+    }
+}
+
 /// The person's own messages, without what a model wrote in their place.
 pub fn own_words(chat: &localai::Chat) -> impl DoubleEndedIterator<Item = &str> {
     chat.msgs.iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str())

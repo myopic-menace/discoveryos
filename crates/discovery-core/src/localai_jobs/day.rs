@@ -34,7 +34,7 @@ impl Stage {
     }
 
     /// A file as the office app saves it, from HTML or CSV.
-    fn office(&self, file: &str, text: &str) -> PathBuf {
+    pub(super) fn office(&self, file: &str, text: &str) -> PathBuf {
         let to = self.home.join(file);
         let (ext, from) = (to.extension().unwrap().to_string_lossy().into_owned(), if text.starts_with('<') { "html" } else { "csv" });
         let src = self.home.join("tmp").join(to.with_extension(from).file_name().unwrap());

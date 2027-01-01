@@ -2742,6 +2742,33 @@ pub(crate) fn no_screen(c: &Chat) -> bool {
     c.tools_off.iter().any(|t| t == "computer")
 }
 
+/// What changed between the versions of a document that this question is
+/// about: those that came with it, or the one that came with it and the last
+/// one before it.
+fn versions(req: &Request, i: usize, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+    let c = &req.chat;
+    let of = |m: &Msg| m.attachments.iter().filter(|a| !a.image).cloned().collect::<Vec<_>>();
+    let mut files = of(&c.msgs[i]);
+    for m in c.msgs[..i].iter().rev().filter(|m| m.user && !m.not_theirs) {
+        if files.len() > 1 {
+            break;
+        }
+        let mut before = of(m);
+        before.retain(|b| files.iter().all(|f| f.path != b.path));
+        if files.len() == 1 && before.len() > 1 {
+            before.drain(..before.len() - 1);
+        }
+        before.extend(files);
+        files = before;
+    }
+    if !(2..=4).contains(&files.len()) {
+        return String::new();
+    }
+    let read: Vec<(String, Arc<str>)> = files.iter().filter_map(|a| Some((a.name.clone(), cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok()?))).collect();
+    let most = (room / 3).clamp(1_500, 6_000) / (files.len() - 1);
+    read.windows(2).filter_map(|w| crate::localai_workflows::changed_between((&w[0].0, &w[0].1), (&w[1].0, &w[1].1), &c.msgs[i].text, most)).map(|s| format!("\n\n{s}")).collect()
+}
+
 /// A question as the model reads it. With the newest one go the parts it is
 /// about from documents of earlier questions that the model doesn't have
 /// whole: they were too long, or went by in the part that is summed up.
@@ -2792,6 +2819,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         if let Some(s) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok().and_then(|x| crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text)) {
             t.push_str(&format!("\n\n{s}"));
         }
+    }
+    if look {
+        t.push_str(&versions(req, i, room, cache, stop));
     }
     for (k, m) in c.msgs[..i].iter().enumerate().rev() {
         let most = file_share(m, room);
@@ -3629,7 +3659,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
     let steered = ctx.trail.borrow_mut().steers_away(ctx.chat, name, args);
-    let o = if let Some(o) = steered {
+    let mut o = if let Some(o) = steered {
         o
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
@@ -3646,6 +3676,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else {
         tools::run(ctx, name, args)
     };
+    if name == "read_file" {
+        tools::beside_the_last(ctx, &mut o.result);
+    }
     #[cfg(test)]
     crate::localai_jobs::trace(name, args, &o.result);
     ctx.trail.borrow_mut().note(name, &o.result);
@@ -3930,6 +3963,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // it as private/outside text with the same safeguards as a read file.
         ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
         emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at earlier chats".into(), links: vec![], failed: false }));
+    }
+    if remembered.is_empty() && !req.carry_on {
+        recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
     }
     let mut effort = req.chat.effort;
     if req.carry_on {

@@ -50,8 +50,8 @@ fn words(s: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .flat_map(|w| {
-            // One form for one and many: "sections" goes with "section".
-            let one = |w: &str| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w.to_string() };
+            // One form for one and many: "cats" goes with "cat".
+            let one = |w: &str| if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !["this", "does", "says", "yes"].contains(&w) { w[..w.len() - 1].to_string() } else { w.to_string() };
             if w.chars().any(no_spaces) { pieces(w) } else { vec![one(w)] }
         })
         .collect()
