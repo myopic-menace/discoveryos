@@ -325,6 +325,10 @@ const DOES: [&str; 39] = ["make ", "create ", "add ", "delete ", "remove ", "ren
 /// a job wasn't done.
 pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
     let t = text.to_lowercase().replace('\u{2019}', "'");
+    // Asked to be told, not to have it done.
+    if [" how to ", " how do ", " how can i ", " how i can "].iter().any(|w| format!(" {t}").contains(w)) {
+        return false;
+    }
     if ["use my computer", "use the computer", "on my screen", "on the screen", "with the mouse", "with my mouse", "control my computer", "control the computer"].iter().any(|p| t.contains(p)) && !t.trim_start().starts_with("how ") {
         return true;
     }
@@ -376,7 +380,7 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         {
             return true;
         }
-        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll ", "fill in this ", "fill out this ", "fill in the form", "fill out the form"]).is_some()
+        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll up", "scroll down", "scroll to ", "scroll a ", "scroll back", "scroll the ", "fill in this ", "fill out this ", "fill in the form", "fill out the form"]).is_some()
             || after(&["press ", "push ", "hit "]).is_some_and(|w| w.ends_with(" button"))
         {
             return true;
@@ -408,7 +412,7 @@ fn asks_for_a_setting(part: &str, all: &str) -> bool {
 
 /// Sites people call by their name alone, and whether one goes there to
 /// watch, listen or shop. What the others know, a web search finds as well.
-const SITES: [(&str, bool); 26] = [("youtube music", true), ("youtube", true), ("netflix", true), ("twitch", true), ("hulu", true), ("disney plus", true), ("disney+", true), ("prime video", true), ("spotify", true), ("soundcloud", true), ("bandcamp", true), ("tiktok", true), ("amazon", true), ("ebay", true), ("etsy", true), ("reddit", false), ("facebook", false), ("instagram", false), ("twitter", false), ("gmail", false), ("google maps", false), ("google", false), ("wikipedia", false), ("github", false), ("discord", false), ("pinterest", false)];
+const SITES: [(&str, bool); 30] = [("whatsapp", false), ("telegram", false), ("signal", false), ("messenger", false), ("youtube music", true), ("youtube", true), ("netflix", true), ("twitch", true), ("hulu", true), ("disney plus", true), ("disney+", true), ("prime video", true), ("spotify", true), ("soundcloud", true), ("bandcamp", true), ("tiktok", true), ("amazon", true), ("ebay", true), ("etsy", true), ("reddit", false), ("facebook", false), ("instagram", false), ("twitter", false), ("gmail", false), ("google maps", false), ("google", false), ("wikipedia", false), ("github", false), ("discord", false), ("pinterest", false)];
 
 /// "Go to YouTube", "play lofi beats on YouTube", "search YouTube for knots",
 /// "order dog food on Amazon": something to do on a site, on the screen.
@@ -479,7 +483,7 @@ fn asks_for_whats_up(t: &str, all: &[App]) -> bool {
         let p = p.trim_end_matches(" please");
         let plays = |w: &str| w.split(' ').any(|x| matches!(x, "song" | "songs" | "music" | "track" | "playlist" | "album" | "video" | "movie" | "podcast" | "mix"));
         let starts = |l: &[&str]| l.iter().any(|v| p.strip_prefix(v).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
-        if starts(&["close this tab", "close the tab", "close that tab", "close this window", "close the window", "open a new tab", "new tab", "open the last tab", "reopen the last tab", "go back a page", "go back to the last page", "go back one page", "reload the page", "reload this page", "refresh the page", "refresh this page", "print this page", "move this window", "move the window", "put this window", "put the window", "show my desktop", "show the desktop", "switch to workspace", "go to workspace", "make the text bigger on", "make the text smaller on", "fill in this", "fill out this", "fill in the form", "fill out the form", "log me in", "sign me in", "log me into", "sign me into"]) {
+        if starts(&["close this tab", "close the tab", "close that tab", "close this window", "close the window", "open a new tab", "new tab", "open the last tab", "reopen the last tab", "go back a page", "go back to the last page", "go back one page", "reload the page", "reload this page", "refresh the page", "refresh this page", "print this page", "move this window", "move the window", "put this window", "put the window", "show my desktop", "show the desktop", "switch to workspace", "go to workspace", "make the text bigger on", "make the text smaller on", "fill in this", "fill out this", "fill in the form", "fill out the form", "log me in", "sign me in", "log me into", "sign me into", "log me out of", "sign me out of", "take a screenshot", "lock my screen", "lock the screen", "make the screen dimmer", "make the screen brighter", "make the screen darker", "zoom in on the map", "zoom out on the map", "zoom in on this page", "bookmark this page", "bookmark this site", "connect to my headphones", "connect to my headset", "connect to my speaker", "connect to my earbuds"]) {
             return true;
         }
         if p.split(' ').count() <= 6 && (starts(&["previous song", "previous track", "play the next", "play the previous"]) || starts(&["skip this", "skip the", "pause the", "pause this", "pause my", "resume the", "resume my", "unpause the", "stop the", "stop this", "play my"]) && plays(p)) {
@@ -694,6 +698,11 @@ mod tests {
             "Open my Downloads folder",
             "Empty the trash",
             "Minimize everything",
+            "Take a screenshot",
+            "Lock the screen",
+            "Log me out of Netflix",
+            "Reply to Ana on WhatsApp saying yes",
+            "Bookmark this page",
             "Now make a folder called Trips there too, with the Files app",
             "Close this tab",
             "Can you skip this song please",
@@ -754,6 +763,9 @@ mod tests {
             "Put the kettle on, he said. Go on from there",
             "Watch out for typos in this",
             "Make it shorter",
+            "Show me how to open a tab in Firefox",
+            "Scroll saw or jigsaw, which one?",
+            "What does the signal on my router mean?",
             "Tell me about the time he lived in Discord, Maine",
             "Ask me questions about steam",
             "Pause the story here and describe the music",

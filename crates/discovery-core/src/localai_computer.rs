@@ -1058,6 +1058,7 @@ pub fn key_codes(keys: &str) -> Option<Vec<u16>> {
             "playpause" | "play_pause" | "play/pause" | "play" | "pause" => 164,
             "next_track" | "nexttrack" | "next track" | "next_song" => 163,
             "previous_track" | "prev_track" | "previoustrack" | "previous track" | "previous_song" => 165,
+            "print" | "printscreen" | "print_screen" | "print screen" | "prtsc" => 99,
             "mute" => 113,
             "volume_down" | "volumedown" | "volume down" => 114,
             "volume_up" | "volumeup" | "volume up" => 115,
@@ -2490,6 +2491,23 @@ fn opens_in_files(s: &Step) -> bool {
         && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
 }
 
+/// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
+/// the box up, then the words; with ctrl+s it is the other way round. (Only
+/// the words were typed, and landed nowhere.)
+fn two_in_one(s: &Step) -> Option<(Step, Step)> {
+    let codes = key_codes(&s.keys).filter(|c| *c != [28])?;
+    let words = Step { keys: String::new(), ..s.clone() };
+    let keys = Step { action: "key".into(), keys: s.keys.clone(), app: s.app.clone(), why: s.why.clone(), left: s.left.clone(), undoable: s.undoable, ..Default::default() };
+    match codes.as_slice() {
+        // F2, and Ctrl (and Shift) with N, L, F, A, T, H, K.
+        [60] => Some((keys, words)),
+        [29, .., c] if matches!(c, 49 | 38 | 33 | 30 | 20 | 35 | 37) => Some((keys, words)),
+        // Ctrl + S, Tab.
+        [29, 31] | [15] => Some((words, keys)),
+        _ => None,
+    }
+}
+
 /// The box that came up has something in it already, which these words take
 /// the place of: where the folder is ("/home/ev/" and then "/home/ev/Music"),
 /// or a file's name, of which Files leaves the ending alone.
@@ -2538,6 +2556,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut doubted = String::new();
     // The step taken last in this run.
     let mut took: Option<Step> = None;
+    // What comes right after this step, when the model said two at once.
+    let mut second: Option<(usize, Step)> = None;
     // Files has its box for a name or a path up.
     let mut box_up = false;
     // Was it asked already about a step it left out?
@@ -2625,7 +2645,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             }
             s.unsure = false;
         }
-        let answer = eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop);
+        // The second half of a step that was two in one needs no new thought.
+        let answer = match second.take().filter(|(n, _)| *n < s.steps).and_then(|(_, x)| serde_json::to_string(&x).ok()) {
+            Some(a) => Ok(a),
+            None => eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop),
+        };
         // The person may have taken the mouse, or pressed Pause, while the
         // model was thinking: what it said then may be half an answer.
         if !stopped(stop) && (desk.grabbed() || paused_now()) {
@@ -2657,6 +2681,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None => Ok(x),
         });
         let mut step = match step {
+            Ok(x) if x.action == "type" && two_in_one(&x).is_some() => {
+                let (now, then) = two_in_one(&x).unwrap_or((x, Step::default()));
+                second = Some((s.steps, then));
+                now
+            }
             Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
             Ok(x) => x,
             Err(e) => {
@@ -4814,6 +4843,9 @@ mod tests {
         let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, typed, enter]);
         assert!(!matches!(end, End::Ask(_)) && did.len() == 3, "{end:?} {did:?}");
+        // Both at once: the keys first, then the words.
+        let (end, did) = go(vec![r#"{"action":"type","text":"Garden","keys":"ctrl+shift+n","app":"COSMIC Files","target":"Name of new folder","undoable":true}"#, enter]);
+        assert!(did.len() == 3 && did[0].contains("Ctrl + Shift + N") && did[1].starts_with("Type") && !matches!(end, End::Ask(_)), "{end:?} {did:?}");
         // One click only chooses a folder; a menu takes just the one.
         let (_, did) = go(vec![r#"{"why":"Click Documents to open it","action":"click","app":"COSMIC Files","target":"Documents folder","x":437,"y":297,"undoable":true}"#]);
         assert!(did[0].starts_with("Double-click"), "{did:?}");
