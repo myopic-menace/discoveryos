@@ -2639,6 +2639,13 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             t.push_str(&format!("\n\n(From the app, not the person: still open on their to-do list: \u{201c}{}\u{201d}. If their words mean that it is done, call today_list now with action done and that title, then answer.)", done.join("\u{201d}, \u{201c}")));
         }
     }
+    if req.model.tools && !c.msgs[i].not_theirs && !c.tools_off.iter().any(|t| t == "skills") {
+        let prefs = load_prefs(&req.home);
+        let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
+        if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
+            t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. Call use_skill with that name first, and follow its steps.)", k.name));
+        }
+    }
     if req.model.tools && !req.model.online && !c.msgs[i].not_theirs && tools::asks_for_change(&c.msgs[i].text) && load_prefs(&req.home).tool_on("files") && !c.tools_off.iter().any(|t| t == "files") {
         if let Some((file, now)) = c.msgs[..i].last().filter(|m| !m.user).and_then(|m| crate::localai_actions::just_changed(&req.home, &m.text)) {
             t.push_str(&format!("\n\n(From the app, not the person: {file} was changed by the plan they said yes to. If this is about that file again, nothing is done yet: call propose_plan now with a write_file step for it and its whole new text, every line that stays included. It now reads:\n{now})"));

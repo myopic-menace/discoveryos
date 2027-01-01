@@ -182,6 +182,25 @@ fn tidy_name_long(s: &str) -> String {
     format!("-{}-", s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-"))
 }
 
+/// The skill these words are clearly for: they name it ("my weekly review"),
+/// or they are what it was made for once. Small models have the list of
+/// skills before them and still go their own way.
+pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
+    let asked_l = tidy_name_long(asked);
+    // "How do I…", "delete my skill": about it, not for it.
+    if asked_l.contains("-skill-") || asked_l.contains("-skills-") || asked.len() > 600 {
+        return None;
+    }
+    let set = |t: &str| t.split('-').filter(|w| !w.is_empty() && !["the", "a", "an", "my", "me", "this", "that", "please", "can", "could", "you", "to"].contains(w)).map(str::to_string).collect::<std::collections::BTreeSet<_>>();
+    let words = set(&asked_l);
+    let same = |k: &Skill| k.description.split('\u{201c}').skip(1).filter_map(|p| p.split_once('\u{201d}')).any(|(e, _)| {
+        let e = set(&tidy_name_long(e));
+        e.len() >= 3 && e.intersection(&words).count() * 4 >= e.union(&words).count() * 3
+    });
+    let named = |k: &Skill| k.name.contains('-') && asked_l.contains(&format!("-{}-", k.name));
+    skills.iter().filter(|k| named(k)).max_by_key(|k| k.name.len()).or_else(|| skills.iter().find(|k| same(k)))
+}
+
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
@@ -641,6 +660,10 @@ mod tests {
             let chat = localai::Chat { msgs: vec![localai::Msg { user: true, text: said.into(), ..Default::default() }], ..Default::default() };
             let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
             assert_eq!(d.when.contains(said), kept, "{said}");
+        }
+        let all = [Skill { name: "expense-report".into(), description: "When asked to sum up. For example: \u{201c}Sum up my spending from this file.\u{201d}".into(), ..Default::default() }, Skill { name: "trip-sheet".into(), description: "For trips".into(), ..Default::default() }, Skill { name: "recipe".into(), ..Default::default() }];
+        for (said, name) in [("Sum up my spending from this file", "expense-report"), ("sum up the spending from this file please", "expense-report"), ("Give me a trip sheet for Lisbon.", "trip-sheet"), ("Give me a recipe for soup", ""), ("Sum up this page", ""), ("Delete my trip sheet skill", ""), ("", "")] {
+            assert_eq!(called_for(&all, said).map(|k| k.name.as_str()).unwrap_or(""), name, "{said}");
         }
         let k = |name: &str, description: &str| Skill { name: name.into(), description: description.into(), ..Default::default() };
         let all = vec![k("skills", "trip sheet for a place"), k("weekly-review", "When the week is summed up"), k("weekly-menu", "When planning food")];
