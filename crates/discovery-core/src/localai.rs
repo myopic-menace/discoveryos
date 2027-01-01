@@ -3549,6 +3549,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         ctx.trail.borrow_mut().prompt = msgs.clone();
     }
     let (mut made_file, mut file_failed) = (false, false);
+    let mut plan_failed = false;
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut told_undone = false;
@@ -3752,7 +3753,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+            let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
                     // The whole changed file is in the answer: put it in the file.
@@ -3879,6 +3881,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
             pad.did(&name, &args, &result);
+            if name == "propose_plan" {
+                plan_failed = !result["error"].is_null();
+            }
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
                 made_file |= ok;
@@ -4182,12 +4187,13 @@ enum NotDone {
     Job,
     Tools,
     Source,
+    PlanAgain,
 }
 
 impl NotDone {
     fn tool(self) -> &'static str {
         match self {
-            NotDone::Plan => "propose_plan",
+            NotDone::Plan | NotDone::PlanAgain => "propose_plan",
             NotDone::Change => "edit_file",
             NotDone::File => "save_file",
             NotDone::Search => "web_search",
@@ -4212,6 +4218,7 @@ impl NotDone {
     fn nudge(self) -> &'static str {
         match self {
             NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::PlanAgain => "(From the app, not the person.) Nothing was laid out and nothing has changed: your last plan was sent back. Do what it said and call propose_plan again with the plan put right. Only if nothing has to change, tell the person so in a sentence.",
             NotDone::Source => "(From the app, not the person.) You named a file as the source, but you read no file, so that answer was made up. Call search_my_files now, with the words the person used, and read_file for what it finds. Answer only with what is there, and say so if it isn't.",
             NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
             NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
@@ -4228,7 +4235,7 @@ impl NotDone {
             NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
-            NotDone::File | NotDone::Search | NotDone::Tools => None,
+            NotDone::File | NotDone::Search | NotDone::Tools | NotDone::PlanAgain => None,
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
