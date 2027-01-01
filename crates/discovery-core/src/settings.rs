@@ -281,6 +281,20 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(from), util::path_str(to)]).map(|_| ())
 }
 
+/// Copy a folder others still write to. Early in a start a file can go while
+/// it is being copied (one written beside and renamed), which ended the copy.
+fn copy_living(from: &Path, to: &Path) -> Result<()> {
+    for _ in 0..2 {
+        match copy_tree(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => util::log(&format!("copying {} again: {e}", from.display())),
+        }
+        let _ = fs::remove_dir_all(to);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    copy_tree(from, to)
+}
+
 fn new_copy(l: &Layout, version: &str, live: &Path, why: &str, good: bool) -> Result<Copy> {
     let base = dir(l);
     fs::create_dir_all(&base)?;
@@ -295,7 +309,7 @@ fn new_copy(l: &Layout, version: &str, live: &Path, why: &str, good: bool) -> Re
     let tmp = vdir.join(format!(".{time}.part"));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp)?;
-    if let Err(e) = copy_tree(live, &tmp.join("etc")) {
+    if let Err(e) = copy_living(live, &tmp.join("etc")) {
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
@@ -461,6 +475,23 @@ mod tests {
         std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", live.join("localtime")).unwrap();
         let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
         (l, live)
+    }
+
+    #[test]
+    fn a_copy_that_was_disturbed_is_made_again() {
+        let d = std::env::temp_dir().join(format!("dl-living-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (from, to) = (d.join("live"), d.join("copy"));
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                fs::create_dir_all(from.join("sub")).unwrap();
+            });
+            copy_living(&from, &to).unwrap();
+        });
+        assert!(to.join("sub").is_dir() && !to.join("live").exists());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

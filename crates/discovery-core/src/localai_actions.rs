@@ -291,7 +291,7 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
                     return Err((format!("write_file only makes plain text files, and {} would be broken. Nothing was laid out. Call save_file with the name {} and the whole text now: that makes a real .{ext} file and gives it to the person.", name(&full), name(&full)), None));
                 }
                 may(&s.path).map_err(|e| (e, None))?;
-                if full.is_file() && !coming.contains(&full) && !seen(&full) {
+                if full.is_file() && !coming.contains(&full) && !seen(&full) && !keeps_all(&full, &s.text) {
                     return Err((format!("{} is there already, and write_file puts your text in place of everything in it.", name(&full)), Some(full)));
                 }
                 coming.push(full);
@@ -382,6 +382,15 @@ pub fn same_but_written_otherwise(like: &[PathBuf], guess: &Path) -> Option<Path
     let plain = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>()).unwrap_or_default();
     let mut same = like.iter().filter(|p| plain(p) == plain(guess));
     same.next().filter(|_| same.next().is_none()).cloned()
+}
+
+/// Is every line that is in a file also in its new text? Then it was known,
+/// from earlier in the chat, and nothing of it can be lost.
+fn keeps_all(file: &Path, new: &str) -> bool {
+    let Some(now) = fs::metadata(file).ok().filter(|m| m.len() <= 200_000).and_then(|_| fs::read_to_string(file).ok()) else { return false };
+    let mut left: Vec<&str> = new.lines().map(str::trim).collect();
+    left.sort_unstable();
+    now.lines().map(str::trim).filter(|l| !l.is_empty()).all(|l| left.binary_search(&l).is_ok())
 }
 
 /// How many lines a new text would take out of a file, when that can't be
@@ -623,6 +632,18 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
     out
 }
 
+/// The one file a carried out plan has just changed or made, with what is in
+/// it now. "And put the raincoat first": models answered from memory that it
+/// was done, or that the plan was waiting, and laid out none.
+pub fn just_changed(home: &Path, said: &str) -> Option<(String, String)> {
+    let mut all = said.lines().filter_map(|l| l.strip_prefix("- \u{2713} ").and_then(|l| l.strip_prefix("Change ").or_else(|| l.strip_prefix("Make "))).filter(|l| !l.starts_with("the folder ")).and_then(|l| l.rsplit_once(" (")).map(|(f, _)| f));
+    let file = all.next().filter(|_| all.next().is_none())?;
+    let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(home), home);
+    let there = g.writable(file, home).ok()?;
+    let text = fs::read_to_string(there).ok().filter(|t| t.len() <= 4_000)?;
+    Some((file.to_string(), text))
+}
+
 /// The report of a plan that was carried out, as the chat shows it.
 pub fn report(results: &[(String, bool, String)]) -> String {
     let done = results.iter().filter(|r| r.1).count();
@@ -642,6 +663,15 @@ pub fn report(results: &[(String, bool, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_that_keeps_every_line_needs_no_second_look() {
+        let f = std::env::temp_dir().join(format!("keeps-all-{}.txt", std::process::id()));
+        fs::write(&f, "Tent\n  Raincoat\n\nMatches\n").unwrap();
+        assert!(keeps_all(&f, "Raincoat\nTent\nMatches\nHeadlamp"));
+        assert!(!keeps_all(&f, "Raincoat\nTent") && !keeps_all(&f, "") && !keeps_all(Path::new("/nonexistent"), "x"));
+        let _ = fs::remove_file(&f);
+    }
 
     fn do_it(h: &Path, chat: &str) -> Vec<(String, bool, String)> {
         carry_out(h, chat, &pending(h, chat).unwrap())

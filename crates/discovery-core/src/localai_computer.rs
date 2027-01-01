@@ -483,6 +483,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
          - A window too small to work in: double_click the empty part of its title bar, and it fills the screen.\n\
+         - A slider: click its handle, then the key down makes it less and up makes it more; times says how far (10 is a clear change).\n\
          - A setting that already shows, in the settings themselves, what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
@@ -503,7 +504,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
           \"x\": 0-1000 across the screenshot, \"y\": 0-1000 down it (for clicks, for where to scroll, and for the box to type in when it isn't chosen yet),\n\
           \"number\": instead of x and y, whenever the thing is in the numbered list below: surer than a place,\n\
           \"to_x\", \"to_y\": for drag, where to, \"to\": \"for drag: what is there, e.g. the Pictures folder\",\n\
-          \"text\": \"for type: the text; for done or give_up: what to tell the person\",\n\
+          \"text\": \"for type: the text, a list with each thing on its own line; for done or give_up: what to tell the person\",\n\
           \"keys\": \"for key: e.g. ctrl+s or enter; for click: ctrl or shift, to choose several things\",\n\
           \"direction\": \"for scroll: up, down, left or right\", \"times\": for key: how many times; for scroll: notches (3 a little, 10 a page),\n\
           \"note\": \"only if something here is needed later\"}\n\n",
@@ -576,6 +577,24 @@ fn own_window(w: &Win) -> bool {
 /// Goes before what a step noted for later.
 const NOTED: &str = " (noted: ";
 
+/// A slider moves with down and up. Left and right are the same to it, and a
+/// key that was left out is taken from why ("to the right, for slower").
+fn slider_keys(s: &mut Step) {
+    let why = s.why.to_lowercase();
+    let says = |l: &[&str]| l.iter().any(|w| contains_word(&why, w));
+    let up = match s.keys.to_lowercase().as_str() {
+        "right" | "arrow_right" | "arrowright" => true,
+        "left" | "arrow_left" | "arrowleft" => false,
+        "" if says(&["left"]) != says(&["right"]) => says(&["right"]),
+        "" if says(&["down", "less", "lower"]) != says(&["up", "more", "higher"]) => says(&["up", "more", "higher"]),
+        _ => return,
+    };
+    if s.keys.is_empty() && s.times.is_none() {
+        s.times = Some(10);
+    }
+    s.keys = if up { "up" } else { "down" }.into();
+}
+
 /// Read the model's answer: the JSON object in it.
 pub fn read_step(answer: &str) -> Result<Step, String> {
     let a = answer.rfind("</think>").map(|i| &answer[i + 8..]).unwrap_or(answer);
@@ -622,6 +641,15 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
     if s.action == "key" && s.keys.is_empty() {
         s.keys = std::mem::take(&mut s.text).trim().to_string();
     }
+    // "down 20": the key, and how many times.
+    if let Some((k, n)) = s.keys.rsplit_once([' ', '*']).filter(|_| s.action == "key") {
+        if let (Some(_), Ok(n @ 1..=30)) = (key_codes(k.trim()), n.trim().trim_start_matches('x').parse::<u32>()) {
+            (s.keys, s.times) = (k.trim().to_string(), Some(n));
+        }
+    }
+    if s.action == "key" && contains_word(&s.target.to_lowercase(), "slider") {
+        slider_keys(&mut s);
+    }
     // "Type this and press Enter" in one: Enter goes by its own rule still.
     if s.action == "type" && !s.text.is_empty() && !s.text.ends_with('\n') && ["enter", "return"].contains(&s.keys.to_lowercase().as_str()) {
         s.text.push('\n');
@@ -639,6 +667,7 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
             }
         }
         "type" if s.text.is_empty() => return Err("The model asked to type nothing.".into()),
+        "key" if s.keys.is_empty() => return Err("No key was named: put it in keys, such as enter or down.".into()),
         "key" if key_codes(&s.keys).is_none() => return Err(format!("The model asked for a key Local AI doesn't know: {}.", s.keys)),
         "open" | "drag" | "other_screen" | "type" | "key" | "scroll" | "wait" | "done" | "give_up" => {}
         other => return Err(format!("The model asked for \u{201c}{other}\u{201d}, which isn't a step Local AI takes.")),
@@ -1712,13 +1741,17 @@ struct Look<'a, F> {
     keep_alive: &'static str,
 }
 
+/// What an answer is when the model thought until its room ran out.
+const NO_ROOM: &str = "(no room left)";
+
 /// Where the part of the prompt begins that changes with each step.
 const DONE_FROM: &str = "\nSteps so far";
 
 /// Did the last step come to nothing? (from the steps told to the model)
 fn stuck(prompt: &str) -> bool {
     let last = prompt.lines().rfind(|l| l.split_once(". ").is_some_and(|(n, _)| n.parse::<u32>().is_ok()));
-    last.is_some_and(|l| l.contains("(not done: ") || l.contains(NO_CHANGE))
+    // A part of the answer that was left out takes no thinking to fill in.
+    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named"))
 }
 
 impl Eyes for LocalEyes {
@@ -1733,7 +1766,15 @@ impl Eyes for LocalEyes {
         // Qwen3 VL thinks a few hundred words before every step, also when
         // asked not to, which makes each one take several times as long. Its
         // thinking is closed for it, unless the last step came to nothing.
-        if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") && !stuck(prompt) {
+        if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") {
+            if stuck(prompt) {
+                let got = self.ask(&self.model, false, messages.clone(), &answer_form(), 2000, stop)?;
+                if got != NO_ROOM || stopped(stop) {
+                    return Ok(got);
+                }
+                // It was still thinking when its room ran out, and would be
+                // the next time too: now without.
+            }
             messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
         }
         self.ask(&self.model, false, messages, &answer_form(), 3000, stop)
@@ -1814,6 +1855,9 @@ impl LocalEyes {
                     if let Ok(v) = serde_json::from_str::<Value>(l) {
                         out.push_str(v["message"]["content"].as_str().unwrap_or(""));
                         wrong.push_str(v["error"].as_str().unwrap_or(""));
+                        if v["done_reason"] == "length" && out.trim().is_empty() {
+                            out = NO_ROOM.into();
+                        }
                         if out.trim_end().ends_with('}') && serde_json::from_str::<Value>(&out).is_ok() {
                             whole.store(true, Ordering::Relaxed);
                         }
@@ -2249,6 +2293,10 @@ fn same_step(ok: &Step, now: &Step) -> bool {
 /// tries something else instead of the same click again.
 const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
 
+/// Told after a click on a slider: it clicked the handle again and again. Those of
+/// COSMIC hear these keys while the mouse is on them.
+const SLIDER: &str = " (the slider is chosen now: move it with the keys down for less or up for more, and times)";
+
 /// The size of the small picture that tells whether the screen changed.
 const GLANCE: (u32, u32) = (640, 360);
 
@@ -2285,6 +2333,18 @@ pub struct Rules {
     pub every_step: bool,
 }
 
+/// How long an app may take from the first change on the screen to its window.
+const SLOW_APP: u128 = 10_000;
+
+/// Is the window of what was just opened in front? Where the desktop doesn't
+/// tell, the picture alone counts.
+fn window_up(desk: &dyn Desk, step: &Step) -> bool {
+    let Some(all) = desk.windows() else { return true };
+    let page = step.app.contains("://");
+    let app = desk.app_called(&step.app);
+    all.iter().any(|w| w.front && if page { w.web } else { app.as_ref() == Some(&w.app) })
+}
+
 /// Look again until the screen has come to rest after a step: an app takes a
 /// moment to open or to answer. After opening something, wait for a change
 /// first (a Flatpak can take several seconds).
@@ -2296,6 +2356,9 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     let pause = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 250 });
     let began = std::time::Instant::now();
     let mut changed_at = None;
+    // Something else can change first, such as a picture in the dock: it went
+    // on without the app's window, and opened the app once more.
+    let mut up = step.action != "open" || window_up(desk, step);
     let spent = |t: &std::time::Instant| if cfg!(test) { u128::MAX } else { t.elapsed().as_millis() };
     while !stopped(stop) {
         if changed_at.is_none() && !seen.as_ref().is_some_and(|n| same_screen(old, n)) {
@@ -2303,7 +2366,7 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         }
         match &changed_at {
             None if spent(&began) > change => break,
-            Some(t) if spent(t) > rest => break,
+            Some(t) if spent(t) > rest && (up || spent(t) > SLOW_APP) => break,
             _ => {}
         }
         std::thread::sleep(pause);
@@ -2311,11 +2374,34 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         let now = glance(&next.png);
         let quiet = matches!((&seen, &now), (Some(a), Some(b)) if same_screen(a, b));
         (shot, seen) = (next, now);
-        if quiet && changed_at.is_some() {
+        up = up || window_up(desk, step);
+        if quiet && changed_at.is_some() && up {
             break;
         }
     }
     Ok((shot, seen))
+}
+
+/// A click on something by its name, with the place left out: where it is, is
+/// asked on its own. (Told of it, the model left it out again and again.)
+fn with_place(answer: String, shot: &Shot, eyes: &mut dyn Eyes, stop: &AtomicBool) -> String {
+    let Some(mut v) = answer.find('{').zip(answer.rfind('}')).filter(|(a, b)| a < b).and_then(|(a, b)| serde_json::from_str::<Value>(&answer[a..=b]).ok()) else { return answer };
+    let clicks = matches!(v["action"].as_str().unwrap_or(""), "click" | "double_click" | "right_click" | "hover" | "left_click");
+    let target = v["target"].as_str().unwrap_or("").trim().to_string();
+    if !clicks || target.is_empty() || stopped(stop) || !["x", "y", "point", "coordinate"].iter().all(|k| v[*k].is_null()) || v["number"].as_f64().is_some_and(|n| n >= 1.0) {
+        return answer;
+    }
+    let question = format!(
+        "This is the whole screen. Where is the middle of this: \u{201c}{target}\u{201d}?\n\
+         Answer with JSON only: {{\"there\": true if you see it here, else false, \"x\": 0-1000 across this picture, \"y\": 0-1000 down it}}"
+    );
+    match eyes.closer(&question, &smaller(&shot.png), stop) {
+        Some((true, x, y)) if x > 0.0 && y > 0.0 => {
+            (v["x"], v["y"]) = (json!(x), json!(y));
+            v.to_string()
+        }
+        _ => answer,
+    }
 }
 
 /// "Open Brave" with the address beside it, or an address without its
@@ -2491,6 +2577,26 @@ fn opens_in_files(s: &Step) -> bool {
         && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
 }
 
+/// "Click the Settings icon in the dock": the app is what is meant, and its
+/// name opens it for sure. A small picture is missed easily.
+fn from_the_dock(s: &Step, desk: &dyn Desk) -> Option<String> {
+    let t = s.target.to_lowercase();
+    if s.action != "click" || held(s).is_some() || !["dock", "taskbar", "task bar"].iter().any(|w| contains_word(&t, w)) {
+        return None;
+    }
+    let name = t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !matches!(*w, "the" | "icon" | "button" | "app" | "in" | "on" | "at" | "of" | "from" | "dock" | "taskbar" | "task" | "bar" | "bottom" | "")).collect::<Vec<_>>().join(" ");
+    desk.app_called(&name)
+}
+
+/// "Select the Documents folder to save there": where files are saved or
+/// opened, a folder is clicked to go into it. Chosen alone, the file would
+/// have landed in the folder that was showing.
+fn a_folder(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    s.action == "click" && held(s).is_none() && contains_word(&t, "folder")
+        && !["new", "create", "menu", "button", "icon", "sidebar", "side bar", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
+}
+
 /// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
 /// the box up, then the words; with ctrl+s it is the other way round. (Only
 /// the words were typed, and landed nowhere.)
@@ -2605,11 +2711,18 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if last.action != "wait" && last.action != "other_screen" && same_screen(old, new) {
                 idle += 1;
                 if idle >= 4 {
-                    let last = s.done.last().map(|d| d.replace(NO_CHANGE, "")).unwrap_or_default();
+                    let last = s.done.last().map(|d| d.replace(NO_CHANGE, "").replace(SLIDER, "")).unwrap_or_default();
                     return End::Failed(format!("It tried several things, but nothing changed on the screen, so it stopped there. The last one was: {}.", clip(&last, 120)));
                 }
                 if let Some(d) = s.done.last_mut() {
-                    d.push_str(NO_CHANGE);
+                    if !d.ends_with(SLIDER) {
+                        d.push_str(NO_CHANGE);
+                    }
+                }
+                // The keys put no box up, so its words would land somewhere
+                // else (in the search box of Files, once).
+                if took.as_ref().is_some_and(|t| t.action == "key" && key_codes(&t.keys).is_some_and(|c| c != [29, 30])) {
+                    second = None;
                 }
             } else {
                 idle = 0;
@@ -2636,6 +2749,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Paused;
         }
         told.push_str(&s.pad.told());
+        // A folder it made can be out of sight (a search is on, or another
+        // folder is shown), and it went to make it again.
+        if s.steps > 0 {
+            let files = desk.files_since(s.started);
+            if !files.is_empty() {
+                told.push_str(&format!("\nMade or changed on this computer since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
+            }
+        }
         if let Some(all) = &open {
             s.front = all.iter().find(|w| w.front).map(|w| w.app.clone()).unwrap_or_default();
             // After an OK any window may have come up; the step is for the
@@ -2668,6 +2789,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let _ = fs::remove_file(stop_file());
             return End::Stopped;
         }
+        let answer = with_place(answer, &shot, eyes, stop);
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
         let step = read_step(&answer).map(|x| with_address(x, desk)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
@@ -2686,7 +2808,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 second = Some((s.steps, then));
                 now
             }
-            Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if opens_in_files(&x) || front.as_ref().is_some_and(|w| w.app == FILE_DIALOG) && a_folder(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
                 before = None;
@@ -2836,10 +2959,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // missed that the first one worked, and a second would add or send
         // something twice. It is told so once; a click it still wants then
         // ("Next", a plus) goes through, and so do more of the same.
-        if matches!(step.action.as_str(), "click" | "double_click") && approved.is_none() && idle == 0 {
+        if matches!(step.action.as_str(), "click" | "double_click") && approved.is_none() && (idle == 0 || contains_word(&step.target.to_lowercase(), "slider")) {
             let same = |last: &Step| same_step(last, &step) && matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
             if seen.is_some() && before.as_ref().is_some_and(|(_, last)| same(last)) && !meant.as_ref().is_some_and(same) {
                 before = None;
+                if contains_word(&step.target.to_lowercase(), "slider") {
+                    s.done.push("(not done: that slider is chosen already, another click does nothing. Your next step has action key, with keys down for less or up for more, and times 10)".into());
+                    continue;
+                }
                 s.done.push(format!("(not done: \u{201c}{}\u{201d} was just done and the screen changed after it, so it worked. Look at what came of it and go on with the next part. Only if the job needs it more than once, do it again)", words(&step)));
                 meant = Some(step);
                 continue;
@@ -3017,6 +3144,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 if fills_the_box(took.as_ref(), &step) {
                     let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
+                // With its search open, Files hears neither of these.
+                if step.action == "key" && !box_up && in_files(&step.app) && matches!(key_codes(&step.keys).as_deref(), Some([29, 42, 49] | [29, 38])) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "esc".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                }
                 desk.act(&step, x, y).map(|()| true)
             }
         };
@@ -3062,6 +3193,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             step.note = clip(&step.why, 120);
         }
         let leaves = matches!(step.action.as_str(), "open" | "other_screen" | "scroll" | "click" | "double_click") || step.action == "key" && s.front.is_empty();
+        let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
+        // The keys alone don't say what they moved, and it moved it back.
+        let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
@@ -3688,7 +3822,7 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     }
     s.started = crate::util::now_unix();
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
-    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE))).collect::<String>()).unwrap_or_default();
+    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE).trim_end_matches(SLIDER))).collect::<String>()).unwrap_or_default();
     if v.get("waiting_for_ok").is_some() {
         format!("{}{steps}", w)
     } else if v.get("stopped").is_some() {
@@ -4024,6 +4158,15 @@ mod tests {
         assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
         assert_eq!(s.steps, 4);
         assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // A click on a slider's handle is the first half of moving it.
+        let mut eyes = Script(vec![r#"{"action":"click","x":1,"y":1,"target":"Repeat rate slider","undoable":true}"#], vec![]);
+        run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut Still(0), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(eyes.1[1].contains("the slider is chosen now") && !stuck(&eyes.1[1]));
+        // Keys that put up no box: the words that went with them stay out.
+        let both = "{\"action\":\"type\",\"text\":\"Garden\",\"keys\":\"ctrl+shift+n\",\"app\":\"Files\",\"undoable\":true}";
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut Still(0), &mut Script(vec![both, "{\"action\":\"give_up\",\"text\":\"no\"}"], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.steps == 1 && !s.done.iter().any(|d| d.contains("Type")), "{:?}", s.done);
         // Done before the first step is believed only the second time.
         let said = "{\"action\":\"done\",\"text\":\"It is dark already.\",\"left\":\"\"}";
         let mut eyes = Script(vec![said, said], vec![]);
@@ -4279,7 +4422,10 @@ mod tests {
             Ok(())
         }
         fn app_called(&self, name: &str) -> Option<String> {
-            ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| *a == name).map(String::from)
+            ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| a.eq_ignore_ascii_case(name)).map(String::from)
+        }
+        fn files_since(&self, _: i64) -> Vec<String> {
+            self.did.iter().filter(|w| w.contains("Recipes")).map(|_| "\u{201c}Documents/Recipes\u{201d} (a folder)".into()).collect()
         }
         fn windows(&self) -> Option<Vec<Win>> {
             Some(self.wins.clone())
@@ -4621,6 +4767,10 @@ mod tests {
         };
         // It worked, and the model gives it again: told so, and it goes on.
         assert_eq!(go(true, vec![click("Get it", 329), click("Get it", 333), click("Save", 700), done]), (2, 1));
+        // A slider's handle, again: told the keys.
+        let mut eyes = Script(vec![click("Speed slider", 329), click("Speed slider", 333), done], vec![]);
+        long(&mut Page(Named1::new(), true), &mut eyes, "x");
+        assert!(eyes.1.last().unwrap().contains("that slider is chosen already") && eyes.1.last().unwrap().contains("the slider is chosen now"));
         // It means it ("Next", a plus): one word about it, no more.
         assert_eq!(go(true, vec![click("Next", 329); 5].into_iter().chain([done]).collect()), (4, 1));
         // Another button that goes by the same words, further down.
@@ -4829,16 +4979,48 @@ mod tests {
     }
 
     #[test]
+    fn a_click_without_a_place_is_looked_for() {
+        struct Finds(Option<(bool, f64, f64)>);
+        impl Eyes for Finds {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Err(String::new())
+            }
+            fn closer(&mut self, q: &str, _: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
+                assert!(q.contains("Save as..."));
+                self.0
+            }
+        }
+        let shot = FakeDesk { did: vec![] }.look().unwrap();
+        let go = |a: &str, found| read_step(&with_place(a.into(), &shot, &mut Finds(found), &AtomicBool::new(false)));
+        let bare = r#"{"action":"click","target":"Save as...","undoable":true}"#;
+        let s = go(bare, Some((true, 300.0, 200.0))).unwrap();
+        assert_eq!((s.x, s.y, s.undoable), (Some(300.0), Some(200.0), Some(true)));
+        assert!(go(bare, Some((false, 0.0, 0.0))).is_err() && go(bare, None).is_err());
+        // With a place or a number nothing is asked.
+        assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
+        assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
+        assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
+    }
+
+    #[test]
     fn a_new_folder_is_no_question() {
         let go = |steps: Vec<&'static str>| {
             let mut d = Told::new(&[("Files", true)]);
             let mut s = Session { task: "make a folder".into(), opened: vec!["Files".into()], ..Default::default() };
             let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            // Its search is closed first, which hears these keys otherwise.
+            let esc = d.did.iter().filter(|w| w.contains("Esc")).count();
+            assert_eq!(esc, d.did.iter().filter(|w| w.contains("Shift + N")).count());
+            d.did.retain(|w| !w.contains("Esc"));
             (end, d.did)
         };
         let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#]);
         assert!(!matches!(end, End::Ask(_)) && did.len() == 2, "{end:?} {did:?}");
+        // It is told of the folder, also where the screen doesn't show it.
+        let mut eyes = Script(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#], vec![]);
+        run(&mut Session { task: "x".into(), opened: vec!["Files".into()], ..Default::default() }, Rules::default(), None, &mut Told::new(&[("Files", true)]), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(!eyes.1[1].contains("Documents/Recipes") && eyes.1[2].contains("Documents/Recipes"));
         let typed = r#"{"action":"type","text":"Recipes","app":"Files","undoable":true}"#;
         let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, typed, enter]);
@@ -4850,6 +5032,11 @@ mod tests {
         let (_, did) = go(vec![r#"{"why":"Click Documents to open it","action":"click","app":"COSMIC Files","target":"Documents folder","x":437,"y":297,"undoable":true}"#]);
         assert!(did[0].starts_with("Double-click"), "{did:?}");
         let (_, did) = go(vec![r#"{"why":"to open the menu","action":"click","app":"Files","target":"the File menu","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Click"), "{did:?}");
+        // An app's picture in the dock: the app is opened by its name.
+        let (_, did) = go(vec![r#"{"action":"click","app":"Files","target":"Calculator icon in the dock","x":343,"y":962,"undoable":true}"#]);
+        assert_eq!(did, ["open Calculator"]);
+        let (_, did) = go(vec![r#"{"action":"click","app":"Files","target":"the clock in the dock","x":343,"y":962,"undoable":true}"#]);
         assert!(did[0].starts_with("Click"), "{did:?}");
         // What is in the box already goes first.
         let f2 = r#"{"action":"key","keys":"f2","app":"Files","undoable":true}"#;
@@ -4880,6 +5067,10 @@ mod tests {
         let mut d = dialog();
         assert!(matches!(go(&mut d, vec![r#"{"action":"type","text":"list.txt\n","app":"Text Editor","undoable":true}"#, enter]), End::Ask(_)));
         assert_eq!(d.did.len(), 1);
+        // A folder there is opened, not only chosen.
+        let mut d = dialog();
+        go(&mut d, vec![r#"{"why":"Select Documents folder to save in correct location","action":"click","app":"COSMIC Files","target":"Documents folder","x":150,"y":100,"undoable":true}"#]);
+        assert!(d.did[0].starts_with("Double-click"), "{:?}", d.did);
         // A web page that asks for a file gets it at once, so that asks.
         let name = r#"{"action":"type","text":"taxes.pdf","app":"Text Editor","undoable":true}"#;
         for (title, web, down, asks) in [("Open File", true, false, true), ("Save File", true, false, false), ("Open File", true, true, false), ("Open File", false, false, false)] {
@@ -4902,6 +5093,12 @@ mod tests {
         assert_eq!((words(&s).as_str(), held(&s)), ("Ctrl + click b.txt", Some(vec![29])));
         // Other keys aren't held: Super + click moves windows about.
         assert_eq!(held(&Step { keys: "super".into(), ..s.clone() }), None);
+        let slide = |keys: &str, why: &str| read_step(&format!(r#"{{"action":"key","keys":"{keys}","why":"{why}","target":"Repeat delay slider","undoable":true}}"#)).map(|s| (s.keys, s.times));
+        assert_eq!(slide("", "Move repeat delay slider to the right for slower repeat"), Ok(("up".into(), Some(10))));
+        assert_eq!(slide("down 20", ""), Ok(("down".into(), Some(20))));
+        assert_eq!(slide("left", ""), Ok(("down".into(), None)));
+        assert_eq!(slide("down", "to the right"), Ok(("down".into(), None)));
+        assert!(slide("", "move it").unwrap_err().contains("No key was named"));
         let s = read_step(r#"{"action":"key","keys":"down","times":4,"undoable":true}"#).unwrap();
         assert_eq!((words(&s).as_str(), needs_ok(&s, false)), ("Press Down 4 times", false));
         let s = read_step(r#"{"action":"hover","x":5,"y":5,"target":"the File menu"}"#).unwrap();

@@ -146,7 +146,7 @@ pub(super) const JOBS: &[Job] = &[
         let a = s.ask("This is my pancake recipe for 4 people: 250 g flour, 500 ml milk, 2 eggs, 30 g butter, 1 pinch of salt. What do I need for 6?");
         let b = s.ask("I only have 2 eggs left. How many people can I make it for then, and how much flour is that?");
         let c = s.ask("OK, write me the shopping list for the 6 people version after all. I already have the salt and the butter.");
-        [must(&a.text, &["375", "750", "3 eggs|3 |three", "45"]), must(&b.text, &["4|four", "250"]), must(&c.text, &["375", "750", "egg"]), mustnt(&c.text, &["butter: 45", "45 g butter", "45g butter"])].concat()
+        [must(&a.text, &["375", "750", "3 eggs|3 |three|eggs: 3", "45"]), must(&b.text, &["4|four", "250"]), must(&c.text, &["375", "750", "egg"]), mustnt(&c.text, &["butter: 45", "45 g butter", "45g butter"])].concat()
     }),
     ("day-email", |s| {
         let a = s.ask("Make this email friendlier and shorter, but keep every fact:\n\nDear Mr. Brandt, I am writing to inform you that the delivery of the two wardrobes (order 88214) which was scheduled for Tuesday, January 12 did not take place. I waited at home from 8:00 until 14:00. I would like to request a new date, which must be after January 18 as I will be travelling before that, and a refund of the $49 delivery fee. Please contact me at 555-0177. Regards, Sam Whitlock");

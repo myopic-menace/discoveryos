@@ -973,6 +973,8 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             };
             Outcome { result: v, words, file: None }
         }
+        // The plan waits, and then a copy beside it, called done.
+        "save_file" if waits_for(ctx, &a("name")) => err(&format!("Nothing was saved: the plan that waits for the person's OK changes {} itself, so it needs no copy. Say in one sentence that the plan is there, and stop.", a("name")), "Made no second copy"),
         "save_file" => made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made"),
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
@@ -1058,8 +1060,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read the note {}", v["note"].as_str().unwrap_or("")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that note"),
         },
-        "use_skill" => match crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().find(|k| k.name == crate::localai_skills::tidy_name(&a("name"))) {
-            None => err(&format!("There is no skill called {} that's switched on.", a("name")), "Looked for a skill that isn't there"),
+        "use_skill" => match crate::localai_skills::meant(crate::localai_skills::on(ctx.home, ctx.prefs), &a("name")) {
+            None => {
+                let names: Vec<String> = crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().map(|k| k.name).take(40).collect();
+                err(&format!("There is no skill called {} that's switched on. {}", a("name"), if names.is_empty() { "None are.".to_string() } else { format!("These are: {}.", names.join(", ")) }), "Looked for a skill that isn't there")
+            }
             Some(k) if !a("file").is_empty() => match crate::localai_skills::read_file(&k, &a("file")) {
                 Ok(t) => Outcome { result: json!({ "skill": k.name, "file": a("file"), "text": t }), words: format!("Read {} from the skill {}", a("file"), crate::localai_skills::title(&k.name)), file: None },
                 Err(e) => err(&e, "Couldn't read the skill's file"),
@@ -1299,8 +1304,8 @@ fn dropped_in(ctx: &Ctx, name: &str) -> bool {
 }
 
 /// Do these words ask for something to be changed?
-fn asks_for_change(t: &str) -> bool {
-    const WORDS: [&str; 18] = ["add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
+pub fn asks_for_change(t: &str) -> bool {
+    const WORDS: [&str; 23] = ["rename", "take", "drop", "reorder", "move", "add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
 }
 
@@ -1316,6 +1321,22 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         if one.action == "save_skill" && words(&one.path) > 6 && (1..=6).contains(&words(&one.subject)) {
             std::mem::swap(&mut one.path, &mut one.subject);
         }
+        // "Skills" for a name: not found again, and the next one of that
+        // name would take its place.
+        let says_nothing = one.path.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| ["skill", "skills", "new", "my", "the", "a", "saved", "save", "custom", "md"].contains(&w));
+        if one.action == "save_skill" && says_nothing && !crate::localai_skills::tidy_name(&one.subject).is_empty() {
+            one.path = one.subject.split_whitespace().skip_while(|w| ["when", "the", "a", "person", "user", "asks", "for", "ask", "i"].contains(&w.to_lowercase().as_str())).take(6).collect::<Vec<_>>().join(" ").if_empty(&one.subject);
+        }
+    }
+    // "2026-04 plumber.pdf" came out as "2026-04-plumber.pdf": a name they
+    // put between quotes is spelled their way.
+    let there = |f: &str| crate::ai::meant(ctx.home, f).exists();
+    for s in &mut p.steps {
+        match s.action.as_str() {
+            "move" if !there(&s.to) => s.to = spelled(&s.to, asked),
+            "write_file" | "make_folder" if !there(&s.path) => s.path = spelled(&s.path, asked),
+            _ => {}
+        }
     }
     if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
         if one.action == "save_skill" && !one.text.contains(said) {
@@ -1323,6 +1344,32 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         }
     }
     p
+}
+
+/// A path whose last part is a name the person wrote between quotes, but for
+/// its spaces, hyphens and capitals: with the name as they wrote it.
+fn spelled(path: &str, asked: &str) -> String {
+    let bare = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (folder, name) = path.rsplit_once('/').map_or(("", path), |(f, n)| (f, n));
+    let same: String = asked.chars().map(|c| if matches!(c, '\u{201c}' | '\u{201d}' | '`') { '"' } else { c }).collect();
+    for said in same.split('"').skip(1).step_by(2).map(str::trim) {
+        if said.is_empty() || said.len() > 200 || said.contains(['/', '\n']) || said.starts_with('.') {
+            continue;
+        }
+        let end = name.rsplit_once('.').map(|(_, e)| format!(".{e}")).filter(|e| !said.to_lowercase().ends_with(&e.to_lowercase())).unwrap_or_default();
+        let full = format!("{said}{end}");
+        if bare(&full) == bare(name) && !bare(name).is_empty() {
+            return if folder.is_empty() && !path.starts_with('/') { full } else { format!("{folder}/{full}") };
+        }
+    }
+    path.to_string()
+}
+
+/// Is there a plan waiting that writes this file, and no wish for a copy?
+fn waits_for(ctx: &Ctx, name: &str) -> bool {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("").to_lowercase();
+    let file = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    !name.is_empty() && !["copy", "download", "attach"].iter().any(|w| asked.contains(w)) && crate::localai_actions::pending(ctx.home, ctx.chat_id).is_some_and(|p| p.steps.iter().any(|s| s.action == "write_file" && file(&s.path) == file(name)))
 }
 
 /// "Take the stove off my packing list", "add it to my notes": about
@@ -1466,7 +1513,7 @@ pub fn wants_it_stopped(asked: &str) -> bool {
 
 /// "Make that 8 o'clock", "twelve minutes instead": about the one that was
 /// just set, not another. "Remind me to change the filter" is another.
-fn changes_the_last(asked: &str) -> bool {
+pub fn changes_the_last(asked: &str) -> bool {
     let t: String = asked.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
     let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
@@ -1489,6 +1536,74 @@ fn changed_job(ctx: &Ctx, asked: &str, title: &str) -> Option<String> {
     let last = ctx.chat.msgs.iter().rev().flat_map(|m| m.tools.iter().rev()).find(|n| n.name == "schedule_job" && n.words.contains('\u{201c}'))?;
     let name = last.words.split_once('\u{201c}')?.1.rsplit_once('\u{201d}')?.0;
     plan::all(ctx.home).into_iter().map(|s| s.title).find(|t| t == name)
+}
+
+/// "Make that 8 o'clock, and Saturdays too": what isn't named stays as it
+/// was. A model made "the 1st of each month" of it. None when the words say
+/// more than this can read.
+fn changed_when(was: &crate::localai_schedule::When, asked: &str, time: Option<u32>) -> Option<crate::localai_schedule::When> {
+    use crate::localai_schedule as plan;
+    let t = format!(" {} ", asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    if !was.date.is_empty() || has(&[" month", " not ", " except ", " without ", " but ", " once ", " tomorrow ", " today ", " tonight ", " next ", " other ", " 1st ", " first ", " week "]) {
+        return None;
+    }
+    let mut w = was.clone();
+    if asked.contains(|c: char| c.is_ascii_digit()) || plan::said_time(asked).is_some() {
+        w.time = time?;
+    }
+    let said = plan::read_days(asked);
+    if !said.is_empty() {
+        let more = has(&[" too ", " as well ", " plus "]);
+        if more && w.days.is_empty() || w.every_other.is_some() {
+            return None;
+        }
+        let mut days = if more { w.days.clone() } else { Vec::new() };
+        days.extend(said);
+        days.sort_unstable();
+        days.dedup();
+        (w.days, w.month_day) = (days, 0);
+    }
+    Some(w)
+}
+
+/// The one time in "make that 8 o'clock". A bare 8 is the one nearer to when
+/// it was. None when there are two, or none.
+fn time_near(asked: &str, was: u32) -> Option<u32> {
+    use crate::localai_schedule as plan;
+    let t = asked.to_lowercase().replace('\u{2019}', "'").replace(" o'clock", "").replace("a.m.", "am").replace("p.m.", "pm");
+    let words: Vec<&str> = t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let mut all = words.iter().enumerate().filter(|(_, w)| w.starts_with(|c: char| c.is_ascii_digit())).map(|(i, w)| {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        if matches!(next, "am" | "pm") {
+            return plan::read_time(&format!("{w} {next}")).ok();
+        }
+        let (h, m) = w.split_once(':').unwrap_or((w, "0"));
+        let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) else { return plan::read_time(w).ok() };
+        if h > 23 || m > 59 || next.starts_with("min") || next.starts_with("hour") || next.starts_with("day") {
+            return None;
+        }
+        let one = h * 60 + m;
+        let day_half = t.contains("morning") || w.starts_with('0') || h > 12;
+        let evening = t.contains("evening") || t.contains("afternoon") || t.contains("night");
+        let other = (h % 12 + 12) * 60 + m;
+        Some(if day_half { one } else if evening || other.abs_diff(was) < (h % 12 * 60 + m).abs_diff(was) { other } else { h % 12 * 60 + m })
+    });
+    all.next().flatten().filter(|_| all.next().is_none())
+}
+
+/// The call that "make that 8 o'clock" stands for, when a model says it is
+/// done and calls nothing, even asked again: the job this chat set last, with
+/// the time and days that are plainly in the person's words.
+pub fn said_change(ctx: &Ctx) -> Option<Value> {
+    use crate::localai_schedule as plan;
+    if ctx.private {
+        return None;
+    }
+    let asked = own_words(ctx.chat).next_back()?;
+    let s = plan::find(ctx.home, &changed_job(ctx, asked, "")?)?;
+    let w = changed_when(&s.when, asked, time_near(asked, s.when.time)).filter(|w| *w != s.when)?;
+    Some(json!({ "title": s.title, "task": s.task, "time": format!("{:02}:{:02}", w.time / 60, w.time % 60) }))
 }
 
 /// The same for a timer: the one of that name, or the only one there is.
@@ -1523,11 +1638,28 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     // "Stop telling me my to-do list", and a second job was set.
     if wants_it_stopped(asked) && plan::said_time(asked).is_none() {
         let jobs: Vec<String> = plan::all(ctx.home).into_iter().map(|s| s.title).collect();
+        // The right order, called by the wrong name, five times over: it is
+        // clear what is meant, as long as it is clear which job.
+        let order = match text("action").to_lowercase().as_str() {
+            "remove" | "delete" | "stop" | "cancel" => "remove",
+            "pause" => "pause",
+            _ => "",
+        };
+        let which = plan::find(ctx.home, &text("title")).map(|s| s.title).filter(|_| !text("title").is_empty()).or_else(|| jobs.first().filter(|_| jobs.len() == 1).cloned());
+        if let Some(which) = which.filter(|_| !order.is_empty()) {
+            return scheduled_jobs(ctx, order, &which);
+        }
         if !jobs.is_empty() {
             return Outcome { result: json!({ "error": "The person wants a job to stop, not a new one. Nothing was set. Call scheduled_jobs now with action remove (or pause) and its title.", "jobs": jobs }), words: "Didn't set a job".into(), file: None };
         }
     }
+    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
+    let before = plan::find(ctx.home, &title).filter(|_| changes_the_last(asked)).map(|s| s.when);
     let when = (|| {
+        let said_time = plan::read_time(&text("time")).ok().or_else(|| plan::said_time(asked));
+        if let Some(w) = before.as_ref().and_then(|w| changed_when(w, asked, said_time)) {
+            return Ok(w);
+        }
         let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
         let mut month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
@@ -1565,7 +1697,6 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         Ok(w) => w,
         Err(e) => return err(&e, "Needs a day and a time for the job"),
     };
-    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
     match plan::save_from(ctx.home, "", &title, &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
         Ok((s, there)) => {
             let now = util::now_unix();
@@ -1779,10 +1910,42 @@ fn find_in_my_files(ctx: &Ctx, question: &str) -> Outcome {
         Err(why) => {
             let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
             let (_, mut v) = crate::ai::handle(&g, ctx.home, "/search", &json!({ "query": question, "inside_files": true }));
-            v["note"] = json!(format!("{why} This is a plain word search instead (by file name and exact words), so try a few short key words too. Finding by meaning starts working once Local AI has read the shared folders (Settings \u{203a} Tools \u{203a} Your folders)."));
+            // Names alone were answered from as if they had been read: "navy
+            // blue. Source: paint colors.txt", with the file never opened.
+            for m in v["matches"].as_array_mut().into_iter().flatten().filter(|m| m["kind"] == "file" && m["size"].as_u64().is_some_and(|n| n <= 2_000_000)).take(4) {
+                if let Some(t) = m["path"].as_str().and_then(|p| ctx.cache.shared(ctx.home, p, ctx.stop).ok()) {
+                    m["passage"] = json!(about(&t, question));
+                }
+            }
+            v["note"] = json!(format!("{why} This is a plain word search instead (by file name and exact words), so try a few short key words too. A match without a passage is only a name: call read_file before saying what is in it. Finding by meaning starts working once Local AI has read the shared folders (Settings \u{203a} Tools \u{203a} Your folders)."));
             Outcome { result: v, words: format!("Searched your files for \u{201c}{question}\u{201d}"), file: None }
         }
     }
+}
+
+/// The part of a text that has most of the question's words, about 600
+/// letters; the beginning when none of them are in it.
+fn about(text: &str, question: &str) -> String {
+    const LONG: usize = 600;
+    let text = text.trim();
+    if text.len() <= LONG {
+        return text.to_string();
+    }
+    let words: Vec<String> = question.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(|w| w.chars().take(6).collect()).collect();
+    let mut best = (0, 0);
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let l = crate::library::clip(line, 2000).0.to_lowercase();
+        let n = words.iter().filter(|w| l.contains(w.as_str())).count();
+        if n > best.0 {
+            best = (n, at);
+        }
+        at += line.len();
+    }
+    // The line before says what it is about.
+    let from = text[..best.1].trim_end().rfind('\n').map_or(0, |i| i + 1);
+    let from = if best.1 - from > LONG / 2 { best.1 } else { from };
+    crate::library::clip(&text[from..], LONG).0
 }
 
 fn host_of(url: &str) -> String {
@@ -3507,6 +3670,51 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // What a change doesn't name stays.
+        {
+            let was = crate::localai_schedule::When { time: 420, days: vec![0, 1, 2, 3, 4], ..Default::default() };
+            let to = |said: &str, time: u32| changed_when(&was, said, Some(time)).map(|w| (w.time, w.days, w.month_day));
+            let week = vec![0, 1, 2, 3, 4];
+            assert_eq!(to("Make that 8 o\u{2019}clock, and Saturdays too.", 480), Some((480, vec![0, 1, 2, 3, 4, 5], 0)));
+            assert_eq!(to("make it 8", 480), Some((480, week.clone(), 0)));
+            assert_eq!(to("Make it Fridays instead", 999), Some((420, vec![4], 0)));
+            assert_eq!(to("Make it 8, but not on Fridays", 480), None);
+            assert_eq!(to("Make it the 1st of the month", 480), None);
+            let rent = crate::localai_schedule::When { time: 420, month_day: 1, ..Default::default() };
+            assert_eq!(changed_when(&rent, "make it 9", Some(540)).map(|w| (w.time, w.month_day)), Some((540, 1)));
+        }
+        for (said, was, time) in [
+            ("Make that 8 o\u{2019}clock, and Saturdays too.", 420, Some(480)),
+            ("make it 8", 19 * 60, Some(20 * 60)),
+            ("Make it 9:30 pm instead", 420, Some(21 * 60 + 30)),
+            ("make it 12", 11 * 60, Some(720)),
+            ("make it 14:15", 420, Some(855)),
+            ("Make it 8am", 19 * 60, Some(480)),
+            ("make it 8 or 9", 420, None),
+            ("make it 20 minutes", 420, None),
+            ("make it Fridays", 420, None),
+        ] {
+            assert_eq!(time_near(said, was), time, "{said}");
+        }
+        // "Stop telling me that", ordered by the wrong name.
+        {
+            let home = home.join("stop");
+            let mut chat = localai::Chat::default();
+            let set = |chat: &localai::Chat, title: &str| run(&Ctx { chat, home: &home, ..ctx() }, "schedule_job", &json!({ "title": title, "task": "read", "time": "07:00", "days": "weekdays" }));
+            set(&chat, "To-do check");
+            chat.msgs.push(localai::Msg { user: true, text: "Stop telling me my to-do list in the mornings.".into(), ..Default::default() });
+            let c = Ctx { chat: &chat, home: &home, ..ctx() };
+            let on = || crate::localai_schedule::all(&home).into_iter().filter(|s| s.on).count();
+            assert!(run(&c, "schedule_job", &json!({ "title": "News", "time": "07:00", "task": "x" })).result["error"].is_string());
+            assert_eq!(run(&c, "schedule_job", &json!({ "action": "pause", "title": "the list" })).result["done"], "pause");
+            assert_eq!(on(), 0);
+            let none = localai::Chat::default();
+            set(&none, "To-do check");
+            set(&none, "News");
+            assert!(run(&c, "schedule_job", &json!({ "action": "remove" })).result["error"].is_string(), "which one isn't clear");
+            assert_eq!(run(&c, "schedule_job", &json!({ "action": "remove", "title": "News" })).result["job"], "News");
+            assert_eq!(on(), 1);
+        }
         // "Make that 8 o'clock", with a new title: the same job, changed.
         {
             let mut chat = localai::Chat::default();
@@ -3515,7 +3723,13 @@ mod tests {
             for (said, title, n) in [("Make that 8 o'clock, and Saturdays too.", "List updates", 1), ("Set another one at 9", "Nine", 2)] {
                 chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
                 let c = Ctx { chat: &chat, ..ctx() };
+                if n == 1 {
+                    assert_eq!(said_change(&c), Some(json!({ "title": "To-do check", "task": "read the list", "time": "08:00" })));
+                }
                 run(&c, "schedule_job", &json!({ "title": title, "task": "read the list", "time": "08:00", "days": "weekdays, Saturday" }));
+                if n == 1 {
+                    assert_eq!(said_change(&c), None, "changed already");
+                }
                 let mine = crate::localai_schedule::all(&home).into_iter().filter(|s| ["To-do check", "List updates", "Nine"].contains(&s.title.as_str())).count();
                 assert_eq!(mine, n, "{said}");
             }
@@ -3649,6 +3863,60 @@ mod tests {
 
     /// Ordinary ways to ask for something only a tool can do. Small models
     /// seldom ask for more tools: they say "Okay, I'll remind you" instead.
+    #[test]
+    fn a_search_shows_what_is_in_a_file() {
+        let long = format!("Our house\n{}\nHallway\nPainted in Oat 11, two coats.\n{}", "Nothing to see here.\n".repeat(80), "More of the same.\n".repeat(80));
+        let p = about(&long, "what color was the hallway painted");
+        assert!(p.contains("Oat 11") && p.len() <= 640, "{p}");
+        assert_eq!(about("Hallway: Oat 11\n", "zebra"), "Hallway: Oat 11");
+        assert!(about(&long, "zebra").starts_with("Our house"));
+        assert!(about(&"é".repeat(5000), "été").chars().count() <= 640);
+    }
+
+    #[test]
+    fn a_skill_has_a_name_that_says_something() {
+        let (chat, stop, prefs, cache) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default(), localai::ExtractionCache::default());
+        let ctx = Ctx { home: Path::new("/nonexistent"), chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        for (path, subject, name) in [("skills", "trip sheet for a place", "trip sheet for a place"), ("New skill", "When the person asks for a trip sheet", "trip sheet"), ("trip-sheet", "trips", "trip-sheet"), ("skills", "", "skills")] {
+            let step = crate::localai_actions::Step { action: "save_skill".into(), path: path.into(), subject: subject.into(), text: "1. x".into(), ..Default::default() };
+            let p = keep_their_words(&ctx, crate::localai_actions::Plan { steps: vec![step], ..Default::default() });
+            assert_eq!(p.steps[0].path, name);
+        }
+    }
+
+    #[test]
+    fn a_quoted_name_is_spelled_their_way() {
+        for (path, said, out) in [
+            ("Documents/Invoices/2026-04-plumber.pdf", "Rename the April invoice to \"2026-04 plumber.pdf\".", "Documents/Invoices/2026-04 plumber.pdf"),
+            ("/home/sam/our_trip.txt", "call it \u{201c}Our trip\u{201d}", "/home/sam/Our trip.txt"),
+            ("our-trip", "make a folder \"Our trip\"", "Our trip"),
+            ("Documents/other.pdf", "rename it to \"2026-04 plumber.pdf\"", "Documents/other.pdf"),
+            ("Documents/a.pdf", "rename it to a", "Documents/a.pdf"),
+            ("Documents/.pdf", "\"\" and \"", "Documents/.pdf"),
+        ] {
+            assert_eq!(spelled(path, said), out);
+        }
+    }
+
+    #[test]
+    fn no_copy_is_made_of_a_file_a_plan_waits_for() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-no-copy-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": true }).to_string()).unwrap();
+        let (stop, prefs, cache) = (std::sync::atomic::AtomicBool::new(false), Prefs::default(), localai::ExtractionCache::default());
+        for (said, refused) in [("Take the stove off my packing list", true), ("Change it, and give me a copy to download", false)] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            let plan = run(&ctx, "propose_plan", &json!({ "steps": [{ "action": "write_file", "path": "Documents/packing.txt", "text": "Tent" }] }));
+            assert_eq!(plan.result["waiting_for_ok"], true, "{}", plan.result);
+            assert_eq!(waits_for(&ctx, "packing.txt"), refused, "{said}");
+            assert!(!waits_for(&ctx, "other.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn a_timer_changed_is_one_timer() {
         for (said, yes) in [
