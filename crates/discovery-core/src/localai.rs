@@ -6958,6 +6958,34 @@ mod tests {
         assert_eq!(read[..], asked[..read.len()]);
     }
 
+    /// Seen with Qwen 4 35B: a to-do list made up without a look.
+    #[test]
+    fn a_made_up_list_is_taken_back_and_looked_up() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({ "content": "Here's what's left on your list:\n1. Buy groceries\n2. Clean the garage\n\nAnything to add?" }), json!({ "content": "Only the milk." })]);
+        let h = std::env::temp_dir().join(format!("discovery-look-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        crate::localai_today::add_todo(&h, "buy oat milk").unwrap();
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let chat = Chat { id: "look".into(), msgs: vec![Msg { user: true, text: "What's left on my list?".into(), ..Default::default() }], ..Default::default() };
+        let (mut said, mut back) = (String::new(), 0);
+        run(&Request { home: h.clone(), chat, model, carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => said.push_str(&t),
+            Event::TakeBack(_) => {
+                back += 1;
+                said.clear();
+            }
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        let _ = fs::remove_dir_all(&h);
+        let all = seen.lock().unwrap().clone();
+        assert_eq!((said.trim(), back, all.len()), ("Only the milk.", 1, 2));
+        let sent = all[1]["messages"].to_string();
+        assert!(sent.contains("buy oat milk") && !sent.contains("garage"), "{sent}");
+    }
+
     /// The engine ends in the middle (an update, a graphics driver after
     /// sleep): the answer goes on from where it was, once.
     #[test]
