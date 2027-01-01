@@ -144,6 +144,53 @@ fn addresses(text: &str) -> Vec<String> {
     }).collect()
 }
 
+/// Markdown links on a line, including URLs with balanced parentheses.
+fn links_on_line(l: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (i, _) in l.match_indices("](") {
+        let tail = l[i + 2..].trim_start();
+        let url = if let Some(t) = tail.strip_prefix('<') {
+            t.split('>').next().unwrap_or("")
+        } else {
+            let mut deep = 0i32;
+            let end = tail.find(|c: char| {
+                deep += i32::from(c == '(') - i32::from(c == ')');
+                deep < 0 || c.is_whitespace()
+            });
+            &tail[..end.unwrap_or(tail.len())]
+        };
+        if (url.starts_with("https://") || url.starts_with("http://")) && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// Compare complete citations. The host is case-insensitive, but a path or
+/// query can name a different resource just by changing the case.
+fn citation_page(raw: &str) -> String {
+    let u = raw.split('#').next().unwrap_or(raw);
+    let u = u.split_once("://").map_or(u, |x| x.1);
+    let end = u.find(['/', '?']).unwrap_or(u.len());
+    let host = u[..end].to_ascii_lowercase();
+    format!("{}{}", host.trim_start_matches("www."), u[end..].trim_end_matches('/'))
+}
+
+/// A URL written out in the evidence, not a substring of another page's URL.
+/// Keep parentheses that are part of the address, including Wikipedia titles.
+fn cites_page(text: &str, want: &str) -> bool {
+    text.lines().any(|line| {
+        links_on_line(line).iter().any(|url| citation_page(url) == want)
+        || line.split_whitespace().any(|word| {
+            let mut word = word.trim_matches(['<', '>', '"', '\'', '`', ',', ';', '.', '!', '[', ']']);
+            while word.starts_with('(') && word.ends_with(')') {
+                word = &word[1..word.len()-1];
+            }
+            citation_page(word) == want
+        })
+    })
+}
+
 /// The links of an answer's list of sources, where it has one. A bracket may
 /// be a part of the address, as in Wikipedia's.
 fn source_links(answer: &str) -> Vec<&str> {
@@ -166,21 +213,8 @@ fn source_links(answer: &str) -> Vec<&str> {
         if !on {
             continue;
         }
-        for (i, _) in l.match_indices("](") {
-            let tail = l[i + 2..].trim_start();
-            let url = if let Some(t) = tail.strip_prefix('<') {
-                t.split('>').next().unwrap_or("")
-            } else {
-                let mut deep = 0i32;
-                let end = tail.find(|c: char| {
-                    deep += i32::from(c == '(') - i32::from(c == ')');
-                    deep < 0 || c.is_whitespace()
-                });
-                &tail[..end.unwrap_or(tail.len())]
-            };
-            if (url.starts_with("https://") || url.starts_with("http://")) && !out.contains(&url) {
-                out.push(url);
-            }
+        for url in links_on_line(l) {
+            if !out.contains(&url) { out.push(url); }
         }
     }
     out
@@ -251,18 +285,14 @@ impl Trail {
         if self.web_pages.is_empty() || answer.trim().is_empty() {
             return None;
         }
-        // The same page with or without its scheme, www, last slash or place on it.
-        let page = |u: &str| {
-            let u = u.split('#').next().unwrap_or(u).to_lowercase();
-            let u = u.split_once("://").map_or(u.clone(), |x| x.1.to_string());
-            u.trim_start_matches("www.").trim_end_matches('/').to_string()
-        };
-        let mut known = self.seen.to_lowercase();
-        for t in chat.msgs.iter().map(|m| &m.text).chain(chat.msgs.iter().flat_map(|m| &m.tools).flat_map(|t| &t.links)) {
-            known.push(' ');
-            known.push_str(&t.to_lowercase());
-        }
-        let strange: Vec<&str> = source_links(answer).into_iter().filter(|l| !known.contains(&page(l))).collect();
+        // The complete address must have been encountered. A shorter path,
+        // another case-sensitive path or a different domain is not the same page.
+        let supplied = |want: &str| own_words(chat).any(|t| cites_page(t, want));
+        let known = |want: &str| self.web_pages.iter().any(|u| citation_page(u) == want)
+            || cites_page(&self.seen, want)
+            || chat.msgs.iter().flat_map(|m| &m.tools).flat_map(|t| &t.links).any(|l| citation_page(l) == want)
+            || supplied(want);
+        let strange: Vec<&str> = source_links(answer).into_iter().filter(|l| !known(&citation_page(l))).collect();
         let mut out = match strange[..] {
             [] => String::new(),
             [one] => format!("\n\n*The link to {} isn't one I came across while looking this up, so it may not lead anywhere.*", url_host(one).unwrap_or_default()),
@@ -270,10 +300,7 @@ impl Trail {
         };
         let asked = own_words(chat).next_back().unwrap_or("").to_lowercase().replace(['-', '\n'], " ").replace("open source", "").replace("source code", "").replace("source file", "");
         let asked = asked.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "source" | "sources" | "citation" | "citations" | "cite" | "references"));
-        let named = |u: &String| {
-            let want = page(u);
-            source_links(answer).iter().any(|l| page(l) == want) || answer.split(BETWEEN).any(|w| page(w.trim_end_matches(['.', ',', ';', ':', '!', '?'])) == want)
-        };
+        let named = |u: &String| cites_page(answer, &citation_page(u));
         if asked && !self.web_pages.iter().any(named) {
             out.push_str("\n\n**Pages I read for this:**");
             for u in self.web_pages.iter().take(3) {
@@ -3513,6 +3540,21 @@ mod tests {
         chat.msgs.push(localai::Msg::ask("Tell me more"));
         assert!(trail.source_footer(&chat, "It costs $79.").is_none());
         assert!(Trail::default().source_footer(&chat, "It costs $79.").is_none());
+    }
+
+    #[test]
+    fn cited_source_is_not_a_substring_of_another_address() {
+        let mut chat = localai::Chat::new("", "m", 0);
+        chat.msgs.push(localai::Msg::ask("What's the price?"));
+        let mut trail = Trail::default();
+        trail.note("open_web_page", &json!({"url":"https://example.org/Item_(thing)","text":"Current price 79"}));
+        trail.note("open_web_page", &json!({"url":"https://example.org/longer-page","text":"Previous price 64"}));
+        for url in ["https://example.org/longer", "https://example.org/item_(thing)", "https://example.org/Item_", "https://ample.org/longer-page"] {
+            let answer = format!("79.\n\nSources:\n- [Price]({url})");
+            assert!(trail.source_footer(&chat, &answer).is_some(), "{url} matched another address");
+        }
+        assert!(trail.source_footer(&chat, "79.\n\nSources:\n- [Price](https://EXAMPLE.org/Item_(thing)#price)").is_none());
+        assert!(trail.source_footer(&chat, "79.\n\nSources:\n- [Price](https://www.example.org/longer-page/)").is_none());
     }
 
     #[test]
