@@ -519,6 +519,12 @@ impl Work<'_> {
             let guess = |o: &Value| round == 0 && code.text(f, o["file"].as_str().unwrap_or("").trim_start_matches("./")).is_some_and(|t| t.lines().count() > 400);
             for o in v["open"].as_array().into_iter().flatten().filter(|o| !guess(o)) {
                 let n = |k: &str| o[k].as_u64().unwrap_or(0) as usize;
+                // Asked for once more, though it stands there: said, and left in its place.
+                let file = o["file"].as_str().unwrap_or("").trim_start_matches("./");
+                if spots.iter().any(|s| s.file == file && s.from <= n("from") && n("to") > 0 && n("to") <= s.to && seen.contains(&format!("### {file}, lines {} to ", s.from))) {
+                    results.push_str(&format!("{file} {}-{} is open above already: read it there.\n", n("from"), n("to")));
+                    continue;
+                }
                 let had = spots.clone();
                 match add(&mut spots, &code, f, Spot { file: o["file"].as_str().unwrap_or("").trim_start_matches("./").into(), from: n("from"), to: n("to") }) {
                     Ok(()) => news |= spots != had,
