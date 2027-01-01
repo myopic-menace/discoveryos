@@ -184,13 +184,38 @@ aur_ready() {
 }
 
 # Command-line tools of a package installed in the box go in ~/.local/bin.
+# distrobox-export would write over whatever is there: a command of the
+# person's own stays, and only what came from this box is made anew.
 export_bins() {
-    local pkg="$1" b
+    local pkg="$1" b name
+    local -a bins
     mkdir -p "$HOME/.local/bin"
-    for b in $(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/bin/[^/]*$'); do
-        distrobox enter arch -- distrobox-export --bin "$b" --export-path "$HOME/.local/bin" >/dev/null 2>&1 \
-            && echo "$pkg ${b##*/}" >> "$STATE/arch.bins" && say "Added the command ${b##*/} (from the AUR, in the Arch box)"
+    # All the names first: what runs in the box would read the rest of them.
+    mapfile -t bins < <(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null </dev/null | grep '^/usr/bin/[^/]*$')
+    for b in "${bins[@]}"; do
+        name="${b##*/}"
+        if [ -e "$HOME/.local/bin/$name" ] || [ -L "$HOME/.local/bin/$name" ]; then
+            if ! from_box arch "$HOME/.local/bin/$name"; then
+                say "You already have a command called $name, so it stays. The one from $pkg works inside the Arch box."
+                continue
+            fi
+        fi
+        if distrobox enter arch -- distrobox-export --bin "$b" --export-path "$HOME/.local/bin" >/dev/null 2>&1 </dev/null; then
+            grep -Fxqs "$pkg $name" "$STATE/arch.bins" || echo "$pkg $name" >> "$STATE/arch.bins"
+            say "Added the command $name (from the AUR, in the Arch box)"
+        fi
     done
+}
+
+# Did Distrobox write this command for that box? Both lines are in what it makes.
+from_box() {
+    [ -f "$2" ] && [ ! -L "$2" ] && grep -Fxq '# distrobox_binary' "$2" && grep -Fxq "# name: $1" "$2"
+}
+
+# One of a box's commands goes, unless the person has put their own in its place.
+remove_bin() {
+    [ -n "$2" ] && [ "${2##*/}" = "$2" ] || return 0
+    if from_box "$1" "$HOME/.local/bin/$2"; then rm -f -- "$HOME/.local/bin/$2"; fi
 }
 
 aur_install() {
@@ -266,7 +291,7 @@ aur_remove() {
             esac
         done <<< "$apps"
         while read -r p b; do
-            [ "$p" = "$pkg" ] && rm -f "$HOME/.local/bin/$b"
+            [ "$p" = "$pkg" ] && remove_bin arch "$b"
         done < <(cat "$STATE/arch.bins" 2>/dev/null)
         if [ -f "$STATE/arch.bins" ]; then
             awk -v p="$pkg" '$1 != p' "$STATE/arch.bins" > "$STATE/arch.bins.new" && mv "$STATE/arch.bins.new" "$STATE/arch.bins"
@@ -345,7 +370,7 @@ case "$name" in
         fi
         # Its apps and commands go from your launcher too.
         rm -f "$HOME/.local/share/applications/$b-"*.desktop "$HOME/.local/share/applications/$b.desktop"
-        while read -r _ cmd; do rm -f "$HOME/.local/bin/$cmd"; done < <(cat "$STATE/$b.bins" 2>/dev/null)
+        while read -r _ cmd; do remove_bin "$b" "$cmd"; done < <(cat "$STATE/$b.bins" 2>/dev/null)
         rm -f "$STATE/$b.bins"
         echo "Removed the $b box and the apps in it. Its folder of settings is kept."
         exit 0 ;;

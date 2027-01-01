@@ -80,7 +80,8 @@ impl App {
 
         // Enter fetches a name that isn't on the list; one that is has its own button.
         let typed = self.pull_name.trim().to_string();
-        let fetch = (!typed.is_empty() && self.pulling.is_none() && (nothing || (typed.contains(':') && !offers.iter().any(|o| o.id == typed)))).then(|| Msg::Pull(typed.clone()));
+        let can_manage = self.pulling.is_none() && self.pull_dropping.is_none() && self.moving.is_none();
+        let fetch = (!typed.is_empty() && can_manage && (nothing || (typed.contains(':') && !offers.iter().any(|o| o.id == typed)))).then(|| Msg::Pull(typed.clone()));
         let find = text_input::search_input("Search models", &self.pull_name).size(px(14.0)).width(Length::Fill).on_input(Msg::PullName).on_submit_maybe(fetch.clone().map(|m| move |_: String| m.clone()));
         let kinds: Vec<&str> = KINDS.iter().map(|k| if k.0.is_empty() { "All kinds" } else { k.1 }).collect();
         let kind = KINDS.iter().position(|k| k.0 == self.model_filter);
@@ -98,6 +99,9 @@ impl App {
                 c = c.push(body("The drive it goes to isn't connected. Connect it and the download goes on from there.").tone(Tone::Warn));
             }
         }
+        if self.pull_dropping.is_some() {
+            c = c.push(body("Removing a paused download…"));
+        }
         let paused: Vec<Item<Msg>> = self
             .halves
             .iter()
@@ -108,8 +112,8 @@ impl App {
                 let how = if h.total == 0 { "Just begun".to_string() } else if self.narrow() { format!("{:.0}%", part * 100.0) } else { format!("{} of {}", gb(h.done), gb(h.total)) };
                 let ask = sure(&format!("Remove {name}?"), "What has been downloaded so far is deleted.", "Remove", Msg::PullDrop(h.id.clone()));
                 let ends = row![
-                    icon_btn("media-playback-start-symbolic", "Resume", false, self.pulling.is_none().then(|| Msg::PullNow(h.id.clone()))),
-                    icon_btn("edit-delete-symbolic", "Remove", false, Some(ask))
+                    icon_btn("media-playback-start-symbolic", "Resume", false, can_manage.then(|| Msg::PullNow(h.id.clone()))),
+                    icon_btn("edit-delete-symbolic", "Remove", false, can_manage.then_some(ask))
                 ]
                 .spacing(4);
                 Item::Row(row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), ends].spacing(16).align_y(Alignment::Center).into())
@@ -150,7 +154,7 @@ impl App {
                     } else if fit == Fit::TooBig {
                         Space::new().width(32).height(32).into()
                     } else {
-                        icon_btn("folder-download-symbolic", "Get", false, self.pulling.is_none().then(|| Msg::Pull(l.id.clone())))
+                        icon_btn("folder-download-symbolic", "Get", false, can_manage.then(|| Msg::Pull(l.id.clone())))
                     };
                     self.model_row(l, end)
                 })

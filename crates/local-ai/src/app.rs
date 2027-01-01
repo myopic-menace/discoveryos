@@ -930,6 +930,8 @@ pub struct App {
     pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
+    /// A paused download is being removed; don’t start or move a download yet.
+    pull_dropping: Option<String>,
     /// Downloads that aren't finished, as kept on the drive: the paused ones,
     /// and the one that is going (so that nothing is lost with the power).
     halves: Vec<ai::Half>,
@@ -1143,6 +1145,7 @@ impl App {
             pull_ask: None,
             pull_name: String::new(),
             pulling: None,
+            pull_dropping: None,
             halves: Vec::new(),
             place: Default::default(),
             forge: Default::default(),
@@ -2051,7 +2054,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.pull_dropping.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -2070,7 +2073,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -3228,7 +3231,7 @@ impl App {
                 // Over 30 GB: say the size first and wait for Get it (5.126).
                 let id = id.trim().to_string();
                 if let Some(o) = ai::offers().into_iter().find(|o| o.id == id).filter(|o| o.gb >= 30.0) {
-                    if self.pulling.is_none() {
+                    if self.pulling.is_none() && self.pull_dropping.is_none() {
                         self.pull_ask = Some((id, o.gb));
                     }
                     return Task::none();
@@ -3236,6 +3239,10 @@ impl App {
                 return self.update(Msg::PullNow(id));
             }
             Msg::PullNow(id) => {
+                if self.pull_dropping.is_some() {
+                    self.notice = Some("Wait for the paused download to finish being removed, then try again.".into());
+                    return Task::none();
+                }
                 if self.moving.is_some() {
                     self.notice = Some("Your models are being moved. Get this one when that's done.".into());
                 }
@@ -3333,10 +3340,18 @@ impl App {
                 }
             }
             Msg::PullDrop(id) => {
-                let Some(h) = self.halves.iter().find(|h| h.id == id).filter(|_| self.pulling.as_ref().is_none_or(|p| p.0 != id)) else { return Task::none() };
-                let import = ai::offers().into_iter().find(|o| o.id == id).and_then(|o| o.import);
+                if self.pulling.is_some() || self.moving.is_some() || self.pull_dropping.is_some() || !self.halves.iter().any(|h| h.id == id) { return Task::none(); }
+                let offers = ai::offers();
+                let mut import = offers.iter().find(|o| o.id == id).and_then(|o| o.import.clone());
+                // The staging directory of imports is also keyed by hash.
+                let shared_import = |sha: &str| offers.iter().filter(|o| o.id != id && self.halves.iter().any(|h| h.id == o.id))
+                    .filter_map(|o| o.import.as_ref()).any(|other| other.files.iter().any(|f| f.sha256.eq_ignore_ascii_case(sha)));
+                if let Some(i) = &mut import {
+                    i.files.retain(|f| !shared_import(&f.sha256));
+                }
                 // The engine's pieces belong to its own account: that takes the password.
-                let files = h.files.clone();
+                let files = ai::unshared_half_files(&self.halves, &id);
+                self.pull_dropping = Some(id.clone());
                 return Task::perform(
                     async move {
                         std::thread::spawn(move || match import {
@@ -3355,8 +3370,10 @@ impl App {
                 );
             }
             Msg::PullDropped(id, ok) => {
+                if self.pull_dropping.as_ref() != Some(&id) { return Task::none(); }
+                self.pull_dropping = None;
                 // Without the password it stays as it was.
-                if ok && self.pulling.as_ref().is_none_or(|p| p.0 != id) {
+                if ok {
                     self.halves.retain(|h| h.id != id);
                     ai::save_halves(&self.home, &self.halves);
                     return self.read_place();

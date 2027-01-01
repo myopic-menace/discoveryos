@@ -109,6 +109,8 @@ pub struct Trail {
     pub prompt: Vec<Value>,
     /// Calls of this answer whose result stands, with that result.
     pub done: std::collections::HashMap<String, Value>,
+    /// Actual readable web pages from this answer (not search snippets).
+    web_pages: Vec<String>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -142,6 +144,48 @@ fn addresses(text: &str) -> Vec<String> {
     }).collect()
 }
 
+/// The links of an answer's list of sources, where it has one. A bracket may
+/// be a part of the address, as in Wikipedia's.
+fn source_links(answer: &str) -> Vec<&str> {
+    let (mut on, mut code) = (false, false);
+    let mut out: Vec<&str> = Vec::new();
+    for l in answer.lines().map(str::trim) {
+        if l.starts_with("```") || l.starts_with("~~~") {
+            code = !code;
+        }
+        if code {
+            continue;
+        }
+        let bare = l.split("](").next().unwrap_or("").trim_matches(|c: char| c.is_whitespace() || "#*_:[-".contains(c)).to_lowercase();
+        let head = bare.split(':').next().unwrap_or("").trim_matches(['*', '_', ' ']);
+        if matches!(head, "source" | "sources" | "references" | "citations") {
+            on = true;
+        } else if l.starts_with('#') {
+            on = false;
+        }
+        if !on {
+            continue;
+        }
+        for (i, _) in l.match_indices("](") {
+            let tail = l[i + 2..].trim_start();
+            let url = if let Some(t) = tail.strip_prefix('<') {
+                t.split('>').next().unwrap_or("")
+            } else {
+                let mut deep = 0i32;
+                let end = tail.find(|c: char| {
+                    deep += i32::from(c == '(') - i32::from(c == ')');
+                    deep < 0 || c.is_whitespace()
+                });
+                &tail[..end.unwrap_or(tail.len())]
+            };
+            if (url.starts_with("https://") || url.starts_with("http://")) && !out.contains(&url) {
+                out.push(url);
+            }
+        }
+    }
+    out
+}
+
 impl Trail {
     /// Keep a call's result, for when the model asks for the very same thing
     /// again: a second timer, the same page read twice. Not where the answer
@@ -169,12 +213,74 @@ impl Trail {
         self.private |= reads_private(name);
         // On a page, one without its "https://" counts too.
         if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
+            if name == "open_web_page" && result["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                self.read_page(&result["url"], true);
+            } else if name == "web_search" {
+                for r in result["results"].as_array().into_iter().flatten().take(100) {
+                    if r["page"].is_null() && r["page_says"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                        self.read_page(&r["url"], false);
+                    }
+                }
+            }
             return collect_words(result, &mut self.seen);
         }
         for l in self.brought(name, result) {
             self.seen.push(' ');
             self.seen.push_str(&l);
         }
+    }
+
+    fn read_page(&mut self, url: &Value, explicit: bool) {
+        let Some(url) = url.as_str().filter(|u| u.len() <= 2000 && (u.starts_with("https://") || u.starts_with("http://"))
+            && !u.chars().any(|c| c.is_control() || c.is_whitespace() || "<>\\".contains(c))
+            && !u.split_once("://").unwrap().1.split(['/', '?', '#']).next().unwrap_or("").contains('@')) else { return; };
+        // Most recent deliberately opened page first; never add its preview
+        // twice. Keep the list short even on a very long search job.
+        if let Some(i) = self.web_pages.iter().position(|p| p == url) {
+            if explicit { self.web_pages.remove(i); } else { return; }
+        }
+        if explicit { self.web_pages.insert(0, url.to_string()); }
+        else if self.web_pages.len() < 6 { self.web_pages.push(url.to_string()); }
+        self.web_pages.truncate(6);
+    }
+
+    /// What belongs under an answer about its links, worked out here and not
+    /// by the model: the pages it read, when it was asked for its source and
+    /// forgot to give one, and a word about a source it never came across.
+    pub fn source_footer(&self, chat: &localai::Chat, answer: &str) -> Option<String> {
+        if self.web_pages.is_empty() || answer.trim().is_empty() {
+            return None;
+        }
+        // The same page with or without its scheme, www, last slash or place on it.
+        let page = |u: &str| {
+            let u = u.split('#').next().unwrap_or(u).to_lowercase();
+            let u = u.split_once("://").map_or(u.clone(), |x| x.1.to_string());
+            u.trim_start_matches("www.").trim_end_matches('/').to_string()
+        };
+        let mut known = self.seen.to_lowercase();
+        for t in chat.msgs.iter().map(|m| &m.text).chain(chat.msgs.iter().flat_map(|m| &m.tools).flat_map(|t| &t.links)) {
+            known.push(' ');
+            known.push_str(&t.to_lowercase());
+        }
+        let strange: Vec<&str> = source_links(answer).into_iter().filter(|l| !known.contains(&page(l))).collect();
+        let mut out = match strange[..] {
+            [] => String::new(),
+            [one] => format!("\n\n*The link to {} isn't one I came across while looking this up, so it may not lead anywhere.*", url_host(one).unwrap_or_default()),
+            _ => format!("\n\n*{} of these links aren't ones I came across while looking this up, so they may not lead anywhere.*", strange.len()),
+        };
+        let asked = own_words(chat).next_back().unwrap_or("").to_lowercase().replace(['-', '\n'], " ").replace("open source", "").replace("source code", "").replace("source file", "");
+        let asked = asked.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "source" | "sources" | "citation" | "citations" | "cite" | "references"));
+        let named = |u: &String| {
+            let want = page(u);
+            source_links(answer).iter().any(|l| page(l) == want) || answer.split(BETWEEN).any(|w| page(w.trim_end_matches(['.', ',', ';', ':', '!', '?'])) == want)
+        };
+        if asked && !self.web_pages.iter().any(named) {
+            out.push_str("\n\n**Pages I read for this:**");
+            for u in self.web_pages.iter().take(3) {
+                out.push_str(&format!("\n- [{}](<{u}>)", url_host(u).unwrap_or_default()));
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     fn brought(&self, name: &str, result: &Value) -> Vec<String> {
@@ -859,8 +965,18 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v => v.clone(),
             };
             let list = if list.is_object() { json!([list]) } else { list };
-            let one = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-            let changes: Vec<(String, String)> = list.as_array().map(|l| l.iter().map(|v| (one(v, "find"), one(v, "replace"))).collect()).unwrap_or_default();
+            // An omitted or non-text replacement is not permission to delete.
+            // Check the entire batch before the editor sees any of it.
+            let Some(list) = list.as_array() else {
+                return err("Send changes as a list of find and replace text. Nothing was changed.", "Couldn't change the file");
+            };
+            let mut changes = Vec::with_capacity(list.len());
+            for (i, v) in list.iter().enumerate() {
+                let (Some(find), Some(replace)) = (v["find"].as_str(), v["replace"].as_str()) else {
+                    return err(&format!("Change {} needs both find and replace as text. Use an explicit empty replace only to remove text. Nothing was changed: send all the changes again.", i + 1), "Couldn't change the file");
+                };
+                changes.push((find.to_string(), replace.to_string()));
+            }
             made(crate::localai_make::edit(ctx, &a("name"), &changes), "Changed")
         }
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
@@ -1164,6 +1280,37 @@ fn asks_for_change(t: &str) -> bool {
 /// alone, and the rest of the file would be gone.
 fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), String> {
     let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // In a real small-model run, "rename my report ... to final-report.txt"
+    // became write_file with invented content at the destination. A new file
+    // is not a rename, and it evades the ambiguity check on the old file.
+    let mut words = own_words(ctx.chat);
+    let mut own = words.next_back().unwrap_or("").to_lowercase();
+    // A short answer to "which one?" may identify the file but not repeat
+    // the requested action. A new explicit action takes precedence.
+    if own.len() <= 120 && !own.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "rename" | "write" | "create" | "make" | "save" | "edit" | "change" | "copy" | "delete" | "move")) {
+        if let Some(previous) = words.next_back() { own = previous.to_lowercase(); }
+    }
+    let own = own.replace(['"', '\u{27}', '\u{60}', '\u{201c}', '\u{201d}'], "");
+    if own.split(|c: char| !c.is_alphanumeric()).any(|w| w == "rename") {
+        for s in p.steps.iter().filter(|s| s.action == "write_file") {
+            let destination = crate::ai::meant(ctx.home, &s.path);
+            let filename = name(&destination).to_lowercase();
+            // Narrow to an explicit destination filename in a file rename.
+            // Changing a heading, field, etc. inside a document isn't this.
+            let full = destination.to_string_lossy().to_lowercase();
+            let relative = destination.strip_prefix(ctx.home).ok().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let home_relative = format!("~/{relative}");
+            let named = destination.extension().is_some() && !filename.is_empty() && own.match_indices(" to ").any(|(i, _)| {
+                [&filename, &full, &relative, &home_relative].into_iter().filter(|n| !n.is_empty()).any(|n| {
+                    own[i + 4..].strip_prefix(n).is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace)
+                        || [".", ",", ";", "!", "?"].iter().any(|mark| tail.strip_prefix(mark).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))))
+                })
+            });
+            if named && !p.steps.iter().any(|m| m.action == "move" && crate::ai::meant(ctx.home, &m.to) == destination) {
+                return Err("This would write new contents instead of performing the rename. Nothing was laid out. A file rename needs a move step from the existing file to the new name, preserving its contents. If more than one file fits, ask the person which one; don't pick one or invent its contents.".into());
+            }
+        }
+    }
     let seen = |f: &Path| ctx.trail.borrow().done.keys().any(|k| k.starts_with("read_file ") && k.contains(&name(f)));
     // Each doubt once: a plan sent again as it is, is what was wanted.
     let first = |what: String| ctx.trail.borrow_mut().done.insert(what, Value::Null).is_none();
@@ -2960,6 +3107,40 @@ mod tests {
     }
 
     #[test]
+    fn missing_requested_sources_can_be_recovered_without_inventing_links() {
+        let mut chat = localai::Chat::new("", "m", 0);
+        chat.msgs.push(localai::Msg::ask("What does it cost? Give me your source."));
+        let mut trail = Trail::default();
+        trail.note("web_search", &json!({"results":[
+            {"url":"https://old.example/item","page_says":"Old price 64"},
+            {"url":"https://current.example/item","page_says":"Current price 79"},
+            {"url":"https://preview.example/item","snippet":"Maybe 99"},
+            {"url":"https://failed.example/item","page":"Could not be opened"},
+            {"url":"https://unsafe.example/<oops>","page_says":"Words"}
+        ]}));
+        trail.note("open_web_page", &json!({"url":"https://current.example/item","text":"Current price 79"}));
+        trail.note("open_web_page", &json!({"url":"https://private.example/oops","error":"Refused"}));
+        let footer = trail.source_footer(&chat, "It costs $79.").unwrap();
+        assert!(footer.contains("Pages I read") && footer.contains("https://current.example/item"));
+        assert!(footer.find("current.example").unwrap() < footer.find("old.example").unwrap());
+        assert!(!footer.contains("preview.example") && !footer.contains("failed.example") && !footer.contains("oops"));
+        assert!(trail.source_footer(&chat, "It costs $79. [Report](https://current.example/item#price)").is_none());
+        assert!(trail.source_footer(&chat, "It costs $79.\n\nSource: current.example/item").is_none());
+        // A made-up link is not a substitute for a real page.
+        assert!(trail.source_footer(&chat, "See [report](https://current.example/item-wrong)").is_some());
+        // A source it never came across is said to be one, asked for or not.
+        chat.msgs.push(localai::Msg::ask("Is there an open source one?"));
+        assert!(trail.source_footer(&chat, "It costs $79.").is_none());
+        let made_up = trail.source_footer(&chat, "Yes.\n\n**Sources:**\n- [A](https://www.current.example/item/)\n- [B](https://made-up.example/wiki/Item_(thing))").unwrap();
+        assert!(made_up.contains("made-up.example isn't one") && !made_up.contains("Pages I read"), "{made_up}");
+        assert!(trail.source_footer(&chat, "Yes, see [B](https://made-up.example/wiki).").is_none());
+        assert_eq!(source_links("Source: [B](https://a.example/Item_(thing)), [C](<https://b.example>)\n```\n[D](https://c.example)\n```\n## More\n[E](https://d.example)"), ["https://a.example/Item_(thing)", "https://b.example"]);
+        chat.msgs.push(localai::Msg::ask("Tell me more"));
+        assert!(trail.source_footer(&chat, "It costs $79.").is_none());
+        assert!(Trail::default().source_footer(&chat, "It costs $79.").is_none());
+    }
+
+    #[test]
     fn search_results_are_read() {
         let html = r#"<div><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=x">Example <b>page</b></a>
         <a class="result__snippet" href="x">A <b>short</b> snippet &amp; more</a></div>"#;
@@ -2968,6 +3149,82 @@ mod tests {
         assert_eq!(r[0]["url"], "https://example.com/a?b=1");
         assert_eq!(r[0]["title"], "Example page");
         assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn incomplete_edit_arguments_leave_the_existing_file_intact() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-incomplete-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let chat = localai::Chat::new("", "m", 1);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let before = "Keep this.\nChange this.\n";
+        let created = run(&ctx, "save_file", &json!({"name":"notes.txt","content":before}));
+        let path = PathBuf::from(created.file.expect("a real file"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        for args in [
+            json!({"name":"notes.txt","changes":[{"find":"Keep this."}]}),
+            json!({"name":"notes.txt","find":"Keep this."}),
+            json!({"name":"notes.txt","changes":[{"find":"Keep this.","replace":7}]}),
+            json!({"name":"notes.txt","changes":[{"find":"Change this.","replace":"Changed."},{"find":"Keep this."}]}),
+            json!({"name":"notes.txt","changes":"[{\"find\":\"Keep this.\"}, {\"find\":\"Change this.\",\"replace\":\"Changed.\"},]"}),
+        ] {
+            assert!(run(&ctx, "edit_file", &args).result["error"].is_string(), "{args}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+        // An explicitly empty replacement is a real removal, not missing data.
+        assert_eq!(run(&ctx, "edit_file", &json!({"name":"notes.txt","find":"Keep this.\n","replace":""})).result["saved"], true);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Change this.\n");
+        // The recoverable complete pairs from small models still work.
+        let args = json!({"name":"notes.txt","changes":"[{\"find\":\"Change this.\",\"replace\":\"Changed.\"},]"});
+        assert_eq!(run(&ctx, "edit_file", &args).result["saved"], true);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Changed.\n");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn renaming_a_file_does_not_offer_to_write_invented_content() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        let spring = home.join("Documents/report-spring.txt");
+        let autumn = home.join("Documents/report-autumn.txt");
+        let target = home.join("Documents/final-report.txt");
+        std::fs::write(&spring, "Spring report").unwrap();
+        std::fs::write(&autumn, "Autumn report").unwrap();
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let mut chat = localai::Chat::new("", "m", 0);
+        chat.msgs.push(localai::Msg::ask("Rename my report in Documents to final-report.txt."));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let cache = localai::ExtractionCache::default();
+        macro_rules! ctx { ($chat:expr) => { Ctx { home: &home, chat_id: "rename", chat: $chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache } }; }
+        let bad = json!({"summary":"Make report","steps":[{"action":"write_file","path":target,"text":"Final report content."}]});
+        let result = run(&ctx!(&chat), "propose_plan", &bad);
+        assert!(result.result["error"].as_str().is_some_and(|e| e.contains("rename") && e.contains("move")), "{}", result.result);
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        assert!(!target.exists());
+        let move_plan = json!({"summary":"Rename report","steps":[{"action":"move","path":spring,"to":target}]});
+        let ambiguous = run(&ctx!(&chat), "propose_plan", &move_plan);
+        assert!(ambiguous.result["error"].as_str().is_some_and(|e| e.contains("More than one file")), "{}", ambiguous.result);
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        chat.msgs.push(localai::Msg::ask("The spring report."));
+        assert!(run(&ctx!(&chat), "propose_plan", &bad).result["error"].is_string());
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        let right = run(&ctx!(&chat), "propose_plan", &move_plan);
+        assert_eq!(right.result["waiting_for_ok"], true, "{}", right.result);
+        assert_eq!(crate::localai_actions::pending(&home, "rename").unwrap().steps[0].action, "move");
+        assert_eq!(std::fs::read_to_string(&spring).unwrap(), "Spring report");
+        assert_eq!(std::fs::read_to_string(&autumn).unwrap(), "Autumn report");
+        assert!(!target.exists());
+        // A real request to write file contents continues to work.
+        chat.msgs.push(localai::Msg::ask("Write a new file called final-report.txt."));
+        assert_eq!(run(&ctx!(&chat), "propose_plan", &bad).result["waiting_for_ok"], true);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -3313,7 +3570,13 @@ fn pairs_in(t: &str) -> Value {
     let (mut rest, mut all) = (t, vec![]);
     while rest.contains("\"find\"") {
         let mut text_of = |key: &str| -> Option<String> {
-            let after = rest[rest.find(key)? + key.len()..].trim_start().strip_prefix(':')?;
+            let at = rest.find(key)?;
+            // The next pair cannot supply the missing second half of this one.
+            // Only salvage a replace that belongs to this same object.
+            if key == "\"replace\"" && (rest[..at].contains("\"find\"") || rest[..at].contains('}')) {
+                return None;
+            }
+            let after = rest[at + key.len()..].trim_start().strip_prefix(':')?;
             let mut read = serde_json::Deserializer::from_str(after).into_iter::<String>();
             let v = read.next()?.ok()?;
             rest = &after[read.byte_offset()..];

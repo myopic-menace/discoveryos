@@ -1812,8 +1812,19 @@ fn a_paused_download_waits_with_its_resume_button() {
     assert!(a.halves.is_empty());
     // Removed: only once its pieces are gone. Got elsewhere: it isn't listed.
     a.halves = vec![ai::Half { id: "x:1b".into(), done: 1, total: 2, files: Vec::new() }, ai::Half { id: "y".into(), done: 1, total: 2, files: Vec::new() }];
+    // A removal can't run at the same time as a download or another removal.
+    let _ = a.update(Msg::PullNow("y".into()));
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
+    assert!(a.pull_dropping.is_none());
+    let _ = a.update(Msg::PullPause);
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some(ai::STOPPED.into()))));
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
+    assert_eq!(a.pull_dropping.as_deref(), Some("x:1b"));
+    let _ = a.update(Msg::PullNow("y".into()));
+    assert!(a.pulling.is_none());
     let _ = a.update(Msg::PullDropped("x:1b".into(), false));
     assert_eq!(a.halves.len(), 2);
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
     let _ = a.update(Msg::PullDropped("x:1b".into(), true));
     a.scan_again = false;
     let _ = a.update(Msg::Loaded(vec![Model { id: "y:latest".into(), ..Default::default() }]));
