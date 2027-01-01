@@ -4512,7 +4512,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
-    if let Some(n) = said_set(&t, &q, chat, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
+    if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
     // "I'll move all three for you", and then nothing.
@@ -4582,7 +4582,7 @@ fn made_up_source(text: &str, chat: &Chat) -> bool {
 
 /// "I'll remind you at five", "Added to your to-do list", with nothing set or
 /// added: worse than a wrong answer, because they count on it.
-fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
+fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     // Asked about one, not for one; or told that it can't.
     if q.trim_end().ends_with('?') && !["can you", "could you", "will you", "would you", "please"].iter().any(|w| q.contains(w)) || has(&["n't ", "cannot", "not able", "unable"]) {
@@ -4592,7 +4592,9 @@ fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Op
     // Made in an earlier answer, and only spoken of again.
     let before = |w: &[&str]| chat.msgs.iter().rev().take(4).any(|m| m.tools.iter().any(|x| w.contains(&x.name.as_str())));
     let jobs = |m: &Msg| m.tools.iter().any(|x| matches!(x.name.as_str(), "schedule_job" | "scheduled_jobs"));
-    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
+    // schedule_job with the order to remove does it too.
+    let by_the_other_name = used(&["schedule_job"]) && !has(&["couldn't", "could not"]) && asked.iter().any(|a| a.starts_with("schedule_job") && ["remove", "pause", "delete", "stop", "cancel"].iter().any(|w| a.contains(&format!("\"{w}\""))));
+    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !by_the_other_name && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
         return Some(NotDone::Job);
     }
     const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
@@ -7149,6 +7151,7 @@ mod tests {
         c.msgs.push(Msg { text: "It's set.".into(), tools: vec![ToolNote { name: "schedule_job".into(), ..Default::default() }], ..Default::default() });
         c.msgs.push(Msg::ask("Stop telling me my to-do list, please"));
         assert_eq!(not_done("Okay, it won't bother you again.".replace("won't", "will not").as_str(), &c, &["schedule_job {}".into()], false), Some(NotDone::Job));
+        assert_eq!(not_done("Okay, it is stopped.", &c, &["schedule_job {\"action\":\"remove\"}".into()], false), None);
         assert_eq!(not_done("Okay, stopped.", &c, &["scheduled_jobs {}".into()], false), None);
         }
         // A source nobody gave it.

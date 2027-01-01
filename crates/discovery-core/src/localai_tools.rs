@@ -1523,6 +1523,17 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     // "Stop telling me my to-do list", and a second job was set.
     if wants_it_stopped(asked) && plan::said_time(asked).is_none() {
         let jobs: Vec<String> = plan::all(ctx.home).into_iter().map(|s| s.title).collect();
+        // The right order, called by the wrong name, five times over: it is
+        // clear what is meant, as long as it is clear which job.
+        let order = match text("action").to_lowercase().as_str() {
+            "remove" | "delete" | "stop" | "cancel" => "remove",
+            "pause" => "pause",
+            _ => "",
+        };
+        let which = plan::find(ctx.home, &text("title")).map(|s| s.title).filter(|_| !text("title").is_empty()).or_else(|| jobs.first().filter(|_| jobs.len() == 1).cloned());
+        if let Some(which) = which.filter(|_| !order.is_empty()) {
+            return scheduled_jobs(ctx, order, &which);
+        }
         if !jobs.is_empty() {
             return Outcome { result: json!({ "error": "The person wants a job to stop, not a new one. Nothing was set. Call scheduled_jobs now with action remove (or pause) and its title.", "jobs": jobs }), words: "Didn't set a job".into(), file: None };
         }
@@ -3539,6 +3550,25 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // "Stop telling me that", ordered by the wrong name.
+        {
+            let home = home.join("stop");
+            let mut chat = localai::Chat::default();
+            let set = |chat: &localai::Chat, title: &str| run(&Ctx { chat, home: &home, ..ctx() }, "schedule_job", &json!({ "title": title, "task": "read", "time": "07:00", "days": "weekdays" }));
+            set(&chat, "To-do check");
+            chat.msgs.push(localai::Msg { user: true, text: "Stop telling me my to-do list in the mornings.".into(), ..Default::default() });
+            let c = Ctx { chat: &chat, home: &home, ..ctx() };
+            let on = || crate::localai_schedule::all(&home).into_iter().filter(|s| s.on).count();
+            assert!(run(&c, "schedule_job", &json!({ "title": "News", "time": "07:00", "task": "x" })).result["error"].is_string());
+            assert_eq!(run(&c, "schedule_job", &json!({ "action": "pause", "title": "the list" })).result["done"], "pause");
+            assert_eq!(on(), 0);
+            let none = localai::Chat::default();
+            set(&none, "To-do check");
+            set(&none, "News");
+            assert!(run(&c, "schedule_job", &json!({ "action": "remove" })).result["error"].is_string(), "which one isn't clear");
+            assert_eq!(run(&c, "schedule_job", &json!({ "action": "remove", "title": "News" })).result["job"], "News");
+            assert_eq!(on(), 1);
+        }
         // "Make that 8 o'clock", with a new title: the same job, changed.
         {
             let mut chat = localai::Chat::default();
