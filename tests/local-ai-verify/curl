@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Stand-in for curl: the Local AI engine sees a search result and a bad
+answer, then asks the same local model to compare the claim with its source.
+No internet access or model download needed.
+
+DISCOVERY_TEST_PUBLIC_HOST=example.com PATH="$PWD/tests/local-ai-verify:$PATH" cargo test -p discovery-core --lib sourced_answer_through_engine -- --ignored
+"""
+import json
+import re
+import sys
+
+if "--config" in sys.argv:
+    config = sys.stdin.read()
+    body = json.load(open(re.search(r'data-binary = "@([^"]+)"', config)[1]))
+    assert body["model"] == "fixture"
+    messages = body["messages"]
+    if "format" in body:
+        assert "tools" not in body
+        assert "The total is 126" in messages[0]["content"]
+        assert "Old preview" not in messages[0]["content"]
+        answer = {"mismatches": [{"answer_quote": "The total is 136.",
+                                  "source_quote": "The total is 126.",
+                                  "source_id": 0}]}
+        message = {"content": json.dumps(answer)}
+    elif any(m["role"] == "tool" for m in messages):
+        message = {"content": "The total is 136.\n\n**Sources:**\n- [Report](https://example.com/made-up)"}
+    else:
+        assert any(t["function"]["name"] == "web_search" for t in body["tools"])
+        message = {"tool_calls": [{"function": {"name": "web_search", "arguments": {"query": "fixture report"}}}]}
+    print(json.dumps({"message": message, "done": False}))
+    print(json.dumps({"message": {"content": ""}, "done": True}))
+elif "/api/ps" in sys.argv[-1]:
+    print(json.dumps({"models": [{"name": "fixture"}]}))
+elif "/api/tags" in sys.argv[-1]:
+    print(json.dumps({"models": [{"name": "fixture", "size": 0}]}))
+elif "duckduckgo.com" in sys.argv[-1]:
+    print('<a class="result__a" href="https://example.com/report">Report</a>'
+          '<a class="result__snippet">Old preview: the total is 136.</a>')
+elif "example.com/report" in sys.argv[-1]:
+    print('<html><body><article><h1>Report</h1><p>The total is 126.</p></article></body></html>\n\x1eDISCOVERY 93.184.216.34 200 ')
+else:
+    raise SystemExit("Unexpected request to mock curl: " + repr(sys.argv[1:]))

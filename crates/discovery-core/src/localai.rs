@@ -13,6 +13,8 @@
 use crate::localai_lesson::{Learn, Lesson};
 use crate::localai_check as check;
 use crate::localai_mend as mend;
+#[path = "localai_verify.rs"]
+mod verify;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -3342,6 +3344,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     let mut pad = LongJob::new(req);
+    let mut verification = verify::Verification::new(req);
     for round in 0..LONG_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         if let Some(note) = pad.before_round(round, m, stop, emit) {
@@ -3601,7 +3604,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     continue;
                 }
                 AtEnd::Add(words) => emit(Event::Text(format!("\n\n*{words}*"))),
-                AtEnd::Fine => {}
+                AtEnd::Fine => verification.check(req, &text, stop, emit)
             }
         }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
@@ -3632,6 +3635,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
             pad.did(&name, &args, &result);
+            verification.saw(&name, &result);
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
                 made_file |= ok;
