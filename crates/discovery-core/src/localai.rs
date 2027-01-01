@@ -3917,7 +3917,18 @@ fn wait_for_engine(stop: &AtomicBool) {
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
-    let remembered = recall::for_request(req, ctx.prefs, room_for(m), stop);
+    let recalled = recall::lookup(req, ctx.prefs, room_for(m), stop);
+    if !stop.load(Ordering::Relaxed) {
+        if let [msg] = req.chat.msgs.as_slice() {
+            if let Some(words) = recalled.direct_words(&msg.text) {
+                ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
+                emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at earlier chats".into(), links: vec![], failed:false }));
+                emit(Event::Text(words));
+                return Ok(());
+            }
+        }
+    }
+    let remembered = recalled.prompt;
     // Reserve room for the excerpts, but leave the cached prefix intact.
     // They belong next to the newest question, not in every system prompt.
     let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted) + if remembered.is_empty() { 0 } else { tokens_of(&remembered) }, ctx.cache, stop, emit);
@@ -6697,6 +6708,65 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn simple_historical_question_can_show_the_recalled_words_without_a_model() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({"content":"I cannot find your decision. I'll make a dashboard for you instead."})]);
+        let h = tmp_home("recall-direct");
+        save_prefs(&h, &Prefs { offline:true, recall_chats:true, ..Default::default() }).unwrap();
+        let mut prior = Chat::new("observatory", "small", 0);
+        prior.title = "Design decision".into();
+        prior.msgs.push(Msg::ask("The Observatory dashboard uses violet accents."));
+        save_chat(&h, &prior).unwrap();
+        let mut unrelated = Chat::new("other", "small", 0);
+        unrelated.title = "Other project".into();
+        unrelated.msgs.push(Msg::ask("The Observatory dashboard uses red accents."));
+        save_chat(&h, &unrelated).unwrap();
+        let mut chat = Chat::new("observatory", "small", 0);
+        chat.msgs.push(Msg::ask("What color did we choose for the Observatory dashboard?"));
+        let mut req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on:false };
+        let (mut answer, mut recalled, mut err) = (String::new(), 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => answer.push_str(&t),
+            Event::TakeBack(t) => answer.truncate(answer.len() - t.len()),
+            Event::Tool(t) if t.name == recall::MARKER && !t.failed => recalled += 1,
+            Event::Done(e) => err = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(err.is_none(), "{err:?}");
+        assert!(answer.contains("violet accents") && answer.contains("Design decision") && answer.contains("limited search"), "{answer}");
+        assert!(!answer.contains("red accents") && !answer.contains("Other project"), "{answer}");
+        assert_eq!((recalled, seen.lock().unwrap().len()), (1, 0));
+        // Missing/deleted history is not a reason to invent a choice.
+        delete_chat(&h, &prior.id).unwrap();
+        let seen = stand_in(vec![json!({"content":"Invented color."})]);
+        let mut missing = String::new();
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Text(t) = e { missing.push_str(&t); });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(missing.contains("couldn't find") && !missing.contains("red accents"));
+        assert_eq!(seen.lock().unwrap().len(), 0);
+        save_chat(&h, &prior).unwrap();
+        // The normal model path still applies to multi-part requests and
+        // questions where the person has turned recall off.
+        for off in [true, false] {
+            save_prefs(&h, &Prefs { offline:true, recall_chats:!off, ..Default::default() }).unwrap();
+            if !off { req.chat.msgs[0].text.push_str(" And explain why."); }
+            let seen = stand_in(vec![json!({"content":"Ordinary model response."})]);
+            let mut answer = String::new();
+            run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                Event::Text(t) => answer.push_str(&t),
+                Event::TakeBack(t) => answer.truncate(answer.len() - t.len()),
+                _ => {}
+            });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            assert_eq!(answer, "Ordinary model response.");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            if off { assert!(!seen.lock().unwrap()[0].to_string().contains("violet accents")); }
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
