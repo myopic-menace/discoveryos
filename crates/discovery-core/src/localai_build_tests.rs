@@ -769,3 +769,20 @@ fn a_yes_and_a_no_are_told_from_a_wish() {
         assert!(!calls_off(t), "{t}");
     }
 }
+
+/// A word that is left only inside of another one is gone, and so is one that
+/// only the passing notice still says.
+#[test]
+fn gone_means_the_word_itself() {
+    assert!(!native::whole("Basil\nWatered today", "Water") && native::whole("Basil / Water", "water") && native::whole("Days (3)", "(3)"));
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Plants', icon: 'home', draw(el) { const w = load('w', false), d = load('d', false); if (!d) el.append(h('p', null, 'Fern'), h('p', null, w ? 'Watered today' : 'Dry'), button('Delete', () => { save('d', true); toast('Fern deleted'); redraw(); })); if (!w) el.append(button('Water', () => { save('w', true); redraw(); })); } });".into());
+    f.insert("tests-01.js".into(), "test('water', async t => { await t.tap('Water'); await t.see('Watered today'); await t.gone('Water'); }); test('delete', async t => { await t.tap('Delete'); await t.gone('Fern'); }); test('still', async t => { await t.gone('Dry'); });".into());
+    let p = Project { id: "app-gone".into(), name: "Plants".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.passed == 2 && t.failed.len() == 1 && t.failed[0].1.contains("is still there, in"), "{t:?}");
+}
