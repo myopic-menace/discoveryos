@@ -493,18 +493,21 @@ impl Work<'_> {
         let text = |n: usize| json!({ "type": "string", "maxLength": n });
         let shape = json!({ "type": "object", "properties": {
             "so_far": text(1100),
+            "missing": text(400),
             "find": { "type": "array", "maxItems": 4, "items": text(60) },
             "open": { "type": "array", "maxItems": 4, "items": { "type": "object", "properties": { "file": text(120), "from": { "type": "integer" }, "to": { "type": "integer" } }, "required": ["file", "from", "to"] } },
             "needs": { "type": "array", "maxItems": 5, "items": text(60) },
             "enough": { "type": "boolean" }
-        }, "required": ["so_far", "needs", "find", "open", "enough"] });
+        }, "required": ["so_far", "missing", "needs", "find", "open", "enough"] });
+        let mut missing = String::new();
         let mut needs: Vec<String> = Vec::new();
         for round in 0..LOOKS {
             let seen = code.shown(f, &spots, open_room(room));
-            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, and what still has to be found. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files, exactly as they stand there and nothing about them: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n") }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
+            let q = format!("{head}\nFind the places in the code this change touches. Don't write code yet.\n{}{}{}\nAnswer with JSON only:\n- \"so_far\": what you know now: which file and function does what, with line numbers, as far as it matters for this change. Keep what you knew: lines that are closed to make room are only remembered here.\n- \"missing\": what this change can't be written without and what stands neither in the open lines nor under Found. Empty when there is nothing.\n- \"needs\": the names of the functions this change will change or call, the one to change first. They stay open.\n- \"find\": words to look for in all files, exactly as they stand there and nothing about them: words on the screen, a name in the code.\n- \"open\": lines to read, up to {LINES} at a time.\n- \"enough\": true once the open lines hold every place that has to change and an example of how the app does such things. {}", if seen.is_empty() { "Nothing is open yet.\n".into() } else { format!("Open now:\n{seen}") }, if so_far.is_empty() { String::new() } else { format!("What you knew: {so_far}\n{}", if missing.is_empty() { String::new() } else { format!("What was missing before these lines were open: {missing}\nLook for each of it in them first: what stands there isn't missing any more.\n") }) }, if results.is_empty() { String::new() } else { format!("Found:\n{results}") }, if round + 2 >= LOOKS { "This is the last look: open what is most needed." } else if round >= 2 { "How a thing is defined that you only use needn't be read: if you know which function to change and which one to call, open those and say enough." } else { "" });
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q)], false, Some(&shape), "Finding the right place in the code")?;
             let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
             so_far = clean(v["so_far"].as_str().unwrap_or(""), 1100);
+            missing = clean(v["missing"].as_str().unwrap_or(""), 400);
             results.clear();
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
@@ -541,7 +544,7 @@ impl Work<'_> {
                 break;
             }
             needs = now;
-            if v["enough"].as_bool() == Some(true) && !spots.is_empty() && (!news || round > 0) {
+            if (v["enough"].as_bool() == Some(true) || round > 1 && v["missing"].as_str().is_some_and(|m| m.trim().is_empty())) && !spots.is_empty() && (!news || round > 0) {
                 break;
             }
             if !news && results.is_empty() {
