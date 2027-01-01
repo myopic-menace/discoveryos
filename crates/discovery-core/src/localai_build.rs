@@ -426,7 +426,9 @@ pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, St
     };
     let (mut old, f) = at_point(home, &p.id, point.n).ok_or("The earlier version couldn't be read.")?;
     if all.last().and_then(|l| at_point(home, &p.id, l.n)).is_none_or(|(_, l)| l != now) || all.last().is_some_and(|l| l.n != point.n) {
-        remember(home, p, &format!("Before going back to: {}", point.words))?;
+        // Called what it holds: "back to Before going back to" tells nobody anything.
+        let same = all.iter().rev().find(|x| at_point(home, &p.id, x.n).is_some_and(|(_, f)| f == now));
+        remember(home, p, &same.map_or_else(|| format!("Before going back to: {}", point.words.trim_start_matches("Before going back to: ")), |x| x.words.clone()))?;
     }
     // Where it opens from and what it's called stay: the person's entries hang on them.
     old.made = p.made.clone();

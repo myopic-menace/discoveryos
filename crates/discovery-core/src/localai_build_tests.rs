@@ -80,7 +80,7 @@ fn every_step_can_be_gone_back_to() {
     let (back, to) = go_back(&h, &p, None).unwrap();
     assert!(files(&h, &p.id) == f && back.asks.len() == 1 && back.made == p.made && to == "My plants");
     let all = points(&h, &p.id);
-    assert!(all.len() == 4 && all[3].words.starts_with("Before going back"), "{all:?}");
+    assert!(all.len() == 4 && all[3].words == "two", "{all:?}");
     let (back, _) = go_back(&h, &back, Some(all[1].n)).unwrap();
     assert!(files(&h, &p.id)["plants.js"] == "one" && back.asks.len() == 2);
     assert!(go_back(&h, &back, Some(99)).is_err());
