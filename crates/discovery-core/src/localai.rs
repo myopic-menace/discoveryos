@@ -1616,14 +1616,83 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
     (name, size)
 }
 
+/// The engine is on loopback. Do not let a user's proxy or curlrc send
+/// a Local AI prompt, file or embedding to another machine.
+pub(crate) fn ollama_curl() -> Command {
+    let mut c = Command::new("curl");
+    // -q has to be the first argument to skip the default curlrc.
+    c.args(["-q", "--noproxy", "*"]);
+    c
+}
+
+fn stream_curl(url: &str) -> Command {
+    if url.strip_prefix("http://127.0.0.1:").and_then(|s| s.split('/').next())
+        .is_some_and(|port| port.parse::<u16>().is_ok()) {
+        ollama_curl()
+    } else {
+        Command::new("curl")
+    }
+}
+
+#[test]
+fn local_engine_requests_do_not_follow_proxy_settings() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    // Two local listeners: no actual network service or personal data.
+    let direct = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/chat", direct.local_addr().unwrap());
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let server = |listener: TcpListener, reply: &'static str| {
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                        let mut bytes = [0; 4096];
+                        let _ = stream.read(&mut bytes);
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply).unwrap();
+                        return true;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            false
+        })
+    };
+    let direct_thread = server(direct, "direct");
+    let proxy_thread = server(proxy, "proxy");
+    let home = std::env::temp_dir().join(new_id("curl-proxy-test"));
+    fs::create_dir_all(&home).unwrap();
+    // A user's curlrc and proxy settings must not reroute a private prompt.
+    fs::write(home.join(".curlrc"), format!("proxy = \"{proxy_url}\"\n")).unwrap();
+    let out = stream_curl(&url).args(["--silent", "--show-error", "--max-time", "2", "--data-binary", "synthetic prompt", &url])
+        .env("HOME", &home).env("CURL_HOME", &home).env("http_proxy", &proxy_url)
+        .env("all_proxy", &proxy_url).env("NO_PROXY", "").env("no_proxy", "")
+        .output().unwrap();
+    let reached_engine = direct_thread.join().unwrap();
+    let reached_proxy = proxy_thread.join().unwrap();
+    fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "direct");
+    assert!(reached_engine && !reached_proxy);
+    assert_eq!(ollama_curl().get_args().collect::<Vec<_>>(), ["-q", "--noproxy", "*"]);
+    assert_eq!(stream_curl("https://example.invalid/api/chat").get_args().len(), 0);
+    assert_eq!(stream_curl("http://127.0.0.1:1234@example.invalid/api/chat").get_args().len(), 0);
+}
+
 fn ollama_get(path: &str) -> Option<Value> {
-    let o = Command::new("curl").args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
+    let o = ollama_curl().args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| serde_json::from_slice(&o.stdout).ok()).flatten()
 }
 
 fn ollama_show(id: &str) -> Value {
     let body = json!({ "model": id }).to_string();
-    Command::new("curl")
+    ollama_curl()
         .args(["-sS", "--max-time", "5", "-H", "content-type: application/json", "-d", &body, &format!("{OLLAMA}/api/show")])
         .stderr(Stdio::null())
         .output()
@@ -4536,7 +4605,7 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
     for h in headers {
         cfg.push_str(&format!("header = \"{}\"\n", h.replace('\\', "\\\\").replace('"', "\\\"")));
     }
-    let child = Command::new("curl").args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let child = stream_curl(url).args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let result = (|| {
         let mut child = child.map_err(|e| format!("could not start curl: {e}"))?;
         if let Some(mut i) = child.stdin.take() {
