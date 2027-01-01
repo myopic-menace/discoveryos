@@ -1529,6 +1529,35 @@ fn changed_job(ctx: &Ctx, asked: &str, title: &str) -> Option<String> {
     plan::all(ctx.home).into_iter().map(|s| s.title).find(|t| t == name)
 }
 
+/// "Make that 8 o'clock, and Saturdays too": what isn't named stays as it
+/// was. A model made "the 1st of each month" of it. None when the words say
+/// more than this can read.
+fn changed_when(was: &crate::localai_schedule::When, asked: &str, time: Option<u32>) -> Option<crate::localai_schedule::When> {
+    use crate::localai_schedule as plan;
+    let t = format!(" {} ", asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    if !was.date.is_empty() || has(&[" month", " not ", " except ", " without ", " but ", " once ", " tomorrow ", " today ", " tonight ", " next ", " other ", " 1st ", " first ", " week "]) {
+        return None;
+    }
+    let mut w = was.clone();
+    if asked.contains(|c: char| c.is_ascii_digit()) || plan::said_time(asked).is_some() {
+        w.time = time?;
+    }
+    let said = plan::read_days(asked);
+    if !said.is_empty() {
+        let more = has(&[" too ", " as well ", " plus "]);
+        if more && w.days.is_empty() || w.every_other.is_some() {
+            return None;
+        }
+        let mut days = if more { w.days.clone() } else { Vec::new() };
+        days.extend(said);
+        days.sort_unstable();
+        days.dedup();
+        (w.days, w.month_day) = (days, 0);
+    }
+    Some(w)
+}
+
 /// The same for a timer: the one of that name, or the only one there is.
 fn changed_timer(ctx: &Ctx, label: &str) -> Option<String> {
     let asked = own_words(ctx.chat).next_back().unwrap_or("");
@@ -1576,7 +1605,13 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
             return Outcome { result: json!({ "error": "The person wants a job to stop, not a new one. Nothing was set. Call scheduled_jobs now with action remove (or pause) and its title.", "jobs": jobs }), words: "Didn't set a job".into(), file: None };
         }
     }
+    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
+    let before = plan::find(ctx.home, &title).filter(|_| changes_the_last(asked)).map(|s| s.when);
     let when = (|| {
+        let said_time = plan::read_time(&text("time")).ok().or_else(|| plan::said_time(asked));
+        if let Some(w) = before.as_ref().and_then(|w| changed_when(w, asked, said_time)) {
+            return Ok(w);
+        }
         let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
         let mut month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
@@ -1614,7 +1649,6 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         Ok(w) => w,
         Err(e) => return err(&e, "Needs a day and a time for the job"),
     };
-    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
     match plan::save_from(ctx.home, "", &title, &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
         Ok((s, there)) => {
             let now = util::now_unix();
@@ -3588,6 +3622,19 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // What a change doesn't name stays.
+        {
+            let was = crate::localai_schedule::When { time: 420, days: vec![0, 1, 2, 3, 4], ..Default::default() };
+            let to = |said: &str, time: u32| changed_when(&was, said, Some(time)).map(|w| (w.time, w.days, w.month_day));
+            let week = vec![0, 1, 2, 3, 4];
+            assert_eq!(to("Make that 8 o\u{2019}clock, and Saturdays too.", 480), Some((480, vec![0, 1, 2, 3, 4, 5], 0)));
+            assert_eq!(to("make it 8", 480), Some((480, week.clone(), 0)));
+            assert_eq!(to("Make it Fridays instead", 999), Some((420, vec![4], 0)));
+            assert_eq!(to("Make it 8, but not on Fridays", 480), None);
+            assert_eq!(to("Make it the 1st of the month", 480), None);
+            let rent = crate::localai_schedule::When { time: 420, month_day: 1, ..Default::default() };
+            assert_eq!(changed_when(&rent, "make it 9", Some(540)).map(|w| (w.time, w.month_day)), Some((540, 1)));
+        }
         // "Stop telling me that", ordered by the wrong name.
         {
             let home = home.join("stop");
