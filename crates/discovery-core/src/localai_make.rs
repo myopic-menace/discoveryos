@@ -125,7 +125,11 @@ fn slides_told_in_words_become_a_deck() {
 /// A file written into the answer instead of saved, as small models do: what
 /// came before it, its name, the file itself, and what came after.
 pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, String)> {
-    let k = asked_for(&chat.msgs.iter().rev().find(|m| m.user)?.text)?;
+    let asked = chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase();
+    let k = asked_for(&asked)?;
+    let named = |w: &[&str]| w.iter().any(|w| asked.contains(w));
+    let as_pdf = named(&["as a pdf", "make a pdf", "make me a pdf", "create a pdf", "into a pdf"]);
+    let as_file = as_pdf || named(&["as a word", "as a docx", "as a .docx", "into a word", "in a word doc", "make a word", "make me a word", "create a word", "write a word", "give me a word"]);
     let spoken = Some(text).filter(|_| k == Kind::Slides).and_then(spoken_slides);
     let text = spoken.as_deref().unwrap_or(text);
     let low = text.to_ascii_lowercase();
@@ -157,10 +161,17 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         }
         Kind::Document => {
             let from = if text.starts_with("# ") { 0 } else { text.find("\n# ")? + 1 };
-            if text.len() - from < 600 {
+            // A short list is a document too when they said it is to be one;
+            // "summarize this Word document" asks for none.
+            if text.len() - from < if as_file { 60 } else { 600 } || !as_file && named(&["this word", "the word doc", "my word doc", "attached word", "this pdf", "the pdf", "my pdf", "attached pdf", "this docx", "the docx"]) {
                 return None;
             }
-            (from, text.len())
+            // "Save it whenever you like!" isn't part of it.
+            let end = text.trim_end().rfind("\n\n").filter(|i| *i > from && text.len() - i < 400 && {
+                let last = text[*i..].trim().to_lowercase();
+                !last.starts_with(['#', '-', '*', '|', '>', '1']) && ["save it", "save this", "would you like", "let me know", "want me to", "if you'd like", "feel free to"].iter().any(|w| last.contains(w))
+            });
+            (from, end.unwrap_or(text.len()))
         }
     };
     let (mut before, mut body, mut after) = (text[..from].trim_end(), text[from..to].trim(), text[to..].trim());
@@ -177,9 +188,14 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         Kind::Page => "html",
         Kind::Infographic => "png",
         Kind::Slides => "pptx",
+        Kind::Document if as_pdf => "pdf",
         Kind::Document => "docx",
         Kind::Android => "apk",
     };
+    // The offer to save it goes: it is saved.
+    if k == Kind::Document {
+        after = "";
+    }
     let title = if !is_page(body) {
         body.lines().find_map(|l| l.trim().strip_prefix("# ")).unwrap_or_default().to_string()
     } else {
@@ -793,7 +809,15 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let plain = sheet && !text.contains('|') && !text.contains("  ");
     for (n, (f, r)) in changes.iter().enumerate() {
         let typed = plain && !text.contains(f.as_str()) && (f.contains('|') || f.trim().contains("  "));
-        let (f, r) = &if typed { (row_as_commas(f), row_as_commas(r)) } else { (f.clone(), r.clone()) };
+        // A line break written as a backslash and an n, and the file has real ones.
+        let slashed = !text.contains(f.as_str()) && f.contains("\\n") && text.contains(&f.replace("\\n", "\n"));
+        let (f, r) = &if slashed {
+            (f.replace("\\n", "\n"), r.replace("\\n", "\n"))
+        } else if typed {
+            (row_as_commas(f), row_as_commas(r))
+        } else {
+            (f.clone(), r.clone())
+        };
         // "pine stool,26.50" taken out means the row it starts.
         if let Some(t) = Some(&text).filter(|_| sheet && r.trim().is_empty()).and_then(|t| without_row(t, f)) {
             text = t;
@@ -1523,6 +1547,14 @@ mod tests {
         assert!(w.2.starts_with("<!DOCTYPE") && w.2.ends_with("</html>"));
         assert!(written_out(&ask("How do plants grow?"), page).is_none());
         assert!(written_out(&ask("Make a slide deck about a garden"), "What should it cover?").is_none());
+        let list = "Here's a list for two:\n\n# Packing List\n\n- [ ] Sheets and towels\n- [ ] Passports\n- [ ] Warm layers\n\nThis covers your trip. Save it whenever you like!";
+        let w = written_out(&ask("Look at trip.txt and make me a packing list as a Word document."), list).unwrap();
+        assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Here's a list for two:", "packing-list.docx", ""));
+        assert!(w.2.ends_with("Warm layers"), "{}", w.2);
+        assert_eq!(written_out(&ask("Make me a packing list as a PDF."), list).unwrap().1, "packing-list.pdf");
+        let long = format!("# Summary\n\n{}", "The lease runs a year. ".repeat(40));
+        assert!(written_out(&ask("Summarize this Word document"), &long).is_none());
+        assert!(written_out(&ask("Write a letter to my landlord"), &long).is_some());
     }
 
     #[test]

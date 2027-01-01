@@ -103,12 +103,36 @@ pub fn named(text: &str, today: i64) -> Option<String> {
     if days.is_empty() || days.len() > MOST {
         return None;
     }
+    // "How many days until May 1": counted in the head it came out one short.
+    let how_long = ["how many days", "how many weeks", "how many nights", "how many sleeps", "how long", "days until", "days till", "days since", "weeks until", "weeks since", "countdown", "count down", "how far away", "how far off"].iter().any(|w| low.contains(w));
+    let between = match (days.iter().min(), days.iter().max()) {
+        (Some(a), Some(b)) if how_long && a != b => format!("; from the first of these to the last is {}", spell(b - a)),
+        _ => String::new(),
+    };
     let words: Vec<String> = days.iter().map(|n| {
         let (y, m, d) = civil_from_days(*n);
         let name = MONTHS[m as usize - 1];
-        format!("{} is {} {d}, {y}", DAYS[(n + 3).rem_euclid(7) as usize], name[..1].to_uppercase() + &name[1..])
+        format!("{} is {} {d}, {y}{}", DAYS[(n + 3).rem_euclid(7) as usize], name[..1].to_uppercase() + &name[1..], if how_long { away(n - today) } else { String::new() })
     }).collect();
-    Some(format!("(By the calendar: {}.)", words.join("; ")))
+    Some(format!("(By the calendar: {}{between}.)", words.join("; ")))
+}
+
+/// "120 days (that is 17 weeks and 1 day)".
+fn spell(n: i64) -> String {
+    let s = |n: i64, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    match (n / 7, n % 7) {
+        (0, _) => s(n, "day"),
+        (w, 0) => format!("{} (that is {})", s(n, "day"), s(w, "week")),
+        (w, d) => format!("{} (that is {} and {})", s(n, "day"), s(w, "week"), s(d, "day")),
+    }
+}
+
+fn away(n: i64) -> String {
+    match n {
+        0 => ", which is today".into(),
+        n if n > 0 => format!(", {} from today", spell(n)),
+        n => format!(", {} ago", spell(-n)),
+    }
 }
 
 #[cfg(test)]
@@ -129,6 +153,9 @@ mod tests {
         assert!(n("30 December to 2 January").contains("December 30, 2026"));
         assert!(n("born 2000-02-29").contains("Tuesday is February 29, 2000"));
         assert!(n("by 5 May at the latest").contains("Wednesday is May 5, 2027"));
+        assert_eq!(n("How many days until May 1, 2027?"), "(By the calendar: Saturday is May 1, 2027, 120 days (that is 17 weeks and 1 day) from today.)");
+        assert!(n("How long since December 31?").contains("2026, 1 day ago"));
+        assert!(n("How many days from March 3 to March 20, 2027").contains("2 weeks and 3 days"), "{}", n("How many days from March 3 to March 20, 2027"));
         // From June to September: only its ends.
         assert_eq!(n("closed June 1 to September 1").matches(" is ").count(), 2);
         for no in ["5 may be too few", "the 5 may not fit", "I march 3 miles"[..7].as_ref(), "February 30, 2027", "version 4.10", "3 apples", "", "in January", "2027", "page 12 - 14"] {
