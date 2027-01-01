@@ -8,6 +8,8 @@
 //! memory, and what runs the model does nothing. Long reading, loading and
 //! waiting for another chat's turn all keep it busy. Taking the model out of
 //! memory frees the place, needs no password, and the question is asked again.
+//! The same is looked for in the middle of an answer (a graphics card that
+//! didn't come back from sleep), which then goes on from where it was.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -54,7 +56,7 @@ fn worked_in(proc: &Path) -> Option<u64> {
     all
 }
 
-/// Watches one question that has had no answer yet.
+/// Watches one question that nothing comes for.
 pub struct Watch {
     look: Look,
     at: Instant,
@@ -65,6 +67,11 @@ pub struct Watch {
 impl Watch {
     pub fn new(look: Look) -> Watch {
         Watch { look, at: Instant::now(), last: None, quiet: 0 }
+    }
+
+    /// Something came: looked at from the start again.
+    pub fn again(&mut self) {
+        *self = Watch::new(self.look);
     }
 
     /// Has it stood still long enough to be a jam? Asked often, looks now and then.

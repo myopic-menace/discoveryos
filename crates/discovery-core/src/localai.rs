@@ -2757,11 +2757,16 @@ fn carried(req: &Request) -> Option<&str> {
 /// when it also made files, which are told of after its words.
 fn left_off(req: &Request) -> Option<&str> {
     let t = carried(req).filter(|_| req.chat.msgs.last().is_some_and(|m| m.files.is_empty()))?;
-    let mut from = t.len().saturating_sub(room_for(&req.model) * 4 / 3);
+    Some(newest_part(t, room_for(&req.model)))
+}
+
+/// As much of the end of it as a model with this much room can be handed back.
+fn newest_part(t: &str, room: usize) -> &str {
+    let mut from = t.len().saturating_sub(room * 4 / 3);
     while !t.is_char_boundary(from) {
         from += 1;
     }
-    Some(&t[from..])
+    &t[from..]
 }
 
 /// The last words of an answer, for finding the place again.
@@ -3251,6 +3256,19 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     let _ = stream_lines(&url, &[], &body, stop, &mut quiet);
 }
 
+/// Keep a model that was just used in memory for five minutes more, with the
+/// chat it has read: after that Ollama takes it out, and the next question
+/// waits for it to be loaded and to read everything again. It never brings a
+/// model back, and never loads it anew with other settings.
+pub fn keep_ready(id: &str) {
+    let here = |m: &Value| (m["name"] == id || m["model"] == id) && m["context_length"].as_u64().is_none_or(|n| n == crate::library::ollama_context() as u64);
+    if !ollama_get("/api/ps").is_some_and(|v| v["models"].as_array().is_some_and(|a| a.iter().any(here))) {
+        return;
+    }
+    let body = json!({ "model": id, "stream": false, "options": run_options(id) }).to_string();
+    let _ = Command::new("curl").args(["-sS", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{OLLAMA}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
 /// What a question calls for, for telling whether `warm` read the right
 /// things: the tools on offer and what is to be made.
 pub fn warm_key(home: &Path, chat: &Chat, model: &Model) -> String {
@@ -3298,6 +3316,46 @@ fn answers_at() -> String {
     format!("{OLLAMA}/api/chat")
 }
 
+/// More words of an answer. With `joint` they go on from words written before
+/// the engine fell over, and are held until it is clear where they fit.
+fn go_on(text: &mut String, new: String, joint: &mut Option<Joint>, all: bool, emit: &mut dyn FnMut(Event)) {
+    let events = match joint {
+        Some(j) => match j.take(&new, all) {
+            Some(events) => {
+                *joint = None;
+                events
+            }
+            None => return,
+        },
+        None if new.is_empty() => return,
+        None => vec![Event::Text(new)],
+    };
+    for e in events {
+        match &e {
+            Event::Text(t) => text.push_str(t),
+            Event::TakeBack(t) => text.truncate(text.len() - t.len()),
+            _ => {}
+        }
+        emit(e);
+    }
+}
+
+/// Did the engine, or the program that runs the model, end or stand still in
+/// the middle? Both start again by themselves, so that is worth another go.
+fn engine_fell(e: &str) -> bool {
+    let low = e.to_lowercase();
+    e == STOOD_STILL || low.starts_with("the connection broke off") || low.contains("couldn't connect") || ["no longer running", "unexpected eof", "runner process", "runner has unexpectedly", "device lost", "connection refused", "connection reset"].iter().any(|w| low.contains(w))
+}
+
+/// Until the engine answers again, for about half a minute.
+fn wait_for_engine(stop: &AtomicBool) {
+    let most = if cfg!(test) { 1 } else { 30 };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(most);
+    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < end && !ollama_up() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
@@ -3342,6 +3400,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     let mut pad = LongJob::new(req);
+    // The engine can end or stand still in the middle (an update, a graphics
+    // driver after sleep, another program taking the memory): what was written
+    // so far, which it then goes on from, and whether that was just tried.
+    let (mut so_far, mut fell) = (String::new(), false);
     for round in 0..LONG_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         if let Some(note) = pad.before_round(round, m, stop, emit) {
@@ -3358,14 +3420,19 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if req.chat.exact {
             careful(&mut options);
         }
+        let mut text = std::mem::take(&mut so_far);
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": options });
+        if let Some(all) = body["messages"].as_array_mut().filter(|_| !text.is_empty()) {
+            all.push(json!({ "role": "assistant", "content": newest_part(&text, room_for(m)) }));
+        }
         if !tl.is_empty() {
             body["tools"] = tool_defs_ollama(&tl);
         }
-        if let Some(t) = think_setting(m, effort) {
+        if let Some(t) = think_setting(m, if text.is_empty() { effort } else { 0 }) {
             body["think"] = t;
         }
-        let (mut text, mut calls, mut err) = (String::new(), Vec::<Value>::new(), None::<String>);
+        let mut joint = (!text.is_empty()).then(|| Joint::new(&text, true));
+        let (mut calls, mut err) = (Vec::<Value>::new(), None::<String>);
         let mut in_think = false;
         let mut cut = false;
         let halt = AtomicBool::new(false);
@@ -3373,7 +3440,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut aloud = String::new();
         // What may be the start of a mark: "</th".
         let mut held = String::new();
-        stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
+        let streamed = stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
                 Err(_) => return,
@@ -3417,8 +3484,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     t = t.trim_start_matches('\n').to_string();
                 }
                 if !t.is_empty() {
-                    text.push_str(&t);
-                    emit(Event::Text(t));
+                    go_on(&mut text, t, &mut joint, false, emit);
                 }
             }
             if let Some(c) = v["message"]["tool_calls"].as_array() {
@@ -3437,10 +3503,33 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     halt.store(true, Ordering::Relaxed);
                 }
             }
-        })
-        .map_err(|e| {
+        });
+        if !std::mem::replace(&mut fell, false) && !stop.load(Ordering::Relaxed) && !halt.load(Ordering::Relaxed) {
+            let broke = match (&streamed, &err) {
+                (Err(e), _) | (_, Some(e)) => engine_fell(e),
+                _ => false,
+            };
+            if broke && crate::localai_place::missing_now().is_none() {
+                fell = true;
+                if !in_think {
+                    go_on(&mut text, held, &mut joint, true, emit);
+                }
+                let end = text.split_off(text.trim_end().len());
+                if !end.is_empty() {
+                    emit(Event::TakeBack(end));
+                }
+                so_far = text;
+                emit(Event::Status("The model stopped part way. Starting it again\u{2026}".into()));
+                wait_for_engine(stop);
+                continue;
+            }
+        }
+        go_on(&mut text, String::new(), &mut joint, true, emit);
+        streamed.map_err(|e| {
             if let Some(w) = crate::localai_place::missing_now() {
                 w
+            } else if e == STOOD_STILL {
+                format!("{} stopped answering. Press Try again, or restart the computer if it happens again.", m.label())
             } else if e.contains("Couldn't connect") || e.contains("(7)") {
                 "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string()
             } else if e.starts_with("The connection broke off") {
@@ -4106,7 +4195,7 @@ fn ollama_words(e: &str, m: &Model) -> String {
         w
     } else if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
-    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
+    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost", "no longer running"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
@@ -4501,14 +4590,28 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
     stream_looking(url, headers, body, stop, halt, each, crate::localai_jam::USUAL)
 }
 
-/// The same; a jammed Ollama is freed and asked again, once.
+/// What a question ends with when the model stood still in the middle of it.
+pub const STOOD_STILL: &str = "The model stood still.";
+
+/// The same; a jammed Ollama is freed and asked again, once. One that stands
+/// still after its first words, or a second time, is freed and told of.
 fn stream_looking(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: crate::localai_jam::Look) -> std::result::Result<i32, String> {
     let model = crate::localai_jam::base(url).and_then(|b| Some((b.to_string(), serde_json::to_value(body).ok()?["model"].as_str()?.to_string())));
     let mut jammed = false;
     let r = stream_once(url, headers, body, stop, halt, each, model.as_ref().map(|m| (m, look)), &mut jammed);
     let Some((base, id)) = model.filter(|_| jammed) else { return r };
     crate::localai_jam::free(&base, &id);
-    stream_once(url, headers, body, stop, halt, each, None, &mut jammed)
+    if r.is_err() {
+        return r;
+    }
+    jammed = false;
+    let m = (base, id);
+    let r = stream_once(url, headers, body, stop, halt, each, Some((&m, look)), &mut jammed);
+    if !jammed {
+        return r;
+    }
+    crate::localai_jam::free(&m.0, &m.1);
+    Err(STOOD_STILL.into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4544,12 +4647,13 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         }
         let pid = child.id() as i32;
         let done = Arc::new(AtomicBool::new(false));
-        // Whether anything came yet, and whether nothing will (localai_jam.rs).
-        let (came, still) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        // How much came so far, and whether nothing more will (localai_jam.rs).
+        let (came, still) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         // A watcher stops curl as soon as Stop is pressed, without waiting for the next line.
         let watcher = {
             let (done, came, still) = (done.clone(), came.clone(), still.clone());
             let mut watch = look.map(|(m, l)| (m.clone(), crate::localai_jam::Watch::new(l)));
+            let mut seen = 0;
             let stop_ptr = stop as *const AtomicBool as usize;
             let halt_ptr = halt as *const AtomicBool as usize;
             std::thread::spawn(move || {
@@ -4561,8 +4665,13 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
                         unsafe { libc::kill(pid, libc::SIGTERM) };
                         return;
                     }
-                    if let Some((m, w)) = watch.as_mut().filter(|_| !came.load(Ordering::Relaxed)) {
-                        if w.still() && crate::localai_jam::in_memory(&m.0, &m.1) && !came.load(Ordering::Relaxed) {
+                    if let Some((m, w)) = watch.as_mut() {
+                        let now = came.load(Ordering::Relaxed);
+                        if now != seen {
+                            seen = now;
+                            w.again();
+                        }
+                        if w.still() && crate::localai_jam::in_memory(&m.0, &m.1) && came.load(Ordering::Relaxed) == seen {
                             still.store(true, Ordering::Relaxed);
                             unsafe { libc::kill(pid, libc::SIGTERM) };
                             return;
@@ -4579,7 +4688,7 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(out) = out else { return };
             for line in BufReader::new(out).lines() {
-                came.store(true, Ordering::Relaxed);
+                came.fetch_add(1, Ordering::Relaxed);
                 match line {
                     Ok(l) => {
                         some = true;
@@ -4607,9 +4716,9 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         if stop.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
             return Ok(0);
         }
-        if still.load(Ordering::Relaxed) && !some {
+        if still.load(Ordering::Relaxed) {
             *jammed = true;
-            return Ok(0);
+            return if some { Err(STOOD_STILL.into()) } else { Ok(0) };
         }
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ").to_string();
@@ -5835,7 +5944,12 @@ mod tests {
                 keep.lock().unwrap().push(serde_json::from_slice(&b).unwrap_or(Value::Null));
                 let a = &answers[n.min(answers.len() - 1)];
                 let out = if let Some(parts) = a.as_array() { parts.iter().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + "{\"done\":true,\"done_reason\":\"stop\"}\n" } else if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                // "broke": some words, and then the engine is gone (with these words, or none).
+                let (out, missing) = match a["broke"].as_str() {
+                    Some(e) => (a["words"].as_array().into_iter().flatten().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + &if e.is_empty() { String::new() } else { format!("{}\n", json!({ "error": e })) }, if e.is_empty() { 99 } else { 0 }),
+                    None => (out, 0),
+                };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len() + missing);
             }
         });
         let h = std::env::temp_dir().join(format!("discovery-loop-{name}-{}", std::process::id()));
@@ -5854,6 +5968,31 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         let seen = seen.lock().unwrap().clone();
         (a.text.trim().to_string(), end, seen)
+    }
+
+    /// The engine ends in the middle (an update, a graphics driver after
+    /// sleep): the answer goes on from where it was, once.
+    #[test]
+    fn an_answer_goes_on_after_the_engine_ended() {
+        let rest = json!({ "content": ", and so it has been since people first learned their tables." });
+        for (name, e) in [("eof", "an error was encountered while running the model: unexpected EOF"), ("gone", "llama-server process no longer running: unknown "), ("line", "")] {
+            let (text, end, seen) = with_answers(&format!("fell-{name}"), vec![json!({ "broke": e, "words": ["Yes, both ", "are forty-two "] }), rest.clone()]);
+            assert_eq!((text.as_str(), end, seen.len()), ("Yes, both are forty-two, and so it has been since people first learned their tables.", None, 2), "{name}");
+            // It is handed its own words.
+            let last = seen[1]["messages"].as_array().unwrap().last().unwrap().clone();
+            assert_eq!(last, json!({ "role": "assistant", "content": "Yes, both are forty-two" }));
+        }
+        // Nothing was written yet: simply asked again.
+        let (text, end, seen) = with_answers("fell-first", vec![json!({ "broke": "", "words": [] }), json!({ "content": "Yes, both are 42." })]);
+        assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
+        assert_eq!(seen[0], seen[1]);
+        // It began all over: the first go is taken back, not said twice.
+        let whole = "Yes, both are forty-two, whichever way round you work it out on paper.";
+        let (text, end, _) = with_answers("fell-over", vec![json!({ "broke": "", "words": ["Yes, both are forty-two, whichever way round you work it"] }), json!({ "content": whole })]);
+        assert_eq!((text.as_str(), end), (whole, None));
+        // Every time: told, with what there was still there.
+        let (text, end, seen) = with_answers("fell-always", vec![json!({ "broke": "unexpected EOF", "words": ["Yes"] })]);
+        assert!(text.starts_with("Yes") && end.unwrap().contains("memory") && seen.len() == 2, "{text}");
     }
 
     fn sum(e: &str) -> Value {
@@ -6156,6 +6295,9 @@ mod tests {
                     let out = if got.starts_with("GET") {
                         json!({ "models": if freed { json!([]) } else { json!([{ "name": "m:1b" }]) } }).to_string()
                     } else if got.contains("/api/chat") && !freed {
+                        if got.contains("halfway") {
+                            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{{\"message\":{{\"content\":\"h\"}}}}\n");
+                        }
                         let _ = s.read(&mut b); // until the other end goes away
                         return;
                     } else {
@@ -6174,6 +6316,13 @@ mod tests {
         let log = said.lock().unwrap().clone();
         assert_eq!(log.iter().filter(|l| l.starts_with("/api/chat")).count(), 2, "{log:?}");
         assert!(log.iter().any(|l| l.starts_with("/api/generate") && l.contains("\"keep_alive\":0") && l.contains("m:1b")));
+        // Still in the middle of an answer: freed, and told of.
+        said.lock().unwrap().clear();
+        lines.clear();
+        let half = json!({ "model": "m:1b", "messages": ["halfway"], "stream": true });
+        let r = stream_looking(&format!("{base}/api/chat"), &[], &half, &stop, &halt, &mut |l| lines.push(l.to_string()), look(|| Some(4)));
+        assert!(r == Err(STOOD_STILL.into()) && lines.len() == 1, "{r:?} {lines:?}");
+        assert!(said.lock().unwrap().iter().any(|l| l.starts_with("/api/generate")));
         // Stop still works at once while it stands still.
         said.lock().unwrap().clear();
         let t = std::time::Instant::now();

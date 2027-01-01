@@ -1048,6 +1048,34 @@ fn the_model_gets_ready_while_the_question_is_typed() {
     assert!(a.ready.is_none());
     a.get_ready("Can you explain ", false);
     assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+    // Unless this chat stays with its model whatever comes next.
+    a.ready = None;
+    (a.room, a.run_room) = (16 << 30, 40 << 30);
+    a.chat.msgs = vec![Turn::ask("Explain tides"), Turn { text: "The moon.".into(), by: format!("{}{}", ai::AUTO_SIGN, a.models[0].label()), ..Default::default() }];
+    a.get_ready("And ", false);
+    assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+}
+
+#[test]
+fn a_model_stays_while_the_answer_is_read() {
+    let mut a = app("stay");
+    a.focused = true;
+    // Nothing was asked yet: nothing to keep.
+    let _ = a.update(Msg::Focus(true));
+    assert!(!a.stay_due);
+    a.in_use = Some(("m".into(), std::time::Instant::now()));
+    let _ = a.update(Msg::Focus(true));
+    assert!(a.stay_due);
+    // Another window is in use when the reminder comes: the memory is let go.
+    let _ = a.update(Msg::Focus(false));
+    let _ = a.update(Msg::StayReady);
+    assert!(!a.stay_due);
+    // Back, and half an hour later: not for ever.
+    let _ = a.update(Msg::Focus(true));
+    assert!(a.stay_due);
+    a.in_use = std::time::Instant::now().checked_sub(STAY_READY).map(|t| ("m".into(), t));
+    let _ = a.update(Msg::StayReady);
+    assert!(!a.stay_due);
 }
 
 #[test]

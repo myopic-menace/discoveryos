@@ -90,17 +90,34 @@ fn apps_in(folders: &[PathBuf]) -> Vec<App> {
     out
 }
 
-/// Every app the person could open from the launcher. Read at most twice a
-/// minute: a chat asks for it with every message.
+type Kept = Option<(std::time::Instant, PathBuf, Vec<App>)>;
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+
+/// Every app the person could open from the launcher. Looked at anew at most
+/// twice a minute, beside what asks for it: a chat does so while somebody
+/// types, which stood still for a moment each time.
 pub fn apps(home: &Path) -> Vec<App> {
-    type Kept = Option<(std::time::Instant, PathBuf, Vec<App>)>;
-    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, h, all)) = kept.as_ref() {
-        if h == home && at.elapsed().as_secs() < 30 {
-            return all.clone();
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut kept = crate::util::held(&KEPT);
+    if let Some((at, _, all)) = kept.as_ref().filter(|k| k.1 == home) {
+        if at.elapsed().as_secs() >= 30 && !LOOKING.swap(true, SeqCst) {
+            let home = home.to_path_buf();
+            std::thread::spawn(move || {
+                if let Some(new) = crate::util::caught(|| read_apps(&home)) {
+                    *crate::util::held(&KEPT) = Some((std::time::Instant::now(), home, new));
+                }
+                LOOKING.store(false, SeqCst);
+            });
         }
+        return all.clone();
     }
+    let all = read_apps(home);
+    *kept = Some((std::time::Instant::now(), home.to_path_buf(), all.clone()));
+    all
+}
+
+fn read_apps(home: &Path) -> Vec<App> {
     let mut all = apps_in(&folders(home));
     for kind in ["x-scheme-handler/https", "text/plain"] {
         if let Some(id) = chosen_for(kind) {
@@ -109,7 +126,6 @@ pub fn apps(home: &Path) -> Vec<App> {
             }
         }
     }
-    *kept = Some((std::time::Instant::now(), home.to_path_buf(), all.clone()));
     all
 }
 
