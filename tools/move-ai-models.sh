@@ -135,6 +135,16 @@ move_link() {  # src dst
     same "$src" "$dst" || again "$src" "$dst" || die "The copy of $src doesn't match, so nothing was changed there."
     mv "$src" "$src.old-before-move"
     ln -s "$dst" "$src"
+  elif [ ! -e "$src" ] && [ -d "$src.old-before-move" ] && [ ! -L "$src.old-before-move" ]; then
+    # A previous run stopped after renaming the source but before linking it.
+    # Do not point the app at an unchecked or newly empty destination.
+    if ! same "$src.old-before-move" "$dst"; then
+      # Restore the original name without overwriting anything that appeared.
+      mv -nT -- "$src.old-before-move" "$src" || die "The original models are still in $src.old-before-move. The move could not be finished."
+      [ ! -e "$src.old-before-move" ] || die "The original models are still in $src.old-before-move. The app's folder appeared again; no files were replaced."
+      die "The interrupted copy did not match. The original models are back in $src; the destination was left alone."
+    fi
+    ln -s "$dst" "$src"
   else
     ln -s "$dst" "$src"   # nothing there yet: new downloads go to the other drive
   fi
