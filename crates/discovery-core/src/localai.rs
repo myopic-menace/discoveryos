@@ -3347,6 +3347,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if m.tools && !no_screen(&req.chat) {
         let plain = if req.carry_on { crate::localai_build::pressed_on } else { crate::localai_build::at_once };
         if let Some(args) = plain(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+            // "Stopped. 1 of 3 pieces are done" doesn't stand over "It is ready".
+            if let Some((i, old)) = req.chat.msgs.last().filter(|_| req.carry_on).and_then(|t| Some((t.text.rfind("**Stopped.**")?, &t.text))) {
+                emit(Event::TakeBack(old[i..].to_string()));
+            }
             let r = run_tool(ctx, "build_app", &args, wanted, emit);
             if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
                 emit(Event::Text(w));
