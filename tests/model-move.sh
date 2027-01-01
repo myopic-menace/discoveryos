@@ -78,4 +78,25 @@ bash tools/move-ai-models.sh "$DEST" > "$T/good.log" 2>&1
 [[ -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT && ! -e "$SRC.old-before-move" ]]
 bash tools/move-ai-models.sh "$DEST" --undo > "$T/undo.log" 2>&1
 [[ ! -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT ]]
-echo 'All 5 model move checks passed.'
+# A stop between the source rename and creation of its link leaves this copy.
+# Never link the app to an empty or changed destination on the next run.
+prepare interrupted-missing
+mv "$SRC" "$SRC.old-before-move"
+if bash tools/move-ai-models.sh "$DEST" > "$T/interrupted-missing.log" 2>&1; then
+    echo 'FAIL: an interrupted move with no destination was reported as done'; exit 1
+fi
+[[ ! -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT ]]
+prepare interrupted-bad
+mv "$SRC" "$SRC.old-before-move"
+mkdir -p "$DEST/Local AI voice and pictures"
+printf WRONG > "$DEST/Local AI voice and pictures/model.bin"
+if bash tools/move-ai-models.sh "$DEST" > "$T/interrupted-bad.log" 2>&1; then
+    echo 'FAIL: an interrupted move with a changed destination was reported as done'; exit 1
+fi
+[[ ! -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT && "$(cat "$DEST/Local AI voice and pictures/model.bin")" == WRONG ]]
+prepare interrupted-good
+mv "$SRC" "$SRC.old-before-move"
+cp -a "$SRC.old-before-move" "$DEST/Local AI voice and pictures"
+bash tools/move-ai-models.sh "$DEST" > "$T/interrupted-good.log" 2>&1
+[[ -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT && ! -e "$SRC.old-before-move" ]]
+echo 'All 8 model move checks passed.'

@@ -2333,6 +2333,14 @@ pub struct Rules {
     pub every_step: bool,
 }
 
+/// Has more than the dock and the panel changed, by more than a speck?
+fn drawn(a: &[u8], b: &[u8]) -> bool {
+    let (row, h) = (GLANCE.0 as usize * 3, GLANCE.1 as usize);
+    let mid = h / 12 * row..(h - h / 12) * row;
+    let (Some(a), Some(b)) = (a.get(mid.clone()), b.get(mid)) else { return true };
+    a.chunks_exact(3).zip(b.chunks_exact(3)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 6)).count() * 200 > a.len() / 3
+}
+
 /// How long an app may take from the first change on the screen to its window.
 const SLOW_APP: u128 = 10_000;
 
@@ -2358,7 +2366,10 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     let mut changed_at = None;
     // Something else can change first, such as a picture in the dock: it went
     // on without the app's window, and opened the app once more.
-    let mut up = step.action != "open" || window_up(desk, step);
+    // And a window counts before it has drawn anything: the picture was still
+    // the empty desktop, and the browser was opened once more.
+    let there = |desk: &dyn Desk, seen: &Option<Vec<u8>>| step.action != "open" || window_up(desk, step) && seen.as_ref().is_none_or(|n| drawn(old, n));
+    let mut up = there(desk, &seen);
     let spent = |t: &std::time::Instant| if cfg!(test) { u128::MAX } else { t.elapsed().as_millis() };
     while !stopped(stop) {
         if changed_at.is_none() && !seen.as_ref().is_some_and(|n| same_screen(old, n)) {
@@ -2374,7 +2385,7 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         let now = glance(&next.png);
         let quiet = matches!((&seen, &now), (Some(a), Some(b)) if same_screen(a, b));
         (shot, seen) = (next, now);
-        up = up || window_up(desk, step);
+        up = up || there(desk, &seen);
         if quiet && changed_at.is_some() && up {
             break;
         }
@@ -2425,6 +2436,47 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
         }
     } else if let Some(a) = beside {
         s.target = std::mem::replace(&mut s.app, a);
+    }
+    s
+}
+
+/// Said to the model when it presses "Accept all" on a page's cookie question.
+const LEAST: &str = "that allows all cookies";
+
+fn takes_all_cookies(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    let about = format!("{t} {} {}", s.why, s.note).to_lowercase();
+    s.action == "click" && (t.contains("accept") || t.contains("allow all") || contains_word(&t, "agree")) && !["necessary", "essential", "required", "selected"].iter().any(|w| t.contains(w))
+        && ["cookie", "consent"].iter().any(|w| about.contains(w))
+}
+
+/// "Go to YouTube in Brave": the first step is the site, not an empty window
+/// whose address bar has to be found and typed into. Only the front page of a
+/// well-known site the person asked to go to, and only one of them.
+fn to_the_site(mut s: Step, now: &Session) -> Step {
+    const AT: [(&str, &str); 13] = [
+        ("youtube", "youtube.com"), ("netflix", "netflix.com"), ("wikipedia", "wikipedia.org"), ("reddit", "reddit.com"), ("amazon", "amazon.com"), ("ebay", "ebay.com"),
+        ("etsy", "etsy.com"), ("github", "github.com"), ("hulu", "hulu.com"), ("soundcloud", "soundcloud.com"), ("bandcamp", "bandcamp.com"), ("tiktok", "tiktok.com"), ("pinterest", "pinterest.com"),
+    ];
+    let app = s.app.to_lowercase();
+    if s.action != "open" || !now.opened.is_empty() || app.contains("://") || !["brave", "firefox", "chrome", "chromium", "zen", "vivaldi", "edge", "opera", "librewolf", "browser"].iter().any(|b| contains_word(&app, b)) {
+        return s;
+    }
+    let asked = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ").to_lowercase();
+    let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    // A window of its own kind, or a page that isn't the front one.
+    if w.iter().any(|w| matches!(*w, "private" | "incognito") || w.contains('/')) {
+        return s;
+    }
+    let mut to: Vec<&str> = (0..w.len())
+        .filter(|i| *i > 0 && matches!(w[i - 1], "to" | "on" | "open" | "up" | "visit" | "search" | "browse" | "check" | "from"))
+        .filter(|i| !matches!(w.get(i + 1).copied().unwrap_or(""), "music" | "app" | "kids" | "tv" | "studio" | "prime" | "river"))
+        .filter_map(|i| AT.iter().find(|(n, _)| *n == w[i]).map(|(_, a)| *a))
+        .collect();
+    to.sort_unstable();
+    to.dedup();
+    if let [one] = to[..] {
+        s.target = std::mem::replace(&mut s.app, format!("https://{one}"));
     }
     s
 }
@@ -2792,9 +2844,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let answer = with_place(answer, &shot, eyes, stop);
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
-        let step = read_step(&answer).map(|x| with_address(x, desk)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
+        let step = read_step(&answer).map(|x| to_the_site(with_address(x, desk), s)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
             Some(why) => Err(why),
             None if x.action == "open" && x.app.contains("://") && !may_go_to(s, &x.app) => Err("Only web addresses the person gave can be opened.".into()),
+            // The person would be asked about it, and the job would wait for
+            // that, with the other answer right beside it.
+            None if takes_all_cookies(&x) && !s.done.iter().any(|d| d.contains(LEAST)) && !s.said.iter().chain([&s.task]).any(|t| t.to_lowercase().contains("cookie")) => Err(format!("{LEAST}: click Reject all, Decline, or Only necessary instead. Only if there is no such button, click this one again")),
             // Done before the first step ("it is dark already", from the
             // wallpaper): it has to look properly once.
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
@@ -4060,6 +4115,44 @@ mod tests {
     }
 
     #[test]
+    fn a_window_counts_once_it_has_drawn_something() {
+        let (w, h) = (GLANCE.0 as usize, GLANCE.1 as usize);
+        let desktop = vec![20u8; w * h * 3];
+        let with = |rows: std::ops::Range<usize>, cols: usize| {
+            let mut p = desktop.clone();
+            for y in rows {
+                p[y * w * 3..(y * w + cols) * 3].fill(200);
+            }
+            p
+        };
+        assert!(!drawn(&desktop, &desktop) && !drawn(&desktop, &with(h - h / 14..h, w)) && !drawn(&desktop, &with(0..h / 14, w)));
+        assert!(drawn(&desktop, &with(h / 4..h / 2, w / 4)) && drawn(&desktop, &with(0..h, w)));
+    }
+
+    #[test]
+    fn a_browser_opens_at_the_site_it_was_asked_for() {
+        let go = |task: &str, app: &str, opened: &[&str]| {
+            let s = Session { task: task.into(), opened: opened.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            let x = to_the_site(Step { action: "open".into(), app: app.into(), ..Default::default() }, &s);
+            assert!(!x.app.contains("://") || may_go_to(&s, &x.app) && x.target == app, "{task}");
+            x.app
+        };
+        assert_eq!(go("Go to YouTube in Brave, search for lofi music and play the first video", "Brave", &[]), "https://youtube.com");
+        assert_eq!(go("look up knots on Wikipedia", "Firefox", &[]), "https://wikipedia.org");
+        for (task, app, opened) in [
+            ("Go to YouTube in Brave", "Brave", &["Brave"][..]),
+            ("Go to YouTube", "Text Editor", &[]),
+            ("open YouTube Music in Brave", "Brave", &[]),
+            ("compare prices on Amazon and on eBay", "Brave", &[]),
+            ("open YouTube in a private window", "Brave", &[]),
+            ("open github.com/rust-lang in Brave", "Brave", &[]),
+            ("open Brave", "Brave", &[]),
+        ] {
+            assert_eq!(go(task, app, opened), app, "{task}");
+        }
+    }
+
+    #[test]
     fn enter_goes_where_the_person_said_without_asking() {
         let s = Session { task: "Open comics.example.com in Firefox, search for Saga and tell me what volume 2 costs".into(), ..Default::default() };
         let typed = |target: &str, text: &str| Step { action: "type".into(), app: "Firefox".into(), target: target.into(), text: text.into(), ..Default::default() };
@@ -4959,6 +5052,15 @@ mod tests {
         let mut d = Told::new(&[("Files", false), ("Text Editor", true)]);
         go(&mut d, vec![r#"{"action":"click","x":100,"y":100,"target":"Downloads","app":"Files","undoable":true}"#]);
         assert_eq!(d.did, ["Click Downloads in Files"]);
+        // All cookies are never its own first choice: the other button is right there.
+        let all = r#"{"action":"click","x":100,"y":100,"target":"Accept all button","why":"The cookie pop-up is in the way","app":"Brave","undoable":true}"#;
+        let mut d = Told::new(&[("Brave", true)]);
+        let (_, s, _) = go(&mut d, vec![all, r#"{"action":"click","x":80,"y":100,"target":"Reject all button","why":"The cookie pop-up is in the way","app":"Brave","undoable":true}"#]);
+        assert!(d.did == ["Click Reject all button in Brave"] && s.done[0].contains(LEAST), "{:?} {:?}", d.did, s.done);
+        // With no other one, the person is asked.
+        let mut d = Told::new(&[("Brave", true)]);
+        let (end, ..) = go(&mut d, vec![all, all]);
+        assert!(matches!(end, End::Ask(_)) && d.did.is_empty());
         // Enter in the app that is really in front goes by that app's rule.
         let mut d = Told::new(&[("Files", true)]);
         let (end, ..) = go(&mut d, vec![r#"{"action":"key","keys":"enter","app":"some calculator","undoable":true}"#]);

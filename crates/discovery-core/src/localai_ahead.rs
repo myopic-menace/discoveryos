@@ -31,6 +31,12 @@ fn print_of(msgs: &[Msg]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for m in msgs {
         (m.user, &m.text, m.attachments.len()).hash(&mut h);
+        // The summary prompt names attached and generated files, so counting
+        // attachments alone cannot identify the conversation being summarized.
+        for a in &m.attachments {
+            (&a.name, &a.path, a.image).hash(&mut h);
+        }
+        m.files.hash(&mut h);
     }
     h.finish()
 }
@@ -115,6 +121,36 @@ mod tests {
         c.summary_upto = 0;
         c.msgs[1].text = "changed".into();
         assert_eq!(ready(&c, "m", &no), None);
+    }
+
+    #[test]
+    fn ahead_notes_are_invalid_when_document_names_or_identity_change() {
+        let _one = held(&ONE_AT_A_TIME);
+        let no = AtomicBool::new(false);
+        let mut c = chat("ahead-files", 7);
+        c.msgs[0].attachments.push(crate::localai::Attachment {
+            name: "draft.txt".into(), path: "first/draft.txt".into(), image: false,
+        });
+        c.msgs[1].files.push("out/draft-report.txt".into());
+        keep(&c, 4, "old notes");
+        assert_eq!(ready(&c, "m", &no), Some(("old notes".into(), 4)));
+        let mut changed = c.clone();
+        changed.msgs[0].attachments[0].name = "final.txt".into();
+        assert_eq!(ready(&changed, "m", &no), None);
+        changed = c.clone();
+        changed.msgs[0].attachments[0].path = "second/draft.txt".into();
+        assert_eq!(ready(&changed, "m", &no), None);
+        changed = c.clone();
+        changed.msgs[0].attachments[0].image = true;
+        assert_eq!(ready(&changed, "m", &no), None);
+        changed = c.clone();
+        changed.msgs[1].files[0] = "out/final-report.txt".into();
+        assert_eq!(ready(&changed, "m", &no), None);
+        changed.msgs[1].files.clear();
+        assert_eq!(ready(&changed, "m", &no), None);
+        // A new file after the summarized prefix does not invalidate it.
+        c.msgs[5].files.push("later.txt".into());
+        assert_eq!(ready(&c, "m", &no), Some(("old notes".into(), 4)));
     }
 
     #[test]
