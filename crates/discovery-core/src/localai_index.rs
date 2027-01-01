@@ -369,19 +369,36 @@ pub fn embed(texts: &[String], stop: &AtomicBool) -> std::result::Result<Vec<Vec
     if localai::known_remote_ollama(MODEL) {
         return Err("The search model uses a remote service. Choose a downloaded local search model.".into());
     }
+    embed_at(texts, stop, localai::OLLAMA)
+}
+
+fn embed_at(texts: &[String], stop: &AtomicBool, endpoint: &str) -> std::result::Result<Vec<Vec<f32>>, String> {
+    if stop.load(Ordering::Relaxed) {
+        return Err("Stopped.".into());
+    }
     let body = json!({ "model": MODEL, "input": texts, "truncate": true, "keep_alive": "5m", "options": { "num_gpu": 0 } }).to_string();
     // The passages go in on standard input: a command line has a length limit.
     let mut child = crate::localai::ollama_curl()
-        .args(["-sS", "--max-time", "600", "-H", "content-type: application/json", "--data-binary", "@-", &format!("{}/api/embed", localai::OLLAMA)])
+        .args(["-sS", "--max-time", "600", "-H", "content-type: application/json", "--data-binary", "@-", &format!("{endpoint}/api/embed")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "Local AI's engine couldn't be reached.".to_string())?;
+    // A large request can fill the input pipe as well as waiting for the
+    // model to reply. Let the wait check Stop while curl reads the body.
     if let Some(mut i) = child.stdin.take() {
-        let _ = i.write_all(body.as_bytes());
+        std::thread::spawn(move || { let _ = i.write_all(body.as_bytes()); });
     }
-    let o = child.wait_with_output().map_err(|_| "Local AI's engine couldn't be reached.".to_string())?;
+    let o = crate::localai_tools::output_or_stop(child, stop, std::time::Duration::from_secs(605))
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::Interrupted => "Stopped.".to_string(),
+            std::io::ErrorKind::TimedOut => "The search model took too long, so it was stopped.".to_string(),
+            _ => "Local AI's engine couldn't be reached.".to_string(),
+        })?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("Stopped.".into());
+    }
     let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| "Local AI's engine didn't answer. Is it running?".to_string())?;
     if let Some(e) = v["error"].as_str() {
         return Err(if e.contains("not found") { format!("The search model ({MODEL}) isn't downloaded yet.") } else { e.to_string() });
@@ -860,6 +877,57 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_interrupts_an_embedding_request_in_flight() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        for cancel in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let stop = Arc::new(AtomicBool::new(false));
+            let signal = stop.clone();
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut r = BufReader::new(&mut conn);
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(r.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break }
+                    if let Some(s) = line.to_lowercase().strip_prefix("content-length:") { len = s.trim().parse().unwrap(); }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                assert!(String::from_utf8_lossy(&body).contains("synthetic passage"));
+                drop(r);
+                if cancel {
+                    signal.store(true, Ordering::Relaxed);
+                    // A real slow model can take minutes; the fixture finishes in
+                    // two seconds so the regression cannot hang for that long.
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                let body = r#"{"embeddings":[[1.0,0.0]]}"#;
+                let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+            let start = Instant::now();
+            let result = embed_at(&["synthetic passage".into()], &stop, &endpoint);
+            let elapsed = start.elapsed();
+            server.join().unwrap();
+            if cancel {
+                assert_eq!(result.unwrap_err(), "Stopped.");
+                assert!(elapsed < Duration::from_millis(1500), "waited for the engine: {elapsed:?}");
+            } else {
+                let vectors = result.unwrap();
+                assert_eq!(vectors.len(), 1);
+                assert_eq!(vectors[0].len(), DIMS);
+                assert_eq!(vectors[0][0], 1.0);
+            }
+        }
+    }
 
     #[test]
     fn files_that_could_not_be_read_get_another_try() {

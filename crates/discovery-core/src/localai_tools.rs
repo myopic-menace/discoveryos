@@ -1880,6 +1880,9 @@ fn not_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, why: &str) -> String 
 /// inside files, and says so.
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
+    if ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return o;
+    }
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
     if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| question.to_lowercase().contains(&a.name.to_lowercase())).filter(|_| o.result.is_object()) {
         o.result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
@@ -1917,7 +1920,15 @@ fn find_in_my_files(ctx: &Ctx, question: &str) -> Outcome {
     if question.is_empty() {
         return Outcome { result: json!({ "error": "Say what to look for." }), words: "Nothing to look for".into(), file: None };
     }
-    match crate::localai_index::search(ctx.home, question, 6, ctx.stop) {
+    let stopped = || Outcome { result: json!({ "error": "Stopped." }), words: "Stopped file search".into(), file: None };
+    if ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return stopped();
+    }
+    let found = crate::localai_index::search(ctx.home, question, 6, ctx.stop);
+    if ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return stopped();
+    }
+    match found {
         Ok(hits) if !hits.is_empty() => {
             let passages: Vec<Value> = hits.iter().map(|h| {
                 let p = Path::new(&h.path);
@@ -3398,6 +3409,24 @@ mod tests {
         assert!(out.result["error"].as_str().unwrap().contains("No readable text"));
         assert!(out.result.get("text").is_none());
         assert!(out.words.starts_with("Couldn't read"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_stopped_file_search_does_not_fall_back_to_reading_files() {
+        let home = std::env::temp_dir().join(format!("discovery-search-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join("Documents/needle.txt"), "needle").unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let chat = localai::Chat::default();
+        let prefs = Prefs::default();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let result = run(&ctx, "search_my_files", &json!({"question": "needle"}));
+        assert_eq!(result.result["error"], "Stopped.", "{}", result.result);
+        assert!(result.result.get("matches").is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 
