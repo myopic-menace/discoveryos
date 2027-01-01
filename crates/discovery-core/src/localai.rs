@@ -4531,6 +4531,12 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if !planned && !acted && asks_back && q_has(&["move", "rename", "sort", "tidy"]) && ["go ahead", "proceed", "shall i do", "should i do", "want me to do"].iter().any(|w| last.contains(w)) {
         return Some(NotDone::Plan);
     }
+    // The same for a list or a note it has just looked up in their folders.
+    if !planned && !acted && asks_back && used(&["read_file", "search_my_files", "search_files", "list_folder"]) && tools::asks_for_change(&q) && !q.trim_end().ends_with('?')
+        && ["go ahead", "proceed", "these changes", "this change", "the changes", "the change", "me to update", "me to change", "me to save", "me to add", "me to remove", "me to apply"].iter().any(|w| last.contains(w))
+    {
+        return Some(NotDone::Plan);
+    }
     // "Make me a spreadsheet", not "write a summary of this PDF".
     let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
@@ -7131,6 +7137,11 @@ mod tests {
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
+        let list = ask("Take the stove off my packing list in Documents and add matches.", &[]);
+        let back = "**Updated list:**\n* Tent\n* Matches\n\nWould you like me to make these changes now?";
+        assert_eq!(not_done(back, &list, &["search_my_files {}".into()], false), Some(NotDone::Plan));
+        assert_eq!(not_done(back, &list, &["search_my_files {}".into()], true), None);
+        assert_eq!(not_done("There are two packing lists. Which one do you mean?", &list, &["search_my_files {}".into()], false), None);
         assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
