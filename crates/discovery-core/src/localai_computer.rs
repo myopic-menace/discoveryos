@@ -2611,6 +2611,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 if let Some(d) = s.done.last_mut() {
                     d.push_str(NO_CHANGE);
                 }
+                // The keys put no box up, so its words would land somewhere
+                // else (in the search box of Files, once).
+                if took.as_ref().is_some_and(|t| t.action == "key" && key_codes(&t.keys).is_some_and(|c| c != [29, 30])) {
+                    second = None;
+                }
             } else {
                 idle = 0;
             }
@@ -3016,6 +3021,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             _ => {
                 if fills_the_box(took.as_ref(), &step) {
                     let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                }
+                // With its search open, Files hears neither of these.
+                if step.action == "key" && !box_up && in_files(&step.app) && matches!(key_codes(&step.keys).as_deref(), Some([29, 42, 49] | [29, 38])) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "esc".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
                 desk.act(&step, x, y).map(|()| true)
             }
@@ -4024,6 +4033,11 @@ mod tests {
         assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
         assert_eq!(s.steps, 4);
         assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // Keys that put up no box: the words that went with them stay out.
+        let both = "{\"action\":\"type\",\"text\":\"Garden\",\"keys\":\"ctrl+shift+n\",\"app\":\"Files\",\"undoable\":true}";
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut Still(0), &mut Script(vec![both, "{\"action\":\"give_up\",\"text\":\"no\"}"], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.steps == 1 && !s.done.iter().any(|d| d.contains("Type")), "{:?}", s.done);
         // Done before the first step is believed only the second time.
         let said = "{\"action\":\"done\",\"text\":\"It is dark already.\",\"left\":\"\"}";
         let mut eyes = Script(vec![said, said], vec![]);
@@ -4834,6 +4848,10 @@ mod tests {
             let mut d = Told::new(&[("Files", true)]);
             let mut s = Session { task: "make a folder".into(), opened: vec!["Files".into()], ..Default::default() };
             let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            // Its search is closed first, which hears these keys otherwise.
+            let esc = d.did.iter().filter(|w| w.contains("Esc")).count();
+            assert_eq!(esc, d.did.iter().filter(|w| w.contains("Shift + N")).count());
+            d.did.retain(|w| !w.contains("Esc"));
             (end, d.did)
         };
         let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
