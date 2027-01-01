@@ -101,6 +101,8 @@ if command -v shellcheck >/dev/null; then
 else
     echo "  shellcheck not installed, skipped"
 fi
+echo "== Local AI code checker exit status"
+python3 tests/local-ai-check-exit.py | tail -1
 echo "== the ISO build takes the ISO it made"
 bash tests/iso-pick.sh | tail -1
 echo "== defaults script"
