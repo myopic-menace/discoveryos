@@ -1174,6 +1174,37 @@ fn asks_for_change(t: &str) -> bool {
 /// alone, and the rest of the file would be gone.
 fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), String> {
     let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // In a real small-model run, "rename my report ... to final-report.txt"
+    // became write_file with invented content at the destination. A new file
+    // is not a rename, and it evades the ambiguity check on the old file.
+    let mut words = own_words(ctx.chat);
+    let mut own = words.next_back().unwrap_or("").to_lowercase();
+    // A short answer to "which one?" may identify the file but not repeat
+    // the requested action. A new explicit action takes precedence.
+    if own.len() <= 120 && !own.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "rename" | "write" | "create" | "make" | "save" | "edit" | "change" | "copy" | "delete" | "move")) {
+        if let Some(previous) = words.next_back() { own = previous.to_lowercase(); }
+    }
+    let own = own.replace(['"', '\u{27}', '\u{60}', '\u{201c}', '\u{201d}'], "");
+    if own.split(|c: char| !c.is_alphanumeric()).any(|w| w == "rename") {
+        for s in p.steps.iter().filter(|s| s.action == "write_file") {
+            let destination = crate::ai::meant(ctx.home, &s.path);
+            let filename = name(&destination).to_lowercase();
+            // Narrow to an explicit destination filename in a file rename.
+            // Changing a heading, field, etc. inside a document isn't this.
+            let full = destination.to_string_lossy().to_lowercase();
+            let relative = destination.strip_prefix(ctx.home).ok().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let home_relative = format!("~/{relative}");
+            let named = destination.extension().is_some() && !filename.is_empty() && own.match_indices(" to ").any(|(i, _)| {
+                [&filename, &full, &relative, &home_relative].into_iter().filter(|n| !n.is_empty()).any(|n| {
+                    own[i + 4..].strip_prefix(n).is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace)
+                        || [".", ",", ";", "!", "?"].iter().any(|mark| tail.strip_prefix(mark).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))))
+                })
+            });
+            if named && !p.steps.iter().any(|m| m.action == "move" && crate::ai::meant(ctx.home, &m.to) == destination) {
+                return Err("This would write new contents instead of performing the rename. Nothing was laid out. A file rename needs a move step from the existing file to the new name, preserving its contents. If more than one file fits, ask the person which one; don't pick one or invent its contents.".into());
+            }
+        }
+    }
     let seen = |f: &Path| ctx.trail.borrow().done.keys().any(|k| k.starts_with("read_file ") && k.contains(&name(f)));
     // Each doubt once: a plan sent again as it is, is what was wanted.
     let first = |what: String| ctx.trail.borrow_mut().done.insert(what, Value::Null).is_none();
@@ -3011,6 +3042,48 @@ mod tests {
         let args = json!({"name":"notes.txt","changes":"[{\"find\":\"Change this.\",\"replace\":\"Changed.\"},]"});
         assert_eq!(run(&ctx, "edit_file", &args).result["saved"], true);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Changed.\n");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn renaming_a_file_does_not_offer_to_write_invented_content() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        let spring = home.join("Documents/report-spring.txt");
+        let autumn = home.join("Documents/report-autumn.txt");
+        let target = home.join("Documents/final-report.txt");
+        std::fs::write(&spring, "Spring report").unwrap();
+        std::fs::write(&autumn, "Autumn report").unwrap();
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let mut chat = localai::Chat::new("", "m", 0);
+        chat.msgs.push(localai::Msg::ask("Rename my report in Documents to final-report.txt."));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let cache = localai::ExtractionCache::default();
+        macro_rules! ctx { ($chat:expr) => { Ctx { home: &home, chat_id: "rename", chat: $chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache } }; }
+        let bad = json!({"summary":"Make report","steps":[{"action":"write_file","path":target,"text":"Final report content."}]});
+        let result = run(&ctx!(&chat), "propose_plan", &bad);
+        assert!(result.result["error"].as_str().is_some_and(|e| e.contains("rename") && e.contains("move")), "{}", result.result);
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        assert!(!target.exists());
+        let move_plan = json!({"summary":"Rename report","steps":[{"action":"move","path":spring,"to":target}]});
+        let ambiguous = run(&ctx!(&chat), "propose_plan", &move_plan);
+        assert!(ambiguous.result["error"].as_str().is_some_and(|e| e.contains("More than one file")), "{}", ambiguous.result);
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        chat.msgs.push(localai::Msg::ask("The spring report."));
+        assert!(run(&ctx!(&chat), "propose_plan", &bad).result["error"].is_string());
+        assert!(crate::localai_actions::pending(&home, "rename").is_none());
+        let right = run(&ctx!(&chat), "propose_plan", &move_plan);
+        assert_eq!(right.result["waiting_for_ok"], true, "{}", right.result);
+        assert_eq!(crate::localai_actions::pending(&home, "rename").unwrap().steps[0].action, "move");
+        assert_eq!(std::fs::read_to_string(&spring).unwrap(), "Spring report");
+        assert_eq!(std::fs::read_to_string(&autumn).unwrap(), "Autumn report");
+        assert!(!target.exists());
+        // A real request to write file contents continues to work.
+        chat.msgs.push(localai::Msg::ask("Write a new file called final-report.txt."));
+        assert_eq!(run(&ctx!(&chat), "propose_plan", &bad).result["waiting_for_ok"], true);
         let _ = std::fs::remove_dir_all(home);
     }
 
