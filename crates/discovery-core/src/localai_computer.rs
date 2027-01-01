@@ -188,6 +188,9 @@ const FINAL_WORDS: [&str; 42] = [
     "authorize", "authorise", "grant", "allow access", "subscribe", "donate", "wipe", "factory reset",
 ];
 
+/// Volume, brightness, play and pause, next and previous.
+const MEDIA: [u16; 8] = [113, 114, 115, 163, 164, 165, 224, 225];
+
 /// Keys that only move around, look, or are taken back with the next key,
 /// whatever the model says about them.
 fn harmless_keys(codes: &[u16]) -> bool {
@@ -199,7 +202,7 @@ fn harmless_keys(codes: &[u16]) -> bool {
     match codes {
         [] => false,
         [29, rest @ ..] => !rest.is_empty() && rest.iter().all(|c| WITH_CTRL.contains(c) || *c == 42),
-        [one] => MOVES.contains(one) || (2..=11).contains(one),
+        [one] => MOVES.contains(one) || (2..=11).contains(one) || MEDIA.contains(one),
         all => all.iter().all(|c| MOVES.contains(c)),
     }
 }
@@ -447,6 +450,17 @@ fn clip(s: &str, n: usize) -> String {
 
 // ---------------------------------------------------------------- the model
 
+/// Keys of the desktop's own that do a job like this in one step.
+fn desktop_keys(task: &str) -> &'static str {
+    let t = task.to_lowercase();
+    let w = |l: &[&str]| t.split(|c: char| !c.is_alphanumeric()).any(|x| l.contains(&x));
+    match (w(&["music", "song", "songs", "track", "volume", "louder", "quieter", "mute", "unmute", "sound", "brightness", "brighter", "dimmer", "pause", "resume"]), w(&["window", "windows", "workspace", "workspaces", "monitor", "fullscreen", "side", "tile", "tiling"])) {
+        (true, _) => "\nKeys for what is playing, whatever is in front (action key): playpause, next_track, previous_track, mute, volume_up, volume_down, brightness_up, brightness_down. times says how often.\n",
+        (_, true) => "\nKeys for the window in front (action key): super+m fills the screen or back, super+shift+left and super+shift+right move it to that side, super+1 to super+9 show a workspace, super+shift+1 to super+shift+9 take the window there, super+shift+alt+right moves it to the next screen, super+y turns tiling on or off.\n",
+        _ => "",
+    }
+}
+
 /// What the looking model is told: the job, what's done, and the rules.
 /// `here` names the apps there are; `screens` is how many displays there are;
 /// `open` tells of the windows (`windows_now`).
@@ -472,6 +486,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
     if !here.is_empty() {
         s.push_str(&format!("\nApps on this computer: {here}.\n"));
     }
+    s.push_str(desktop_keys(task));
     if screens > 1 {
         s.push_str(&format!("\nThere are {screens} screens and you see one of them. If what you need isn't on it, use other_screen.\n"));
     }
@@ -1035,6 +1050,15 @@ pub fn key_codes(keys: &str) -> Option<Vec<u16>> {
             "comma" => 51,
             "period" | "dot" => 52,
             "slash" => 53,
+            // The keys for what is playing work whatever is in front.
+            "playpause" | "play_pause" | "play/pause" | "play" | "pause" => 164,
+            "next_track" | "nexttrack" | "next track" | "next_song" => 163,
+            "previous_track" | "prev_track" | "previoustrack" | "previous track" | "previous_song" => 165,
+            "mute" => 113,
+            "volume_down" | "volumedown" | "volume down" => 114,
+            "volume_up" | "volumeup" | "volume up" => 115,
+            "brightness_down" | "brightness down" => 224,
+            "brightness_up" | "brightness up" => 225,
             "f11" => 87,
             "f12" => 88,
             f if f.starts_with('f') && f[1..].parse::<u16>().is_ok_and(|n| (1..=10).contains(&n)) => 58 + f[1..].parse::<u16>().ok()?,
@@ -3649,6 +3673,8 @@ mod tests {
         assert!(needs_ok(&typed("hello\n"), false) && !needs_ok(&typed("hello"), false), "a new line is Enter");
         let both = read_step(r#"{"action":"type","text":"hello","keys":"enter","app":"Signal","undoable":true}"#).unwrap();
         assert!(both.text == "hello\n" && needs_ok(&both, false), "Enter in the same breath asks, too");
+        assert!(key_codes("playpause") == Some(vec![164]) && !needs_ok(&key("volume_up"), false));
+        assert!(desktop_keys("Turn the music up").contains("volume_up") && desktop_keys("Put this window on the left").contains("super+shift+left") && desktop_keys("Open Brave").is_empty());
         assert!(refused(&key("alt+ctrl+del")).is_some() && refused(&key("super+esc")).is_some());
         // An OK is for one place, not for any place without a name.
         let at = |x: f64, t: &str| Step { action: "click".into(), x: Some(x), y: Some(5.0), target: t.into(), ..Default::default() };
