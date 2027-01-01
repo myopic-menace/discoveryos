@@ -139,7 +139,7 @@ impl Code {
                     if hit(&low) {
                         // Where something is made comes before where it's used, tests last.
                         let made = ["function ", "class ", "const ", "void ", "id=", "."].iter().any(|w| low.trim_start().starts_with(w));
-                        let rank = if n.starts_with("test") { 4 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 3 } else if defines(l, exact) { 0 } else { 1 + usize::from(!made) };
+                        let rank = if n.starts_with("test") { 4 } else if n.ends_with(".css") { 2 } else if n.ends_with(".md") || n.ends_with(".txt") || n.ends_with(".json") { 3 } else if defines(l, exact) { 0 } else { 1 + usize::from(!made) };
                         v.push((rank, n.to_string(), i + 1, around(l, &want)));
                     }
                 }
@@ -164,15 +164,43 @@ impl Code {
                 return got;
             }
         }
+        // "foodPage", where the app says viewFood.
         if v.is_empty() {
+            let named = parts(exact).iter().map(|w| self.named(f, w)).find(|n| !n.is_empty()).unwrap_or_default();
+            if !named.is_empty() {
+                return format!("\u{201c}{words}\u{201d}: nowhere.\n{named}");
+            }
             return format!("\u{201c}{words}\u{201d}: nowhere. Try one word of it, or what a programmer would call it.\n");
         }
         v.sort_by_key(|x| x.0);
         let more = v.len().saturating_sub(12);
+        let most = if more > 100 { 6 } else { 12 };
         // Not all from one file.
         let mut of: BTreeMap<String, usize> = BTreeMap::new();
-        let picked: Vec<String> = v.iter().filter(|x| { let k = of.entry(x.1.clone()).or_default(); *k += 1; *k <= 6 }).take(12).map(|x| format!("  {}:{}: {}", x.1, x.2, x.3)).collect();
-        format!("\u{201c}{words}\u{201d}{how}:\n{}\n{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
+        let picked: Vec<String> = v.iter().filter(|x| { let k = of.entry(x.1.clone()).or_default(); *k += 1; *k <= 6 }).take(most).map(|x| format!("  {}:{}: {}", x.1, x.2, x.3)).collect();
+        // A word that is everywhere says nothing; the functions called after it do.
+        let named = if more > 0 && !want.contains(' ') { self.named(f, &want) } else { String::new() };
+        format!("\u{201c}{words}\u{201d}{how}:\n{}\n{named}{}", picked.join("\n"), if more > 0 { format!("  ({} in all)\n", v.len()) } else { String::new() })
+    }
+
+    /// The functions with this word in their name, and where they are.
+    fn named(&self, f: &Files, word: &str) -> String {
+        let (word, mut out, mut n) = (word.to_lowercase(), String::new(), 0);
+        for file in self.all(f).filter(|n| !n.starts_with("test") && (n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".java"))) {
+            let Some(t) = self.text(f, file).filter(|t| t.to_lowercase().contains(&word)) else { continue };
+            let mut here = Vec::new();
+            for (i, l) in t.lines().enumerate() {
+                let Some(name) = makes(l).filter(|x| x.to_lowercase().contains(&word)) else { continue };
+                n += 1;
+                if n <= 40 {
+                    here.push(format!("{name} {}", i + 1));
+                }
+            }
+            if !here.is_empty() {
+                out.push_str(&format!("  {file}: {}\n", here.join(", ")));
+            }
+        }
+        if out.is_empty() { out } else { format!("  Functions with \u{201c}{word}\u{201d} in the name, and their lines:\n{out}") }
     }
 
     /// The place that makes a name looked for, start to end, when there is
@@ -480,7 +508,9 @@ impl Work<'_> {
             results.clear();
             let mut news = false;
             for w in v["find"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
-                results.push_str(&code.find(f, w));
+                // "Food", "food", "foodPage": the same lines need saying once.
+                let new: String = code.find(f, w).lines().filter(|l| !l.starts_with("  ") || l.starts_with("  Functions") || !results.contains(*l)).map(|l| format!("{l}\n")).collect();
+                results.push_str(&new);
                 let opened = code.open_home(f, &mut spots, w);
                 news |= !opened.is_empty();
                 results.push_str(opened);
@@ -555,6 +585,21 @@ impl Work<'_> {
         (p.failing, p.opens) = (failing, opens);
         Ok(())
     }
+}
+
+/// The telling words of a name: "food" of foodPage.
+fn parts(name: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![String::new()];
+    for c in name.chars() {
+        if c.is_uppercase() || !c.is_alphanumeric() {
+            v.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            v.last_mut().unwrap().extend(c.to_lowercase());
+        }
+    }
+    v.retain(|w| w.len() > 3 && !["page", "screen", "view", "list", "button", "show", "render", "draw", "card", "item", "items", "today", "handler", "action", "data", "click", "text", "open", "make", "with"].contains(&w.as_str()));
+    v
 }
 
 /// The words to look for out of a whole sentence about them.
@@ -952,6 +997,7 @@ mod tests {
         assert!(c.find(&f, "day sleepcard").contains("all of its words") && c.find(&f, "zebra").contains("nowhere"));
         assert_eq!(c.find(&f, "sleepCard in app.js to find the card for sleep"), c.find(&f, "sleepCard"));
         assert_eq!(c.find(&f, "zebraCard or sleepCard as a possible name"), c.find(&f, "sleepCard"));
+        assert!(c.find(&f, "sleepPage").contains("sleepCard "), "{}", c.find(&f, "sleepPage"));
         assert_eq!(meant("foodday in app.js to find where foodday"), ["foodday"]);
         let mut s = Vec::new();
         add(&mut s, &c, &f, Spot { file: "assets/web/js/app.js".into(), from: 200, to: 200 }).unwrap();
