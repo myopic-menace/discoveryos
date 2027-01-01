@@ -371,6 +371,7 @@ pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
 
 /// Rename a saved chat, or move it into a project ("" takes it out of one).
 pub fn change_chat(home: &Path, id: &str, title: Option<&str>, project: Option<&str>, pinned: Option<bool>) -> Option<Chat> {
+    let _turn = chat_turn(home);
     let mut c = load_chat(home, id)?;
     if let Some(t) = title {
         let t = t.trim();
@@ -673,6 +674,7 @@ pub fn new_project(home: &Path, name: &str) -> Result<Project> {
 /// Delete a project and its files; its chats stay, outside any project.
 pub fn delete_project(home: &Path, id: &str) {
     for c in list_chats(home).into_iter().filter(|c| c.project == id) {
+        let _turn = chat_turn(home);
         if let Some(mut chat) = load_chat(home, &c.id) {
             chat.project.clear();
             let _ = save_chat(home, &chat);
