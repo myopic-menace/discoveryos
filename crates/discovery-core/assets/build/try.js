@@ -8,7 +8,7 @@
   // Whole words only: 'Water' is not in 'Watered'.
   const has = (t, w) => { const letter = c => !!c && /[\p{L}\p{N}]/u.test(c); for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) if (!(letter(t[i - 1]) && letter(w[0])) && !(letter(t[i + w.length]) && letter(w[w.length - 1]))) return true; return false; };
   // What a person reads there, as it was written, without what's in drawings.
-  const says = () => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } const v = filled(); return (out.join(' / ') + (v.length ? ' / in the boxes: ' + v.join(' / ') : '')).slice(0, 700); };
+  const says = (most = 700) => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } const v = filled(); return (out.join(' / ') + (v.length ? ' / in the boxes: ' + v.join(' / ') : '')).slice(0, most); };
   // What the boxes hold can be read as well.
   const filled = () => [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) && !['checkbox', 'radio', 'password'].includes(e.type)).map(e => e.tagName === 'SELECT' ? e.selectedOptions[0]?.text || '' : e.value).filter(Boolean);
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
@@ -65,6 +65,8 @@
     async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
     // "Water" is gone when only "Watered today" is left, and "Fern deleted" says so for a moment.
     async gone(text) { const w = String(text).toLowerCase(), left = () => { const said = (D.getElementById('toast')?.innerText || '').split('\n'); return [...D.body.innerText.split('\n').filter(l => l.trim() && !said.includes(l)), ...filled()].find(l => has(l.toLowerCase(), w)); }; let l; for (let i = 0; i < 15; i++) { if (!(l = left())) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there, in ' + quote(l.trim().slice(0, 80)) + '.'); },
+// In what order things stand, as it is read.
+    async before(a, b) { const at = w => says(1e6).toLowerCase().indexOf(String(w).toLowerCase()); await T.see(a); await T.see(b); for (let i = 0; i < 15; i++) { if (at(a) < at(b)) return; await wait(60); } throw new Error(quote(a) + ' should come before ' + quote(b) + '. The screen says: ' + quote(says())); },
     check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },
     same(a, b, why) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error((why ? why + ': ' : '') + 'it is ' + String(x).slice(0, 160) + ' and should be ' + String(y).slice(0, 160)); },
     wait, find, field,
