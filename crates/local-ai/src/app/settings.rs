@@ -45,13 +45,13 @@ impl App {
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { pick(l, (self.prefs.text_scale - z).abs() < 0.05, Some(Msg::TextSize(z))) };
                 c = c.push(section("", vec![self.item("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 // What it does first, its keys at the right: a list to look things up in.
-                let arrow = symbol(if self.keys_open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain);
-                let head = cosmic::widget::button::custom(row![body("Keyboard shortcuts").width(Length::Fill), arrow].align_y(Alignment::Center)).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::KeysOpen);
-                let mut keys = column![head].spacing(8);
-                for (what, k) in SHORTCUTS.into_iter().filter(|_| self.keys_open) {
-                    keys = keys.push(if self.narrow() { Element::from(label(what, k)) } else { row![body(what).width(Length::Fill), small(k)].spacing(12).align_y(Alignment::Center).into() });
-                }
-                c = c.push(section("", vec![keys.into()]));
+                c = c.push(section("", vec![self.fold("keys", "Keyboard shortcuts", String::new(), || {
+                    let mut keys = Column::new().spacing(8);
+                    for (what, k) in SHORTCUTS {
+                        keys = keys.push(if self.narrow() { Element::from(label(what, k)) } else { row![body(what).width(Length::Fill), small(k)].spacing(12).align_y(Alignment::Center).into() });
+                    }
+                    keys.into()
+                })]));
             }
             Tab::Voice => {
                 c = c.push(body("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
@@ -207,10 +207,31 @@ impl App {
         section("Online models", rows)
     }
 
+    /// A line that opens when it's pressed: its name, a few words, and what is inside.
+    fn fold<'a>(&self, id: &'static str, name: &str, what: String, inside: impl FnOnce() -> Element<'a, Msg>) -> Item<'a, Msg> {
+        let open = self.unfolded.contains(id);
+        let mut words = Row::new().spacing(12).align_y(Alignment::Center).width(Length::Fill);
+        words = if what.is_empty() {
+            words.push(body(name.to_string()).width(Length::Fill))
+        } else if self.narrow() {
+            words.push(label(name, what))
+        } else {
+            // The few words are cut off when there's no room, never the name.
+            words.push(body(name.to_string())).push(container(ui::one_line(small(what))).width(Length::Fill).align_x(Alignment::End))
+        };
+        let face = row![words, symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain)].spacing(12).align_y(Alignment::Center);
+        let head = cosmic::widget::button::custom(face).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::Fold(id));
+        let mut c = column![head].spacing(8);
+        if open {
+            c = c.push(inside());
+        }
+        c.into()
+    }
+
     /// Add a ready-made MCP tool server, or any other by its command or address.
-    fn mcp_card(&self) -> Element<'_, Msg> {
+    fn mcp_form(&self) -> Element<'_, Msg> {
         let f = &self.mcp;
-        let mut col = Column::new().spacing(10);
+        let mut col = column![body("Tool server (MCP)")].spacing(10);
         col = col.push(small("Pick a ready one or add your own. It starts only when it's used."));
         let mut chips = Row::new().spacing(6);
         for (i, (name, _, cmd, _)) in discovery_core::localai_mcp::READY.iter().enumerate() {
@@ -222,10 +243,10 @@ impl App {
         if let Some((_, what, _, _)) = discovery_core::localai_mcp::READY.iter().find(|r| r.2 == f.target.trim()) {
             col = col.push(small(*what));
         }
-        col = col.push(row![
-            ui::named("mcp-name", field("Name", &f.name).on_input(Msg::McpName).width(130)),
-            ui::named("mcp-target", field("Command or https:// address", &f.target).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd)),
-        ].spacing(6));
+        // Side by side only where the longer hint fits on its line.
+        let target = ui::named("mcp-target", field("Command or https:// address", &f.target).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd));
+        let name = field("Name", &f.name).on_input(Msg::McpName);
+        col = col.push(if self.narrow() { Element::from(column![ui::named("mcp-name", name), target].spacing(6)) } else { row![ui::named("mcp-name", name.width(130)), target].spacing(6).into() });
         if discovery_core::localai_mcp::is_web(f.target.trim()) {
             col = col.push(ui::named("mcp-token", secret("Its key, if it needs one", &f.token).on_input(Msg::McpToken)));
         }
@@ -237,7 +258,7 @@ impl App {
             col = col.push(body(e.clone()).tone(Tone::Bad));
         }
         col = col.push(small("It runs as you, like any app you install, so add only ones you trust."));
-        section("Tool servers (MCP)", vec![col.into()])
+        col.into()
     }
 
     /// Settings › Tools: each tool with its switch, and a page of its own.
@@ -265,17 +286,22 @@ impl App {
             }
             t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(drop_tool(&x.name, i))))));
         }
-        t.push(column![
-            body("Add a tool"),
+        if !t.is_empty() {
+            c = c.push(section("Tools you added", t));
+        }
+        let address = || ui::named("tool-url", field("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer));
+        let other = || column![
+            body("Address or file"),
             small("A tool server's address (OpenAPI), or a tool file (.json)"),
-            row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), ui::named("tool-url", field("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer)), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center),
+            if self.narrow() {
+                Element::from(column![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName)), row![address(), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center)].spacing(6))
+            } else {
+                row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), address(), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center).into()
+            },
             btn("Add a tool file\u{2026}", Some(Msg::AddToolFile)),
         ]
-        .spacing(8)
-        
-        .into());
-        c = c.push(self.mcp_card());
-        c = c.push(section("Tools you added", t));
+        .spacing(8);
+        c = c.push(section("", vec![self.fold("own-tool", "Add your own tool", String::new(), || column![self.mcp_form(), ui::rule(), other()].spacing(16).into())]));
         c.into()
     }
 
@@ -895,63 +921,65 @@ impl App {
             rows.push(self.item("Mail and calendar", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
         }
         c = c.push(section("", rows));
-        // Mail.
-        if a.has_mail() {
-            c = c.push(section("Mail", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(sure(&format!("Remove {}?", a.address), "Its password is forgotten. Your mail itself isn't touched.", "Remove", Msg::MailForget)))))]));
-        } else {
-            let f = &self.mail;
-            let mut chips = Row::new().spacing(6);
-            for p in td::PRESETS.iter() {
-                chips = chips.push(pick(p.name, f.preset == p.id, Some(Msg::MailPreset(p.id))));
-            }
-            let mut col = column![body("Your mail service"), chips.wrap()].spacing(10);
-            if !f.preset.is_empty() {
-                let p = td::preset(f.preset);
-                col = col.push(small(p.password_at));
-                col = col.push(ui::named("mail-address", field("Your email address", &f.address).on_input(Msg::MailAddress)));
-                col = col.push(ui::named("mail-password", secret(if f.preset == "proton" { "The password Bridge shows" } else { "App password" }, &f.password).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave)));
-                if f.preset == "proton" {
-                    col = col.push(if td::bridge_installed() {
-                        row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center)
-                    } else {
-                        row![small("Proton Mail Bridge isn't on this computer yet.").width(Length::Fill), btn("Get Proton Mail Bridge", Some(Msg::GetBridge))].spacing(8).align_y(Alignment::Center)
-                    });
-                }
-                if f.preset == "other" || f.preset == "proton" {
-                    fn one<'a>(words: &'static str, f: Element<'a, Msg>) -> cosmic::widget::Column<'a, Msg, cosmic::Theme> {
-                        column![small(words), f].spacing(4).width(Length::Fill)
-                    }
-                    let (get, send) = (
-                        one("Incoming server (IMAP)", field("imap.example.com:993", &f.imap).on_input(Msg::MailImap).into()),
-                        one("Outgoing server (SMTP)", field("smtp.example.com:465", &f.smtp).on_input(Msg::MailSmtp).into()),
-                    );
-                    col = col.push(if self.narrow() { Element::from(column![get, send].spacing(8)) } else { row![get, send].spacing(8).into() });
-                }
-                col = col.push(field("Your name, for replies", &f.name).on_input(Msg::MailName));
-                if let Some(e) = &f.error {
-                    col = col.push(body(e.clone()).tone(Tone::Warn));
-                }
-                col = col.push(row![fill(), go(if f.busy { "Checking the sign-in\u{2026}" } else { "Connect" }, (!f.busy).then_some(Msg::MailSave))]);
-            }
-            c = c.push(section("Mail", vec![col.into()]));
-        }
-        // Calendars.
+        // Mail and calendars, one line each until it's pressed.
         let mut rows: Vec<Item<Msg>> = Vec::new();
+        if a.has_mail() {
+            rows.push(self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(sure(&format!("Remove {}?", a.address), "Its password is forgotten. Your mail itself isn't touched.", "Remove", Msg::MailForget))))));
+        } else {
+            rows.push(self.fold("mail", "Connect your mail", "Proton, Gmail, iCloud and others".into(), || {
+                let f = &self.mail;
+                let mut chips = Row::new().spacing(6);
+                for p in td::PRESETS.iter() {
+                    chips = chips.push(pick(p.name, f.preset == p.id, Some(Msg::MailPreset(p.id))));
+                }
+                let mut col = column![chips.wrap()].spacing(10);
+                if !f.preset.is_empty() {
+                    let p = td::preset(f.preset);
+                    col = col.push(small(p.password_at));
+                    col = col.push(ui::named("mail-address", field("Your email address", &f.address).on_input(Msg::MailAddress)));
+                    col = col.push(ui::named("mail-password", secret(if f.preset == "proton" { "The password Bridge shows" } else { "App password" }, &f.password).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave)));
+                    if f.preset == "proton" {
+                        col = col.push(if td::bridge_installed() {
+                            row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center)
+                        } else {
+                            row![small("Proton Mail Bridge isn't on this computer yet.").width(Length::Fill), btn("Get Proton Mail Bridge", Some(Msg::GetBridge))].spacing(8).align_y(Alignment::Center)
+                        });
+                    }
+                    if f.preset == "other" || f.preset == "proton" {
+                        fn one<'a>(words: &'static str, f: Element<'a, Msg>) -> cosmic::widget::Column<'a, Msg, cosmic::Theme> {
+                            column![small(words), f].spacing(4).width(Length::Fill)
+                        }
+                        let (get, send) = (
+                            one("Incoming server (IMAP)", field("imap.example.com:993", &f.imap).on_input(Msg::MailImap).into()),
+                            one("Outgoing server (SMTP)", field("smtp.example.com:465", &f.smtp).on_input(Msg::MailSmtp).into()),
+                        );
+                        col = col.push(if self.narrow() { Element::from(column![get, send].spacing(8)) } else { row![get, send].spacing(8).into() });
+                    }
+                    col = col.push(field("Your name, for replies", &f.name).on_input(Msg::MailName));
+                    if let Some(e) = &f.error {
+                        col = col.push(body(e.clone()).tone(Tone::Warn));
+                    }
+                    col = col.push(row![fill(), go(if f.busy { "Checking the sign-in\u{2026}" } else { "Connect" }, (!f.busy).then_some(Msg::MailSave))]);
+                }
+                col.into()
+            }));
+        }
         for (n, u) in a.calendars.iter().enumerate() {
             let host = u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
             rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(sure(&format!("Remove calendar {}?", n + 1), "Its address is forgotten. The calendar itself isn't touched.", "Remove", Msg::CalRemove(n)))))));
         }
-        let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
-        let mut add = column![
-            body("Add a calendar by its private address"),
-            small(format!("{help} The address is kept on this computer only.")),
-            row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
-        ].spacing(8);
-        if let Some(e) = &self.mail.cal_error {
-            add = add.push(body(e.clone()).tone(Tone::Warn));
-        }
-        rows.push(add.into());
-        c = c.push(section("Calendars", rows));
+        rows.push(self.fold("calendar", if a.calendars.is_empty() { "Add a calendar" } else { "Add another calendar" }, "By its private address".into(), || {
+            let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
+            let mut add = column![
+                small(format!("{help} The address is kept on this computer only.")),
+                row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
+            ].spacing(8);
+            if let Some(e) = &self.mail.cal_error {
+                add = add.push(body(e.clone()).tone(Tone::Warn));
+            }
+            add.into()
+        }));
+        c = c.push(section("", rows));
         c = c.push(body("Your sign-in and mail stay on this computer; an online model never sees them."));
         c.into()
     }
@@ -1006,24 +1034,26 @@ impl App {
             }
             c = c.push(section("Your phones", rows));
             let own = !p.state.servers.is_empty();
-            let mut col = Column::new().spacing(8);
-            if own {
-                let named = |kind: &str| {
-                    let l: Vec<&str> = p.state.servers.iter().filter(|s| s.starts_with(kind)).filter_map(|s| s.split_once('@')).map(|s| s.1).collect();
-                    l.join(", ")
-                };
-                let files = named("xftp://");
-                let what = format!("{} for messages{}", named("smp://"), if files.is_empty() { String::new() } else { format!(", {files} for files") });
-                col = col.push(ui::beside(self.narrow(), label("Your own servers", what), Some(btn("Use SimpleX's", Some(Msg::PhoneServersUsual)))));
-            } else {
-                col = col.push(body("SimpleX's servers"));
-                col = col.push(small("The servers in between can't read your messages. To use your own, add smp:// for messages and xftp:// for files, and set the same ones on your phone."));
-                col = col.push(row![ui::named("phone-servers", field("smp://\u{2026}@my.server", &p.servers).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave)), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
-            }
+            let named = |kind: &str| {
+                let l: Vec<&str> = p.state.servers.iter().filter(|s| s.starts_with(kind)).filter_map(|s| s.split_once('@')).map(|s| s.1).collect();
+                l.join(", ")
+            };
+            let servers = self.fold("servers", "Servers", if own { "Your own".into() } else { "SimpleX's".into() }, || {
+                let mut col = Column::new().spacing(8);
+                if own {
+                    let files = named("xftp://");
+                    let what = format!("{} for messages{}", named("smp://"), if files.is_empty() { String::new() } else { format!(", {files} for files") });
+                    col = col.push(ui::beside(self.narrow(), label("Your own servers", what), Some(btn("Use SimpleX's", Some(Msg::PhoneServersUsual)))));
+                } else {
+                    col = col.push(small("The servers in between can't read your messages. To use your own, add smp:// for messages and xftp:// for files, and set the same ones on your phone."));
+                    col = col.push(row![ui::named("phone-servers", field("smp://\u{2026}@my.server", &p.servers).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave)), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
+                }
+                col.into()
+            });
+            c = c.push(section("", vec![servers]));
             if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
-                col = col.push(body("Photos and files still go through SimpleX's servers until you add an xftp:// one.").tone(Tone::Warn));
+                c = c.push(body("Photos and files still go through SimpleX's servers until you add an xftp:// one.").tone(Tone::Warn));
             }
-            c = c.push(section("Servers", vec![col.into()]));
         }
         c = c.push(body("This computer has to be on and online to answer. Otherwise messages wait, up to three weeks (photos and files two days). From your phone it never uses your apps, runs commands or asks an online model. Results of your schedules go to your phone too."));
         c.into()

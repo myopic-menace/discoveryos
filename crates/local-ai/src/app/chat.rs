@@ -348,14 +348,16 @@ impl App {
                 let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
                 c = c.push(container(row![container(mark).center_x(16), small(from)].spacing(12).align_y(Alignment::Center)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
-                for (k, name, what) in discovery_core::localai_tools::SWITCHES {
+                // One line each: only what can't be used says why.
+                for (k, name, _) in discovery_core::localai_tools::SWITCHES {
                     let (on, why) = self.tool_state(k);
                     let press = why.is_none().then_some(Msg::ChatTool(k, !on));
                     let tg = toggler(on).on_toggle_maybe(why.is_none().then_some(move |v| Msg::ChatTool(k, v)));
-                    c = c.push(ui::menu_item(row![symbol(tool_icon(k), 16, Tone::Plain), label(name, why.unwrap_or(what)), tg].spacing(12).align_y(Alignment::Center), press));
+                    let words = why.map_or_else(|| body(name).width(Length::Fill).into(), |w| label(name, w));
+                    c = c.push(ui::menu_item(row![symbol(tool_icon(k), 16, Tone::Plain), words, tg].spacing(12).align_y(Alignment::Center), press));
                 }
                 c = c.push(ui::rule());
-                let offline = row![symbol("airplane-mode-symbolic", 16, Tone::Plain), label("Offline only", "Nothing leaves this computer: web search, weather and online models pause"), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline)];
+                let offline = row![symbol("airplane-mode-symbolic", 16, Tone::Plain), body("Offline only").width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline)];
                 c = c.push(ui::menu_item(offline.spacing(12).align_y(Alignment::Center), Some(Msg::PrefOffline(!self.prefs.offline))));
                 c = c.push(more("Choose library books, folders and more\u{2026}", Msg::OpenSettingsAt(Tab::Tools)));
             }
