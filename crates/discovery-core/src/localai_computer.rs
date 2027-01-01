@@ -504,7 +504,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
           \"x\": 0-1000 across the screenshot, \"y\": 0-1000 down it (for clicks, for where to scroll, and for the box to type in when it isn't chosen yet),\n\
           \"number\": instead of x and y, whenever the thing is in the numbered list below: surer than a place,\n\
           \"to_x\", \"to_y\": for drag, where to, \"to\": \"for drag: what is there, e.g. the Pictures folder\",\n\
-          \"text\": \"for type: the text; for done or give_up: what to tell the person\",\n\
+          \"text\": \"for type: the text, a list with each thing on its own line; for done or give_up: what to tell the person\",\n\
           \"keys\": \"for key: e.g. ctrl+s or enter; for click: ctrl or shift, to choose several things\",\n\
           \"direction\": \"for scroll: up, down, left or right\", \"times\": for key: how many times; for scroll: notches (3 a little, 10 a page),\n\
           \"note\": \"only if something here is needed later\"}\n\n",
@@ -2565,6 +2565,15 @@ fn from_the_dock(s: &Step, desk: &dyn Desk) -> Option<String> {
     desk.app_called(&name)
 }
 
+/// "Select the Documents folder to save there": where files are saved or
+/// opened, a folder is clicked to go into it. Chosen alone, the file would
+/// have landed in the folder that was showing.
+fn a_folder(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    s.action == "click" && held(s).is_none() && contains_word(&t, "folder")
+        && !["new", "create", "menu", "button", "icon", "sidebar", "side bar", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
+}
+
 /// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
 /// the box up, then the words; with ctrl+s it is the other way round. (Only
 /// the words were typed, and landed nowhere.)
@@ -2775,7 +2784,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 second = Some((s.steps, then));
                 now
             }
-            Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if opens_in_files(&x) || front.as_ref().is_some_and(|w| w.app == FILE_DIALOG) && a_folder(&x) => Step { action: "double_click".into(), ..x },
             Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
@@ -5010,6 +5019,10 @@ mod tests {
         let mut d = dialog();
         assert!(matches!(go(&mut d, vec![r#"{"action":"type","text":"list.txt\n","app":"Text Editor","undoable":true}"#, enter]), End::Ask(_)));
         assert_eq!(d.did.len(), 1);
+        // A folder there is opened, not only chosen.
+        let mut d = dialog();
+        go(&mut d, vec![r#"{"why":"Select Documents folder to save in correct location","action":"click","app":"COSMIC Files","target":"Documents folder","x":150,"y":100,"undoable":true}"#]);
+        assert!(d.did[0].starts_with("Double-click"), "{:?}", d.did);
         // A web page that asks for a file gets it at once, so that asks.
         let name = r#"{"action":"type","text":"taxes.pdf","app":"Text Editor","undoable":true}"#;
         for (title, web, down, asks) in [("Open File", true, false, true), ("Save File", true, false, false), ("Open File", true, true, false), ("Open File", false, false, false)] {
