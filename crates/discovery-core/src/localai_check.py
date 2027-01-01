@@ -209,7 +209,9 @@ for n in ast.walk(tree):
     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print" and len(n.args) == 1 and not n.keywords and isinstance(n.args[0], ast.Call) and n.lineno == n.end_lineno:
         rest = code.splitlines()[n.lineno - 1].encode()[n.end_col_offset:].decode(errors="ignore").strip()
         if rest.startswith("#"):
-            words = re.sub(r"^#\s*((output|outputs|prints|returns|result|expected|should be|gives)\b)?[\s:=>\u2192-]*(?=\S)", "", rest, flags=re.I) if not re.match(r"^#\s*-\d", rest) else rest[1:]
+            # A hyphen by itself can be the sign of the expected value.
+            # Strip an ASCII arrow as a pair, never the leading minus of a number.
+            words = re.sub(r"^#\s*((output|outputs|prints|returns|result|expected|should be|gives)\b)?(?:\s|[:=>\u2192]|->)*(?=\S)", "", rest, flags=re.I)
             ok, said, words = literal(words)
             if ok:
                 remarks[n.lineno] = (ast.unparse(n.args[0]), said, words)
