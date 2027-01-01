@@ -1600,8 +1600,42 @@ fn shares(title: &str, said: &str) -> usize {
     weighty(title).iter().filter(|w| { let n = w.chars().count(); let stem: String = w.chars().take(if n > 5 { n - 2 } else { n }).collect(); said.iter().any(|s| s.starts_with(stem.as_str())) }).count()
 }
 
+/// Words to match when a model wants to tick something off. Recognize common
+/// completed verbs, but never infer a different subject or action from a stem.
+fn completion_words(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !["a", "an", "the", "and", "to", "for", "with", "from",
+            "of", "in", "on", "at", "my", "your", "our", "i", "we", "is", "was", "were",
+            "has", "have", "had", "been", "already", "done", "finished", "completed", "complete",
+            "mark", "off", "please", "today", "tomorrow"].contains(w))
+        .map(|w| match w {
+            "paid" | "paying" => "pay",
+            "called" | "calling" => "call",
+            "bought" | "buying" => "buy",
+            "renewed" | "renewing" => "renew",
+            "returned" | "returning" => "return",
+            "sent" | "sending" => "send",
+            "booked" | "booking" => "book",
+            "picked" | "picking" => "pick",
+            "took" | "taken" | "taking" => "take",
+            "ordered" | "ordering" => "order",
+            "brought" | "bringing" => "bring",
+            "got" | "getting" => "get",
+            "made" | "making" => "make",
+            "went" | "going" => "go",
+            _ => w,
+        }.to_string()).collect()
+}
+
+fn completion_action(w: &str) -> bool {
+    ["pay", "call", "buy", "renew", "return", "send", "book", "pick", "up", "take",
+        "order", "bring", "get", "make", "go", "do", "check", "finish", "read",
+        "write", "clean", "wash", "put", "move", "set", "schedule"].contains(&w)
+}
+
 /// The open item that words like "dentist call" stand for. Err: the titles,
-/// when it could be more than one.
+/// when it could be more than one. Meaningful shorthand may omit words from
+/// the title; it must not add a different subject or action.
 pub fn open_one(t: &Today, want: &str) -> std::result::Result<Option<Item>, Vec<String>> {
     let want = want.trim().to_lowercase();
     if want.is_empty() {
@@ -1610,13 +1644,14 @@ pub fn open_one(t: &Today, want: &str) -> std::result::Result<Option<Item>, Vec<
     if let Some(i) = t.open().find(|i| i.title.to_lowercase() == want) {
         return Ok(Some(i.clone()));
     }
-    let close: Vec<&Item> = t.open().filter(|i| { let n = i.title.to_lowercase(); n.contains(&want) || want.contains(&n) }).collect();
-    let close = if close.is_empty() {
-        let most = t.open().map(|i| shares(&i.title, &want)).max().unwrap_or(0);
-        t.open().filter(|i| most > 0 && shares(&i.title, &want) == most).collect()
-    } else {
-        close
-    };
+    let terms = completion_words(&want);
+    if !terms.iter().any(|w| !completion_action(w)) {
+        return Ok(None);
+    }
+    let close: Vec<&Item> = t.open().filter(|i| {
+        let title = completion_words(&i.title);
+        terms.iter().all(|w| title.contains(w))
+    }).collect();
     match close.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some((*one).clone())),
@@ -1652,6 +1687,38 @@ fn a_finished_to_do_is_known_by_its_words() {
     assert_eq!(one("bill").unwrap_err().len(), 2);
     assert_eq!((one("the car"), one("")), (Ok(None), Ok(None)));
     let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn completion_does_not_guess_an_unrelated_todo() {
+    use crate::localai_tools::{run, Ctx};
+    let home = std::env::temp_dir().join(localai::new_id("today-match"));
+    let prefs = localai::Prefs::default();
+    let stop = AtomicBool::new(false);
+    let cache = localai::ExtractionCache::default();
+    let chat = localai::Chat::new("", "m", 1);
+    let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs,
+        project: None, private: false, cache: &cache, trail: Default::default() };
+    add_todo(&home, "pay the water bill").unwrap();
+    add_todo(&home, "renew credit card").unwrap();
+    add_todo(&home, "buy milk").unwrap();
+    add_todo(&home, "call the dentist").unwrap();
+    add_todo(&home, "call the phone company").unwrap();
+    // A missing task is not the closest task with a different subject.
+    for phrase in ["pay electricity bill", "car", "buy bread", "dentist appointment", "call", "pay", "pay credit card"] {
+        let result = run(&ctx, "today_list", &json!({"action":"done", "text":phrase}));
+        assert!(result.result["error"].is_string(), "{phrase}: {}", result.result);
+        assert_eq!(load(&home).waiting(), 5, "{phrase} marked something done");
+    }
+    // Known titles and meaningful shorthand still work.
+    for (phrase, title) in [("the water bill is paid", "pay the water bill"),
+        ("milk", "buy milk"), ("dentist call", "call the dentist"),
+        ("renew credit card", "renew credit card"), ("phone company", "call the phone company")] {
+        let result = run(&ctx, "today_list", &json!({"action":"done", "text":phrase}));
+        assert_eq!(result.result["done"], title, "{phrase}: {}", result.result);
+    }
+    assert_eq!(load(&home).waiting(), 0);
+    let _ = fs::remove_dir_all(home);
 }
 
 pub fn set_done(home: &Path, id: &str, done: bool, outcome: &str) -> util::Result<()> {
