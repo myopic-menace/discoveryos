@@ -579,12 +579,13 @@ fn finish(home: &Path, item: &Path, out: &Path, made: &Made) -> io::Result<PathB
         fs::File::open(f)?.sync_all()?;
     }
     let to = if whole {
-        // The folder itself, with what was made put into it.
-        let to = move_in(item, &done, &want)?;
+        // The folder itself, with what was made put into it first: cut off in
+        // between, it is done once more. The other way about, it lay in Done
+        // without what was made, and nothing said so.
         for e in fs::read_dir(out)?.flatten() {
-            move_in(&e.path(), &to, &e.file_name().to_string_lossy())?;
+            move_in(&e.path(), item, &e.file_name().to_string_lossy())?;
         }
-        to
+        move_in(item, &done, &want)?
     } else {
         let to = move_in(out, &done, &want)?;
         move_in(item, &to, &name.to_string_lossy())?;

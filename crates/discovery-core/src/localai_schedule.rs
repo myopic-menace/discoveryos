@@ -570,11 +570,19 @@ pub fn queue_due(home: &Path, now: i64) -> usize {
 
 /// The same, and whether that went well: a full drive leaves jobs whose
 /// time has come where they are, to be tried again (5.161: they counted as
-/// done, and one for a single day never came).
+/// done, and one for a single day never came). Each is noted as come only
+/// once it is on the jobs list: noted before, a power cut in between lost it
+/// without a word.
 fn put_due(home: &Path, now: i64) -> (usize, bool) {
-    let waiting: Vec<String> = extras::jobs(home).into_iter().filter(|j| !j.done).map(|j| j.schedule).collect();
+    let jobs = extras::jobs(home);
     // Or is it the clock of now that is wrong (an empty clock battery)?
     let right = cfg!(test) || Path::new("/run/systemd/timesync/synchronized").exists();
+    let came = |s: &mut Schedule, slot: i64| {
+        s.ran_for = slot;
+        if !s.when.date.is_empty() {
+            s.on = false;
+        }
+    };
     let due = change(home, |list| {
         // One that ran once stays a week, so its answer can be found from the list.
         list.retain(|s| s.when.date.is_empty() || s.on || s.ran == 0 || s.ran > now - 7 * 86400);
@@ -587,14 +595,12 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
                 }
             }
             let Some(slot) = s.when.last(now).filter(|t| *t > s.since && *t > s.ran_for) else { continue };
-            let before = s.ran_for;
-            s.ran_for = slot;
-            if !s.when.date.is_empty() {
-                s.on = false;
-            }
-            // Last time's is still waiting for its turn: that one will do.
-            if !waiting.contains(&s.id) {
-                due.push((s.clone(), slot, before));
+            // Last time's is still waiting for its turn: that one will do. Or
+            // this one is on the list, and only its note didn't come about.
+            if jobs.iter().any(|j| j.schedule == s.id && (!j.done || j.slot == slot)) {
+                came(s, slot);
+            } else {
+                due.push((s.clone(), slot));
             }
         }
         Ok(due)
@@ -602,19 +608,17 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
     let Ok(due) = due else { return (0, false) };
     let mut n = 0;
     let mut well = true;
-    for (s, slot, before) in due {
-        if queue(home, &s, slot).is_ok() {
-            n += 1;
+    for (s, slot) in due {
+        if queue(home, &s, slot).is_err() {
+            well = false;
             continue;
         }
-        well = false;
-        let _ = change(home, |list| {
-            for x in list.iter_mut().filter(|x| x.id == s.id && x.ran_for == slot) {
-                x.ran_for = before;
-                x.on = true;
-            }
+        n += 1;
+        well &= change(home, |list| {
+            list.iter_mut().filter(|x| x.id == s.id).for_each(|x| came(x, slot));
             Ok(())
-        });
+        })
+        .is_ok();
     }
     (n, well)
 }
@@ -789,6 +793,38 @@ mod tests {
 
     fn at(y: i64, m: u32, d: u32, h: i64, min: i64) -> i64 {
         local_unix(days_from_civil(y, m, d) * 86400 + h * 3600 + min * 60)
+    }
+
+    /// Ended as the jobs list is written (here by a limit on how big a file
+    /// the program this test starts may write): the job still comes.
+    #[test]
+    fn a_job_cut_off_as_its_time_comes_is_not_lost() {
+        let at = |h: &Path| all(h)[0].when.next(util::now_unix()).unwrap() + 5;
+        if let Some(h) = std::env::var_os("DISCOVERY_TEST_CUT_JOB").map(PathBuf::from) {
+            let most = libc::rlimit { rlim_cur: 50_000, rlim_max: 50_000 };
+            // SAFETY: a limit of this program alone.
+            unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &most) };
+            queue_due(&h, at(&h));
+            return;
+        }
+        let h = std::env::temp_dir().join(format!("discovery-cut-job-{}", std::process::id()));
+        fs::create_dir_all(&h).unwrap();
+        extras::add_job(&h, "c", &"long ".repeat(20_000)).unwrap();
+        save(&h, "", "Weekly", "look", When { time: 600, days: vec![0], ..Default::default() }, "").unwrap();
+        let s = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "localai_schedule::tests::a_job_cut_off_as_its_time_comes_is_not_lost"]).env("DISCOVERY_TEST_CUT_JOB", &h).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(!s.success() && extras::jobs(&h).len() == 1, "it was cut off");
+        let t = at(&h);
+        assert_eq!((queue_due(&h, t), queue_due(&h, t + 60)), (1, 0));
+        assert_eq!(extras::jobs(&h).iter().filter(|j| !j.schedule.is_empty()).count(), 1);
+        // On the list and done, but the note of it never came about: not twice.
+        extras::change_jobs(&h, |js| js.iter_mut().for_each(|j| j.done = true)).unwrap();
+        change(&h, |l| {
+            l[0].ran_for = 0;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((queue_due(&h, t + 60), all(&h)[0].ran_for > 0), (0, true));
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
