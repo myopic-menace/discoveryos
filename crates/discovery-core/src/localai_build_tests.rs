@@ -694,6 +694,7 @@ fn what_is_plain_goes_straight_to_forge() {
     p.stage = Stage::Plan;
     keep(&home, &mut p, None).unwrap();
     assert_eq!(act(&["a", "go"]).as_deref(), Some("answer"));
+    assert!(expects(&home, &chat(&["a", "g"])) && !expects(&home, &chat(&["How do I fold a hat?"])));
     p.stage = Stage::Going;
     p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
     keep(&home, &mut p, None).unwrap();

@@ -2059,7 +2059,7 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
         return Some(json!({ "action": "carry_on" }));
     }
     // Right after an app was handed over, or by its name: a change to it.
-    let handed = chat.msgs.iter().rev().nth(1).filter(|m| !m.user).and_then(|m| projects(home).into_iter().find(|p| p.chat == chat.id && !p.waiting() && m.text.trim_start().starts_with(&format!("**{} is ", p.name))));
+    let handed = handed(home, chat);
     let first = chat.msgs.iter().filter(|m| m.user).count() == 1;
     if let Some(p) = &handed {
         if takes_back(t) {
@@ -2085,6 +2085,18 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     let thing = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w))?;
     let between = &w[verb + 1..verb + 1 + thing];
     (between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document"].contains(w))).then(|| json!({ "action": "new" }))
+}
+
+/// The app the last answer of this chat handed over.
+fn handed(home: &Path, chat: &crate::localai::Chat) -> Option<Project> {
+    let m = chat.msgs.iter().rev().nth(1).filter(|m| !m.user && m.text.trim_start().starts_with("**"))?;
+    projects(home).into_iter().find(|p| p.chat == chat.id && !p.waiting() && m.text.trim_start().starts_with(&format!("**{} is ", p.name)))
+}
+
+/// Is what is being typed most likely for Forge? Then nothing else is read
+/// ahead for it.
+pub fn expects(home: &Path, chat: &crate::localai::Chat) -> bool {
+    at_once(home, chat).is_some() || handed(home, chat).is_some()
 }
 
 /// The app this chat is still talking over, if there is one.
