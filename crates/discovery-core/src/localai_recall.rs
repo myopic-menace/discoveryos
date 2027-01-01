@@ -60,7 +60,7 @@ fn of_the_world(ask: &str) -> bool {
     let w: BTreeSet<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
     let has = |all: &[&str]| all.iter().any(|x| w.contains(x));
     !has(&["i", "me", "my", "mine", "we", "us", "our", "ours", "he", "him", "his", "she", "her", "they", "them", "their", "remember", "again"])
-        && has(&["a", "an", "normal", "normally", "typical", "typically", "usually", "generally", "average", "most", "people", "explain", "does", "do", "world"])
+        && has(&["a", "an", "normal", "normally", "typical", "typically", "usually", "generally", "average", "people", "explain", "world"])
 }
 
 /// Said with a question about earlier chats when none come with it, so the
