@@ -726,7 +726,14 @@ pub fn copy_whole(src: &Path, dst: &Path) -> Result<()> {
     let res = (|| -> Result<()> {
         fs::copy(src, &tmp)?;
         File::open(&tmp)?.sync_all()?;
-        fs::rename(&tmp, dst)?;
+        // Another process may have taken this once-free name during the
+        // copy. Never replace that file, even if it is a dangling symlink.
+        let from = CString::new(tmp.as_os_str().as_bytes()).map_err(|e| Error(e.to_string()))?;
+        let to = CString::new(dst.as_os_str().as_bytes()).map_err(|e| Error(e.to_string()))?;
+        // SAFETY: both names are live, NUL-terminated path strings.
+        if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
         sync_dir(dir);
         Ok(())
     })();
@@ -1573,6 +1580,33 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "two");
         assert_eq!(fs::metadata(d.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn whole_copy_does_not_clobber_a_name_taken_in_the_meantime() {
+        let d = std::env::temp_dir().join(format!("discovery-copy-conflict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let src = d.join("source");
+        let dst = d.join("attachment");
+        fs::write(&src, b"new copy").unwrap();
+        // The name was free when a caller picked it, but another operation
+        // has put its own contents there by the time this copy is published.
+        assert!(!dst.exists());
+        fs::write(&dst, b"first copy").unwrap();
+        assert!(copy_whole(&src, &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"first copy");
+        assert_eq!(fs::read(&src).unwrap(), b"new copy");
+        // A dangling link also occupies a name, despite Path::exists().
+        let link = d.join("link");
+        std::os::unix::fs::symlink(d.join("missing"), &link).unwrap();
+        assert!(copy_whole(&src, &link).is_err());
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        // Copy into a genuinely free name still works.
+        fs::remove_file(&dst).unwrap();
+        copy_whole(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new copy");
         let _ = fs::remove_dir_all(&d);
     }
 
