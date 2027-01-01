@@ -3777,6 +3777,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {
                 emit(Event::CutShort);
+            } else if !stop.load(Ordering::Relaxed) {
+                if let Some(footer) = ctx.trail.borrow().source_footer(&req.chat, &text) {
+                    emit(Event::Text(footer));
+                }
             }
             return Ok(());
         }

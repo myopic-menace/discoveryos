@@ -109,6 +109,8 @@ pub struct Trail {
     pub prompt: Vec<Value>,
     /// Calls of this answer whose result stands, with that result.
     pub done: std::collections::HashMap<String, Value>,
+    /// Actual readable web pages from this answer (not search snippets).
+    web_pages: Vec<String>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -169,12 +171,49 @@ impl Trail {
         self.private |= reads_private(name);
         // On a page, one without its "https://" counts too.
         if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
+            if name == "open_web_page" && result["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                self.read_page(&result["url"], true);
+            } else if name == "web_search" {
+                for r in result["results"].as_array().into_iter().flatten().take(100) {
+                    if r["page"].is_null() && r["page_says"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                        self.read_page(&r["url"], false);
+                    }
+                }
+            }
             return collect_words(result, &mut self.seen);
         }
         for l in self.brought(name, result) {
             self.seen.push(' ');
             self.seen.push_str(&l);
         }
+    }
+
+    fn read_page(&mut self, url: &Value, explicit: bool) {
+        let Some(url) = url.as_str().filter(|u| u.len() <= 2000 && (u.starts_with("https://") || u.starts_with("http://"))
+            && !u.chars().any(|c| c.is_control() || c.is_whitespace() || "<>\\".contains(c))
+            && !u.split_once("://").unwrap().1.split(['/', '?', '#']).next().unwrap_or("").contains('@')) else { return; };
+        // Most recent deliberately opened page first; never add its preview
+        // twice. Keep the list short even on a very long search job.
+        if let Some(i) = self.web_pages.iter().position(|p| p == url) {
+            if explicit { self.web_pages.remove(i); } else { return; }
+        }
+        if explicit { self.web_pages.insert(0, url.to_string()); }
+        else if self.web_pages.len() < 6 { self.web_pages.push(url.to_string()); }
+        self.web_pages.truncate(6);
+    }
+
+    /// Small models sometimes give an accurate answer but forget the source
+    /// the person requested. Give the actual read pages separately, not as
+    /// claims that the model's answer is supported by them.
+    pub fn source_footer(&self, chat: &localai::Chat, answer: &str) -> Option<String> {
+        let asked = own_words(chat).next_back()?.to_lowercase();
+        if self.web_pages.is_empty() || answer.trim().is_empty() || !asked.split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "source" | "sources" | "citation" | "citations" | "cite" | "references")) { return None; }
+        let page = |s: &str| s.split('#').next().unwrap_or(s).to_owned();
+        let links = addresses(answer);
+        if links.iter().any(|l| self.web_pages.iter().any(|u| page(l) == page(u))) { return None; }
+        let links = self.web_pages.iter().take(3).enumerate().map(|(i, u)| format!("- [Page {}](<{}>)", i + 1, u)).collect::<Vec<_>>().join("\n");
+        Some(format!("\n\n**Pages read while answering** (not a verification of the answer):\n{links}"))
     }
 
     fn brought(&self, name: &str, result: &Value) -> Vec<String> {
@@ -2998,6 +3037,32 @@ mod tests {
             assert_eq!(v["result"], "2027-01-10");
             assert_eq!(dates("weekday", "2026-12-25", "", "").unwrap()["weekday"], "Friday");
         }
+    }
+
+    #[test]
+    fn missing_requested_sources_can_be_recovered_without_inventing_links() {
+        let mut chat = localai::Chat::new("", "m", 0);
+        chat.msgs.push(localai::Msg::ask("What does it cost? Give me your source."));
+        let mut trail = Trail::default();
+        trail.note("web_search", &json!({"results":[
+            {"url":"https://old.example/item","page_says":"Old price 64"},
+            {"url":"https://current.example/item","page_says":"Current price 79"},
+            {"url":"https://preview.example/item","snippet":"Maybe 99"},
+            {"url":"https://failed.example/item","page":"Could not be opened"},
+            {"url":"https://unsafe.example/<oops>","page_says":"Words"}
+        ]}));
+        trail.note("open_web_page", &json!({"url":"https://current.example/item","text":"Current price 79"}));
+        trail.note("open_web_page", &json!({"url":"https://private.example/oops","error":"Refused"}));
+        let footer = trail.source_footer(&chat, "It costs $79.").unwrap();
+        assert!(footer.contains("not a verification") && footer.contains("https://current.example/item"));
+        assert!(footer.find("current.example").unwrap() < footer.find("old.example").unwrap());
+        assert!(!footer.contains("preview.example") && !footer.contains("failed.example") && !footer.contains("oops"));
+        assert!(trail.source_footer(&chat, "It costs $79. [Report](https://current.example/item#price)").is_none());
+        // A made-up link is not a substitute for a real page.
+        assert!(trail.source_footer(&chat, "See [report](https://current.example/item-wrong)").is_some());
+        chat.msgs.push(localai::Msg::ask("Tell me more"));
+        assert!(trail.source_footer(&chat, "It costs $79.").is_none());
+        assert!(Trail::default().source_footer(&chat, "It costs $79.").is_none());
     }
 
     #[test]
