@@ -2460,6 +2460,38 @@ fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -
     }
 }
 
+/// Enter in the box that Files puts up for a new folder's name, another name,
+/// a folder's path or a search, which the keys just before asked for. Nothing
+/// there is lost by it: a name that is taken can't be given.
+fn names_in_files(box_up: bool, now: &Step) -> bool {
+    box_up && in_files(&now.app)
+        && match now.action.as_str() {
+            "type" => now.text.trim_end().lines().count() == 1 && !now.text.contains("://"),
+            "key" => key_codes(&now.keys).as_deref() == Some(&[28]),
+            _ => false,
+        }
+}
+
+fn in_files(app: &str) -> bool {
+    matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
+}
+
+/// Is that box up after this step?
+fn box_in_files(was: bool, s: &Step) -> bool {
+    in_files(&s.app)
+        && match s.action.as_str() {
+            "key" => {
+                let mut c = key_codes(&s.keys).unwrap_or_default();
+                c.sort();
+                // Ctrl + Shift + N, F2, Ctrl + L, Ctrl + F.
+                matches!(c.as_slice(), [29, 42, 49] | [60] | [29, 38] | [29, 33]) || was && c == [29, 30]
+            }
+            "type" => was && !s.text.contains(['\n', '\r']) && !s.text.contains("://"),
+            "wait" => was,
+            _ => false,
+        }
+}
+
 /// Answers of the model that led to nothing, in a row, before it gives up.
 const MOST_MUDDLES: usize = 3;
 
@@ -2480,6 +2512,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut doubted = String::new();
     // The step taken last in this run.
     let mut took: Option<Step> = None;
+    // Files has its box for a name or a path up.
+    let mut box_up = false;
     // Was it asked already about a step it left out?
     let mut asked = false;
     // A click it was told it had just made, so that it can still mean it.
@@ -2870,7 +2904,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -2970,6 +3004,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
+        box_up = box_in_files(box_up, &step);
         took = Some(step.clone());
         if !s.shown.is_empty() {
             let what = [&step.target, &step.real, &step.app];
@@ -4702,6 +4737,25 @@ mod tests {
         let mut d = Told::new(&[("Files", true)]);
         let (end, ..) = go(&mut d, vec![r#"{"action":"key","keys":"enter","app":"some calculator","undoable":true}"#]);
         assert!(matches!(end, End::Ask(_)));
+    }
+
+    #[test]
+    fn a_new_folder_is_no_question() {
+        let go = |steps: Vec<&'static str>| {
+            let mut d = Told::new(&[("Files", true)]);
+            let mut s = Session { task: "make a folder".into(), opened: vec!["Files".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (end, d.did)
+        };
+        let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
+        let (end, did) = go(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#]);
+        assert!(!matches!(end, End::Ask(_)) && did.len() == 2, "{end:?} {did:?}");
+        let typed = r#"{"action":"type","text":"Recipes","app":"Files","undoable":true}"#;
+        let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
+        let (end, did) = go(vec![new, typed, enter]);
+        assert!(!matches!(end, End::Ask(_)) && did.len() == 3, "{end:?} {did:?}");
+        // Without that box it may answer a question about deleting.
+        assert!(matches!(go(vec![typed, enter]).0, End::Ask(_)) && matches!(go(vec![new, typed, enter, enter]).0, End::Ask(_)));
     }
 
     #[test]
