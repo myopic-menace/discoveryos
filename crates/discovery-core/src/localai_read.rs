@@ -568,6 +568,60 @@ fn a_banks_own_list_adds_up() {
     assert_eq!(words, [["3,50"], ["n/a"]]);
 }
 
+/// "$12,000 at 6% a year over 4 years": what a loan costs a month, and the
+/// interest in all. Small models know the formula and still get it wrong.
+pub fn loan(ask: &str) -> Option<String> {
+    let low = ask.to_lowercase().replace('\u{a0}', " ");
+    let words: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '-' | '(' | ')' | '?' | '!' | ';' | '/')).map(|w| w.trim_end_matches(['.', ',', ':'])).filter(|w| !w.is_empty()).collect();
+    let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
+    if words.len() > 120 || !has(&["borrow", "borrowed", "borrowing", "loan", "loans", "mortgage", "finance", "financing", "financed"]) || has(&["down", "deposit", "fee", "fees", "extra", "already", "left", "remaining", "balloon", "compound", "simple"]) {
+        return None;
+    }
+    let (mut amounts, mut rates, mut terms): (Vec<(f64, &str)>, Vec<f64>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let sign = ["$", "\u{20ac}", "\u{a3}"].into_iter().find(|s| w.contains(s));
+        let bare = w.trim_matches(['$', '\u{20ac}', '\u{a3}', '%']);
+        let (bare, by) = match bare.strip_suffix('k') { Some(b) if b.ends_with(|c: char| c.is_ascii_digit()) => (b, 1000.0), _ => (bare, 1.0) };
+        let Some(n) = number(bare).map(|n| n * by) else { continue };
+        if w.ends_with('%') || matches!(next, "%" | "percent" | "apr") {
+            rates.push(n);
+        } else if matches!(next, "year" | "years" | "yr" | "yrs") {
+            terms.push((n * 12.0).round() as u32);
+        } else if matches!(next, "month" | "months") {
+            terms.push(n as u32);
+        } else if sign.is_some() || matches!(next, "dollars" | "euros" | "pounds") {
+            amounts.push((n, sign.unwrap_or("")));
+        }
+    }
+    rates.dedup();
+    terms.dedup();
+    let [(sum, sign)] = amounts[..] else { return None };
+    if rates.is_empty() || terms.is_empty() || rates.len() * terms.len() > 4 || sum < 100.0 || rates.iter().any(|r| !(0.1..=60.0).contains(r)) || terms.iter().any(|t| !(2..=600).contains(t)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for r in &rates {
+        for n in &terms {
+            let m = r / 1200.0;
+            let pay = sum * m / (1.0 - (1.0 + m).powi(-(*n as i32)));
+            out.push(format!("at {r}% a year over {n} months: {sign}{pay:.2} a month, {sign}{:.2} paid back in all, of which {sign}{:.2} is interest", pay * f64::from(*n), pay * f64::from(*n) - sum));
+        }
+    }
+    Some(format!("(Worked out by the app, exactly, for {sign}{sum} paid back in equal monthly payments: {}. If that is what they ask, use these numbers and don't work it out again.)", out.join("; ")))
+}
+
+#[test]
+fn a_loan_is_worked_out() {
+    let s = loan("I'm borrowing $12,000 for a car at 6% a year, paid back monthly over 4 years. What's the monthly payment and how much interest do I pay in all?").unwrap();
+    assert!(s.contains("$281.82 a month, $13527.38 paid back in all, of which $1527.38 is interest"), "{s}");
+    let s = loan("Is a 250k\u{20ac} mortgage at 3.5% cheaper over 20 years or 30 years?").unwrap();
+    assert!(s.contains("over 240 months: \u{20ac}1449.90 a month") && s.contains("over 360 months: \u{20ac}1122.61"), "{s}");
+    for q in ["I borrowed $20 from Ana", "I have $5,000 at 4% for 3 years, what will it be?", "A $300,000 mortgage at 6% over 30 years with $60,000 down?", "What is a loan?"] {
+        assert!(loan(q).is_none(), "{q}");
+    }
+}
+
 /// How the sums of just the rows a question is about begin.
 pub const NAMED: &str = "Rows this question names";
 

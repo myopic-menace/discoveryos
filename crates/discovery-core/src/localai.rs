@@ -2806,6 +2806,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         }
         t.push(')');
     }
+    if let Some(s) = crate::localai_read::loan(&c.msgs[i].text).filter(|_| !req.model.online && !c.msgs[i].not_theirs) {
+        t.push_str(&format!("\n\n{s}"));
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -4240,6 +4243,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     emit(Event::TakeBack(text.clone()));
                     text.clear();
                     calls.push(json!({ "function": { "name": "schedule_job", "arguments": args } }));
+                } else if let Some(plan) = Some(n).filter(|n| matches!(n, NotDone::Plan | NotDone::PlanAgain) && tl.iter().any(|t| t.name == "propose_plan")).and_then(|_| tools::said_edit(ctx, &text)) {
+                    emit(Event::TakeBack(text.clone()));
+                    text.clear();
+                    calls.push(json!({ "function": { "name": "propose_plan", "arguments": plan } }));
                 } else if let Some(tool) = Some(n).and_then(|n| if let NotDone::Unseen(w) = n { Some(w) } else { None }).filter(|w| !asked.iter().any(|a| a.starts_with(w))) {
                     // Looking changes nothing, so the app looks by itself.
                     emit(Event::TakeBack(text.clone()));
@@ -7248,6 +7255,16 @@ mod tests {
         assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt") && s.contains("is now"), "{s}");
         let s = go(q, vec![call("search_my_files", json!({ "question": "sitting" })), json!({ "content": "The pay." })]);
         assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt"), "{s}");
+        // Words that are inside a file, looked for by name; and a change that is
+        // only talked about.
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        fs::write(h.join("Documents/phone numbers.txt"), "Vet: 555-0101\nPlumber: 555-0177\n").unwrap();
+        let s = go("Which of my files mention the plumber?", vec![call("search_files", json!({ "query": "plumber" })), json!({ "content": "One." })]);
+        assert!(s.contains("phone numbers.txt") && s.contains("555-0177"), "{s}");
+        let s = go("The plumber has a new number, 555-0222. Change it in my phone numbers file.", vec![call("search_files", json!({ "query": "phone numbers" })), json!({ "content": "I'll update the plumber's number in your phone numbers file. Let me propose this plan:\n\n- Change \"Plumber: 555-0177\" to \"Plumber: 555-0222\" in `phone numbers.txt`\n\nWould you like me to proceed?" }), json!({ "content": "The plan waits for your OK." })]);
+        let plan = crate::localai_actions::pending(&h, "knows").unwrap_or_else(|| panic!("no plan: {}", &s[s.len().saturating_sub(1500)..]));
+        assert!(format!("{plan:?}").contains("Plumber: 555-0222") && format!("{plan:?}").contains("Vet: 555-0101"), "{plan:?} {s}");
+        assert!(fs::read_to_string(h.join("Documents/phone numbers.txt")).unwrap().contains("555-0177"), "only once it is said OK to");
         let s = go("What did I tell you about the boiler last time?", vec![json!({ "content": "I can't see that." })]);
         assert!(s.contains("Use earlier chats"), "{s}");
         let _ = fs::remove_dir_all(&h);

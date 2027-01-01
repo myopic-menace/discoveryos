@@ -318,6 +318,94 @@ fn picture_in<'a>(ctx: &'a Ctx) -> impl Fn(&str) -> Option<PathBuf> + 'a {
     }
 }
 
+const ICS: &str = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:What it is\nDTSTART:20270119T153000\nDTEND:20270119T163000\nLOCATION:Where\nEND:VEVENT\nEND:VCALENDAR";
+
+/// A calendar file as calendars take it: the lines they insist on are put in
+/// where the model left them out. Err: what is missing that only it can know.
+fn calendar(text: &str) -> Result<String, String> {
+    let wrong = |what: &str| Err(format!("{what} Write it like this, one VEVENT for each event:\n{ICS}"));
+    // A long line goes on in the next one, which starts with a space.
+    let mut lines: Vec<String> = Vec::new();
+    for l in text.lines().map(|l| l.trim_end_matches('\r')) {
+        match l.strip_prefix([' ', '\t']).filter(|_| lines.last().is_some_and(|p| !p.to_uppercase().starts_with("BEGIN:") && !p.to_uppercase().starts_with("END:"))) {
+            Some(rest) if !rest.trim_start().split([':', ';']).next().is_some_and(|k| k.len() > 1 && k.chars().all(|c| c.is_ascii_uppercase() || c == '-')) => lines.last_mut().unwrap().push_str(rest),
+            _ if l.trim().is_empty() => {}
+            _ => lines.push(l.trim().to_string()),
+        }
+    }
+    let key = |l: &str| l.split([':', ';']).next().unwrap_or("").to_uppercase();
+    let when = |v: &str| -> bool {
+        let v = v.trim_end_matches('Z');
+        let (d, t) = v.split_once('T').unwrap_or((v, "000000"));
+        let n = |s: &str| s.parse::<u32>().unwrap_or(99);
+        d.len() == 8 && t.len() == 6 && d.chars().chain(t.chars()).all(|c| c.is_ascii_digit()) && (1..=12).contains(&n(&d[4..6])) && (1..=31).contains(&n(&d[6..])) && n(&t[..2]) < 24 && n(&t[2..4]) < 60
+    };
+    let now = crate::util::fmt_time(crate::util::now_unix(), "%Y%m%dT%H%M%SZ", false);
+    let mut out = vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//DiscoveryOS//Local AI//EN".into()];
+    let (mut event, mut events, mut inside): (Vec<String>, usize, bool) = (Vec::new(), 0, false);
+    for l in lines {
+        let up = l.to_uppercase();
+        if up == "BEGIN:VEVENT" {
+            (event, inside) = (Vec::new(), true);
+        } else if up == "END:VEVENT" && inside {
+            inside = false;
+            events += 1;
+            let value = |k: &str| event.iter().find(|l| key(l) == k).and_then(|l| l.split_once(':')).map(|x| x.1.trim().to_string());
+            let Some(from) = value("DTSTART") else { return wrong("An event has no DTSTART.") };
+            if !when(&from) { return wrong(&format!("\u{201c}{from}\u{201d} isn't a date and time a calendar can read.")); }
+            if let Some(to) = value("DTEND") {
+                if !when(&to) { return wrong(&format!("\u{201c}{to}\u{201d} isn't a date and time a calendar can read.")); }
+                if to < from { return wrong("An event ends before it begins."); }
+            }
+            if value("SUMMARY").is_none_or(|s| s.is_empty()) { return wrong("An event has no SUMMARY, which is its name."); }
+            out.push("BEGIN:VEVENT".into());
+            if value("UID").is_none() { out.push(format!("UID:{}@discoveryos", localai::new_id("event-"))); }
+            if value("DTSTAMP").is_none() { out.push(format!("DTSTAMP:{now}")); }
+            for l in event.drain(..) {
+                // A day without a time has to say so.
+                let day = matches!(key(&l).as_str(), "DTSTART" | "DTEND") && l.split_once(':').is_some_and(|(k, v)| v.trim().len() == 8 && !k.to_uppercase().contains("VALUE"));
+                out.push(if day { l.replacen(':', ";VALUE=DATE:", 1) } else { l });
+            }
+            out.push("END:VEVENT".into());
+        } else if inside {
+            event.push(l);
+        } else if !matches!(key(&l).as_str(), "VERSION" | "PRODID") && up != "BEGIN:VCALENDAR" && up != "END:VCALENDAR" && l.contains(':') {
+            out.push(l);
+        }
+    }
+    if events == 0 || inside { return wrong("There is no whole event in it."); }
+    out.push("END:VCALENDAR".into());
+    Ok(out.iter().map(|l| format!("{}\r\n", folded(l))).collect())
+}
+
+/// Lines of at most 75 bytes, as calendars want them.
+fn folded(l: &str) -> String {
+    let (mut out, mut n) = (String::new(), 0);
+    for c in l.chars() {
+        if n + c.len_utf8() > 74 {
+            out.push_str("\r\n ");
+            n = 1;
+        }
+        out.push(c);
+        n += c.len_utf8();
+    }
+    out
+}
+
+#[test]
+fn a_calendar_file_is_one_a_calendar_opens() {
+    let s = calendar("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000\nDTEND:20270119T163000\nEND:VEVENT\nEND:VCALENDAR").unwrap();
+    for w in ["VERSION:2.0\r\n", "PRODID:", "UID:event-", "DTSTAMP:2", "SUMMARY:Vet\r\n", "END:VEVENT\r\nEND:VCALENDAR\r\n"] { assert!(s.contains(w), "{w} {s}"); }
+    assert_eq!((s.matches("BEGIN:VCALENDAR").count(), s.matches("VERSION").count()), (1, 1));
+    assert_eq!(calendar(&s).unwrap(), s, "one that is right stays as it is");
+    assert!(calendar("BEGIN:VEVENT\nSUMMARY:Trip\nDTSTART:20270119\nEND:VEVENT").unwrap().contains("DTSTART;VALUE=DATE:20270119"));
+    let long = format!("BEGIN:VEVENT\nSUMMARY:{}\nDTSTART:20270119\nEND:VEVENT", "\u{e9}t\u{e9} ".repeat(40));
+    assert!(calendar(&long).unwrap().lines().all(|l| l.len() <= 75));
+    for bad in ["Vet, January 19", "BEGIN:VEVENT\nSUMMARY:Vet\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:January 19\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000\nDTEND:20270119T143000\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000"] {
+        assert!(calendar(bad).is_err(), "{bad}");
+    }
+}
+
 /// Save a file the model wrote. The same name again in the same answer
 /// takes the earlier one's place (it's the model putting it right).
 pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
@@ -326,6 +414,13 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     if ext_of(&name) == "epub" {
         return Err("Text can't be saved as an EPUB. make_book makes one of a PDF in this chat; for text you wrote, save it as .docx or .pdf.".into());
     }
+    // A calendar opens an .ics, and only one that is written as it should be.
+    let asks_calendar = [".ics", "calendar file", "calendar invite", "calendar event file", "ics file", "file for my calendar", "file for the calendar"].iter().any(|w| asked.contains(w));
+    if asks_calendar && matches!(ext_of(&name).as_str(), "docx" | "txt" | "md" | "pdf" | "html") && !["word", "docx", "pdf", "web page"].iter().any(|w| asked.contains(w)) {
+        return Err(format!("A calendar can't open that. Call save_file again with the name {} and this as the content, filled in with what the person said (date and time as in 20270119T153000, one VEVENT for each event, no times that they didn't give):\n{ICS}", name_of(&Path::new(&name).with_extension("ics"))));
+    }
+    let event = if ext_of(&name) == "ics" { Some(calendar(&unfenced(content))?) } else { None };
+    let content = event.as_deref().unwrap_or(content);
     // "A spreadsheet" is one that opens as one, with sums that work.
     if ext_of(&name) == "csv" && ["spreadsheet", "excel"].iter().any(|w| asked.contains(w)) && !asked.contains("csv") {
         name = name_of(&Path::new(&name).with_extension("xlsx"));
