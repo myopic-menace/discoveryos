@@ -529,6 +529,9 @@ enum No {
     Other(String),
 }
 
+/// Letters a page has at least to make five or six parts of a lesson from.
+const THIN: usize = 1_300;
+
 fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(String)) -> Result<Lesson, No> {
     let hits = shelf.found(topic);
     // "Volcanoes" is on the page "Volcano".
@@ -566,8 +569,15 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
                 .filter(|p| fits(p))
                 .or_else(|| shelf.found(&page).into_iter().take(3).find_map(|(t, b, l)| same_page(&page, &t, topic, &question).then(|| shelf.read(&t, &b, &l)).flatten().filter(|p| fits(p))))
         };
-        let Some(p) = found.filter(|p| !twice(&p.title)) else { continue };
+        // A page of a few lines can't carry a lesson: it was offered, pressed,
+        // and then "doesn't say enough". The subject's own page does.
+        let found = found.map(|p| if p.text.len() < THIN && main.text.len() > 2 * THIN && !twice(&main.title) { main.clone() } else { p });
+        let Some(p) = found.filter(|p| !twice(&p.title) && (p.text.len() >= THIN || main.text.len() <= 2 * THIN)) else { continue };
         stops.push(Stop { title, question, page: p.title, book: p.book, link: p.link, done: false });
+    }
+    // Lessons on magma and lava, and none on the volcano itself.
+    if main.text.len() > 2 * THIN && stops.len() < MOST_LESSONS && !stops.iter().any(|s| s.page.eq_ignore_ascii_case(&main.title)) {
+        stops.insert(0, Stop { title: capital(topic), question: format!("{}?", capital(topic)), page: main.title.clone(), book: main.book.clone(), link: main.link.clone(), done: false });
     }
     if stops.is_empty() {
         return Err(No::NotThere);
@@ -1221,6 +1231,18 @@ mod tests {
 
     fn library() -> Books {
         Books(vec![("Atom", ATOM), ("Volcano", "A volcano is a rupture in the crust. Volcanoes erupt.")])
+    }
+
+    #[test]
+    fn a_page_of_a_few_lines_gives_way_to_the_subjects_own() {
+        let long: &'static str = Box::leak("A volcano is a rupture in the crust. Volcanoes erupt with lava, and magma is under them. ".repeat(60).into_boxed_str());
+        let lava: &'static str = Box::leak("Lava is melted rock that has come out of a volcano. ".repeat(50).into_boxed_str());
+        let shelf = Books(vec![("Volcano", long), ("Magma", "Magma is melted rock under a volcano."), ("Lava", lava)]);
+        let plan_of = |pages: &[&str]| json!({ "lessons": pages.iter().map(|p| json!({ "title": p, "question": format!("What is {p}?"), "page": p })).collect::<Vec<_>>() });
+        for (pages, want) in [(&["Magma", "Lava"][..], &["Volcano", "Lava"][..]), (&["Lava"], &["Volcano", "Lava"]), (&["Volcano", "Magma", "Lava"], &["Volcano", "Lava"])] {
+            let (_, l, _) = run(&shelf, &mut model(plan_of(pages), good(), &[]), Learn::Topic, "how volcanoes work", None);
+            assert_eq!(l.unwrap().stops.iter().map(|s| s.page.clone()).collect::<Vec<_>>(), want, "{pages:?}");
+        }
     }
 
     #[test]
