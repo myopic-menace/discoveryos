@@ -2480,6 +2480,16 @@ fn in_files(app: &str) -> bool {
     matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
 }
 
+/// "Click Documents to open it": in Files one click only chooses a folder, and
+/// what came next then happened in the folder it was in before.
+fn opens_in_files(s: &Step) -> bool {
+    let t = format!(" {} ", s.target.to_lowercase());
+    let why = s.why.to_lowercase();
+    s.action == "click" && held(s).is_none() && (in_files(&s.app) || s.app == FILE_DIALOG)
+        && ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w))
+        && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+}
+
 /// The box that came up has something in it already, which these words take
 /// the place of: where the folder is ("/home/ev/" and then "/home/ev/Music"),
 /// or a file's name, of which Files leaves the ending alone.
@@ -2647,6 +2657,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None => Ok(x),
         });
         let mut step = match step {
+            Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
             Ok(x) => x,
             Err(e) => {
                 before = None;
@@ -4803,6 +4814,11 @@ mod tests {
         let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, typed, enter]);
         assert!(!matches!(end, End::Ask(_)) && did.len() == 3, "{end:?} {did:?}");
+        // One click only chooses a folder; a menu takes just the one.
+        let (_, did) = go(vec![r#"{"why":"Click Documents to open it","action":"click","app":"COSMIC Files","target":"Documents folder","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Double-click"), "{did:?}");
+        let (_, did) = go(vec![r#"{"why":"to open the menu","action":"click","app":"Files","target":"the File menu","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Click"), "{did:?}");
         // What is in the box already goes first.
         let f2 = r#"{"action":"key","keys":"f2","app":"Files","undoable":true}"#;
         let (_, did) = go(vec![f2, r#"{"action":"type","text":"b.txt\n","app":"Files","undoable":true}"#]);
