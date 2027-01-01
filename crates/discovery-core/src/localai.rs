@@ -3917,6 +3917,36 @@ fn wait_for_engine(stop: &AtomicBool) {
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
+    // A pure quoted-word check on one attached document is a local lookup,
+    // not a task that needs a model to reread thousands of words. Use the
+    // ordinary checked tool so permission, cancellation and source handling
+    // are identical to a model-requested review.
+    if !req.carry_on && !req.chat.exact && !req.chat.spoken && !req.chat.phone && m.tools
+        && !m.online && ctx.prefs.tool_on("skills") && ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY)
+        && !stop.load(Ordering::Relaxed) {
+        if let [msg] = req.chat.msgs.as_slice() {
+            if msg.user && !msg.not_theirs {
+                if let [a] = msg.attachments.as_slice() {
+                    if !a.image && crate::localai_workflows::supported(Path::new(&a.path)) {
+                        if let Some(checks) = crate::localai_workflows::standalone_literal_checks(&msg.text) {
+                            // An unsupported file must keep its usual reading path.
+                            if crate::localai_workflows::offered(ctx).1 {
+                                let result = run_tool(ctx, crate::localai_workflows::REVIEW,
+                                    &json!({"name": a.name, "checks": checks}), wanted, emit);
+                                if stop.load(Ordering::Relaxed) { return Ok(()); }
+                                ctx.cache.validate(&req.home, stop)?;
+                                if let Some(words) = crate::localai_workflows::literal_review_words(&result) {
+                                    emit(Event::Text(words));
+                                    return Ok(());
+                                }
+                                return Err(result["error"].as_str().unwrap_or("The literal check couldn't finish. Try again.").to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let remembered = recall::for_request(req, ctx.prefs, room_for(m), stop);
     // Reserve room for the excerpts, but leave the cached prefix intact.
     // They belong next to the newest question, not in every system prompt.
@@ -6697,6 +6727,53 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn standalone_quoted_word_question_checks_full_attachment_without_model() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({"content":"The document contains security cameras, but not registered letter."})]);
+        let h = tmp_home("literal-direct");
+        let p = h.join("lease.txt");
+        let text = "The tenant pays for electricity and keeps the hall clean.\n".repeat(1000) + "Give notice by registered\nletter to the office.";
+        fs::write(&p, text).unwrap();
+        let mut chat = Chat::new("", "small", 0);
+        let mut msg = Msg::ask("Does this lease have the words \u{201c}security cameras\u{201d} in it anywhere? And \u{201c}registered letter\u{201d}?");
+        msg.attachments.push(attach(&h, &chat.id, &p).unwrap());
+        chat.msgs.push(msg);
+        let mut req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let (mut answer, mut sources, mut reviewed, mut err) = (String::new(), 0, 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => answer.push_str(&t),
+            Event::TakeBack(t) => answer.truncate(answer.len() - t.len()),
+            Event::Source(_) => sources += 1,
+            Event::Tool(t) if t.name == crate::localai_workflows::REVIEW && !t.failed => reviewed += 1,
+            Event::Done(e) => err = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(err.is_none(), "{err:?}");
+        assert!(answer.contains("security cameras") && answer.contains("Not found") && answer.contains("registered letter") && answer.contains("line 1001"), "{answer}");
+        assert_eq!((sources, reviewed, seen.lock().unwrap().len()), (1, 1, 0));
+        // Disabled skills and a question with an additional request still
+        // go to the model rather than silently dropping the user's intent.
+        for disabled in [true, false] {
+            req.chat.tools_off = if disabled { vec!["skills".into()] } else { Vec::new() };
+            if !disabled {
+                req.chat.msgs[0].text.push_str(" And explain what that means.");
+            }
+            let seen = stand_in(vec![json!({"content":"Ordinary model answer."})]);
+            let mut answer = String::new();
+            run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                Event::Text(t) => answer.push_str(&t),
+                Event::TakeBack(t) => answer.truncate(answer.len() - t.len()),
+                _ => {}
+            });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            assert_eq!(answer, "Ordinary model answer.");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

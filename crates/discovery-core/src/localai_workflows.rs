@@ -19,7 +19,7 @@ fn stopped(stop: &AtomicBool) -> Result<(), String> {
     if stop.load(Ordering::Relaxed) { Err("You stopped this answer.".into()) } else { Ok(()) }
 }
 
-fn supported(path: &Path) -> bool {
+pub(crate) fn supported(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(e.to_ascii_lowercase().as_str(), "txt" | "md" | "markdown" | "pdf" | "docx" | "odt" | "rtf")
     })
@@ -413,6 +413,90 @@ pub fn looked_for(name: &str, text: &str, question: &str) -> Option<String> {
     Some(format!("(From the app, not the person: it looked through all of {name}: {}. This is exact for the words; whether the same is said in other words is for you to read.)", found.join("; ")))
 }
 
+/// An intentionally narrow grammar for a standalone literal-presence
+/// question. If any unquoted words ask for interpretation, an action, or a
+/// different subject, let the ordinary model path handle the whole question.
+pub(crate) fn standalone_literal_checks(question: &str) -> Option<Value> {
+    if question.len() > 2000 { return None; }
+    let mut outside = vec![String::new()];
+    let mut phrases = Vec::new();
+    let mut quoted: Option<(char, String)> = None;
+    for c in question.chars() {
+        match quoted.as_mut() {
+            Some((end, w)) if c == *end => {
+                let phrase = w.trim().to_string();
+                if phrase.is_empty() || phrase.len() > 180 || phrases.len() >= 8 { return None; }
+                phrases.push(phrase);
+                outside.push(String::new());
+                quoted = None;
+            }
+            Some((_, w)) => w.push(c),
+            None if c == '"' => quoted = Some(('"', String::new())),
+            None if c == '\u{201c}' => quoted = Some(('\u{201d}', String::new())),
+            None if c == '\u{201d}' => return None,
+            None => outside.last_mut()?.push(c),
+        }
+    }
+    if quoted.is_some() || phrases.is_empty() { return None; }
+    let words = |s: &str| s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let head = words(&outside[0]);
+    let rest = head.strip_prefix("does ")?;
+    let subject_ok = ["it", "this", "this document", "this file", "this lease", "this contract",
+        "this letter", "this report", "this pdf", "the attached document", "the attached file",
+        "the attached lease", "the attached contract", "the attached letter", "the attached report",
+        "the attachment"].iter().copied().any(|subject| {
+        rest.strip_prefix(subject).and_then(|v| v.strip_prefix(' ')).is_some_and(|verb|
+            ["contain", "contain the word", "contain the words", "contain the phrase", "have",
+            "have the word", "have the words", "have the phrase", "say", "mention", "include",
+            "include the word", "include the words", "include the phrase"].contains(&verb))
+    });
+    if !subject_ok { return None; }
+    let tail = words(outside.last()?);
+    if !["", "anywhere", "in it", "in it anywhere", "anywhere in it", "in the document",
+        "in this document", "in the file", "in the text"].contains(&tail.as_str()) { return None; }
+    for part in &outside[1..outside.len()-1] {
+        let join = words(part);
+        if join.is_empty() && part.trim() == "," { continue; }
+        if !["and", "or", "and also", "or also", "in it and", "in it or", "anywhere and",
+            "anywhere or", "in it anywhere and", "in it anywhere or", "in it anywhere and also",
+            "anywhere in it and", "anywhere in it or"].contains(&join.as_str()) { return None; }
+    }
+    Some(json!(phrases.iter().map(|w| json!({"text": w, "expected":"present"})).collect::<Vec<_>>()))
+}
+
+/// Format checked literal matches directly. The model need not restate
+/// whether a phrase was found or guess about synonyms.
+pub(crate) fn literal_review_words(result: &Value) -> Option<String> {
+    if result.get("error").is_some() { return None; }
+    let literal = |s: &str| {
+        let mut out = String::new();
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') { out.push('\\'); }
+            out.push(ch);
+        }
+        out
+    };
+    let name = literal(result["name"].as_str()?);
+    let checks = result["checks"].as_array()?;
+    if checks.is_empty() || checks.len() > 8 || result["checked"].as_u64()? != checks.len() as u64 { return None; }
+    let mut out = format!("**Checked the extracted text of {name}.**\n\n");
+    for c in checks {
+        let count = c["matches"].as_u64()?;
+        let phrase = literal(c["text"].as_str()?);
+        let lines = c["found_on_lines"].as_array()?.iter().map(|v| v.as_u64().map(|n| n.to_string())).collect::<Option<Vec<_>>>()?;
+        if count == 0 {
+            out.push_str(&format!("- **Not found:** \u{201c}{phrase}\u{201d}\n"));
+        } else if count == 1 && lines.len() == 1 {
+            out.push_str(&format!("- **Found once:** \u{201c}{phrase}\u{201d} (line {})\n", lines[0]));
+        } else if count > 1 && !lines.is_empty() {
+            out.push_str(&format!("- **Found {count} times:** \u{201c}{phrase}\u{201d} (first matches on line(s) {})\n", lines.join(", ")));
+        } else { return None; }
+    }
+    out.push_str("\n*This checks literal whole words, ignoring case and line breaks. It does not establish whether the same idea is expressed in other words or in images.*");
+    Some(out)
+}
+
 /// Are these words in it? The app looks, in all of it, and says where. What
 /// they mean is not judged.
 fn review(text: &str, checks: &Value, stop: &AtomicBool) -> Result<Value, String> {
@@ -462,6 +546,33 @@ fn review(text: &str, checks: &Value, stop: &AtomicBool) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pure_quoted_word_questions_are_not_general_document_requests() {
+        for q in ["Does this lease have the words \u{201c}security cameras\u{201d} in it anywhere? And \u{201c}registered letter\u{201d}?",
+            "Does this document contain the phrase \"blue bicycle\"?",
+            "Does it say \"fresh bread\", \"sour milk\" or \"cold tea\" anywhere?"] {
+            assert!(standalone_literal_checks(q).is_some(), "{q}");
+        }
+        for q in ["Does this document contain \"blue bicycle\"? Explain why.",
+            "Does this document say \"blue bicycle\" or should I buy one?",
+            "Does my calendar mention \"blue bicycle\"?",
+            "Does this document contain \"blue bicycle",
+            "Does this document contain \"\"?",
+            "Does this document contain \"blue bicycle\"? Then send it to Jim.",
+            "Summarize this document and mention \"blue bicycle\".",
+            "Does this document contain \"blue bicycle\"? And what does that mean?",
+            "Does this document contain \"blue bicycle\" and \"red bicycle\"? Delete the file."] {
+            assert!(standalone_literal_checks(q).is_none(), "{q}");
+        }
+        let mut result = review("The current amount is not named.\nUse registered\nletter.",
+            &standalone_literal_checks("Does this lease contain \"rent\" and \"registered letter\"?").unwrap(),
+            &AtomicBool::new(false)).unwrap();
+        result["name"] = json!("lease.txt");
+        let words = literal_review_words(&result).unwrap();
+        assert!(words.contains("Not found:") && words.contains("rent") && words.contains("Found once:") && words.contains("line 2"), "{words}");
+        assert!(literal_review_words(&json!({"error":"unreadable"})).is_none());
+    }
 
     #[test]
     fn actual_tool_dispatch_reads_only_authorized_files_and_never_changes_them() {
