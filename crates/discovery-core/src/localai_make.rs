@@ -516,6 +516,9 @@ fn a_sum_that_counts_itself_is_noticed() {
 fn wrong_total(text: &str) -> Option<String> {
     let rows = slides::read_csv(text);
     let last = rows.len().checked_sub(1).filter(|n| *n >= 3)?;
+    if let Some(w) = total_in_words(&rows).or_else(|| wrong_product(&rows)) {
+        return Some(w);
+    }
     if !["total", "totals", "sum", "grand total"].contains(&rows[last].iter().find(|c| !c.trim().is_empty())?.trim().trim_end_matches(':').to_lowercase().as_str()) {
         return None;
     }
@@ -526,11 +529,66 @@ fn wrong_total(text: &str) -> Option<String> {
         if let Some(to) = cell.strip_prefix("=SUM(").and_then(|r| r.strip_suffix(')')).and_then(|r| r.split_once(':')).and_then(|(_, b)| b.trim_start_matches(|x: char| x.is_ascii_alphabetic() || x == '$').parse::<usize>().ok()) {
             return (to != last).then(|| format!("The total of \u{201c}{head}\u{201d} adds up to row {to}, and the last row above it is row {last}. Put the formula right."));
         }
-        let all: Option<Vec<f64>> = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect();
+        let all: Option<Vec<f64>> = rows[1..last].iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).map(|r| crate::localai_read::number(r.get(c)?)).collect();
         let (all, said) = (all?, crate::localai_read::number(&rows[last][c])?);
         let sum: f64 = all.iter().sum();
         ((sum - said).abs() > 0.011).then(|| format!("The total of \u{201c}{head}\u{201d} says {}, but the rows above it add up to {}. Put it right.", rows[last][c].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0)))
     })
+}
+
+/// "Grand total: 72 items, 90.8 total" in one cell, where no column adds up
+/// to 90.8.
+fn total_in_words(rows: &[Vec<String>]) -> Option<String> {
+    let (end, body) = rows.split_last()?;
+    let said = end.iter().filter(|c| !c.trim().is_empty()).map(|c| c.trim()).collect::<Vec<_>>();
+    said.first().filter(|c| { let l = c.to_lowercase(); (l.starts_with("total") || l.starts_with("grand total") || l.starts_with("sum")) && c.chars().any(|c| c.is_ascii_digit()) })?;
+    // "Total 2026,140,96" has its numbers in their places.
+    if said[1..].iter().any(|c| crate::localai_read::number(c).is_some() || c.starts_with('=')) {
+        return None;
+    }
+    let one = said.join(", ");
+    let body: Vec<&Vec<String>> = body[1..].iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    let sums: Vec<(&str, f64)> = rows[0].iter().enumerate().filter_map(|(c, h)| Some((h.trim(), body.iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>()?.iter().sum()))).collect();
+    let fits = |n: f64| n == body.len() as f64 || (1900.0..2100.0).contains(&n) && n.fract() == 0.0 || sums.iter().any(|s| (s.1 - n).abs() < 0.011);
+    let off = one.split_whitespace().filter_map(|w| crate::localai_read::number(w.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '(' | ')')))).any(|n| !fits(n));
+    (off && !sums.is_empty()).then(|| format!("The last row says \u{201c}{one}\u{201d}, and the rows above it add up to {}. Put each total in its own cell, under the numbers it is for.", sums.iter().map(|(h, s)| format!("{} for \u{201c}{h}\u{201d}", crate::localai_tools::fmt_num((s * 100.0).round() / 100.0))).collect::<Vec<_>>().join(", ")))
+}
+
+/// Quantity times price, right in most rows and wrong in one.
+fn wrong_product(rows: &[Vec<String>]) -> Option<String> {
+    let wide = rows[0].len();
+    let n = |r: &Vec<String>, c: usize| r.get(c).and_then(|x| crate::localai_read::number(x));
+    for c in 2..wide.min(12) {
+        for a in 0..c {
+            for b in a + 1..c {
+                let all: Vec<(&Vec<String>, f64, f64)> = rows[1..].iter().filter_map(|r| Some((r, n(r, a)? * n(r, b)?, n(r, c)?))).collect();
+                let right = all.iter().filter(|(_, p, x)| (p - x).abs() < 0.0101).count();
+                // By chance, 1 times anything fits a row or two.
+                if right < 3 || right * 4 < all.len() * 3 {
+                    continue;
+                }
+                if let Some((r, p, x)) = all.iter().find(|(_, p, x)| (p - x).abs() > 0.0101 + p.abs() * 0.0005) {
+                    let what = r.iter().find(|c| !c.trim().is_empty()).map_or("", |c| c.trim());
+                    let head = |c: usize| rows[0][c].trim();
+                    return Some(format!("In the row \u{201c}{what}\u{201d}, {} times {} is {}, not {}. Put it right, and every total with it.", head(a), head(b), crate::localai_tools::fmt_num((p * 100.0).round() / 100.0), crate::localai_tools::fmt_num(*x)));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn totals_in_words_and_lines_are_checked() {
+    let t = "Item,Quantity,Price each,Total per line\nEnvelopes,12,0.35,4.2\nPaper,5,6.9,34.5\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\nFolders,30,0.6,18\n";
+    assert!(wrong_total(t).is_none());
+    let w = wrong_total(&format!("{t},,\nGrand total: 72 items, 90.8 total\n")).unwrap();
+    assert!(w.contains("98.8 for \u{201c}Total per line\u{201d}"), "{w}");
+    assert!(wrong_total(&format!("{t}Grand total: 72 items, 98.8 total\n")).is_none());
+    assert!(wrong_total("Month,2025,2026\nMay,5,7\nJune,6,8\nJuly,1,2\nTotal 2026,12,17\n").is_none());
+    assert!(wrong_total(&format!("{t},,,\nTotal,72,,90.8\n")).unwrap().contains("add up to 98.8"));
+    assert!(wrong_total(&t.replace("27.6", "26.7")).unwrap().contains("\u{201c}Pens\u{201d}, Quantity times Price each is 27.6, not 26.7"));
+    assert!(wrong_total("day,a,b,c\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7\n").is_none());
 }
 
 /// A row came or went and the total stayed as it was: put right here, when
