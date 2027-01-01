@@ -4948,17 +4948,19 @@ impl App {
             }
             Msg::DeleteChatId(id) => {
                 self.chat_menu = None;
+                if id == self.chat.id && self.busy.is_some() {
+                    self.notice = Some(WAIT_FIRST.into());
+                    return Task::none();
+                }
+                if let Err(e) = ai::delete_chat(&self.home, &id) {
+                    self.notice = Some(format!("This chat couldn't be deleted ({e}). Its files have been left alone."));
+                    return Task::none();
+                }
                 if id == self.chat.id {
-                    if self.busy.is_some() {
-                        self.notice = Some(WAIT_FIRST.into());
-                        return Task::none();
-                    }
-                    ai::delete_chat(&self.home, &id);
                     let p = self.chat.project.clone();
                     self.refresh_lists();
                     self.start_chat(&p);
                 } else {
-                    ai::delete_chat(&self.home, &id);
                     self.refresh_lists();
                 }
                 if let Some(e) = self.elsewhere.as_mut().filter(|e| e.chat.id == id) {
