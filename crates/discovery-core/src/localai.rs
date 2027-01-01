@@ -2701,6 +2701,18 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             t.push_str(&format!("\n\n(From the app, not the person: still open on their to-do list: \u{201c}{}\u{201d}. If their words mean that it is done, call today_list now with action done and that title, then answer.)", done.join("\u{201d}, \u{201c}")));
         }
     }
+    if req.model.tools && !c.msgs[i].not_theirs && !c.tools_off.iter().any(|t| t == "skills") {
+        let prefs = load_prefs(&req.home);
+        let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
+        if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
+            t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. Call use_skill with that name first, and follow its steps.)", k.name));
+        }
+    }
+    if req.model.tools && !req.model.online && !c.msgs[i].not_theirs && tools::asks_for_change(&c.msgs[i].text) && load_prefs(&req.home).tool_on("files") && !c.tools_off.iter().any(|t| t == "files") {
+        if let Some((file, now)) = c.msgs[..i].last().filter(|m| !m.user).and_then(|m| crate::localai_actions::just_changed(&req.home, &m.text)) {
+            t.push_str(&format!("\n\n(From the app, not the person: {file} was changed by the plan they said yes to. If this is about that file again, nothing is done yet: call propose_plan now with a write_file step for it and its whole new text, every line that stays included. It now reads:\n{now})"));
+        }
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -4569,7 +4581,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
-    if let Some(n) = said_set(&t, &q, chat, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
+    if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
     // "I'll move all three for you", and then nothing.
@@ -4579,6 +4591,12 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // "Shall I go ahead?", with nothing laid out: the card is what asks.
     let last: String = t.trim_end().rsplit('\n').next().unwrap_or("").to_string();
     if !planned && !acted && asks_back && q_has(&["move", "rename", "sort", "tidy"]) && ["go ahead", "proceed", "shall i do", "should i do", "want me to do"].iter().any(|w| last.contains(w)) {
+        return Some(NotDone::Plan);
+    }
+    // The same for a list or a note it has just looked up in their folders.
+    if !planned && !acted && asks_back && used(&["read_file", "search_my_files", "search_files", "list_folder"]) && tools::asks_for_change(&q) && !q.trim_end().ends_with('?')
+        && ["go ahead", "proceed", "these changes", "this change", "the changes", "the change", "me to update", "me to change", "me to save", "me to add", "me to remove", "me to apply"].iter().any(|w| last.contains(w))
+    {
         return Some(NotDone::Plan);
     }
     // "Make me a spreadsheet", not "write a summary of this PDF".
@@ -4639,7 +4657,7 @@ fn made_up_source(text: &str, chat: &Chat) -> bool {
 
 /// "I'll remind you at five", "Added to your to-do list", with nothing set or
 /// added: worse than a wrong answer, because they count on it.
-fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
+fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     // Asked about one, not for one; or told that it can't.
     if q.trim_end().ends_with('?') && !["can you", "could you", "will you", "would you", "please"].iter().any(|w| q.contains(w)) || has(&["n't ", "cannot", "not able", "unable"]) {
@@ -4649,7 +4667,9 @@ fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Op
     // Made in an earlier answer, and only spoken of again.
     let before = |w: &[&str]| chat.msgs.iter().rev().take(4).any(|m| m.tools.iter().any(|x| w.contains(&x.name.as_str())));
     let jobs = |m: &Msg| m.tools.iter().any(|x| matches!(x.name.as_str(), "schedule_job" | "scheduled_jobs"));
-    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
+    // schedule_job with the order to remove does it too.
+    let by_the_other_name = used(&["schedule_job"]) && !has(&["couldn't", "could not"]) && asked.iter().any(|a| a.starts_with("schedule_job") && ["remove", "pause", "delete", "stop", "cancel"].iter().any(|w| a.contains(&format!("\"{w}\""))));
+    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !by_the_other_name && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
         return Some(NotDone::Job);
     }
     const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
@@ -6418,6 +6438,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_plan_just_changed_comes_with_the_next_change() {
+        let h = std::env::temp_dir().join(format!("dl-plan-again-{}", std::process::id()));
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        fs::write(h.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": true }).to_string()).unwrap();
+        fs::write(h.join("Documents/packing.txt"), "Tent\nRaincoat\n").unwrap();
+        let plan = |text: &str| crate::localai_actions::words(&crate::localai_actions::Step { action: "write_file".into(), path: h.join("Documents/packing.txt").display().to_string(), text: text.into(), ..Default::default() });
+        let done = crate::localai_actions::report(&[(plan("Tent Raincoat"), true, String::new())]);
+        let mut c = Chat::new("", "m", 1);
+        c.msgs = vec![Msg::ask("Take the stove off my packing list"), Msg { text: format!("The plan is waiting for your OK.\n\n{done}"), ..Default::default() }, Msg::ask("And put the raincoat first.")];
+        let mut req = Request { home: h.clone(), chat: c, model: Model { id: "m".into(), tools: true, ..Default::default() }, carry_on: false };
+        let (cache, stop) = (ExtractionCache::default(), AtomicBool::new(false));
+        let t = question_text(&req, 2, 0, &cache, &stop);
+        assert!(t.contains("packing.txt was changed") && t.contains("It now reads:\nTent\nRaincoat"), "{t}");
+        // Not for a question, for an online model, or for a file no longer shared.
+        req.chat.msgs[2].text = "How heavy is a tent?".into();
+        assert!(!question_text(&req, 2, 0, &cache, &stop).contains("It now reads"));
+        req.chat.msgs[2].text = "And put the raincoat first.".into();
+        req.model.online = true;
+        assert!(!question_text(&req, 2, 0, &cache, &stop).contains("It now reads"));
+        req.model.online = false;
+        fs::write(h.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Music"], "edit": true }).to_string()).unwrap();
+        assert!(!question_text(&req, 2, 0, &cache, &stop).contains("It now reads"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn no_note_is_dropped_to_make_room() {
         let h = std::env::temp_dir().join(format!("dl-notes-full-{}", std::process::id()));
         let _ = fs::remove_dir_all(&h);
@@ -7242,6 +7289,11 @@ mod tests {
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
+        let list = ask("Take the stove off my packing list in Documents and add matches.", &[]);
+        let back = "**Updated list:**\n* Tent\n* Matches\n\nWould you like me to make these changes now?";
+        assert_eq!(not_done(back, &list, &["search_my_files {}".into()], false), Some(NotDone::Plan));
+        assert_eq!(not_done(back, &list, &["search_my_files {}".into()], true), None);
+        assert_eq!(not_done("There are two packing lists. Which one do you mean?", &list, &["search_my_files {}".into()], false), None);
         assert_eq!(not_done("I'll move all three PDFs to Documents/Papers for you.", &pdfs, &["list_folder {}".into()], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
@@ -7269,6 +7321,7 @@ mod tests {
         c.msgs.push(Msg { text: "It's set.".into(), tools: vec![ToolNote { name: "schedule_job".into(), ..Default::default() }], ..Default::default() });
         c.msgs.push(Msg::ask("Stop telling me my to-do list, please"));
         assert_eq!(not_done("Okay, it won't bother you again.".replace("won't", "will not").as_str(), &c, &["schedule_job {}".into()], false), Some(NotDone::Job));
+        assert_eq!(not_done("Okay, it is stopped.", &c, &["schedule_job {\"action\":\"remove\"}".into()], false), None);
         assert_eq!(not_done("Okay, stopped.", &c, &["scheduled_jobs {}".into()], false), None);
         }
         // A source nobody gave it.

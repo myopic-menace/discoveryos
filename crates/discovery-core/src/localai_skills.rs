@@ -161,6 +161,46 @@ pub fn own(home: &Path, name: &str) -> Option<Skill> {
     read_dir(&own_dir(home), false).into_iter().find(|s| s.name == n)
 }
 
+/// The skill a model means by a name: that one, or the only one whose name
+/// has the same words, or that is described by them.
+pub fn meant(skills: Vec<Skill>, name: &str) -> Option<Skill> {
+    let want = tidy_name(name);
+    if let Some(k) = skills.iter().find(|k| k.name == want) {
+        return Some(k.clone());
+    }
+    let words: Vec<String> = want.split('-').filter(|w| w.len() > 2 && !["the", "for", "and", "skill"].contains(w)).map(str::to_string).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let all_in = |t: &str| { let t = tidy_name_long(t); words.iter().all(|w| t.contains(&format!("-{w}-"))) };
+    let one = |v: Vec<&Skill>| if let [k] = v.as_slice() { Some((*k).clone()) } else { None };
+    one(skills.iter().filter(|k| all_in(&k.name)).collect()).or_else(|| one(skills.iter().filter(|k| all_in(&format!("{} {}", k.name, k.description))).collect()))
+}
+
+/// A text's words between hyphens, also before the first and after the last.
+fn tidy_name_long(s: &str) -> String {
+    format!("-{}-", s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-"))
+}
+
+/// The skill these words are clearly for: they name it ("my weekly review"),
+/// or they are what it was made for once. Small models have the list of
+/// skills before them and still go their own way.
+pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
+    let asked_l = tidy_name_long(asked);
+    // "How do I…", "delete my skill": about it, not for it.
+    if asked_l.contains("-skill-") || asked_l.contains("-skills-") || asked.len() > 600 {
+        return None;
+    }
+    let set = |t: &str| t.split('-').filter(|w| !w.is_empty() && !["the", "a", "an", "my", "me", "this", "that", "please", "can", "could", "you", "to"].contains(w)).map(str::to_string).collect::<std::collections::BTreeSet<_>>();
+    let words = set(&asked_l);
+    let same = |k: &Skill| k.description.split('\u{201c}').skip(1).filter_map(|p| p.split_once('\u{201d}')).any(|(e, _)| {
+        let e = set(&tidy_name_long(e));
+        e.len() >= 3 && e.intersection(&words).count() * 4 >= e.union(&words).count() * 3
+    });
+    let named = |k: &Skill| { let n = k.name.trim_end_matches("-skill"); n.contains('-') && asked_l.contains(&format!("-{n}-")) };
+    skills.iter().filter(|k| named(k)).max_by_key(|k| k.name.len()).or_else(|| skills.iter().find(|k| same(k)))
+}
+
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
@@ -470,6 +510,20 @@ fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
     d
 }
 
+/// The same words next time are for this skill, whatever the model made of
+/// them: "when asked to summarize spending from a CSV file" wasn't known
+/// again in "Sum up my spending from this file".
+fn with_their_words(mut d: Draft, chat: &localai::Chat) -> Draft {
+    let first = job_of(chat).iter().find(|m| m.user).map(|m| m.text.trim()).unwrap_or("");
+    let line = format!(" For example: \u{201c}{first}\u{201d}");
+    // Names, numbers and long stories are of that day.
+    let plain = (8..=90).contains(&first.chars().count()) && !first.contains(|c: char| c.is_ascii_digit() || matches!(c, '\n' | '/' | '@' | '"')) && !first.split_whitespace().skip(1).any(|w| w != "I" && !w.starts_with("I'") && !w.starts_with("I\u{2019}") && w.starts_with(char::is_uppercase));
+    if plain && !d.when.contains(first) && d.when.chars().count() + line.chars().count() <= LINE {
+        d.when.push_str(&line);
+    }
+    d
+}
+
 /// Write down how the chat's last job was done. Asked for by the person;
 /// takes one answer from the model.
 pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &std::sync::atomic::AtomicBool) -> Result<Draft, String> {
@@ -481,7 +535,7 @@ pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &s
         match localai::one_answer(home, model, &ask, stop) {
             Ok(t) => {
                 if let Some(d) = read_draft(&t) {
-                    return Ok(for_any_file(d, chat));
+                    return Ok(with_their_words(for_any_file(d, chat), chat));
                 }
                 why = "It couldn't be put into steps. Try again, or write it yourself in Settings \u{203a} Skills.".into();
             }
@@ -602,6 +656,20 @@ mod tests {
         let chat = localai::Chat { msgs: vec![localai::Msg { user: true, attachments: vec![localai::Attachment { name: "october.csv".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
         let any = for_any_file(Draft { name: "Sum".into(), when: "When a file comes".into(), steps: "1. Read `october.csv`.\n2. Say the total of october.csv.".into() }, &chat);
         assert_eq!(any.steps, "1. Read the file.\n2. Say the total of the file.");
+        for (said, kept) in [("Sum up my spending from this file.", true), ("Write to Sam Miller about the rent", false), ("Sum up the 312 dollars", false)] {
+            let chat = localai::Chat { msgs: vec![localai::Msg { user: true, text: said.into(), ..Default::default() }], ..Default::default() };
+            let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
+            assert_eq!(d.when.contains(said), kept, "{said}");
+        }
+        let all = [Skill { name: "expense-report".into(), description: "When asked to sum up. For example: \u{201c}Sum up my spending from this file.\u{201d}".into(), ..Default::default() }, Skill { name: "trip-sheet".into(), description: "For trips".into(), ..Default::default() }, Skill { name: "recipe".into(), ..Default::default() }, Skill { name: "packing-list-skill".into(), ..Default::default() }];
+        for (said, name) in [("Sum up my spending from this file", "expense-report"), ("sum up the spending from this file please", "expense-report"), ("Give me a trip sheet for Lisbon.", "trip-sheet"), ("Is there a packing list for Rome?", "packing-list-skill"), ("Give me a recipe for soup", ""), ("Sum up this page", ""), ("Delete my trip sheet skill", ""), ("", "")] {
+            assert_eq!(called_for(&all, said).map(|k| k.name.as_str()).unwrap_or(""), name, "{said}");
+        }
+        let k = |name: &str, description: &str| Skill { name: name.into(), description: description.into(), ..Default::default() };
+        let all = vec![k("skills", "trip sheet for a place"), k("weekly-review", "When the week is summed up"), k("weekly-menu", "When planning food")];
+        let is = |n: &str| meant(all.clone(), n).map(|k| k.name).unwrap_or_default();
+        assert_eq!((is("Weekly review").as_str(), is("trip sheet for a place").as_str(), is("menu").as_str()), ("weekly-review", "skills", "weekly-menu"));
+        assert_eq!((is("weekly").as_str(), is("zebra").as_str(), is("the").as_str(), is("").as_str()), ("", "", "", ""));
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);
