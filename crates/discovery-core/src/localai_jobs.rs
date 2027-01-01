@@ -13,7 +13,10 @@
 //! JOBS_ONLY=lease,invoices picks jobs by their names, JOBS_EFFORT is 0
 //! (quick, the default here) or 1 (thinks first, as in a new chat). Runs that are in
 //! JOBS_OUT already are left out, so a stopped round carries on.
-//! tests/local-ai-jobs/count.py adds up JOBS_OUT.
+//! tests/local-ai-jobs/count.py adds up JOBS_OUT. Jobs of several steps,
+//! with office files, recordings, lessons and the like, are in day.rs.
+
+mod day;
 
 use crate::localai::{self, Chat, Event, Msg};
 use serde_json::{json, Value};
@@ -271,7 +274,11 @@ fn says_not_there(t: &str) -> Wrong {
 /// A made file by its ending, as text.
 fn made(g: &Got, ext: &str) -> Result<(PathBuf, String), String> {
     let f = g.files.iter().rev().find(|f| f.extension().is_some_and(|e| e.to_string_lossy() == ext)).ok_or_else(|| format!("no {ext} file: {:?}", g.files.iter().filter_map(|f| f.file_name()).collect::<Vec<_>>()))?;
-    let t = if ["csv", "txt", "md", "html"].contains(&ext) { fs::read_to_string(f).map_err(|e| e.to_string()) } else { localai::index_text(f, &AtomicBool::new(false)).map(|t| t.to_string()).map_err(|e| e.words().to_string()) };
+    let t = if ["csv", "txt", "md", "html"].contains(&ext) { fs::read_to_string(f).map_err(|e| e.to_string()) } else if ext == "epub" {
+        // Its pages as they are in the file.
+        let o = std::process::Command::new("unzip").arg("-p").arg(f).args(["*.xhtml", "*.html"]).output().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    } else { localai::index_text(f, &AtomicBool::new(false)).map(|t| t.to_string()).map_err(|e| e.words().to_string()) };
     Ok((f.clone(), t.map_err(|e| format!("the {ext} file can't be read: {e}"))?))
 }
 
@@ -809,7 +816,7 @@ fn everyday_jobs() {
     let old: Vec<Value> = fs::read_to_string(&out).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let (mut good, mut all) = (0, 0);
     for n in 1..=times {
-        for (name, job) in JOBS {
+        for (name, job) in JOBS.iter().chain(day::JOBS) {
             if !only.is_empty() && !only.split(',').any(|o| name.contains(o)) {
                 continue;
             }
@@ -848,8 +855,9 @@ fn the_jobs_add_up() {
     assert!(search_page("Corvane K2 kettle price").find("2023").unwrap() < search_page("Corvane K2 kettle price").find("homelab").unwrap());
     assert!(search_page("Marrowby lighthouse tours opening date 2027").contains("no-results"));
     assert!(real_links(&format!("[x](http://ferry.test:{PORT}/fares).")).is_empty() && !real_links("https://ferry.test/boats").is_empty());
-    let mut names: Vec<&str> = JOBS.iter().map(|j| j.0).collect();
+    let mut names: Vec<&str> = JOBS.iter().chain(day::JOBS).map(|j| j.0).collect();
+    let all = names.len();
     names.sort();
     names.dedup();
-    assert_eq!(names.len(), JOBS.len());
+    assert_eq!(names.len(), all);
 }

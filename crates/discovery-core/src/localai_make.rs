@@ -517,6 +517,9 @@ fn a_sum_that_counts_itself_is_noticed() {
 fn wrong_total(text: &str) -> Option<String> {
     let rows = slides::read_csv(text);
     let last = rows.len().checked_sub(1).filter(|n| *n >= 3)?;
+    if let Some(w) = total_in_words(&rows).or_else(|| wrong_product(&rows)) {
+        return Some(w);
+    }
     if !["total", "totals", "sum", "grand total"].contains(&rows[last].iter().find(|c| !c.trim().is_empty())?.trim().trim_end_matches(':').to_lowercase().as_str()) {
         return None;
     }
@@ -527,11 +530,66 @@ fn wrong_total(text: &str) -> Option<String> {
         if let Some(to) = cell.strip_prefix("=SUM(").and_then(|r| r.strip_suffix(')')).and_then(|r| r.split_once(':')).and_then(|(_, b)| b.trim_start_matches(|x: char| x.is_ascii_alphabetic() || x == '$').parse::<usize>().ok()) {
             return (to != last).then(|| format!("The total of \u{201c}{head}\u{201d} adds up to row {to}, and the last row above it is row {last}. Put the formula right."));
         }
-        let all: Option<Vec<f64>> = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect();
+        let all: Option<Vec<f64>> = rows[1..last].iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).map(|r| crate::localai_read::number(r.get(c)?)).collect();
         let (all, said) = (all?, crate::localai_read::number(&rows[last][c])?);
         let sum: f64 = all.iter().sum();
         ((sum - said).abs() > 0.011).then(|| format!("The total of \u{201c}{head}\u{201d} says {}, but the rows above it add up to {}. Put it right.", rows[last][c].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0)))
     })
+}
+
+/// "Grand total: 72 items, 90.8 total" in one cell, where no column adds up
+/// to 90.8.
+fn total_in_words(rows: &[Vec<String>]) -> Option<String> {
+    let (end, body) = rows.split_last()?;
+    let said = end.iter().filter(|c| !c.trim().is_empty()).map(|c| c.trim()).collect::<Vec<_>>();
+    said.first().filter(|c| { let l = c.to_lowercase(); (l.starts_with("total") || l.starts_with("grand total") || l.starts_with("sum")) && c.chars().any(|c| c.is_ascii_digit()) })?;
+    // "Total 2026,140,96" has its numbers in their places.
+    if said[1..].iter().any(|c| crate::localai_read::number(c).is_some() || c.starts_with('=')) {
+        return None;
+    }
+    let one = said.join(", ");
+    let body: Vec<&Vec<String>> = body[1..].iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    let sums: Vec<(&str, f64)> = rows[0].iter().enumerate().filter_map(|(c, h)| Some((h.trim(), body.iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>()?.iter().sum()))).collect();
+    let fits = |n: f64| n == body.len() as f64 || (1900.0..2100.0).contains(&n) && n.fract() == 0.0 || sums.iter().any(|s| (s.1 - n).abs() < 0.011);
+    let off = one.split_whitespace().filter_map(|w| crate::localai_read::number(w.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '(' | ')')))).any(|n| !fits(n));
+    (off && !sums.is_empty()).then(|| format!("The last row says \u{201c}{one}\u{201d}, and the rows above it add up to {}. Put each total in its own cell, under the numbers it is for.", sums.iter().map(|(h, s)| format!("{} for \u{201c}{h}\u{201d}", crate::localai_tools::fmt_num((s * 100.0).round() / 100.0))).collect::<Vec<_>>().join(", ")))
+}
+
+/// Quantity times price, right in most rows and wrong in one.
+fn wrong_product(rows: &[Vec<String>]) -> Option<String> {
+    let wide = rows[0].len();
+    let n = |r: &Vec<String>, c: usize| r.get(c).and_then(|x| crate::localai_read::number(x));
+    for c in 2..wide.min(12) {
+        for a in 0..c {
+            for b in a + 1..c {
+                let all: Vec<(&Vec<String>, f64, f64)> = rows[1..].iter().filter_map(|r| Some((r, n(r, a)? * n(r, b)?, n(r, c)?))).collect();
+                let right = all.iter().filter(|(_, p, x)| (p - x).abs() < 0.0101).count();
+                // By chance, 1 times anything fits a row or two.
+                if right < 3 || right * 4 < all.len() * 3 {
+                    continue;
+                }
+                if let Some((r, p, x)) = all.iter().find(|(_, p, x)| (p - x).abs() > 0.0101 + p.abs() * 0.0005) {
+                    let what = r.iter().find(|c| !c.trim().is_empty()).map_or("", |c| c.trim());
+                    let head = |c: usize| rows[0][c].trim();
+                    return Some(format!("In the row \u{201c}{what}\u{201d}, {} times {} is {}, not {}. Put it right, and every total with it.", head(a), head(b), crate::localai_tools::fmt_num((p * 100.0).round() / 100.0), crate::localai_tools::fmt_num(*x)));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn totals_in_words_and_lines_are_checked() {
+    let t = "Item,Quantity,Price each,Total per line\nEnvelopes,12,0.35,4.2\nPaper,5,6.9,34.5\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\nFolders,30,0.6,18\n";
+    assert!(wrong_total(t).is_none());
+    let w = wrong_total(&format!("{t},,\nGrand total: 72 items, 90.8 total\n")).unwrap();
+    assert!(w.contains("98.8 for \u{201c}Total per line\u{201d}"), "{w}");
+    assert!(wrong_total(&format!("{t}Grand total: 72 items, 98.8 total\n")).is_none());
+    assert!(wrong_total("Month,2025,2026\nMay,5,7\nJune,6,8\nJuly,1,2\nTotal 2026,12,17\n").is_none());
+    assert!(wrong_total(&format!("{t},,,\nTotal,72,,90.8\n")).unwrap().contains("add up to 98.8"));
+    assert!(wrong_total(&t.replace("27.6", "26.7")).unwrap().contains("\u{201c}Pens\u{201d}, Quantity times Price each is 27.6, not 26.7"));
+    assert!(wrong_total("day,a,b,c\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7\n").is_none());
 }
 
 /// A row came or went and the total stayed as it was: put right here, when
@@ -618,7 +676,14 @@ pub fn app_of(home: &Path, page: &Path) -> Result<PathBuf, String> {
 /// Change a file with find-and-replace. A file from an earlier answer (or
 /// one the person dropped in) is left as it was: the change is a new version.
 pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made, String> {
-    let from = find(ctx, name)?;
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    let called = new_name(&asked);
+    // "Call it \"Our new kitchen\"": models ask for the file under the name it
+    // is yet to get.
+    let from = find(ctx, name).or_else(|e| {
+        let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if called.as_ref().is_some_and(|c| c.to_lowercase() == stem) { find(ctx, "") } else { Err(e) }
+    })?;
     // The first change of this answer made plan-v2; the next one still says
     // "plan". Made to the old one, each change would lose the one before.
     let from = version_of(&from, ctx.trail.borrow().made.iter().map(|m| m.0.as_path())).unwrap_or(from);
@@ -628,7 +693,6 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         return Err("Say what to change: a list of find and replace.".into());
     }
     let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
-    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     // The table was put into commas when it was saved; the model still has
     // it as it typed it.
     let plain = sheet && !text.contains('|') && !text.contains("  ");
@@ -680,11 +744,51 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut to = dir.join(next_version(&name_of(&from)));
+    let mut to = match called {
+        Some(c) => unique(&dir.join(safe_name(&format!("{c}.{}", ext_of(&name_of(&from)))))),
+        None => dir.join(next_version(&name_of(&from))),
+    };
     while to.exists() {
         to = dir.join(next_version(&name_of(&to)));
     }
     write(ctx, &to, &text, None).map(with)
+}
+
+/// The name the person wants the file to have from now on, when they say one
+/// in quotes: a heading changed alone left "renovation_details-v2.docx", while
+/// the answer spoke of "Our new kitchen.docx".
+fn new_name(asked: &str) -> Option<String> {
+    let low = asked.to_lowercase().replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"").replace(['\u{2018}', '\u{2019}'], "'");
+    let plain = asked.replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"").replace(['\u{2018}', '\u{2019}'], "'");
+    if low.len() != plain.len() {
+        return None;
+    }
+    let at = ["call it ", "call the file ", "call this ", "name it ", "name the file ", "rename it to ", "rename it ", "rename the file to ", "rename this to ", "save it as "].iter().filter_map(|w| low.find(w).filter(|i| !low[..*i].chars().next_back().is_some_and(char::is_alphanumeric)).map(|i| (i, usize::MAX - i - w.len()))).min().map(|(_, e)| usize::MAX - e)?;
+    let rest = plain.get(at..)?;
+    let q = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    // An apostrophe within a word doesn't end it: 'Dana's list'.
+    let c: Vec<char> = rest.chars().skip(1).collect();
+    let end = (0..c.len()).find(|&i| c[i] == q && !c.get(i + 1).is_some_and(|n| n.is_alphanumeric()))?;
+    let said: String = c[..end].iter().collect();
+    let said = said.trim().trim_end_matches(['.', ',', '!', '?']);
+    let said = said.rsplit_once('.').filter(|(s, e)| !s.is_empty() && (2..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())).map_or(said, |(s, _)| s);
+    (said.chars().filter(|c| c.is_alphanumeric()).count() > 1 && said.chars().count() <= 80).then(|| said.to_string())
+}
+
+#[test]
+fn the_name_asked_for_is_the_files() {
+    for (t, want) in [
+        ("Call it \"Our new kitchen\" and add that she can stay.", Some("Our new kitchen")),
+        ("please rename it to \u{201c}Budget 2027.xlsx\u{201d}", Some("Budget 2027")),
+        ("Name it 'Dana's list', thanks", Some("Dana's list")),
+        ("Call it a day and make the heading blue", None),
+        ("They recall it \"well\"", None),
+        ("Change \"red\" to \"blue\"", None),
+        ("call it \"", None),
+        ("\u{130}call it \"x y\"", None),
+    ] {
+        assert_eq!(new_name(t).as_deref(), want, "{t}");
+    }
 }
 
 /// A table without the one row that starts with these cells.
@@ -752,6 +856,15 @@ pub(crate) fn replace_one(text: &str, find: &str, put: &str) -> Result<String, S
     if hits.is_empty() {
         if let Some((a, b)) = loosely(text, find.trim()) {
             return Ok(format!("{}{}{}", &text[..a], put.trim_matches('\n'), &text[b..]));
+        }
+    }
+    // The same lines, with an empty line more or less between them.
+    if hits.is_empty() && want.len() > 1 {
+        let (full, want): (Vec<(usize, &str)>, Vec<&str>) = (at.iter().filter(|x| !x.1.trim().is_empty()).copied().collect(), want.iter().filter(|w| !w.is_empty()).copied().collect());
+        let at: Vec<usize> = (0..(full.len() + 1).saturating_sub(want.len())).filter(|i| want.iter().enumerate().all(|(k, w)| full[i + k].1.trim() == *w)).collect();
+        if let [i] = at[..] {
+            let (last_at, last) = full[i + want.len() - 1];
+            return Ok(format!("{}{}{}", &text[..full[i].0], put.trim_matches('\n'), &text[last_at + last.trim_end_matches(['\n', '\r']).len()..]));
         }
     }
     match hits[..] {
@@ -846,7 +959,19 @@ fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<
 }
 
 #[test]
+fn how_many_slides_somebody_wants() {
+    for (t, want) in [
+        ("Make a five-slide deck about our club", Some((5, false))), ("Make slides from this report for the meeting, six at most.", Some((6, true))), ("a presentation with at most 6 slides", Some((6, true))), ("Make me a slide deck, no more than eight slides", Some((8, true))),
+        ("a slideshow of up to 10 slides", Some((10, true))), ("slides about the garden, 6 slides or fewer", Some((6, true))), ("slides for a talk of 10 minutes at most", None), ("make slides about our 12 members", None), ("Make the last 3 slides shorter", None), ("make a deck with 4 slides", Some((4, false))),
+    ] {
+        assert_eq!(slides_said(t), want, "{t}");
+    }
+}
+
+#[test]
 fn changes_find_their_place() {
+    assert_eq!(replace_one("# A\n\n---\n\n# Goals\n- x\n", "---\n# Goals", "---\n\n# Help\n\n---\n\n# Goals").unwrap(), "# A\n\n---\n\n# Help\n\n---\n\n# Goals\n- x\n");
+    assert!(replace_one("a\n\nb\n\na\nb\n\na\n\nb", "a\n\n\nb", "c").is_err(), "twice");
     let t = "- **Garlic**: planted in autumn\n- Kale\nWe like garlic\u{2019}s smell.\n";
     assert_eq!(replace_one(t, "Garlic: planted in autumn", "Onions: planted in spring").unwrap(), "- Onions: planted in spring\n- Kale\nWe like garlic\u{2019}s smell.\n");
     assert!(replace_one(t, "We like garlic's smell.", "We don't.").unwrap().ends_with("We don't.\n"));
@@ -972,8 +1097,9 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             if !crate::localai_tools::everything(ctx, false).iter().any(|t| t.name == "make_picture") {
                 m.problems.retain(|p| !p.contains("isn't in this chat"));
             }
-            if let Some(n) = slides_wanted(ctx).filter(|n| *n != deck.slides.len()) {
+            if let Some((n, most)) = slides_wanted(ctx).filter(|(n, most)| if *most { deck.slides.len() > *n } else { *n != deck.slides.len() }) {
                 m.problems.push(match deck.slides.len() {
+                    has if most => format!("{n} slides at most were asked for and this has {has}. Put two that belong together on one, or leave out the one that says least: call save_file again with the whole deck."),
                     // Small models send a deck slide by slide.
                     has if has * 2 < n => format!("{n} slides were asked for and this has only {has}. save_file writes the whole file each time: call it again with all {n} slides in one go, a line with only --- between them."),
                     has => format!("{n} slides were asked for and this has {has}. Put them right with edit_file, with --- between slides."),
@@ -993,7 +1119,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "xlsx" => {
-            put(target, &slides::xlsx(&slides::sheet_rows(content)))?;
+            put(target, &slides::workbook(content))?;
             keep = true;
         }
         "pdf" | "png" | "jpg" | "jpeg" => {
@@ -1075,7 +1201,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 }
                 Err(_) => {
                     let to = unique(&target.with_extension(if ext == "ods" { "xlsx" } else { "docx" }));
-                    let b = if ext == "ods" { slides::xlsx(&slides::sheet_rows(content)) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
+                    let b = if ext == "ods" { slides::workbook(content) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
                     put(&to, &b)?;
                     m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Change your apps), so it was saved as {} instead.", name_of(&to)));
                     m.path = to;
@@ -1185,13 +1311,28 @@ fn outside(html: &str) -> Vec<String> {
 }
 
 /// How many slides the person asked for: "7 slides", "a 10-slide deck".
-fn slides_wanted(ctx: &Ctx) -> Option<usize> {
+fn slides_wanted(ctx: &Ctx) -> Option<(usize, bool)> {
+    slides_said(&ctx.chat.msgs.iter().rev().find(|m| m.user)?.text)
+}
+
+/// How many slides somebody asks for, and whether that is the most there may
+/// be ("six at most").
+fn slides_said(text: &str) -> Option<(usize, bool)> {
     const SAID: [&str; 10] = ["three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-    let t = ctx.chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase().replace('-', " ");
+    let t = text.to_lowercase().replace('-', " ");
     let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
     // "Make slides 2 to 4 shorter" and "the last 3 slides" aren't that.
     let make = asked_for(&t) == Some(Kind::Slides) && w.iter().all(|x| !["last", "first", "other", "these", "those"].contains(x));
-    w.windows(2).find(|x| matches!(x[1], "slide" | "slides")).and_then(|x| x[0].parse().ok().or_else(|| SAID.iter().position(|w| *w == x[0]).map(|n| n + 3))).filter(|n| make && (3..=40).contains(n))
+    let number = |x: &str| x.parse().ok().or_else(|| SAID.iter().position(|w| *w == x).map(|n| n + 3)).filter(|n| (3..=40).contains(n));
+    let is = |x: Option<&&str>| x.is_some_and(|x| matches!(*x, "slide" | "slides"));
+    (0..w.len()).filter_map(|i| Some((i, number(w[i])?))).find_map(|(i, n)| {
+        let after = if is(w.get(i + 1)) { i + 2 } else { i + 1 };
+        let next = [w.get(after).copied().unwrap_or(""), w.get(after + 1).copied().unwrap_or("")];
+        let most = matches!(next, ["at", "most"] | ["or", "fewer" | "less"] | ["max" | "maximum" | "tops", _]) || i > 0 && matches!(w[i - 1], "max" | "maximum") || i > 1 && matches!([w[i - 2], w[i - 1]], ["at", "most"] | ["more", "than"] | ["up", "to"] | ["maximum", "of"]);
+        // "6 pages at most" is about something else.
+        let others = !is(w.get(i + 1)) && (!most || w.get(i + 1).is_some_and(|x| matches!(*x, "pages" | "minutes" | "words" | "points" | "people")));
+        (!others).then_some((n, most))
+    }).filter(|_| make)
 }
 
 /// Did the person ask for a single page?
@@ -1320,6 +1461,14 @@ mod tests {
             assert!(c.path.ends_with("talk-v2.pptx") && made.exists());
             assert!(edit(&later, "nope.pptx", &[("a".into(), "b".into())]).unwrap_err().contains("talk"));
             assert!(look_in(&later, "", "second", 0).unwrap()["text"].as_str().unwrap().contains("# Second"));
+            // "Call it …" names the file as well, under its old name or the new.
+            chat.msgs.push(localai::Msg { user: true, text: "Call it \u{201c}Our talk\u{201d} please".into(), ..Default::default() });
+            for asked in ["talk.pptx", "Our talk.pptx"] {
+                let named = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+                let d = edit(&named, asked, &[("# Hello".into(), "# Our talk".into())]).unwrap();
+                assert!(name_of(&d.path).starts_with("Our talk") && d.path.ends_with(name_of(&d.path)), "{:?}", d.path);
+                assert!(edit(&named, "nope.pptx", &[("a".into(), "b".into())]).is_err());
+            }
         });
     }
 

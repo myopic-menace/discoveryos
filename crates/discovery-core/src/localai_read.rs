@@ -344,6 +344,234 @@ pub fn number(cell: &str) -> Option<f64> {
 /// what it names ("Halden", "in October") are added up first. None when it
 /// isn't plainly a table.
 pub fn sums(t: &str, ask: &str) -> Option<String> {
+    // A workbook with several sheets: each on its own.
+    if t.starts_with(crate::office::SHEET) {
+        let all: Vec<String> = format!("\n{t}").split(&format!("\n{}", crate::office::SHEET)).skip(1).filter_map(|s| {
+            let (name, rows) = s.split_once('\n')?;
+            Some(format!("Sheet {}: {}", name.trim(), sums_of(rows, ask)?))
+        }).take(4).collect();
+        return (!all.is_empty()).then(|| all.join("\n"));
+    }
+    sums_of(t, ask)
+}
+
+/// The same for the tables inside a document or a page, as office.rs and
+/// library.rs write them: each row on a line of its own that starts with a
+/// bar. At most three, of those that add up to something.
+pub fn sums_inside(t: &str, ask: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut table = String::new();
+    for l in t.lines().chain([""]) {
+        if let Some(r) = l.trim().strip_prefix('|') {
+            let cells: Vec<String> = r.strip_suffix('|').unwrap_or(r).split('|').map(|c| c.replace(['\t', '"'], " ").trim().to_string()).collect();
+            // The line of dashes under a head written in Markdown.
+            if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|c| "-: ".contains(c))) {
+                table.push_str(&format!("{}\n", cells.join("\t")));
+            }
+            continue;
+        }
+        if !table.is_empty() {
+            let name = table.lines().next().unwrap_or("").split('\t').find(|c| !c.is_empty()).unwrap_or("").to_string();
+            out.extend(sums_of(&table, ask).map(|s| format!("The table that starts with {name}: {s}")));
+            table.clear();
+            if out.len() == 3 {
+                break;
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// The sums of a file by its name: a table, or the tables in a document.
+pub fn worked_out(name: &str, t: &str, ask: &str) -> Option<String> {
+    if is_table(name) {
+        return sums(t, ask);
+    }
+    sums_inside(t, ask).or_else(|| if name.to_lowercase().ends_with(".pdf") { sums_inside(&by_place(t)?, ask) } else { None })
+}
+
+/// The tables of a PDF, where only the place on the line says which column
+/// a number is in (a bank statement: paid out, paid in, balance), as rows
+/// with bars. A table that isn't plain in every row is left out whole: sums
+/// that miss a row are worse than none.
+fn by_place(t: &str) -> Option<String> {
+    type Cell = (usize, usize, String);
+    let cells = |l: &str| -> Vec<Cell> {
+        let c: Vec<char> = l.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        let (mut out, mut i): (Vec<Cell>, usize) = (Vec::new(), 0);
+        while i < c.len() {
+            if c[i] == ' ' {
+                i += 1;
+                continue;
+            }
+            let from = i;
+            while i < c.len() && !(c[i] == ' ' && c.get(i + 1).is_none_or(|n| *n == ' ')) {
+                i += 1;
+            }
+            out.push((from, i, c[from..i].iter().collect()));
+        }
+        out
+    };
+    // "Rent 840.00" in one cell: two columns ran into each other.
+    let ran_in = |x: &str| x.split_once(' ').is_some() && x.rsplit(' ').next().is_some_and(|w| number(w).is_some() && w.len() > 3 && matches!(w.as_bytes()[w.len() - 3], b'.' | b','));
+    let aside = |x: &str| ["total", "subtotal", "sum", "opening", "closing", "balance", "brought", "carried", "start", "end"].contains(&x.to_lowercase().split(|c: char| !c.is_alphanumeric()).next().unwrap_or(""));
+    let mut tables: Vec<String> = Vec::new();
+    let mut head: Vec<Cell> = Vec::new();
+    let (mut rows, mut ends, mut sound): (Vec<Vec<String>>, Vec<Vec<(usize, usize)>>, bool) = (Vec::new(), Vec::new(), true);
+    let close = |head: &[Cell], rows: &mut Vec<Vec<String>>, ends: &mut Vec<Vec<(usize, usize)>>, sound: bool, tables: &mut Vec<String>| {
+        // Numbers of one column stand under each other, by their end or start.
+        let even = |v: &mut dyn Iterator<Item = usize>| { let v: Vec<usize> = v.collect(); v.iter().max().zip(v.iter().min()).is_none_or(|(a, b)| a - b <= 2) };
+        let straight = ends.iter().all(|e| even(&mut e.iter().map(|x| x.1)) || even(&mut e.iter().map(|x| x.0)));
+        if sound && straight && rows.len() > 3 {
+            let bar = |r: &[String]| format!("|{}|\n", r.iter().map(|c| c.replace('|', "/")).collect::<Vec<_>>().join("|"));
+            tables.push(bar(&head.iter().map(|c| c.2.clone()).collect::<Vec<_>>()) + &rows.iter().map(|r| bar(r)).collect::<String>());
+        }
+        rows.clear();
+        ends.clear();
+    };
+    for l in t.lines().take(20_000) {
+        let c = cells(l);
+        let any = c.iter().any(|x| number(&x.2).is_some());
+        if c.len() < 2 && !any {
+            sound &= head.is_empty() || !c.iter().any(|x| ran_in(&x.2));
+            continue;
+        }
+        if !any {
+            // The same head again at the top of the next page.
+            if c.len() == head.len() && c.iter().zip(&head).all(|(a, b)| a.2 == b.2) {
+                head = c;
+                continue;
+            }
+            if c.len() > 2 && c.iter().all(|x| x.2.chars().any(char::is_alphabetic) && !x.2.chars().any(|c| c.is_ascii_digit())) {
+                close(&head, &mut rows, &mut ends, sound, &mut tables);
+                (ends, head, sound) = (vec![Vec::new(); c.len()], c, true);
+                continue;
+            }
+        }
+        if head.is_empty() || c.iter().any(|x| ran_in(&x.2)) {
+            sound = false;
+            continue;
+        }
+        if aside(&c[0].2) && c.len() < head.len() {
+            continue;
+        }
+        let mut row = vec![String::new(); head.len()];
+        let mut last = None;
+        for (from, to, text) in c {
+            let shared = |h: &Cell| to.min(h.1) as i64 - from.max(h.0) as i64;
+            let Some(at) = (0..head.len()).max_by_key(|&i| shared(&head[i])) else { break };
+            // Beside every head, or under two of them: not plain which.
+            let two = (0..head.len()).filter(|&i| shared(&head[i]) > 0).count() > 1;
+            if last.is_some_and(|l| at <= l) || two || shared(&head[at]) < -3 {
+                sound = false;
+                break;
+            }
+            if number(&text).is_some() {
+                if ends.len() != head.len() {
+                    ends = vec![Vec::new(); head.len()];
+                }
+                ends[at].push((from, to));
+            }
+            (row[at], last) = (text, Some(at));
+        }
+        rows.push(row);
+    }
+    close(&head, &mut rows, &mut ends, sound, &mut tables);
+    (!tables.is_empty()).then(|| tables.join("\n"))
+}
+
+#[test]
+fn a_statement_as_a_pdf_adds_up() {
+    let page = "Account statement, December 2026\nOpening balance 1200.00\n\nDate         Description            Paid out   Paid in   Balance\n1 Dec        Rent Hillside Homes     840.00               360.00\n2 Dec        Green Grocer              43.15              316.85\n4 Dec        Salary Northwind Ltd              2315.50   2632.35\n5 Dec        Bakery Lindt               8.75             2623.60\n             card 1234\n9 Dec        Refund Shoe Barn                    49.99   2673.59\n\u{c}Date         Description            Paid out   Paid in   Balance\n10 Dec       Green Grocer              29.90             2643.69\nClosing balance                                         2643.69\nPage 1 of 1\n";
+    let s = worked_out("s.pdf", page, "how much went to Green Grocer?").unwrap();
+    for w in ["6 rows", "Paid out (only 4 of the rows have one): sum 921.8,", "Paid in (only 2 of the rows have one): sum 2365.49", "Green Grocer): 2 rows, sum of Paid out 73.05"] {
+        assert!(s.contains(w), "{w} in {s}");
+    }
+    assert!(worked_out("s.txt", page, "").is_none());
+    // A row that isn't plain: nothing is said at all.
+    for (a, b) in [("Bakery Lindt               8.75 ", "Bakery Lindt and its cafe 8.75 "), ("2 Dec        Green Grocer              43.15              316.85", "2 Dec        Green Grocer                     43.15       316.85")] {
+        let odd = page.replace(a, b);
+        assert!(odd != page && worked_out("s.pdf", &odd, "").is_none(), "{b}");
+    }
+    assert!(by_place("Some words here.\nAnd more, 12.50 in all.\n\n").is_none());
+}
+
+/// The days and the money of a column, written one way, when every cell in it
+/// plainly is one: a bank's list has "03/14/2026" and "-$43.15", or "14.03.2026"
+/// and "-1.043,15".
+fn one_way(rows: &mut [Vec<String>], c: usize) {
+    let full: Vec<String> = rows.iter().filter_map(|r| r.get(c)).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if full.is_empty() {
+        return;
+    }
+    let mut set = |f: &dyn Fn(&str) -> Option<String>| {
+        if full.iter().all(|x| f(x).is_some()) {
+            for x in rows.iter_mut().filter_map(|r| r.get_mut(c)).filter(|x| !x.trim().is_empty()) {
+                *x = f(x.trim()).unwrap_or_default();
+            }
+        }
+    };
+    // "03/14/2026": which comes first shows in a day past the twelfth.
+    let parts = |x: &str| -> Option<(u32, u32, u32)> {
+        let day = x.split(' ').next()?;
+        let p: Vec<&str> = day.split(['/', '.', '-']).collect();
+        let n: Vec<u32> = p.iter().filter_map(|p| p.parse().ok()).collect();
+        (p.len() == 3 && n.len() == 3 && p[2].len() == 4 && p[0].len() <= 2 && p[1].len() <= 2 && (1..=31).contains(&n[0]) && (1..=31).contains(&n[1])).then(|| (n[0], n[1], n[2]))
+    };
+    if let Some(all) = full.iter().map(|x| parts(x)).collect::<Option<Vec<_>>>() {
+        let (day_first, month_first) = (all.iter().any(|d| d.0 > 12), all.iter().any(|d| d.1 > 12));
+        if day_first != month_first {
+            set(&|x| parts(x).map(|(a, b, y)| if day_first { format!("{y}-{b:02}-{a:02}") } else { format!("{y}-{a:02}-{b:02}") }));
+        }
+        return;
+    }
+    if full.iter().all(|x| number(x).is_some()) {
+        return;
+    }
+    let bare = |x: &str| -> Option<(bool, String)> {
+        let x = x.replace(['\u{a0}', '\u{202f}'], " ").replace('\u{2212}', "-");
+        let (x, owed) = match x.strip_prefix('(').and_then(|x| x.strip_suffix(')')) { Some(x) => (x.to_string(), true), None => (x, false) };
+        let low = |c: char| matches!(c, '$' | '\u{20ac}' | '\u{a3}' | ' ');
+        let x = x.trim_matches(low);
+        let (x, minus) = match x.strip_prefix('-').or_else(|| x.strip_suffix('-')) { Some(x) => (x, true), None => (x.strip_prefix('+').unwrap_or(x), false) };
+        let x = x.trim_matches(low);
+        (x.starts_with(|c: char| c.is_ascii_digit()) && x.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))).then(|| (owed || minus, x.to_string()))
+    };
+    let signed = |minus: bool, x: f64| format!("{}{x}", if minus { "-" } else { "" });
+    set(&|x| bare(x).and_then(|(m, x)| Some(signed(m, number(&x)?))));
+    // A comma for the cents, in every cell.
+    set(&|x| {
+        let (m, x) = bare(x)?;
+        let (whole, cents) = x.rsplit_once(',')?;
+        let plain = cents.len() == 2 && !whole.contains(',') && whole.split('.').skip(1).all(|p| p.len() == 3);
+        plain.then(|| format!("{}.{cents}", whole.replace('.', "")).parse().ok()).flatten().map(|x| signed(m, x))
+    });
+}
+
+#[test]
+fn a_banks_own_list_adds_up() {
+    let us = "Date,Description,Amount\n03/14/2026,Grocer,-$43.15\n03/20/2026,Salary,\"$2,315.50\"\n04/02/2026,Grocer,-$10.00\n04/03/2026,Books,-$5.25\n";
+    let s = sums(us, "How much did I spend in March?").unwrap();
+    for w in ["Date in month 03): 2 rows, sum of Amount 2272.35", "Amount below zero: 3 rows, sum -58.4; above zero: 1 rows, sum 2315.5", "2026-04"] {
+        assert!(s.contains(w), "{w} in {s}");
+    }
+    let eu = "Datum;Text;Betrag\n14.03.2026;Markt;-1.043,15\n02.04.2026;Lohn;2.315,50\n03.04.2026;Markt;-10,00\n05.04.2026;Buch;-5,25\n";
+    let s = sums(eu, "").unwrap();
+    assert!(s.contains("Betrag: sum 1257.1") && s.contains("2026-03 -1043.15"), "{s}");
+    // No day past the twelfth: nobody knows which is the month.
+    assert!(!sums("Date,Amount\n03/04/2026,1\n03/05/2026,2\n03/06/2026,3\n03/07/2026,4\n", "").unwrap().contains("month"));
+    let mut odd = vec![vec!["(5.00)".to_string()], vec!["7".into()], vec!["".into()]];
+    one_way(&mut odd, 0);
+    assert_eq!(odd, [["-5"], ["7"], [""]]);
+    let mut words = vec![vec!["3,50".to_string()], vec!["n/a".into()]];
+    one_way(&mut words, 0);
+    assert_eq!(words, [["3,50"], ["n/a"]]);
+}
+
+/// How the sums of just the rows a question is about begin.
+pub const NAMED: &str = "Rows this question names";
+
+fn sums_of(t: &str, ask: &str) -> Option<String> {
     const MOST: usize = 2_000;
     let head = t.lines().find(|l| !l.trim().is_empty())?;
     let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
@@ -355,7 +583,10 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
     }
     let is_total = |r: &Vec<String>| r.iter().find(|c| !c.trim().is_empty()).is_some_and(|c| ["total", "sum", "grand total", "subtotal"].contains(&c.trim().trim_end_matches(':').to_lowercase().as_str()));
     let own_total = rows[1..].iter().any(is_total);
-    let rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    let mut rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    for c in 0..names.len() {
+        one_way(&mut rows, c);
+    }
     let n = rows.len();
     if n < 4 || rows.iter().filter(|r| r.len() == names.len()).count() * 10 < n * 9 {
         return None;
@@ -392,7 +623,14 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
     for &c in numbers.iter().take(5) {
         let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
         let sum: f64 = all.iter().sum();
-        parts.push(format!("{}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+        let filled = if all.len() < n { format!(" (only {} of the rows have one)", all.len()) } else { String::new() };
+        parts.push(format!("{}{filled}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+        // A bank's list: what went out and what came in are in one column.
+        let out: Vec<f64> = all.iter().copied().filter(|x| *x < 0.0).collect();
+        if !out.is_empty() && out.len() < all.len() {
+            let gone: f64 = out.iter().sum();
+            parts.push(format!("{} below zero: {} rows, sum {}; above zero: {} rows, sum {}", names[c], out.len(), show(gone), all.iter().filter(|x| **x > 0.0).count(), show(sum - gone)));
+        }
     }
     // The rows the question is about.
     let said = format!(" {} ", ask.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
@@ -406,16 +644,29 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
         let v: BTreeSet<String> = rows.iter().map(|r| cell(r, c)).filter(|x| named(x)).collect();
         (!v.is_empty() && v.len() <= 4).then(|| (c, v.into_iter().collect()))
     }).collect();
-    if let Some(d) = days.first().filter(|_| !months.is_empty()) {
+    // "Without the rent": its rows go out, and the sum is of all the others.
+    let out_now = |x: &str| {
+        let x = x.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        ["without", "except", "except for", "excluding", "not counting", "apart from", "leave out", "leaving out", "ignore", "ignoring", "minus", "other than", "not including"].iter().any(|w| ["", "the ", "my ", "our ", "any "].iter().any(|a| said.contains(&format!(" {w} {a}{x} ")) || said.contains(&format!(" {w} {a}{x}s "))))
+    };
+    let mut not: Vec<(usize, String)> = Vec::new();
+    for (c, v) in &mut only {
+        v.retain(|x| if out_now(x) { not.push((*c, x.clone())); false } else { true });
+    }
+    only.retain(|o| !o.1.is_empty());
+    // "Except in June": left to the sums by month below.
+    if MONTHS.iter().any(|m| out_now(m) || out_now(&format!("in {m}"))) {
+        (only, not) = (Vec::new(), Vec::new());
+    } else if let Some(d) = days.first().filter(|_| !months.is_empty()) {
         only.push((*d, months));
     }
-    if !only.is_empty() {
-        let fits = |r: &&Vec<String>| only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
+    if !only.is_empty() || !not.is_empty() {
+        let fits = |r: &&Vec<String>| !not.iter().any(|(c, x)| cell(r, *c) == *x) && only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
         let hit: Vec<&Vec<String>> = rows.iter().filter(fits).collect();
-        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).collect();
+        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).chain(not.iter().map(|(c, x)| format!("{} not {x}", names[*c]))).collect();
         let what = what.join(" and ");
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
-        parts.insert(0, format!("Rows this question names ({what}): {} rows, {}", hit.len(), each.join("; ")));
+        parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
     let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
     for (g, by_month) in groups {
@@ -452,6 +703,20 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tables_in_documents_and_on_every_sheet_add_up() {
+        let doc = "# Report\nMembers: 58 | 41.\n\n| Item | In | Out |\n|---|---|---|\n| Fees | $2,320 |  |\n| Sale | $1,145 |  |\n| Water |  | $612 |\n| Shed |  | $1,890 |\n| Soil |  | $437 |\n\nMore text.\n| one | two |\n";
+        let s = worked_out("r.docx", doc, "what did we spend?").unwrap();
+        assert!(s.starts_with("The table that starts with Item") && s.contains("Out (only 3 of the rows have one): sum 2939") && s.contains(": sum 3465"), "{s}");
+        assert!(!s.contains('\n'), "only the one that adds up: {s}");
+        // As a web page's text has them.
+        assert!(sums_inside("| What | Price\n| A | 4\n| B | 5\n| C | 6\n| D | 7", "").is_some_and(|s| s.contains("Price: sum 22")));
+        assert!(sums_inside("| a | b |\n\n|\n||", "").is_none() && sums_inside("no table", "").is_none());
+        let book = "Sheet: May\nitem,cost\na,1\nb,2\nc,3\nd,4\n\nSheet: June\nitem,cost\na,10\nb,20\nc,30\nd,40\n";
+        let s = worked_out("b.xlsx", book, "").unwrap();
+        assert!(s.contains("Sheet May: ") && s.contains("cost: sum 10,") && s.contains("Sheet June: ") && s.contains("cost: sum 100,"), "{s}");
+    }
 
     fn handbook() -> String {
         (1..=200).map(|n| format!("Section {n}. Rules for item {n}\n\nEveryone keeps the yard tidy and the gate closed. {}\n\n", if n == 97 { "The café's boiler key hangs behind the blue door, code 4471." } else { "Nothing special here, the usual rules hold for all who come and go through the hall." })).collect()
@@ -502,11 +767,15 @@ mod tests {
         assert!(s.contains("(region North and date in month 01): 1 rows, sum of amount 10"), "{s}");
         assert!(sums("day,kind,n\n2026-01-03,a,10\n,a,2\n2026-01-09,b,3\n2026-02-02,b,4\n", "a in january").is_none_or(|s| !s.contains("NaN")));
         assert!(!sums(t, "What does it say?").unwrap().contains("this question names"));
+        let s = sums("what,amount\nRent,900\nFood,312.40\nBus,48\nCinema,22\n", "Biggest first please, and without the rent.").unwrap();
+        assert!(s.contains("(what not Rent): 3 rows, sum of amount 382.4"), "{s}");
+        let s = sums(t, "How much in the North, except in June?").unwrap();
+        assert!(!s.contains(NAMED), "{s}");
         // Its own total isn't counted twice, and labels aren't added up.
         let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n", "").unwrap();
         assert!(s.contains("4 rows (without the total") && s.contains("price: sum 14") && !s.contains("id: sum"), "{s}");
-        // Decimal commas, loose text and tiny tables are left alone.
-        assert!(sums("a;b\nx;3,50\ny;4,20\nz;1,00\nw;2,00", "").is_none());
+        // Loose text and tiny tables are left alone.
+        assert!(sums("a;b\nx;3,50\ny;4,2\nz;1,000\nw;2,00", "").is_none());
         assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat", "").is_none() && sums("a,b\n1,2", "").is_none() && sums("", "").is_none());
         assert_eq!((number("$1,250.00"), number("12 %"), number("1.234,5"), number("12-3")), (Some(1250.0), Some(12.0), None, None));
         assert!(is_table("Sales.CSV") && !is_table("sales.txt"));
