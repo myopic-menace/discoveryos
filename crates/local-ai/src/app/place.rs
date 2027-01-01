@@ -89,8 +89,8 @@ impl App {
                 self.place = p;
             }
             PlaceMsg::Pick => {
-                if self.pulling.is_some() {
-                    self.notice = Some("Wait for the download to finish, or pause it, then move the models.".into());
+                if self.pulling.is_some() || self.model_check.is_some() {
+                    self.notice = Some("Wait for the download or model check to finish, then move the models.".into());
                     return Task::none();
                 }
                 let at = self.place.shown.clone();
@@ -112,8 +112,8 @@ impl App {
             PlaceMsg::Cancel => self.place_ask = None,
             PlaceMsg::Go => {
                 let Some((picked, l)) = self.place_ask.take() else { return Task::none() };
-                if self.moving.is_some() || self.pulling.is_some() {
-                    self.notice = Some("Wait for the download to finish, or pause it, then move the models.".into());
+                if self.moving.is_some() || self.pulling.is_some() || self.model_check.is_some() {
+                    self.notice = Some("Wait for the download or model check to finish, then move the models.".into());
                     return Task::none();
                 }
                 let input = Arc::new(std::sync::Mutex::new(None));

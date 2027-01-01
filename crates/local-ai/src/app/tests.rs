@@ -1818,3 +1818,24 @@ fn a_paused_download_waits_with_its_resume_button() {
     assert!(a.halves.is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn model_check_is_explicit_and_preserves_unsent_question() {
+    let mut a = app("model-check");
+    a.models.push(Model { id: "remote".into(), online: true, ..Default::default() });
+    let _ = a.update(Msg::ModelCheck("remote".into()));
+    assert!(a.model_check.is_none()); // not a downloaded model
+    let stop = Arc::new(AtomicBool::new(false));
+    a.model_check = Some(("m:7b".into(), 0, 10, stop.clone()));
+    a.draft = text_editor::Content::with_text("Keep these words");
+    let _ = a.update(Msg::Send);
+    assert!(a.chat.msgs.is_empty());
+    assert_eq!(a.draft.text().trim(), "Keep these words");
+    let _ = a.update(Msg::ModelChecked(ModelCheckEvent::Progress(2, 10)));
+    assert_eq!(a.model_check.as_ref().unwrap().1, 2);
+    let _ = a.update(Msg::ModelCheckStop);
+    assert!(stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::ModelChecked(ModelCheckEvent::Done(Err("Check stopped.".into()))));
+    assert!(a.model_check.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
