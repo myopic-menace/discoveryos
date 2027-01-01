@@ -2043,6 +2043,20 @@ pub struct Half {
     pub files: Vec<String>,
 }
 
+/// Registry layers can be shared by more than one download. Remove only
+/// pieces that no other paused model names.
+pub fn unshared_half_files(all: &[Half], id: &str) -> Vec<String> {
+    let Some(half) = all.iter().find(|h| h.id == id) else { return Vec::new(); };
+    let mut files = Vec::new();
+    for f in &half.files {
+        if !f.is_empty() && !files.iter().any(|s: &String| s.eq_ignore_ascii_case(f))
+            && !all.iter().filter(|h| h.id != id).any(|h| h.files.iter().any(|s| s.eq_ignore_ascii_case(f))) {
+            files.push(f.clone());
+        }
+    }
+    files
+}
+
 pub fn halves(home: &Path) -> Vec<Half> {
     load_json(&data_dir(home).join("downloads.json")).unwrap_or_default()
 }
