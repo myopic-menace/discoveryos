@@ -464,6 +464,10 @@ pub fn on(user: Option<&str>, mut said: impl FnMut(&str)) -> Result<State> {
             return Err(e);
         }
         stay_awake();
+    } else if !ask(&["systemctl", "--user", "is-active", AWAKE]).trim().starts_with("activ") {
+        // Switched on from COSMIC's own network list, or cut off before it got
+        // here: it had no start page and would never have switched itself off.
+        stay_awake();
     }
     Ok(state())
 }

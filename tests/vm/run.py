@@ -820,17 +820,18 @@ def s_windows(r):
 
 def desk(r, cmd, wait=120):
     """A command as the person signed in, inside their desktop."""
-    line = "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS)=' | sed 's/^/export /')\"; " + cmd
-    return r.m.run("runuser -u test -- env HOME=/home/test USER=test bash -c " + shlex.quote("cd; " + line), wait)
+    who, uid = getattr(r, "person", ("test", 1000))
+    line = f"export XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus; " + "eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS|LANG)=' | sed 's/^/export /')\"; " + cmd
+    return r.m.run(f"runuser -u {who} -- env HOME=/home/{who} USER={who} bash -c " + shlex.quote("cd; " + line), wait)
 
 
 def signed_in(r):
     """Wait for the desktop of the account that signs in by itself."""
     for _ in range(60):
-        if desk(r, "systemctl --user is-active -q graphical-session.target || pgrep -u test cosmic-panel >/dev/null")[0] == 0:
+        if desk(r, "systemctl --user is-active -q graphical-session.target || pgrep -u $USER cosmic-panel >/dev/null")[0] == 0:
             break
         time.sleep(3)
-    r.check(desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0, "the desktop is up")
+    r.check(desk(r, "pgrep -u $USER cosmic-panel >/dev/null")[0] == 0, "the desktop is up")
     time.sleep(15)
 
 
@@ -840,10 +841,10 @@ def window(r, cmd, name, rest=9):
     time.sleep(rest)
     r.m.shot(name)
     prog = os.path.basename(next(i for i in cmd.split() if i != "env" and "=" not in i))[:15]  # as the system shortens names
-    alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
+    alive = desk(r, f"pgrep -u $USER -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
-    desk(r, f"pkill -u test -x {shlex.quote(prog)}; sleep 1")
+    desk(r, f"pkill -u $USER -x {shlex.quote(prog)}; sleep 1")
 
 
 def s_ground_control(r):
@@ -1836,6 +1837,42 @@ def s_evening(r):
     r.healthy("after an evening at the desktop")
 
 
+def s_second(r):
+    """A computer in German, and a second person without administrator rights signs in: everything opens for them too."""
+    r.install(autologin=True, locale="de_DE.UTF-8", timezone="Europe/Berlin")
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    print(desk(r, "locale; date; discovery; discovery power; discovery space; discovery about | head -5")[1])
+    print(r.m.ok("busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Second Person' 0; chpasswd <<< 'megan:second-pass1'; "
+                 "sed -i 's/^user = \"test\"/user = \"megan\"/' /etc/greetd/cosmic-greeter.toml; cat /etc/greetd/cosmic-greeter.toml; id megan; sync"))
+    r.restart()
+    r.person = ("megan", int(r.m.ok("id -u megan")))
+    signed_in(r)
+    r.m.shot("second-first-sign-in")
+    r.expect(desk(r, "pgrep -u $USER -x ground-control >/dev/null")[0] == 0, "the tour opens at the second person's first sign-in")
+    desk(r, "pkill -u $USER -x ground-control; sleep 2")
+    r.m.shot("second-desktop")
+    print(desk(r, "systemctl --user --failed --no-pager; ls -A ~ ~/.config ~/.config/autostart")[1])
+    for page in ("home", "updates", "settings", "tools", "personal", "boxes", "ai", "apps", "backup", "help", "guide", "tv"):
+        window(r, f"ground-control --page {page}", f"second-{page}")
+    for cmd, name in (("discovery-installer --apps", "apps-window"), ("cosmic-files", "files"), ("cosmic-settings", "cosmic-settings"), ("cosmic-store", "store"), ("gtk-launch app.zen_browser.zen", "browser")):
+        desk(r, f"(setsid {cmd} > /tmp/second-{name}.log 2>&1 &); sleep 12")
+        r.m.shot(f"second-{name}")
+        desk(r, "pkill -u $USER -f 'discovery-installer|cosmic-files|cosmic-settings$|cosmic-store|zen'; sleep 1")
+    for cmd in ("", "doctor", "power", "space", "backup", "apps", "permissions", "mic", "tv", "look holo", "icons nebula", "look duskfall", "icons starlight", "keyring", "dictate status", "history ~/.bashrc", "update", "back", "fix sleep"):
+        got, said = desk(r, f"timeout 60 discovery {cmd} < /dev/null 2>&1", 90)
+        print(f"$ discovery {cmd} -> {got}\n{said[-900:]}")
+        r.expect("panicked" not in said and got != 124, f"discovery {cmd} ends without a fault")
+    print(r.m.run("journalctl -b --no-pager -o cat -p warning _UID=$(id -u megan) | sort | uniq -c | sort -rn | head -60")[1])
+    dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
+    r.expect(not dumps, f"nothing crashed {dumps}")
+    r.healthy("with a second person")
+
+
 def s_show(r):
     """A person shows Local AI a job once: it sees what they press and write, never their password, and does it again."""
     import fake_model
@@ -2038,6 +2075,10 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
     print(said)
     r.expect("TV hotspot" not in r.m.run("nmcli -t con show --active")[1], "it switches itself off when nothing is on it")
     r.expect(person("discovery tv on")[0] == 0, "and on again")
+    # Started from the desktop's own network list, it has nothing beside it.
+    beside = "systemctl --user is-active discovery-tv-awake"
+    desk(r, "systemctl --user stop discovery-tv-awake")
+    r.expect(person("discovery tv on")[0] == 0 and desk(r, "sleep 1; " + beside)[0] == 0, "switched on once more, its start page and its switching off are there again")
     got, said = person("discovery tv off")
     print(said, r.m.run("nmcli dev; systemd-inhibit --list --no-pager | grep -i 'tv hotspot'")[1])
     r.expect(got == 0 and "TV hotspot" not in r.m.run("nmcli -t con show --active; systemd-inhibit --list --no-pager")[1], "it switches off and sleep is allowed again")
@@ -2058,7 +2099,7 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
 
 SCENARIOS = {
     "tv": s_tv,
-    "show": s_show, "everyday": s_everyday, "evening": s_evening,
+    "show": s_show, "everyday": s_everyday, "evening": s_evening, "second": s_second,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
