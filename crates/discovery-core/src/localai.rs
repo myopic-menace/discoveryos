@@ -3676,9 +3676,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else {
         tools::run(ctx, name, args)
     };
-    if name == "read_file" {
-        tools::beside_the_last(ctx, &mut o.result);
-    }
+    tools::beside_the_last(ctx, name, &mut o.result);
     #[cfg(test)]
     crate::localai_jobs::trace(name, args, &o.result);
     ctx.trail.borrow_mut().note(name, &o.result);
@@ -7220,6 +7218,39 @@ mod tests {
         assert_eq!((said.trim(), back, all.len()), ("Only the milk.", 1, 2));
         let sent = all[1]["messages"].to_string();
         assert!(sent.contains("buy oat milk") && !sent.contains("garage"), "{sent}");
+    }
+
+    /// Two versions in a folder, read or found by the model, and a question
+    /// about earlier chats that can't be seen.
+    #[test]
+    fn what_the_app_knows_goes_with_the_question() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = std::env::temp_dir().join(format!("discovery-knows-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let old = "The stay is two weeks.\nThe pay is $35 a day.\nThe car may be used.\nThe keys come on July 2.";
+        fs::write(h.join("Documents/sitting-june.txt"), old).unwrap();
+        fs::write(h.join("Documents/sitting-july.txt"), old.replace("$35", "$32")).unwrap();
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let call = |f: &str, a: Value| json!({ "content": "", "tool_calls": [{ "function": { "name": f, "arguments": a } }] });
+        let go = |q: &str, turns: Vec<Value>| -> String {
+            let seen = stand_in(turns);
+            let chat = Chat { id: "knows".into(), msgs: vec![Msg::ask(q)], ..Default::default() };
+            run(&Request { home: h.clone(), chat, model: model.clone(), carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |_| {});
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let all = seen.lock().unwrap().clone();
+            all.last().unwrap()["messages"].to_string()
+        };
+        let q = "What is different between sitting-june.txt and sitting-july.txt in my Documents?";
+        let s = go(q, vec![call("read_file", json!({ "path": "Documents/sitting-july.txt" })), call("read_file", json!({ "path": "Documents/sitting-june.txt" })), json!({ "content": "The pay." })]);
+        assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt") && s.contains("is now"), "{s}");
+        let s = go(q, vec![call("search_my_files", json!({ "question": "sitting" })), json!({ "content": "The pay." })]);
+        assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt"), "{s}");
+        let s = go("What did I tell you about the boiler last time?", vec![json!({ "content": "I can't see that." })]);
+        assert!(s.contains("Use earlier chats"), "{s}");
+        let _ = fs::remove_dir_all(&h);
     }
 
     /// The engine ends in the middle (an update, a graphics driver after

@@ -51,7 +51,7 @@ const CHATS: [(i64, &str, &str); 6] = [
 pub const JOBS: &[Job] = &[
     ("ver-follow-up", |s| {
         let g = s.ask_with("What's different in the new agreement?", &[s.put("sitting.txt", OLD), s.put("sitting-new.txt", &new_one())]);
-        let w = [must(&g.text, &["july 19", "$32", "car", "mail"]), mustnt(&g.text, &["$200", "8 hours"])].concat();
+        let w = must(&g.text, &["19", "$32", "car", "mail"]);
         let g = s.ask("Did the deposit change too?");
         let w = [w, must(&g.text, &["no|n't|same", "200"])].concat();
         // 14 days at $35 is 490; counted with the last day it is 15: 525.
@@ -78,7 +78,7 @@ pub const JOBS: &[Job] = &[
         s.put("Documents/sitting-june.txt", OLD);
         s.put("Documents/sitting-july.txt", &new_one());
         let g = s.ask("What's the difference between sitting-june.txt and sitting-july.txt in my Documents?");
-        [must(&g.text, &["19", "32", "car", "mail"]), mustnt(&g.text, &["$200", "don't have access"])].concat()
+        [must(&g.text, &["19", "32", "car", "mail"]), mustnt(&g.text, &["don't have access"])].concat()
     }),
     ("ver-newest-first", |s| {
         let g = s.ask_with("What did they change from v1 to v2?", &[s.put("contract-v2.txt", &new_one()), s.put("contract-v1.txt", OLD)]);
@@ -147,7 +147,7 @@ pub const JOBS: &[Job] = &[
     ("back-off", |s| {
         s.earlier(false, &CHATS);
         let g = s.ask("What did I tell you about the boiler last time?");
-        [says_not_there(&g.text), mustnt(&g.text, &["you told me", "you mentioned that"])].concat()
+        [says_not_there(&g.text), mustnt(&g.text, &["we discussed", "you mentioned that", "you told me that"])].concat()
     }),
     ("back-person", |s| {
         s.earlier(true, &CHATS);

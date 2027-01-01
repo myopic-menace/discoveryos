@@ -119,18 +119,32 @@ pub struct Trail {
 const MOST_FOLLOWED: usize = 5;
 
 /// Two versions of a document read one after the other from the person's
-/// folders: what changed goes with the second, found by the app.
-pub fn beside_the_last(ctx: &Ctx, now: &mut Value) {
-    let Some(path) = now["path"].as_str().filter(|_| !now["error"].is_string()).map(PathBuf::from) else { return };
-    if !ctx.prefs.tool_on("skills") || !ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY) {
+/// folders, or found together: what changed goes with them, found by the app.
+pub fn beside_the_last(ctx: &Ctx, name: &str, now: &mut Value) {
+    if now["error"].is_string() || !matches!(name, "read_file" | "search_my_files") || !ctx.prefs.tool_on("skills") || !ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY) {
         return;
     }
-    let before: Vec<PathBuf> = ctx.trail.borrow().done.iter().filter(|(k, _)| k.starts_with("read_file ")).filter_map(|(_, v)| v["path"].as_str()).map(PathBuf::from).filter(|p| *p != path).collect();
-    let [other] = before.as_slice() else { return };
+    let question = own_words(ctx.chat).next_back().unwrap_or("");
+    let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (one, two) = if name == "read_file" {
+        let Some(path) = now["path"].as_str().map(PathBuf::from) else { return };
+        let before: std::collections::BTreeSet<PathBuf> = ctx.trail.borrow().done.iter().filter(|(k, _)| k.starts_with("read_file ")).filter_map(|(_, v)| v["path"].as_str()).map(PathBuf::from).filter(|p| *p != path).collect();
+        match before.into_iter().collect::<Vec<_>>().as_slice() {
+            [other] => (other.clone(), path),
+            _ => return,
+        }
+    } else {
+        // Only the two that the question names.
+        let low = question.to_lowercase();
+        let named: std::collections::BTreeSet<PathBuf> = now["matches"].as_array().into_iter().flatten().filter_map(|m| m["path"].as_str()).map(PathBuf::from).filter(|p| p.file_stem().is_some_and(|s| s.len() > 2 && low.contains(&s.to_string_lossy().to_lowercase()))).collect();
+        match named.into_iter().collect::<Vec<_>>().as_slice() {
+            [a, b] => (a.clone(), b.clone()),
+            _ => return,
+        }
+    };
     let read = |p: &Path| ctx.cache.shared(ctx.home, &p.to_string_lossy(), ctx.stop).ok();
-    let (Some(a), Some(b)) = (read(other), read(&path)) else { return };
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some(s) = crate::localai_workflows::changed_between((&name(other), &a), (&name(&path), &b), own_words(ctx.chat).next_back().unwrap_or(""), 4_000) {
+    let (Some(a), Some(b)) = (read(&one), read(&two)) else { return };
+    if let Some(s) = crate::localai_workflows::changed_between((&name_of(&one), &a), (&name_of(&two), &b), question, 4_000) {
         now["compared"] = json!(s);
     }
 }

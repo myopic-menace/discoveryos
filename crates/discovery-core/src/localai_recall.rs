@@ -72,9 +72,9 @@ pub(super) fn nothing_brought(req: &Request, prefs: &Prefs) -> &'static str {
         return "";
     }
     if may_look(req, prefs) {
-        return "\n\n(From the app, not the person: it looked through their saved chats, and nothing there fits this question. Unless the answer is in this chat or in what you remember about them, say that it wasn't found in their earlier chats. Don't guess.)";
+        return "\n\n(From the app, not the person: it looked through their saved chats, and nothing there fits this question. Unless the answer stands in this chat or in what you remember about them, say that you found nothing about it in their earlier chats, and make nothing up.)";
     }
-    "\n\n(From the app, not the person: you can't see their other chats now. Unless the answer is in this chat or in what you remember about them, say that, don't guess, and tell them: they can search their chats in the list on the left, or switch on \u{201c}Use earlier chats\u{201d} in Settings under Memory and taste, which works while Offline only is on.)"
+    "\n\n(From the app, not the person: you don't know what was said in other chats, because you can't see them now. Unless the answer stands in this chat or in what you remember about them, begin with \u{201c}I can't see our other chats\u{201d}, and make nothing up about them. Then tell them: they can search their chats in the list on the left, or switch on \u{201c}Use earlier chats\u{201d} in Settings under Memory and taste, which works while Offline only is on.)"
 }
 
 /// Are earlier chats looked at for this request at all?

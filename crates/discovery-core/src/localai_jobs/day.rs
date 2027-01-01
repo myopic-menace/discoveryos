@@ -26,7 +26,7 @@ impl Stage {
     }
 
     /// The same, as what went wrong.
-    fn all_ok(&self) -> Wrong {
+    pub(super) fn all_ok(&self) -> Wrong {
         match self.ok() {
             None => vec!["no plan was laid out".into()],
             Some(r) => r.into_iter().filter(|x| !x.1).map(|x| format!("a step failed: {}: {}", x.0, x.2)).collect(),
