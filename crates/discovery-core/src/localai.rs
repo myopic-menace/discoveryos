@@ -2946,6 +2946,11 @@ fn code_on(p: &Prefs) -> bool {
 }
 
 fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
+    // Local executable skills don't read extra files into online requests.
+    // This is a request-local copy of preferences, not a saved setting.
+    if req.model.online || req.model.id.contains(":cloud") || req.model.id.ends_with("-cloud") {
+        prefs.set_tool(crate::localai_workflows::LOCAL_ONLY, false);
+    }
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
@@ -3682,6 +3687,9 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     }
     let mut prefs = load_prefs(home);
     chat.tools_off.iter().for_each(|g| prefs.set_tool(g, false));
+    if model.id.contains(":cloud") || model.id.ends_with("-cloud") {
+        prefs.set_tool(crate::localai_workflows::LOCAL_ONLY, false);
+    }
     let project = load_project(home, &chat.project);
     let cache = ExtractionCache::default();
     let system = system_prompt_cached(home, chat, model, &prefs, project.as_ref(), &cache, stop);
