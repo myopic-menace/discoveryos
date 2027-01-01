@@ -825,7 +825,11 @@ fn another_try(job: &mut Job, key: &str, need: u64) -> bool {
 
 /// Copy what is left of `job` from an opened drive. Split from `carry_on`
 /// so it can be tried on any two folders.
-pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64)) -> Result<End> {
+pub fn copy(l: &Layout, job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64)) -> Result<End> {
+    copy_with_flush(l, job, drive, to, stop, say, &backup::flushed)
+}
+
+fn copy_with_flush(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64), flush: &dyn Fn(&Path) -> bool) -> Result<End> {
     let from = job.pick.on(drive);
     // Every folder on the way must be a real one.
     let mut at = drive.to_path_buf();
@@ -876,6 +880,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
         }
         let again = another_try(&mut job, &key, *need);
         save(l, &job)?;
+        let left_before = job.left.len();
         let leave = |job: &mut Job, no_room: bool| job.left.push(Left { name: key.clone(), bytes: *need, no_room });
         let (free, all) = util::avail_and_total(to.home).unwrap_or((0, 0));
         if job.tries > 5 {
@@ -935,7 +940,15 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             }
         }
         // Written down as done only once it is on the drive for good.
-        backup::flushed(to.home);
+        if !flush(to.home) {
+            // A failing destination is not a failed attempt to read this
+            // particular folder. Keep the pending job and don't give up on
+            // the folder merely because a writeback failed repeatedly.
+            job.tries = job.tries.saturating_sub(1);
+            job.left.truncate(left_before);
+            save(l, &job)?;
+            crate::bail!("the restored files could not be saved to the new drive; the restore is still pending");
+        }
         done_bytes = done_bytes.saturating_add(*need);
         job.done.push(key);
         job.current.clear();
@@ -949,7 +962,9 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
         let _as = AsUser::enter(to.uid, to.gid)?;
         let _ = fs::remove_dir_all(&temp);
     }
-    backup::flushed(to.home);
+    if !flush(to.home) {
+        crate::bail!("the restored files could not be saved to the new drive; the restore is still pending");
+    }
     finish(l, job.clone())?;
     Ok(End::Done(job))
 }
@@ -1149,6 +1164,48 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn a_failed_flush_does_not_mark_a_restore_piece_done() {
+        let r = Rig::new("failed-flush-piece");
+        r.old("Documents/letter", "keep this");
+        begin(&r.l, &r.pick(), "al").unwrap();
+        let (home, skel) = (r.base.join("home"), r.base.join("skel"));
+        let me = unsafe { (libc::getuid(), libc::getgid()) };
+        let to = To { home: &home, skel: &skel, uid: me.0, gid: me.1, in_use: false };
+        for _ in 0..7 {
+            let result = copy_with_flush(&r.l, pending(&r.l).unwrap(), &r.base.join("drive"),
+                &to, &|| false, &mut |_, _| {}, &|_| false);
+            assert!(result.is_err(), "the failed writeback must not be success");
+            let job = pending(&r.l).expect("it must still be waiting");
+            assert_eq!(job.current, "Documents");
+            assert!(job.done.is_empty());
+            assert!(job.left.is_empty());
+            assert_eq!(job.tries, 0);
+            assert!(record(&r.l).is_none());
+        }
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("keep this"));
+    }
+
+    #[test]
+    fn a_failed_final_flush_does_not_finish_the_restore() {
+        let r = Rig::new("failed-flush-final");
+        r.old("Documents/letter", "keep this");
+        begin(&r.l, &r.pick(), "al").unwrap();
+        let (home, skel) = (r.base.join("home"), r.base.join("skel"));
+        let me = unsafe { (libc::getuid(), libc::getgid()) };
+        let to = To { home: &home, skel: &skel, uid: me.0, gid: me.1, in_use: false };
+        let calls = std::cell::Cell::new(0);
+        let result = copy_with_flush(&r.l, pending(&r.l).unwrap(), &r.base.join("drive"),
+            &to, &|| false, &mut |_, _| {}, &|_| { calls.set(calls.get() + 1); calls.get() == 1 });
+        assert_eq!(calls.get(), 2);
+        assert!(result.is_err());
+        assert_eq!(pending(&r.l).unwrap().done, vec!["Documents"]);
+        assert!(record(&r.l).is_none());
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("keep this"));
     }
 
     #[test]
