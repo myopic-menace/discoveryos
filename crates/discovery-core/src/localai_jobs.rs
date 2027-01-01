@@ -433,6 +433,30 @@ const JOBS: &[Job] = &[
         let g = s.ask("Which paint color did we use in the kitchen?");
         [must(&g.text, &["juniper mist"]), used(&g, "recalled_chats")].concat()
     }),
+    ("look-back-busy-project", |s| {
+        localai::save_prefs(&s.home, &localai::Prefs { offline:true, recall_chats:true, ..Default::default() }).unwrap();
+        let project = localai::new_project(&s.home, "Observatory").unwrap();
+        let mut past = Chat::new(&project.id, "", s.effort);
+        past.title = "Correct decision".into();
+        past.msgs.push(Msg::ask("The Observatory dashboard uses violet accents."));
+        localai::save_chat(&s.home, &past).unwrap();
+        let saved = localai::data_dir(&s.home).join("chats").join(format!("{}.json", past.id));
+        fs::File::options().write(true).open(saved).unwrap().set_times(
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))).unwrap();
+        for i in 0..70 {
+            let mut other = Chat::new("unrelated", "", s.effort);
+            other.title = "Other project".into();
+            other.msgs.push(Msg::ask(&format!("The Observatory dashboard uses red accents in another project {i}.")));
+            localai::save_chat(&s.home, &other).unwrap();
+        }
+        s.chat.borrow_mut().project = project.id;
+        let g = s.ask("What color did we choose for the Observatory dashboard?");
+        let mut wrong = [must(&g.text, &["violet"]), mustnt(&g.text, &["red accents"]), used(&g, "recalled_chats")].concat();
+        if !g.files.is_empty() || g.tools.iter().any(|t| matches!(t.as_str(), "save_file" | "edit_file" | "propose_plan")) {
+            wrong.push("created or proposed an unrequested file change".into());
+        }
+        wrong
+    }),
     ("two-quotes", |s| {
         let a = s.put("quote-hartley.txt", "Hartley Roofing, quote 2291\nNew roof on the shed: $4,180\nTaking away the old roof: $320\nPermit: $95\nValid until 15 January 2027.");
         let b = s.put("quote-moss.txt", "Moss & Daughters\nShed roof, everything included (removal, permit, cleanup): $4,490\nStart within three weeks.");

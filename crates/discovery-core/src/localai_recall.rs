@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) const MARKER: &str = "recalled_chats";
 const MAX_ENTRIES: usize = 4096;
 const MAX_CHATS: usize = 64;
+/// A busy collection may have many recent chats outside this project's
+/// scope. Inspect a bounded number of candidates to find the 64 eligible
+/// chats, without increasing the existing total content byte limit.
+const MAX_CANDIDATES: usize = 256;
 const MAX_FILE: usize = 512 * 1024;
 const MAX_READ: usize = 8 * 1024 * 1024;
 const MAX_HITS: usize = 4;
@@ -86,9 +90,9 @@ fn scan(home: &Path, current: &Chat, ask: &str, stop: &AtomicBool) -> Vec<Hit> {
     files.sort_by(|a, b| b.cmp(a));
     let mut read = 0;
     let mut chats = Vec::new();
-    for (_, path) in files.into_iter().take(MAX_CHATS) {
+    for (_, path) in files.into_iter().take(MAX_CANDIDATES) {
         if stop.load(Ordering::Relaxed) { return Vec::new(); }
-        if read >= MAX_READ { break; }
+        if read >= MAX_READ || chats.len() >= MAX_CHATS { break; }
         // A changed or replaced file must still be a regular file, not an
         // unbounded read or a pipe/symlink outside the chat directory.
         let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) else { continue; };
@@ -186,6 +190,39 @@ mod tests {
         assert_eq!(found("What color are the kitchen walls?"), ["The kitchen walls are Juniper Mist."]);
         let _ = fs::remove_dir_all(home);
     }
+    #[test]
+    fn other_projects_do_not_use_up_the_recall_chat_limit() {
+        let home = std::env::temp_dir().join(localai::new_id("recall-busy-project"));
+        let past = saved(&home, "observatory", "Correct decision", "The Observatory dashboard uses violet accents.");
+        let old = chats_dir(&home).join(format!("{}.json", past.id));
+        fs::File::options().write(true).open(&old).unwrap().set_times(
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))).unwrap();
+        for i in 0..MAX_CHATS + 6 {
+            let other = saved(&home, "another-project", "Unrelated decision", &format!("The Observatory dashboard uses red accents in project {i}."));
+            let p = chats_dir(&home).join(format!("{}.json", other.id));
+            fs::File::options().write(true).open(p).unwrap().set_times(
+                fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2000 + i as u64))).unwrap();
+        }
+        let mut chat = Chat::new("observatory", "local", 0);
+        chat.msgs.push(Msg::ask("What color did we choose for the Observatory dashboard?"));
+        let req = Request { home: home.clone(), chat, model: Model::default(), carry_on: false };
+        let prefs = Prefs { recall_chats:true, offline:true, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        let got = for_request(&req, &prefs, 4096, &stop);
+        assert!(got.contains("violet accents") && got.contains("Correct decision"), "{got}");
+        assert!(!got.contains("red accents") && !got.contains("Unrelated decision"), "{got}");
+        // The old same-project search limit is still real: adding 64 newer,
+        // eligible chats means the older decision is outside the bounded look.
+        for i in 0..MAX_CHATS {
+            let same = saved(&home, "observatory", "Neutral chat", &format!("Lunch choice number {i}."));
+            let p = chats_dir(&home).join(format!("{}.json", same.id));
+            fs::File::options().write(true).open(p).unwrap().set_times(
+                fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(3000 + i as u64))).unwrap();
+        }
+        assert!(!for_request(&req, &prefs, 4096, &stop).contains("violet accents"));
+        let _ = fs::remove_dir_all(home);
+    }
+
     #[test]
     fn retrieves_original_words_in_same_scope_not_assistant_or_summary() {
         let home = std::env::temp_dir().join(localai::new_id("recall"));
