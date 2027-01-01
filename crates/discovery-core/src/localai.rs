@@ -1685,6 +1685,75 @@ fn local_engine_requests_do_not_follow_proxy_settings() {
     assert_eq!(stream_curl("http://127.0.0.1:1234@example.invalid/api/chat").get_args().len(), 0);
 }
 
+/// Ollama can list an upstream/cloud model under an ordinary local alias.
+/// Its own list response carries remote_model and remote_host fields.
+pub(crate) fn remote_ollama_entry(m: &Value) -> bool {
+    ["remote_model", "remote_host"].iter().any(|k| m[*k].as_str().is_some_and(|v| !v.trim().is_empty()))
+        || ["name", "model"].iter().filter_map(|k| m[*k].as_str()).any(remote_ollama_name)
+}
+
+fn remote_ollama_name(id: &str) -> bool {
+    let leaf = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    let (name, tag) = leaf.rsplit_once(':').unwrap_or((&leaf, ""));
+    name.ends_with("-cloud") || tag == "cloud" || tag.ends_with("-cloud")
+}
+
+fn remote_in_tags(tags: &Value, id: &str) -> bool {
+    if remote_ollama_name(id) { return true; }
+    tags["models"].as_array().into_iter().flatten().any(|m| {
+        let matches = ["name", "model"].iter().filter_map(|k| m[*k].as_str())
+            .any(|name| name == id || !id.contains(':') && name.strip_suffix(":latest") == Some(id));
+        matches && remote_ollama_entry(m)
+    })
+}
+
+#[test]
+fn a_remote_alias_does_not_count_as_a_downloaded_model() {
+    let tags = json!({"models":[
+        {"name":"ordinary:latest","model":"ordinary:latest","size":3_000_000_000u64},
+        {"name":"secret-alias:latest","remote_model":"upstream"},
+        {"name":"another:latest","remote_host":"https://example.invalid"},
+        {"name":"large:cloud"},
+        {"name":"large-cloud:latest"}
+    ]});
+    assert!(!remote_in_tags(&tags,"ordinary:latest"));
+    assert!(remote_in_tags(&tags,"secret-alias"));
+    assert!(remote_in_tags(&tags,"another:latest"));
+    assert!(remote_in_tags(&tags,"large:cloud"));
+    assert!(remote_in_tags(&tags,"large-cloud:latest"));
+    assert!(!remote_in_tags(&tags,"ordinary-cloudy:latest"));
+}
+
+/// Refuse known upstream aliases even if a previously saved selection still
+/// says it was a local model. Unknown metadata isn't proof of local execution.
+pub(crate) fn known_remote_ollama(id: &str) -> bool {
+    remote_ollama_name(id) || ollama_get("/api/tags").is_some_and(|tags| remote_in_tags(&tags, id))
+}
+
+const REMOTE_OLLAMA: &str = "That Ollama model uses a remote service, not this computer. Choose a downloaded local model.";
+
+#[test]
+#[ignore = "requires a loopback-only synthetic Ollama fixture"]
+fn a_cloud_alias_never_receives_the_local_chat() {
+    let home = std::env::temp_dir().join(new_id("cloud-alias-fixture"));
+    let prefs = Prefs { offline: true, ..Default::default() };
+    save_prefs(&home, &prefs).unwrap();
+    let list = models(&home, &prefs);
+    assert!(list.iter().any(|m| m.id == "ordinary:latest"), "{list:?}");
+    assert!(!list.iter().any(|m| m.id == "secret-alias:latest"), "{list:?}");
+    let mut chat = Chat::new("", "secret-alias:latest", 0);
+    chat.msgs.push(Msg::ask("Synthetic fixture prompt, never send this to the remote alias."));
+    let req = Request { home: home.clone(), chat, model: Model { id: "secret-alias:latest".into(), ..Default::default() }, carry_on: false };
+    let stop = Arc::new(AtomicBool::new(false));
+    warm(&home, &req.chat, &req.model, &stop);
+    let mut events = Vec::new();
+    run(&req, &stop, &mut |e| events.push(e));
+    assert!(events.iter().any(|e| matches!(e, Event::Done(Some(t)) if t == REMOTE_OLLAMA)), "{events:?}");
+    assert!(!crate::localai_index::model_ready());
+    assert!(crate::localai_index::embed(&["synthetic passage".into()], &stop).unwrap_err().contains("remote service"));
+    let _ = fs::remove_dir_all(home);
+}
+
 fn ollama_get(path: &str) -> Option<Value> {
     let o = ollama_curl().args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| serde_json::from_slice(&o.stdout).ok()).flatten()
@@ -1813,6 +1882,7 @@ struct Traits {
     size: String,
     /// Made of many small experts, few of them at work on each word.
     experts: bool,
+    remote: bool,
 }
 
 // Cache only successful capability lists for content-addressed models. Never
@@ -1833,6 +1903,7 @@ impl ModelCache {
             caps,
             size: info["general.size_label"].as_str().and_then(named_size).unwrap_or_default(),
             experts: info.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with(".expert_count") && v.as_u64().unwrap_or(0) > 1)),
+            remote: remote_ollama_entry(&show),
         };
         if !digest.is_empty() && !t.caps.is_empty() {
             let mut map = util::held(&self.0);
@@ -1868,11 +1939,11 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
         let offered = offers();
         for m in v["models"].as_array().cloned().unwrap_or_default() {
             let id = m["name"].as_str().unwrap_or("").to_string();
-            if id.is_empty() || id.contains("embed") {
+            if id.is_empty() || id.contains("embed") || remote_ollama_entry(&m) {
                 continue;
             }
-            let Traits { caps, size: given, experts } = cache.traits(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
-            if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
+            let Traits { caps, size: given, experts, remote } = cache.traits(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
+            if remote || !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
                 continue; // embedding-only and the like
             }
             let counted = m["details"]["parameter_size"].as_str().unwrap_or("");
@@ -2615,6 +2686,10 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         emit(Event::Done(Some("Online answers are paused. Check Offline only in Settings and choose a local model.".into())));
         return;
     }
+    if !req.model.online && !stop.load(Ordering::Relaxed) && known_remote_ollama(&req.model.id) {
+        emit(Event::Done(Some(REMOTE_OLLAMA.into())));
+        return;
+    }
     // A recording in the chat is written down before anything is answered.
     match crate::localai_sound::prepare(req, stop, emit) {
         crate::localai_sound::Ready::AsItIs => {}
@@ -3286,6 +3361,7 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     if model.online || !chat.msgs.last().is_some_and(|m| m.user) || stop.load(Ordering::Relaxed) {
         return;
     }
+    if known_remote_ollama(&model.id) { return; }
     let url = format!("{OLLAMA}/api/chat");
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
@@ -3735,6 +3811,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
 /// A question to a model on this computer whose answer has a given form.
 /// None: it didn't answer, or was stopped.
 fn ask_in_form(m: &Model, question: &str, form: &Value, stop: &AtomicBool) -> Option<Value> {
+    if stop.load(Ordering::Relaxed) || m.online || known_remote_ollama(&m.id) { return None; }
     let mut options = run_options(&m.id);
     careful(&mut options);
     options["num_predict"] = json!(1500);

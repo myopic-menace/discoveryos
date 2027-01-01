@@ -331,7 +331,7 @@ fn pieces(p: &str, max: usize) -> Vec<String> {
 pub fn model_ready() -> bool {
     let Ok(o) = crate::localai::ollama_curl().args(["-sS", "--max-time", "4", &format!("{}/api/tags", localai::OLLAMA)]).stderr(Stdio::null()).output() else { return false };
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
-    v["models"].as_array().map(|a| a.iter().any(|m| m["name"].as_str().is_some_and(|n| n == MODEL || n.starts_with(&format!("{MODEL}:"))))).unwrap_or(false)
+    v["models"].as_array().map(|a| a.iter().any(|m| !localai::remote_ollama_entry(m) && m["name"].as_str().is_some_and(|n| n == MODEL || n.starts_with(&format!("{MODEL}:"))))).unwrap_or(false)
 }
 
 /// Fetch the small model.
@@ -365,6 +365,9 @@ pub fn shorten(v: &[f32]) -> Vec<f32> {
 pub fn embed(texts: &[String], stop: &AtomicBool) -> std::result::Result<Vec<Vec<f32>>, String> {
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped.".into());
+    }
+    if localai::known_remote_ollama(MODEL) {
+        return Err("The search model uses a remote service. Choose a downloaded local search model.".into());
     }
     let body = json!({ "model": MODEL, "input": texts, "truncate": true, "keep_alive": "5m", "options": { "num_gpu": 0 } }).to_string();
     // The passages go in on standard input: a command line has a length limit.
