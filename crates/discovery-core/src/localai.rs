@@ -3954,6 +3954,7 @@ enum NotDone {
     Timer,
     Job,
     Tools,
+    Source,
 }
 
 impl NotDone {
@@ -3967,6 +3968,7 @@ impl NotDone {
             NotDone::Timer => "set_timer",
             NotDone::Job => "scheduled_jobs",
             NotDone::Tools => "more_tools",
+            NotDone::Source => "search_my_files",
         }
     }
 
@@ -3983,6 +3985,7 @@ impl NotDone {
     fn nudge(self) -> &'static str {
         match self {
             NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::Source => "(From the app, not the person.) You named a file as the source, but you read no file, so that answer was made up. Call search_my_files now, with the words the person used, and read_file for what it finds. Answer only with what is there, and say so if it isn't.",
             NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
             NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
@@ -4001,6 +4004,7 @@ impl NotDone {
             NotDone::File | NotDone::Search | NotDone::Tools => None,
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
+            NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
@@ -4054,6 +4058,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
+    if asked.is_empty() && chat.project.is_empty() && made_up_source(text, chat) {
+        return Some(NotDone::Source);
+    }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
     if look && !used(&["web_search", "open_web_page", "research", "more_tools"]) {
         return Some(NotDone::Search);
@@ -4062,6 +4069,24 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // away: no list of words knows every way to ask (localai_tools::route).
     let cannot = has(&["don't have access to", "do not have access to", "don't have direct access", "can't access", "cannot access", "don't have the ability", "don't have a way to", "no way to access", "don't have real-time", "don't have live", "can't check your", "can't see your", "can't set ", "cannot set ", "can't look up", "can't browse", "don't have any information about your", "don't have your", "can't send you", "can't remind you", "as an ai"]);
     (cannot && asked.is_empty()).then_some(NotDone::Tools)
+}
+
+/// "Source: /Documents/House/Notes.txt (page 2)", and there is no such file
+/// in anything it was given: seen with Qwen 3.5 4B on a question about the
+/// person's own papers.
+fn made_up_source(text: &str, chat: &Chat) -> bool {
+    const ENDS: [&str; 12] = [".docx", ".doc", ".pdf", ".pptx", ".xlsx", ".csv", ".txt", ".md", ".odt", ".ods", ".rtf", ".eml"];
+    let known: String = chat.msgs.iter().flat_map(|m| m.files.iter().map(String::as_str).chain(m.attachments.iter().map(|a| a.name.as_str())).chain(m.tools.iter().map(|t| t.words.as_str())).chain([m.text.as_str()])).collect::<Vec<_>>().join("\n").to_lowercase();
+    text.to_lowercase().lines().filter_map(|l| l.split_once("source")).any(|(before, l)| {
+        let names = l.trim_start_matches('s').trim_start_matches(['*', '_', ' ']);
+        before.trim_matches(['*', '_', '-', '(', '[', ' ', '#']).is_empty() && names.starts_with(':') && ENDS.iter().any(|e| {
+            let Some(i) = names.find(e) else { return false };
+            let end = i + e.len();
+            let whole = names[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+            let name = names[..end].rsplit(['/', ':', ',', '`', '"', '[', '(']).next().unwrap_or("").trim_matches(['*', '_', ' ']);
+            whole && !name.is_empty() && !known.contains(name)
+        })
+    })
 }
 
 /// "I'll remind you at five", "Added to your to-do list", with nothing set or
@@ -6361,6 +6386,14 @@ mod tests {
         assert_eq!(not_done("Okay, it won't bother you again.".replace("won't", "will not").as_str(), &c, &["schedule_job {}".into()], false), Some(NotDone::Job));
         assert_eq!(not_done("Okay, stopped.", &c, &["scheduled_jobs {}".into()], false), None);
         }
+        // A source nobody gave it.
+        let mut h = ask("And which color did we paint the hallway?", &[]);
+        let said = "**You painted it _Sage Green_.**\n\nSource: /Documents/House/Notes.txt (page 2)";
+        assert_eq!(not_done(said, &h, &[], false), Some(NotDone::Source));
+        assert_eq!(not_done(said, &h, &["search_my_files {}".into()], false), None);
+        assert_eq!(not_done("It was green. *Sources:* [Wikipedia](https://x.org)", &h, &[], false), None);
+        h.msgs.insert(0, Msg { text: "It is in notes.txt.".into(), ..Default::default() });
+        assert_eq!(not_done(said, &h, &[], false), None);
         // Nothing was set or listed.
         for (q, a, want) in [
             ("Remind me to take the bread out in 20 minutes", "Okay! I'll remind you in 20 minutes.", Some(NotDone::Timer)),
