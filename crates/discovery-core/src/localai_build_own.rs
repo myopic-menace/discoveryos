@@ -743,10 +743,30 @@ fn was(home: &Path, id: &str) -> Was {
     util::read_opt(&folder(home, id).join("was.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// What the saved code was when a change was begun, as sums of its files.
+type Seen = BTreeMap<String, (u64, u64)>;
+
+fn seen(home: &Path, id: &str) -> Option<Seen> {
+    serde_json::from_str(&util::read_opt(&folder(home, id).join("seen.json"))?).ok()
+}
+
+/// Files that are about to be written over and were changed in the saved
+/// code since this was begun, by the person or by saving again: as they are
+/// there now. A build can take hours.
+fn changed_since(home: &Path, p: &Project, root: &Path, f: &Files, laid: &Files) -> Files {
+    let Some(was) = seen(home, &p.id) else { return Files::new() };
+    let now = code::sums(root);
+    let over = |n: &String, t: &String| {
+        let there = fs::read_to_string(root.join(n)).ok()?;
+        (there != *t && laid.get(n) != Some(&there) && was.get(n) != now.get(n)).then(|| (n.clone(), there))
+    };
+    f.iter().filter(|(n, _)| !n.starts_with("tests-")).filter_map(|(n, t)| over(n, t)).collect()
+}
+
 /// Build it, put the changes into the saved code, and make the files for the
 /// phone: one that goes over the app that's there when its key is here, and
 /// one to try beside it.
-pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<PathBuf, String> {
+pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool, aside: &mut String) -> Result<PathBuf, String> {
     let (app, out) = lay_out(home, p, f)?;
     // Changes taken back since: those files as they were.
     let mut had = was(home, &p.id);
@@ -775,6 +795,13 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> 
     }
     // Only now, when it is known to build.
     let root = Code::open(home, p)?.root;
+    let theirs = changed_since(home, p, &root, f, &laid(home, &p.id));
+    if !theirs.is_empty() {
+        let names = theirs.keys().cloned().collect::<Vec<_>>().join(", ");
+        let all = f.iter().map(|(n, t)| (n.clone(), theirs.get(n).unwrap_or(t).clone())).collect();
+        let n = remember_these(home, p, &all, &format!("With your own changes to {names}"))?;
+        aside.push_str(&format!(" While this was being built, {names} changed in the saved code too. This version is there now; yours is kept as undo point {n}, \u{201c}With your own changes\u{201d}."));
+    }
     for n in f.keys().filter(|n| !n.starts_with("tests-")) {
         if !had.contains_key(n) {
             had.insert(n.clone(), fs::read_to_string(root.join(n)).ok());
@@ -794,6 +821,7 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> 
     let note = |name: &str, t: serde_json::Result<String>| util::write_atomic(&folder(home, &p.id).join(name), t.map_err(|e| e.to_string())?.as_bytes(), 0o600).map_err(|e| e.0);
     note("was.json", serde_json::to_string(&had))?;
     note("laid.json", serde_json::to_string(&f.iter().filter(|(n, _)| !n.starts_with("tests-")).collect::<BTreeMap<_, _>>()))?;
+    note("seen.json", serde_json::to_string(&code::sums(&root)))?;
     let _ = fs::remove_dir_all(native::work(home, p));
     Ok(made)
 }
@@ -807,15 +835,28 @@ fn package(home: &Path, p: &Project) -> Option<String> {
 /// end, or it couldn't be put together) stays: the code hasn't seen it yet.
 pub(super) fn refresh(home: &Path, p: &Project, f: &mut Files) -> Result<(), String> {
     let root = Code::open(home, p)?.root;
-    let laid: Files = util::read_opt(&folder(home, &p.id).join("laid.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let laid = laid(home, &p.id);
+    let mut sums = code::sums(&root);
     for (n, t) in f.iter_mut().filter(|(n, _)| !n.starts_with("tests-")) {
         if let Ok(now) = fs::read_to_string(root.join(n)) {
             if laid.get(n).is_some_and(|l| *l != now) {
                 *t = now;
+            } else if !laid.contains_key(n) {
+                // Not in the code yet: what it was begun from counts on.
+                if let Some(was) = seen(home, &p.id).and_then(|s| s.get(n).copied()) {
+                    sums.insert(n.clone(), was);
+                }
             }
         }
     }
-    Ok(())
+    let t = serde_json::to_string(&sums).map_err(|e| e.to_string())?;
+    fs::create_dir_all(folder(home, &p.id)).map_err(|e| e.to_string())?;
+    util::write_atomic(&folder(home, &p.id).join("seen.json"), t.as_bytes(), 0o600).map_err(|e| e.0)
+}
+
+/// The files as they were last put into the saved code.
+fn laid(home: &Path, id: &str) -> Files {
+    util::read_opt(&folder(home, id).join("laid.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// What is told at the end: where the file goes and what it does there.
@@ -990,6 +1031,27 @@ mod tests {
         hand_over(&h, &mut p).unwrap();
         let kept = points(&h, &p.id).iter().any(|x| at_point(&h, &p.id, x.n).unwrap().1.values().any(|t| t.contains("by hand")));
         assert!(kept, "the edit made by hand is in no undo point");
+    }
+
+    #[test]
+    fn what_was_changed_while_it_was_built_is_kept() {
+        let (h, mut p, root) = fake("zz4");
+        fs::write(root.join(A), "v1").unwrap();
+        let mut f = Files::new();
+        refresh(&h, &p, &mut f).unwrap();
+        // Hours later; meanwhile the person saved newer code from GitHub.
+        fs::write(root.join(A), "v2 from GitHub").unwrap();
+        keep(&h, &mut p, Some(&Files::from([(A.to_string(), "v1 and forge".to_string())]))).unwrap();
+        hand_over(&h, &mut p).unwrap();
+        assert_eq!(fs::read_to_string(root.join(A)).unwrap(), "v1 and forge");
+        let kept = points(&h, &p.id).iter().any(|x| at_point(&h, &p.id, x.n).unwrap().1[A] == "v2 from GitHub");
+        assert!(kept && p.aside.contains(A), "{:?}", p.aside);
+        // Nothing changed since: nothing is said.
+        refresh(&h, &p, &mut files(&h, &p.id)).unwrap();
+        keep(&h, &mut p, Some(&Files::from([(A.to_string(), "v3".to_string())]))).unwrap();
+        p.aside.clear();
+        hand_over(&h, &mut p).unwrap();
+        assert!(p.aside.is_empty() && points(&h, &p.id).len() == 1);
     }
 
     #[test]

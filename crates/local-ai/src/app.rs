@@ -2094,7 +2094,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -2113,7 +2113,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.movies.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -2167,9 +2167,12 @@ impl App {
         if let Some(r) = self.ready.take() {
             r.2.store(true, Ordering::Relaxed);
         }
-        let working = self.answering() || self.pulling.is_some() || self.addon.is_some();
+        let working = self.answering() || self.pulling.is_some() || self.addon.is_some() || self.forge.busy();
         self.stop_moving();
         self.movies.halt();
+        if let Some((_, stop)) = &self.forge.saving {
+            stop.store(true, Ordering::Relaxed);
+        }
         if let Some(stop) = self.busy.take() {
             stop.store(true, Ordering::Relaxed);
             self.keep_unfinished();
