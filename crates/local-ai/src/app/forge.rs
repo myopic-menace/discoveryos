@@ -276,12 +276,12 @@ impl App {
         let f = &self.forge;
         let say = |m: ForgeMsg| Some(Msg::Forge(m));
         let mut c = Column::new().spacing(16);
-        c = c.push(body("Ask for an app in any chat, big or small. Forge asks a few questions, shows you a short plan, then builds it piece by piece: each piece is tried out and put right before the next one. You can stop at any time and carry on later."));
+        c = c.push(body("Ask for an app in any chat. Forge asks a few questions, shows a short plan, then builds and tries it piece by piece. Stop any time and carry on later."));
 
         // The apps it made.
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if f.apps.is_empty() {
-            rows.push(self.item("None yet", "Say what you'd like in a chat, like \u{201c}make me an app that keeps track of my plants and tells me what to water\u{201d}.", None));
+            rows.push(self.item("None yet", "Say \u{201c}make me an app that tells me which plants to water\u{201d} in a chat.", None));
         }
         for p in &f.apps {
             let made = p.pieces.iter().filter(|x| !matches!(x.state, build::State::Todo | build::State::LeftOut)).count();
@@ -305,7 +305,7 @@ impl App {
         c = c.push(section("Apps it made", rows));
 
         // What can be fetched for it.
-        c = c.push(section("Extras for Forge", vec![column![small("Forge makes apps without any of these. Each one is your choice, works without internet once it's here, and can be removed again.")].into()]));
+        c = c.push(section("Extras for Forge", vec![column![small("Forge works without these. Once here, they need no internet.")].into()]));
         c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
         c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
         for g in discovery_core::localai_guides::Guide::ALL {
@@ -317,7 +317,7 @@ impl App {
         let busy = f.saving.is_some();
         let save = if busy { btn("Stop", say(ForgeMsg::Stop)) } else { go("Save my apps' code", say(ForgeMsg::Save)) };
         mine.push(column![
-            ui::beside(self.narrow(), label("Save the code of all your apps", "Everything you have on GitHub, on this computer, so Forge can change your apps without internet. Nothing is ever sent to GitHub, and what you changed here is never written over."), Some(save)),
+            ui::beside(self.narrow(), label("Save the code of all your apps", "Brings them here from GitHub, so Forge can change them without internet. Nothing is sent to GitHub, and your changes here are never written over."), Some(save)),
             row![body("GitHub name"), ui::named("github", field("Like octocat", &f.settings.github).on_input(|t| Msg::Forge(ForgeMsg::Name(t))).on_submit(|_| Msg::Forge(ForgeMsg::Save)))].spacing(10).align_y(Alignment::Center),
         ].spacing(12).into());
         if let Some((w, _)) = &f.saving {
@@ -354,7 +354,7 @@ impl App {
         // The keys.
         if !f.phone.is_empty() {
             let mut keys: Vec<Item<Msg>> = Vec::new();
-            keys.push(column![small("A phone only takes an update that's signed with the same key as the app it has. Pick each app's key file once (it usually ends in .p12). Forge checks that it's the right one and keeps it where no model and no app can read it.")].into());
+            keys.push(column![small("A phone only takes an update signed with the app's own key. Pick each key file once (it usually ends in .p12). No model or app can read it.")].into());
             for a in &f.phone {
                 let right: Element<Msg> = if a.has_key {
                     row![body("Ready").tone(Tone::Good), btn("Remove", Some(sure(&format!("Remove the key of {}?", a.name), "Updates made here can't go over the app on your phone until you add it again. Your own key file isn't touched.", "Remove", Msg::Forge(ForgeMsg::KeyForget(a.package.clone())))))].spacing(10).align_y(Alignment::Center).into()
@@ -378,5 +378,5 @@ impl App {
     }
 }
 
-const RUST_KIT: &str = "Everything to build real COSMIC apps in Rust: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
-const ANDROID_KIT: &str = "Everything to build Android apps, in Java with Android's own parts. It makes new apps, changes ones you already have, and opens them without a phone to see how they look.";
+const RUST_KIT: &str = "Builds COSMIC desktop apps in Rust: the compiler, its manuals and 27 crates. Other crates need the internet.";
+const ANDROID_KIT: &str = "Builds Android apps in Java: makes new ones, changes yours, and shows them without a phone.";

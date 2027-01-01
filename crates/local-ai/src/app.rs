@@ -3888,7 +3888,7 @@ impl App {
                 self.chat.learning = false;
                 self.save_switch();
                 if self.chat.research {
-                    self.notice = Some("Research is on for this chat: each question gets a plan, several searches and pages read, then a report with numbered sources. It takes a few minutes.".into());
+                    self.notice = Some("Research is on: each question takes a few minutes and ends in a report with sources.".into());
                 }
             }
             Msg::Snap => {

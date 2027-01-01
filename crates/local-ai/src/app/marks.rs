@@ -159,7 +159,7 @@ fn md_item<'a>(it: &'a markdown::Item, st: markdown::Style, msg: usize, key: usi
             let sides: Vec<Alignment> = columns.iter().map(|c| match c.alignment as u8 { 2 => Alignment::Center, 3 => Alignment::End, _ => Alignment::Start }).collect();
             let line = |cells: Vec<&'a [markdown::Item]>| {
                 let cells = cells.into_iter().enumerate().map(|(n, c)| container(many(c, 0)).width(Length::FillPortion(1)).align_x(sides.get(n).copied().unwrap_or(Alignment::Start)).into());
-                row(cells).spacing(12).padding([6, 12])
+                row(cells).spacing(20).padding([6, 12])
             };
             let mut t = column![line(columns.iter().map(|c| c.header.as_slice()).collect())];
             for r in rows {

@@ -55,7 +55,7 @@ impl App {
             c = c.push(body(t.error.clone()).tone(Tone::Warn));
         }
         if !self.account.set_up() {
-            c = c.push(section("", vec![self.item("Let Local AI look at your mail and calendar", "Every three hours it reads new mail and your calendar, lists what needs you here and writes replies for you to send. Nothing is sent without you.", Some(btn("Set up\u{2026}", Some(Msg::SettingsTab(Tab::Checkins)))))]));
+            c = c.push(section("", vec![self.item("Let Local AI look at your mail and calendar", "It lists what needs you and writes replies. Nothing is sent without you.", Some(btn("Set up\u{2026}", Some(Msg::SettingsTab(Tab::Checkins)))))]));
         }
         // What needs you, from mail.
         let mail: Vec<&td::Item> = t.open().filter(|i| i.kind == "mail").collect();

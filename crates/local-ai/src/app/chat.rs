@@ -242,7 +242,7 @@ impl App {
         match p {
             Popup::Model => {
                 if self.can_think() {
-                    const WHAT: [&str; 3] = ["Answers straight away, without thinking first", "Thinks briefly when it helps. Right for most things", "Works it through before answering. Slower, more careful"];
+                    const WHAT: [&str; 3] = ["Answers straight away", "Thinks briefly when it helps", "Slower, more careful"];
                     let now = self.chat.effort.min(2) as usize;
                     c = c.push(head("How hard it thinks"));
                     c = c.push(container(ui::buttons(EFFORTS.iter().enumerate().map(|(i, e)| pick(*e, i == now, Some(Msg::PickEffort(e)))).collect())).padding(ui::sides(4.0, 12.0, 2.0, 12.0)));
@@ -251,7 +251,7 @@ impl App {
                 let locals: Vec<&Model> = self.models.iter().filter(|m| !m.online).collect();
                 if locals.len() >= 2 {
                     c = c.push(head("Let Local AI choose"));
-                    c = c.push(line(self.auto(), body("Auto").into(), "Quick questions go to the quick model, hard ones to the most capable".into(), Msg::PickModel(Pick { id: "auto".into(), label: "Auto".into() })));
+                    c = c.push(line(self.auto(), body("Auto").into(), "Quick or capable, by the question".into(), Msg::PickModel(Pick { id: "auto".into(), label: "Auto".into() })));
                 }
                 let cur = if self.auto() { String::new() } else { self.model().map(|m| m.id.clone()).unwrap_or_default() };
                 let named = |m: &Model| -> Element<'static, Msg> {
@@ -286,7 +286,7 @@ impl App {
                 c = c.push(way("mail-attachment-symbolic", "Add files", "Documents, pictures, sound", false, Some(Msg::Attach)));
                 c = c.push(way("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see", false, Some(Msg::Snap)));
                 c = c.push(way("video-x-generic-symbolic", "Tidy movies", "Clear names, and subtitles", false, Some(Msg::Sheet(Sheet::Movies))));
-                c = c.push(way("camera-video-symbolic", "Show it once", "Do a job while it watches, and it can repeat it", false, Some(Msg::ShowOnce)));
+                c = c.push(way("camera-video-symbolic", "Show it once", "Do a job once, and it can repeat it", false, Some(Msg::ShowOnce)));
                 if self.can_research() {
                     c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }
@@ -620,7 +620,7 @@ impl App {
         }
         let writing = self.skill_writing.as_deref() == Some(self.chat.id.as_str());
         let ready = self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id);
-        let what = if ready { "The steps are written down. Look them over; they're kept only when you press Save." } else { "Local AI writes the steps down as a skill, so next time goes quicker. You see them first, and nothing is saved without your OK." };
+        let what = if ready { "The steps are written down. They're kept when you press Save." } else { "Local AI writes the steps down as a skill. You see them before they're saved." };
         let yes = if ready { go("Look it over", Some(Msg::SkillLook)) } else { go(if writing { "Writing it down\u{2026}" } else { "Write it down" }, self.skill_writing.is_none().then_some(Msg::SkillWrite)) };
         let col = column![bold("Remember how this was done?"), small(what), ui::ending(vec![quiet("Not now", (!writing).then_some(Msg::SkillNotNow)), yes])].spacing(8);
         Some(card(col).max_width(620).into())
