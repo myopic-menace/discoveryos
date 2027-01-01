@@ -850,13 +850,16 @@ fn caught(was: &str, now: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (name, done) in names.iter().filter(|(_, d)| !d.is_empty()) {
         for (j, x) in lines.iter().enumerate().filter(|(_, x)| x.contains("return")) {
-            let takes = takes(x).iter().any(|(t, letters)| name.strip_prefix(t).is_some_and(|r| !letters || !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c == '-')));
+            let taken = takes(x).iter().any(|(t, letters)| name.strip_prefix(t).is_some_and(|r| !letters || !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c == '-')));
             // Where it sends them has to be plain, and not where the change is.
-            if !takes || !calls(x).iter().any(|c| all.contains_key(c)) || inside(&lines, j).is_none_or(|g| done.contains(&g)) {
+            if !taken || !calls(x).iter().any(|c| all.contains_key(c)) || inside(&lines, j).is_none_or(|g| done.contains(&g)) {
                 continue;
             }
             if !done.iter().any(|f| calls(x).iter().any(|c| leads(&all, c, f))) {
-                out.push(format!("Nothing happens when \"{name}\" is pressed: line {} takes every name that starts like it before {} is asked, and sends it elsewhere: `{}`. Do its work where that line sends it, or give it a name no such line takes.", j + 1, done[0], x.trim().chars().take(200).collect::<String>()));
+                // A name the line before that function lets through, said outright.
+                let bare = takes(x).iter().filter_map(|(t, _)| name.strip_prefix(t)).find(|r| r.len() > 1).unwrap_or(name);
+                let other = lines.iter().filter(|y| calls(y).contains(&done[0])).flat_map(|y| takes(y)).map(|(t, _)| format!("{t}{bare}")).find(|n| !now.contains(n.as_str()));
+                out.push(format!("Nothing happens when \"{name}\" is pressed: line {} takes every name that starts like it before {} is asked, and sends it elsewhere: `{}`. {}", j + 1, done[0], x.trim().chars().take(200).collect::<String>(), other.map_or("Do its work where that line sends it, or give it a name no such line takes.".to_string(), |n| format!("Leave that line as it is and call the press \"{n}\" instead, in the button and in {}: names like that get there.", done[0]))));
                 break;
             }
         }
@@ -1092,7 +1095,7 @@ mod tests {
         let with = |f: &str, name: &str| format!("{}h = '<button data-act=\"{name}\">Copy</button>';\n", was.replace(f, &format!("{f}\n  if (a === '{name}') copy();")));
         let (fd, flow) = ("function fdAct(a, id) {", "function flowAct(a, id) {");
         let said = caught(was, &with(flow, "lzcopy"));
-        assert!(said.len() == 1 && said[0].contains("line 2 takes") && said[0].contains("before flowAct"), "{said:?}");
+        assert!(said.len() == 1 && said[0].contains("line 2 takes") && said[0].contains("before flowAct") && said[0].contains("call the press \"fcopy\""), "{said:?}");
         assert!(caught(was, &with(fd, "lzcopy")).is_empty() && caught(was, &with(flow, "fcopy")).is_empty() && caught(was, &with(flow, "lz2")).is_empty());
         assert!(caught(was, was).is_empty());
     }
