@@ -103,6 +103,8 @@ else
 fi
 echo "== the ISO build takes the ISO it made"
 bash tests/iso-pick.sh | tail -1
+echo "== Local AI code checker output size"
+python3 tests/local-ai-check-output.py | tail -1
 echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== dev boxes"
