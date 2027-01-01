@@ -15,11 +15,17 @@ shift 3 # enter NAME --
 case "$1" in
     env) [[ ${!#} != missing ]] ;;
     paru) [[ ${!#} != refuse && ${2:-} != -Syu ]] ;;
-    pacman) [ "$2" != -Qlq ] || echo /usr/share/applications/test.desktop ;;
+    pacman) if [ "$2" = -Qlq ]; then
+        echo /usr/share/applications/test.desktop
+        [ ! -f "$HOME/test-command" ] || echo /usr/bin/shortcut
+    fi ;;
     find) [ ! -f "$HOME/offline" ] || exit 1
         printf '%s\n' Base.desktop 'New App.desktop' ;;
     distrobox-export) echo "$*" >> "$HOME/exports"
-        [ ! -f "$HOME/fail-export" ] ;;
+        [ ! -f "$HOME/fail-export" ] || exit 1
+        if [ "$2" = --bin ]; then
+            printf '#!/bin/sh\n# distrobox_binary\n# name: arch\n' > "$5/${3##*/}"
+        fi ;;
 esac
 STUB
 chmod +x "$t/bin/"{podman,distrobox,aur}
@@ -28,7 +34,8 @@ printf 'Base.desktop\n' > "$state/arch.apps"
 if aur install missing good; then echo 'failed install reported success'; exit 1; fi
 if aur update; then echo 'failed update reported success'; exit 1; fi
 mkdir -p "$HOME/.local/share/applications"
-touch "$HOME/.local/share/applications/arch-test.desktop" "$HOME/.local/bin/shortcut"
+touch "$HOME/.local/share/applications/arch-test.desktop"
+printf '#!/bin/sh\n# distrobox_binary\n# name: arch\n' > "$HOME/.local/bin/shortcut"
 echo 'refuse shortcut' > "$state/arch.bins"
 : > "$HOME/exports"
 if aur remove refuse; then echo 'failed removal reported success'; exit 1; fi
@@ -41,6 +48,43 @@ aur remove good
 test ! -e "$HOME/.local/bin/shortcut"
 test ! -e "$HOME/.local/share/applications/arch-test.desktop"
 test ! -s "$state/arch.bins"
+# Installing an AUR command must not overwrite a same-named user command.
+touch "$HOME/test-command"
+printf 'my own command\n' > "$HOME/.local/bin/shortcut"
+aur install good
+grep -Fxq 'my own command' "$HOME/.local/bin/shortcut"
+# A command actually exported by Discovery can still be removed on request.
+rm "$HOME/.local/bin/shortcut"
+aur install good
+grep -Fxq '# distrobox_binary' "$HOME/.local/bin/shortcut"
+grep -Fxq 'good shortcut' "$state/arch.bins"
+# If the user has replaced the wrapper since, don't delete their replacement.
+printf 'my edited command\n' > "$HOME/.local/bin/shortcut"
+aur remove good
+grep -Fxq 'my edited command' "$HOME/.local/bin/shortcut"
+test ! -s "$state/arch.bins"
+# A different box's wrapper is not ours either.
+printf '#!/bin/sh\n# distrobox_binary\n# name: debian\n' > "$HOME/.local/bin/shortcut"
+echo 'good shortcut' > "$state/arch.bins"
+aur remove good
+grep -Fxq '# name: debian' "$HOME/.local/bin/shortcut"
+rm "$HOME/.local/bin/shortcut"
+# A dangling symlink is a user's existing command too.
+ln -s "$HOME/not-installed-yet" "$HOME/.local/bin/shortcut"
+aur install good
+test -L "$HOME/.local/bin/shortcut"
+test ! -e "$HOME/not-installed-yet"
+rm "$HOME/test-command" "$HOME/.local/bin/shortcut"
+# The whole-box removal path is also guarded.
+cp "$root/iso/airootfs/usr/lib/discovery/bin/box" "$t/bin/box"
+chmod +x "$t/bin/box"
+printf 'my other command\n' > "$HOME/.local/bin/shortcut"
+printf '#!/bin/sh\n# distrobox_binary\n# name: arch\n' > "$HOME/.local/bin/box-command"
+printf 'good shortcut\ngood box-command\n' > "$state/arch.bins"
+box --remove arch
+grep -Fxq 'my other command' "$HOME/.local/bin/shortcut"
+test ! -e "$HOME/.local/bin/box-command"
+rm "$HOME/.local/bin/shortcut"
 # A failed export stays eligible, including desktop filenames with spaces.
 printf 'Base.desktop\n' > "$state/arch.apps"
 touch "$HOME/fail-export"

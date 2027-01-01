@@ -184,13 +184,34 @@ aur_ready() {
 }
 
 # Command-line tools of a package installed in the box go in ~/.local/bin.
+# distrobox-export can overwrite an existing file; a host command takes priority.
 export_bins() {
-    local pkg="$1" b
+    local pkg="$1" b target
     mkdir -p "$HOME/.local/bin"
-    for b in $(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/bin/[^/]*$'); do
-        distrobox enter arch -- distrobox-export --bin "$b" --export-path "$HOME/.local/bin" >/dev/null 2>&1 \
-            && echo "$pkg ${b##*/}" >> "$STATE/arch.bins" && say "Added the command ${b##*/} (from the AUR, in the Arch box)"
-    done
+    while IFS= read -r b; do
+        target="$HOME/.local/bin/${b##*/}"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            say "Kept existing command ${b##*/}; the AUR copy is available inside the Arch box."
+            continue
+        fi
+        if distrobox enter arch -- distrobox-export --bin "$b" --export-path "$HOME/.local/bin" >/dev/null 2>&1; then
+            printf '%s %s\n' "$pkg" "${b##*/}" >> "$STATE/arch.bins"
+            say "Added the command ${b##*/} (from the AUR, in the Arch box)"
+        fi
+    done < <(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/bin/[^/]*$')
+}
+
+# Distrobox puts both of these markers in its binary wrappers. A stale
+# export record is not permission to delete a command replaced by the owner.
+remove_bin() {
+    local name="$1" bin="$2" target
+    [ -n "$bin" ] && [ "${bin##*/}" = "$bin" ] || return 0
+    target="$HOME/.local/bin/$bin"
+    if [ -f "$target" ] && [ ! -L "$target" ] \
+        && grep -Fxq '# distrobox_binary' "$target" \
+        && grep -Fxq "# name: $name" "$target"; then
+        rm -f -- "$target"
+    fi
 }
 
 aur_install() {
@@ -266,7 +287,7 @@ aur_remove() {
             esac
         done <<< "$apps"
         while read -r p b; do
-            [ "$p" = "$pkg" ] && rm -f "$HOME/.local/bin/$b"
+            [ "$p" = "$pkg" ] && remove_bin arch "$b"
         done < <(cat "$STATE/arch.bins" 2>/dev/null)
         if [ -f "$STATE/arch.bins" ]; then
             awk -v p="$pkg" '$1 != p' "$STATE/arch.bins" > "$STATE/arch.bins.new" && mv "$STATE/arch.bins.new" "$STATE/arch.bins"
@@ -345,7 +366,7 @@ case "$name" in
         fi
         # Its apps and commands go from your launcher too.
         rm -f "$HOME/.local/share/applications/$b-"*.desktop "$HOME/.local/share/applications/$b.desktop"
-        while read -r _ cmd; do rm -f "$HOME/.local/bin/$cmd"; done < <(cat "$STATE/$b.bins" 2>/dev/null)
+        while read -r _ cmd; do remove_bin "$b" "$cmd"; done < <(cat "$STATE/$b.bins" 2>/dev/null)
         rm -f "$STATE/$b.bins"
         echo "Removed the $b box and the apps in it. Its folder of settings is kept."
         exit 0 ;;
