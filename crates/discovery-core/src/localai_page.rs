@@ -490,6 +490,22 @@ fn to_screen(n: usize) -> String {
     format!("(() => {{ for (const d of document.querySelectorAll('dialog[open]')) d.close(); const b = document.querySelectorAll('#nav button')[{n}]; if (!b) return '[]'; b.click(); return JSON.stringify([b.innerText.trim()]); }})()")
 }
 
+/// Only open a page: scripts that can't be read, errors, or nothing on it.
+pub fn opens(html: &str) -> Result<Tried, String> {
+    let mut s = Session::start(html)?;
+    s.view(412, 860, 1.0)?;
+    s.open()?;
+    let mut t = Tried { unread: s.list(UNREAD)?, ..Default::default() };
+    if t.unread.is_empty() {
+        t.errors = std::mem::take(&mut s.errors);
+        // A font that lies in a file of its own isn't here.
+        t.errors.retain(|e| !e.0.starts_with("downloadable font"));
+        let empty = "JSON.stringify(document.body && (document.body.innerText.trim() || document.querySelector('canvas,input,button,video')) ? [] : ['The page is empty: nothing shows on it.'])";
+        t.stuck = s.list(empty)?.pop();
+    }
+    Ok(t)
+}
+
 /// Try an app out the way a person would: every test on a fresh page with
 /// nothing kept, then opened again with what the last test left, then a look
 /// at every main screen on a wide window and on a phone, then every button.

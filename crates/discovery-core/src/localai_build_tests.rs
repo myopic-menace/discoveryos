@@ -240,6 +240,15 @@ fn two_apps_dont_share_what_they_keep() {
     assert!(KIT_JS.contains("PRE = 'app:' + OWN") && KIT_JS.contains("indexedDB.open(OWN + 'files'"));
 }
 
+/// What a model had to stop in the middle of ends at a whole word.
+#[test]
+fn a_sentence_that_ran_out_of_room_ends_at_a_word() {
+    assert_eq!(whole_words("Press Save, then it is ke", 25), "Press Save, then it is");
+    assert_eq!(whole_words("Press Save, then it", 13), "Press Save");
+    assert_eq!(whole_words("Press Save.", 11), "Press Save.");
+    assert_eq!(whole_words("Press  Save", 40), "Press Save");
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.

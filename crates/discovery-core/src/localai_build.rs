@@ -1449,7 +1449,7 @@ fn like(kind: Kind) -> (&'static str, &'static str) {
 
 fn plan_shape(most: usize, new: bool) -> Value {
     let words = |n: usize| json!({ "type": "string", "maxLength": n });
-    let piece = json!({ "type": "object", "properties": { "title": words(70), "does": { "type": "array", "minItems": 1, "maxItems": 6, "items": words(240) }, "files": { "type": "array", "minItems": 1, "maxItems": 4, "items": words(50) } }, "required": ["title", "does", "files"] });
+    let piece = json!({ "type": "object", "properties": { "title": words(70), "does": { "type": "array", "minItems": 1, "maxItems": 6, "items": words(320) }, "files": { "type": "array", "minItems": 1, "maxItems": 4, "items": words(50) } }, "required": ["title", "does", "files"] });
     let mut p = json!({ "pieces": { "type": "array", "minItems": 1, "maxItems": most, "items": piece } });
     let mut need = vec!["pieces"];
     if new {
@@ -1473,7 +1473,7 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
         }
         let list = |k: &str| x[k].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
         let files = list("files").into_iter().map(|n| if kind.web() { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n }).filter(|n| fits(kind, n).is_ok()).collect();
-        out.push(Piece { title, does: list("does").iter().map(|d| clean(d, 240)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
+        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
     }
     (!out.is_empty()).then_some((v, out))
 }
@@ -1512,6 +1512,15 @@ fn tidy(s: &str, most: usize, ask: &str) -> String {
 /// menu entry.
 fn clean(s: &str, most: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
+}
+
+/// `clean`, and what ran into the limit in the middle of a word ends before it.
+fn whole_words(s: &str, most: usize) -> String {
+    let t = clean(s, most);
+    if t.chars().count() < most || t.ends_with(['.', '!', '?', ')']) {
+        return t;
+    }
+    t.rfind(' ').map_or(t.clone(), |i| t[..i].trim_end_matches([',', ';', ' ']).to_string())
 }
 
 /// How the work stands, for the person and for the model.
@@ -1602,7 +1611,7 @@ impl Work<'_> {
 
     fn plan(&mut self, kind: Kind, ask: &str) -> Result<Project, String> {
         let sys = rules(self.home, kind, &guide::basics(self.home, kind), ask);
-        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, 3 to {MOST_PIECES} of them: as many as it takes, a small app needs few. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nSettle the pieces and the data once, briefly, without writing the answer out beforehand. Answer with JSON only, like this: {{\"name\":\"\",\"summary\":\"what it is for, in a sentence\",\"accent\":\"#\",\"data\":\"\",\"pieces\":[{{\"title\":\"\",\"does\":[\"\"],\"files\":[\"\"]}}]}}", like(kind).1);
+        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, at most {MOST_PIECES}: only as many as what they asked for takes. A small app is done in 2 or 3; never make one up to have more. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nSettle the pieces and the data once, briefly, without writing the answer out beforehand. Answer with JSON only, like this: {{\"name\":\"\",\"summary\":\"what it is for, in a sentence\",\"accent\":\"#\",\"data\":\"\",\"pieces\":[{{\"title\":\"\",\"does\":[\"\"],\"files\":[\"\"]}}]}}", like(kind).1);
         let shape = plan_shape(MOST_PIECES, true);
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the app")?;
