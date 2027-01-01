@@ -13,9 +13,23 @@ fi
 
 # Package manager settings (kept if someone has customised them since).
 if [ -f "$D/pacman.conf" ] && ! grep -q 'discovery-options.conf' "$R/etc/pacman.conf" 2>/dev/null; then
-    # A file someone wrote themselves is kept beside it, never lost.
-    [ -f "$R/etc/pacman.conf" ] && cp -p "$R/etc/pacman.conf" "$R/etc/pacman.conf.before-discovery"
-    install -m 644 "$D/pacman.conf" "$R/etc/pacman.conf"
+    # Keep every previous backup if the owner restores or replaces this file
+    # again. If the copy fails, leave the live configuration untouched.
+    pc="$R/etc/pacman.conf"
+    if [ -e "$pc" ] || [ -L "$pc" ]; then
+        if [ ! -f "$pc" ] || ! cp -pT --backup=numbered "$pc" "$pc.before-discovery"; then
+            echo "Package settings were not replaced: could not save the previous file." >&2
+            exit 1
+        fi
+    fi
+    # Prepare the replacement beside the live file, then rename it into place.
+    # A failed or interrupted copy must not truncate the live settings.
+    new="$(mktemp "$pc.discovery-new.XXXXXXXX")" || exit 1
+    if ! install -m 644 "$D/pacman.conf" "$new" || ! mv -fT "$new" "$pc"; then
+        rm -f "$new"
+        echo "Package settings were not replaced: could not install the new file." >&2
+        exit 1
+    fi
 fi
 [ -e "$R/etc/pacman.d/discovery-options.conf" ] || echo "# Filled in by the installer." > "$R/etc/pacman.d/discovery-options.conf"
 

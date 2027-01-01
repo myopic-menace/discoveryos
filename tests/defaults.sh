@@ -20,6 +20,27 @@ echo "2026/11/30" > "$T/etc/discovery/pin"
 printf '# /etc/bash.bashrc\nPS1="[\\u@\\h \\W]\\$ "\n' > "$T/etc/bash.bashrc"
 run() { DISCOVERY_ROOT="$T" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults; }
 run
+# A later migration must not overwrite the only copy of an earlier custom
+# configuration. Rehearse independently of the rest of these defaults.
+P="$T/pacman-preserve"; mkdir -p "$P/etc/pacman.d" "$P/usr/share/discovery" "$P/usr/lib"
+cp -R iso/airootfs/usr/share/discovery/defaults "$P/usr/share/discovery/"
+touch "$P/usr/lib/os-release"
+printf '[options]\n# first custom file\n' > "$P/etc/pacman.conf"
+DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults
+printf '[options]\n# second custom file\n' > "$P/etc/pacman.conf"
+DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults
+check "repeated migration preserves both previous package settings" 'grep -qx "# first custom file" "$P/etc/pacman.conf.before-discovery.~1~" && grep -qx "# second custom file" "$P/etc/pacman.conf.before-discovery" && grep -q discovery-options.conf "$P/etc/pacman.conf"'
+rm "$P/etc/pacman.conf.before-discovery"
+mkdir "$P/etc/pacman.conf.before-discovery"
+printf '[options]\n# keep live file\n' > "$P/etc/pacman.conf"
+cp "$P/etc/pacman.conf" "$P/expected"
+check "when saving previous package settings fails, live settings stay intact" '! DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults && cmp -s "$P/expected" "$P/etc/pacman.conf"'
+rmdir "$P/etc/pacman.conf.before-discovery"
+mkdir "$P/bin"
+real_install="$(command -v install)"
+printf '#!/bin/bash\ncase "${@: -1}" in */pacman.conf|*.discovery-new.*) printf partial > "${@: -1}"; exit 1 ;; esac\nexec "%s" "$@"\n' "$real_install" > "$P/bin/install"
+chmod +x "$P/bin/install"
+check "an interrupted replacement preserves the live package settings" '! PATH="$P/bin:$PATH" DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults && cmp -s "$P/expected" "$P/etc/pacman.conf" && cmp -s "$P/expected" "$P/etc/pacman.conf.before-discovery"'
 check "the terminal colours are switched on for every shell, once" 'run; [ "$(grep -c /usr/share/discovery/bashrc "$T/etc/bash.bashrc")" = 1 ]'
 check "system is named DiscoveryOS, still marked Arch-like" 'grep -q "^NAME=\"DiscoveryOS\"" "$T/usr/lib/os-release" && grep -q "^ID_LIKE=arch" "$T/usr/lib/os-release"'
 check "package settings include the 32-bit repository and the options file" 'grep -q "^\[multilib\]" "$T/etc/pacman.conf" && grep -q "^Include = /etc/pacman.d/discovery-options.conf" "$T/etc/pacman.conf" && [ -f "$T/etc/pacman.d/discovery-options.conf" ]'
