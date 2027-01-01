@@ -1305,6 +1305,13 @@ fn asks_for_change(t: &str) -> bool {
 fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::localai_actions::Plan {
     let asked = own_words(ctx.chat).next_back().unwrap_or("");
     let said = asked.to_lowercase().find("skill").and_then(|i| asked.get(i..)).and_then(|t| t.split_once(':')).filter(|(a, b)| a.chars().count() < 60 && (30..2_000).contains(&b.trim().chars().count())).map(|(_, b)| b.trim());
+    // A whole sentence for a name, and the name where the sentence belongs.
+    if let [one] = p.steps.as_mut_slice() {
+        let words = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
+        if one.action == "save_skill" && words(&one.path) > 6 && (1..=6).contains(&words(&one.subject)) {
+            std::mem::swap(&mut one.path, &mut one.subject);
+        }
+    }
     if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
         if one.action == "save_skill" && !one.text.contains(said) {
             one.text = format!("{}\n\nThe person's own words, which count over the steps above: {said}", one.text.trim_end());
@@ -1452,6 +1459,21 @@ pub fn wants_it_stopped(asked: &str) -> bool {
     starts || ["don't need it any", "don't need that any", "don't need this any", "no longer need", " can stop now", " stop doing ", " stop telling ", " stop sending "].iter().any(|w| t.contains(w))
 }
 
+/// "Make that 8 o'clock": the job this chat set last, by its title. Under a
+/// new title a second one was set, and both ran.
+fn changed_job(ctx: &Ctx, asked: &str, title: &str) -> Option<String> {
+    use crate::localai_schedule as plan;
+    let t = format!(" {} ", asked.to_lowercase().replace('\u{2019}', "'"));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    let changes = has(&[" make that ", " make it ", " change ", " move it ", " move that ", " instead", " rather ", " not at ", " switch it ", " push it ", " actually"]);
+    if !changes || has(&[" another ", " second ", " new one", " as well as", " one more"]) || plan::find(ctx.home, title).is_some() {
+        return None;
+    }
+    let last = ctx.chat.msgs.iter().rev().flat_map(|m| m.tools.iter().rev()).find(|n| n.name == "schedule_job" && n.words.contains('\u{201c}'))?;
+    let name = last.words.split_once('\u{201c}')?.1.rsplit_once('\u{201d}')?.0;
+    plan::all(ctx.home).into_iter().map(|s| s.title).find(|t| t == name)
+}
+
 fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     use crate::localai_schedule as plan;
     let err = |e: &str, words: &str| Outcome { result: json!({ "error": e }), words: words.into(), file: None };
@@ -1509,7 +1531,8 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         Ok(w) => w,
         Err(e) => return err(&e, "Needs a day and a time for the job"),
     };
-    match plan::save_from(ctx.home, "", &text("title"), &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
+    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
+    match plan::save_from(ctx.home, "", &title, &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
         Ok((s, there)) => {
             let now = util::now_unix();
             let next = s.when.next(now).map(|t| plan::moment(t, now)).unwrap_or_default();
@@ -3450,6 +3473,22 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // "Make that 8 o'clock", with a new title: the same job, changed.
+        {
+            let mut chat = localai::Chat::default();
+            let first = run(&ctx(), "schedule_job", &json!({ "title": "To-do check", "task": "read the list", "time": "07:00", "days": "weekdays" }));
+            chat.msgs.push(localai::Msg { tools: vec![localai::ToolNote { name: "schedule_job".into(), words: first.words, ..Default::default() }], ..Default::default() });
+            for (said, title, n) in [("Make that 8 o'clock, and Saturdays too.", "List updates", 1), ("Set another one at 9", "Nine", 2)] {
+                chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+                let c = Ctx { chat: &chat, ..ctx() };
+                run(&c, "schedule_job", &json!({ "title": title, "task": "read the list", "time": "08:00", "days": "weekdays, Saturday" }));
+                let mine = crate::localai_schedule::all(&home).into_iter().filter(|s| ["To-do check", "List updates", "Nine"].contains(&s.title.as_str())).count();
+                assert_eq!(mine, n, "{said}");
+            }
+            for title in ["To-do check", "Nine"] {
+                assert!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": title })).words.starts_with("Removed"), "{title}");
+            }
+        }
         // Words that name days win over "every day" beside them.
         let days = |d: &str| { let r = run(&ctx(), "schedule_job", &json!({ "title": "Days", "task": "t", "time": "08:00", "days": d })).result; run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Days" })); r["when"].as_str().unwrap_or("").to_string() };
         assert_eq!(days("every day, weekdays"), "Every weekday at 8:00 AM");
