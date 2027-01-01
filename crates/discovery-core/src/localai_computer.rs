@@ -2429,6 +2429,37 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
     s
 }
 
+/// "Go to YouTube in Brave": the first step is the site, not an empty window
+/// whose address bar has to be found and typed into. Only the front page of a
+/// well-known site the person asked to go to, and only one of them.
+fn to_the_site(mut s: Step, now: &Session) -> Step {
+    const AT: [(&str, &str); 13] = [
+        ("youtube", "youtube.com"), ("netflix", "netflix.com"), ("wikipedia", "wikipedia.org"), ("reddit", "reddit.com"), ("amazon", "amazon.com"), ("ebay", "ebay.com"),
+        ("etsy", "etsy.com"), ("github", "github.com"), ("hulu", "hulu.com"), ("soundcloud", "soundcloud.com"), ("bandcamp", "bandcamp.com"), ("tiktok", "tiktok.com"), ("pinterest", "pinterest.com"),
+    ];
+    let app = s.app.to_lowercase();
+    if s.action != "open" || !now.opened.is_empty() || app.contains("://") || !["brave", "firefox", "chrome", "chromium", "zen", "vivaldi", "edge", "opera", "librewolf", "browser"].iter().any(|b| contains_word(&app, b)) {
+        return s;
+    }
+    let asked = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ").to_lowercase();
+    let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    // A window of its own kind, or a page that isn't the front one.
+    if w.iter().any(|w| matches!(*w, "private" | "incognito") || w.contains('/')) {
+        return s;
+    }
+    let mut to: Vec<&str> = (0..w.len())
+        .filter(|i| *i > 0 && matches!(w[i - 1], "to" | "on" | "open" | "up" | "visit" | "search" | "browse" | "check" | "from"))
+        .filter(|i| !matches!(w.get(i + 1).copied().unwrap_or(""), "music" | "app" | "kids" | "tv" | "studio" | "prime" | "river"))
+        .filter_map(|i| AT.iter().find(|(n, _)| *n == w[i]).map(|(_, a)| *a))
+        .collect();
+    to.sort_unstable();
+    to.dedup();
+    if let [one] = to[..] {
+        s.target = std::mem::replace(&mut s.app, format!("https://{one}"));
+    }
+    s
+}
+
 /// May it open this web page? Only one the person named, by its address or,
 /// for a site's front page, by its name ("YouTube" is youtube.com): an address
 /// read on the screen could be a trap, or carry something of theirs away.
@@ -2792,7 +2823,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let answer = with_place(answer, &shot, eyes, stop);
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
-        let step = read_step(&answer).map(|x| with_address(x, desk)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
+        let step = read_step(&answer).map(|x| to_the_site(with_address(x, desk), s)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
             Some(why) => Err(why),
             None if x.action == "open" && x.app.contains("://") && !may_go_to(s, &x.app) => Err("Only web addresses the person gave can be opened.".into()),
             // Done before the first step ("it is dark already", from the
@@ -4056,6 +4087,29 @@ mod tests {
         }
         for no in ["https://youtube.com/redirect?q=evil", "https://youtube.evil.com", "https://youtube.com.evil.net", "https://youtube-login.com", "https://tube.com", "https://in.com", "https://youtube.zip"] {
             assert!(!may_go_to(&s, no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_browser_opens_at_the_site_it_was_asked_for() {
+        let go = |task: &str, app: &str, opened: &[&str]| {
+            let s = Session { task: task.into(), opened: opened.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            let x = to_the_site(Step { action: "open".into(), app: app.into(), ..Default::default() }, &s);
+            assert!(!x.app.contains("://") || may_go_to(&s, &x.app) && x.target == app, "{task}");
+            x.app
+        };
+        assert_eq!(go("Go to YouTube in Brave, search for lofi music and play the first video", "Brave", &[]), "https://youtube.com");
+        assert_eq!(go("look up knots on Wikipedia", "Firefox", &[]), "https://wikipedia.org");
+        for (task, app, opened) in [
+            ("Go to YouTube in Brave", "Brave", &["Brave"][..]),
+            ("Go to YouTube", "Text Editor", &[]),
+            ("open YouTube Music in Brave", "Brave", &[]),
+            ("compare prices on Amazon and on eBay", "Brave", &[]),
+            ("open YouTube in a private window", "Brave", &[]),
+            ("open github.com/rust-lang in Brave", "Brave", &[]),
+            ("open Brave", "Brave", &[]),
+        ] {
+            assert_eq!(go(task, app, opened), app, "{task}");
         }
     }
 
