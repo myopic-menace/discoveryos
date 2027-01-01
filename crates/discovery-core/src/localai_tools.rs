@@ -1299,7 +1299,7 @@ fn dropped_in(ctx: &Ctx, name: &str) -> bool {
 }
 
 /// Do these words ask for something to be changed?
-fn asks_for_change(t: &str) -> bool {
+pub fn asks_for_change(t: &str) -> bool {
     const WORDS: [&str; 18] = ["add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
 }

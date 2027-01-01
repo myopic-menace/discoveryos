@@ -623,6 +623,18 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
     out
 }
 
+/// The one file a carried out plan has just changed or made, with what is in
+/// it now. "And put the raincoat first": models answered from memory that it
+/// was done, or that the plan was waiting, and laid out none.
+pub fn just_changed(home: &Path, said: &str) -> Option<(String, String)> {
+    let mut all = said.lines().filter_map(|l| l.strip_prefix("- \u{2713} ").and_then(|l| l.strip_prefix("Change ").or_else(|| l.strip_prefix("Make "))).filter(|l| !l.starts_with("the folder ")).and_then(|l| l.rsplit_once(" (")).map(|(f, _)| f));
+    let file = all.next().filter(|_| all.next().is_none())?;
+    let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(home), home);
+    let there = g.writable(file, home).ok()?;
+    let text = fs::read_to_string(there).ok().filter(|t| t.len() <= 4_000)?;
+    Some((file.to_string(), text))
+}
+
 /// The report of a plan that was carried out, as the chat shows it.
 pub fn report(results: &[(String, bool, String)]) -> String {
     let done = results.iter().filter(|r| r.1).count();
