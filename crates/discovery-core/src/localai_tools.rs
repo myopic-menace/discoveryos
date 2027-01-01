@@ -1779,10 +1779,42 @@ fn find_in_my_files(ctx: &Ctx, question: &str) -> Outcome {
         Err(why) => {
             let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
             let (_, mut v) = crate::ai::handle(&g, ctx.home, "/search", &json!({ "query": question, "inside_files": true }));
-            v["note"] = json!(format!("{why} This is a plain word search instead (by file name and exact words), so try a few short key words too. Finding by meaning starts working once Local AI has read the shared folders (Settings \u{203a} Tools \u{203a} Your folders)."));
+            // Names alone were answered from as if they had been read: "navy
+            // blue. Source: paint colors.txt", with the file never opened.
+            for m in v["matches"].as_array_mut().into_iter().flatten().filter(|m| m["kind"] == "file" && m["size"].as_u64().is_some_and(|n| n <= 2_000_000)).take(4) {
+                if let Some(t) = m["path"].as_str().and_then(|p| ctx.cache.shared(ctx.home, p, ctx.stop).ok()) {
+                    m["passage"] = json!(about(&t, question));
+                }
+            }
+            v["note"] = json!(format!("{why} This is a plain word search instead (by file name and exact words), so try a few short key words too. A match without a passage is only a name: call read_file before saying what is in it. Finding by meaning starts working once Local AI has read the shared folders (Settings \u{203a} Tools \u{203a} Your folders)."));
             Outcome { result: v, words: format!("Searched your files for \u{201c}{question}\u{201d}"), file: None }
         }
     }
+}
+
+/// The part of a text that has most of the question's words, about 600
+/// letters; the beginning when none of them are in it.
+fn about(text: &str, question: &str) -> String {
+    const LONG: usize = 600;
+    let text = text.trim();
+    if text.len() <= LONG {
+        return text.to_string();
+    }
+    let words: Vec<String> = question.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(|w| w.chars().take(6).collect()).collect();
+    let mut best = (0, 0);
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let l = crate::library::clip(line, 2000).0.to_lowercase();
+        let n = words.iter().filter(|w| l.contains(w.as_str())).count();
+        if n > best.0 {
+            best = (n, at);
+        }
+        at += line.len();
+    }
+    // The line before says what it is about.
+    let from = text[..best.1].trim_end().rfind('\n').map_or(0, |i| i + 1);
+    let from = if best.1 - from > LONG / 2 { best.1 } else { from };
+    crate::library::clip(&text[from..], LONG).0
 }
 
 fn host_of(url: &str) -> String {
@@ -3649,6 +3681,16 @@ mod tests {
 
     /// Ordinary ways to ask for something only a tool can do. Small models
     /// seldom ask for more tools: they say "Okay, I'll remind you" instead.
+    #[test]
+    fn a_search_shows_what_is_in_a_file() {
+        let long = format!("Our house\n{}\nHallway\nPainted in Oat 11, two coats.\n{}", "Nothing to see here.\n".repeat(80), "More of the same.\n".repeat(80));
+        let p = about(&long, "what color was the hallway painted");
+        assert!(p.contains("Oat 11") && p.len() <= 640, "{p}");
+        assert_eq!(about("Hallway: Oat 11\n", "zebra"), "Hallway: Oat 11");
+        assert!(about(&long, "zebra").starts_with("Our house"));
+        assert!(about(&"é".repeat(5000), "été").chars().count() <= 640);
+    }
+
     #[test]
     fn a_timer_changed_is_one_timer() {
         for (said, yes) in [
