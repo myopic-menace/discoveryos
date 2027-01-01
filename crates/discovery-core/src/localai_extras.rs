@@ -182,7 +182,7 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
     let now = util::now_unix();
     let tonight = crate::localai_today::start_of_today() + 86400;
     let events = t.events.iter().filter(|e| e.start < tonight && (e.end > now || e.all_day)).map(|e| format!("{}{}", if e.all_day { "All day".to_string() } else { util::fmt_time(e.start, "%-I:%M %p", true) }, format!(" \u{00b7} {}", e.title))).collect();
-    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %-d %B", true), weather, done, ready, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
+    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %B %-d", true), weather, done, ready, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
 }
 
 /// The brief was seen: not again today, and finished jobs are told.

@@ -105,7 +105,7 @@ impl App {
             .map(|h| {
                 let part = if h.total > 0 { h.done as f32 / h.total as f32 } else { 0.0 };
                 let name = of(&h.id).map(|o| o.name.clone()).unwrap_or_else(|| h.id.clone());
-                let how = if h.total == 0 { String::new() } else if self.narrow() { format!("{:.0}%", part * 100.0) } else { format!("{} of {}", gb(h.done), gb(h.total)) };
+                let how = if h.total == 0 { "Just begun".to_string() } else if self.narrow() { format!("{:.0}%", part * 100.0) } else { format!("{} of {}", gb(h.done), gb(h.total)) };
                 let ask = sure(&format!("Remove {name}?"), "What has been downloaded so far is deleted.", "Remove", Msg::PullDrop(h.id.clone()));
                 let ends = row![
                     icon_btn("media-playback-start-symbolic", "Resume", false, self.pulling.is_none().then(|| Msg::PullNow(h.id.clone()))),

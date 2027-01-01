@@ -589,7 +589,7 @@ pub fn export_chats(home: &Path, to: &Path) -> std::io::Result<()> {
 /// A chat as Markdown, for Export.
 pub fn chat_markdown(c: &Chat) -> String {
     let mut s = format!("# {}\n\n", if c.title.is_empty() { "Chat" } else { &c.title });
-    s.push_str(&format!("_{}_\n\n", util::fmt_time(c.created, "%-d %B %Y, %H:%M", true)));
+    s.push_str(&format!("_{}_\n\n", util::fmt_time(c.created, "%B %-d, %Y, %-I:%M %p", true)));
     for m in &c.msgs {
         if m.user {
             s.push_str("## You\n\n");

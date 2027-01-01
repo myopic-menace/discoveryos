@@ -1820,3 +1820,14 @@ fn a_paused_download_waits_with_its_resume_button() {
     assert!(a.halves.is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+/// With the side put away its "Back to chats" is out of sight too.
+#[test]
+fn settings_has_a_way_back_in_a_slim_window() {
+    let mut a = app("way-back");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::General));
+    a.core.nav_bar_set_toggled(true);
+    assert!(cosmic::Application::header_start(&a).is_empty());
+    a.core.nav_bar_set_toggled(false);
+    assert_eq!(cosmic::Application::header_start(&a).len(), 1);
+}

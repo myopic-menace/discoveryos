@@ -418,6 +418,25 @@ pub fn duskfall_2_once(home: &Path, share: &Path) -> bool {
     apply(home, share, dock).is_ok()
 }
 
+/// Once per account: the light theme had COSMIC's own font while the dark one
+/// has Jost. It gets Jost too, unless the person chose another font for
+/// either. Returns true when anything changed.
+pub fn light_font_once(home: &Path) -> bool {
+    let font = |t: &str| cosmic(home).join(format!("com.system76.CosmicTheme.{t}/v2/font"));
+    let ours = read(&font("Dark"));
+    if !ours.contains("\"Jost\"") {
+        return false;
+    }
+    let mut any = false;
+    for t in ["Light", "Light.Builder"] {
+        let f = font(t);
+        if read(&f).contains("\"Open Sans\"") {
+            any |= util::write_atomic(&f, ours.as_bytes(), 0o644).is_ok();
+        }
+    }
+    any
+}
+
 /// Gives the account Duskfall (`duskfall`) or one of Moonglass's palettes:
 /// theme, terminal and GTK colours. The panel comes too while it is still as
 /// a look shipped it; one the person changed stays as it is. A font, icons or
@@ -1008,6 +1027,31 @@ mod tests {
             assert!(!home.join(".config/gtk-4.0/gtk.css").exists());
             let _ = std::fs::remove_dir_all(home);
         }
+    }
+
+    #[test]
+    fn the_light_theme_gets_the_dark_ones_font_and_a_chosen_font_stays() {
+        let home = scratch("light-font");
+        let f = |t: &str| home.join(format!(".config/cosmic/com.system76.CosmicTheme.{t}/v2/font"));
+        let (jost, open) = ("(\n    family: \"Jost\",\n)", "(\n    family: \"Open Sans\",\n)");
+        w(f("Dark"), jost);
+        w(f("Light"), open);
+        w(f("Light.Builder"), open);
+        assert!(light_font_once(&home));
+        assert!(read(&f("Light")).contains("Jost") && read(&f("Light.Builder")).contains("Jost"));
+        assert!(!light_font_once(&home), "only once");
+        // One the person chose stays, and so does everything with another look.
+        w(f("Light"), "(\n    family: \"Lora\",\n)");
+        assert!(!light_font_once(&home) && read(&f("Light")).contains("Lora"));
+        w(f("Dark"), "(\n    family: \"Inter\",\n)");
+        w(f("Light"), open);
+        assert!(!light_font_once(&home) && read(&f("Light")).contains("Open Sans"));
+        // New accounts have it in both.
+        let skel = repo().join("iso/airootfs/etc/skel/.config/cosmic");
+        for t in ["Dark", "Dark.Builder", "Light", "Light.Builder"] {
+            assert!(read(&skel.join(format!("com.system76.CosmicTheme.{t}/v2/font"))).contains("Jost"), "{t}");
+        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

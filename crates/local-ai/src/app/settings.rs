@@ -21,12 +21,12 @@ impl App {
                 let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
                 let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
                 c = c.push(section("", vec![
-                    self.item("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())))),
+                    self.item("Model for new chats", "With two or more, Auto picks one for each question", Some(ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())))),
                     self.item("Models", format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(btn("Models\u{2026}", Some(Msg::SettingsTab(Tab::Models))))),
                 ]));
                 c = c.push(section("", vec![column![
                     body("How it answers"),
-                    small("A sentence or two about you and how you like answers, like \u{201c}I'm a gardener in Colorado; keep answers short.\u{201d} Every chat starts with it."),
+                    small("About you and the answers you like: \u{201c}I garden in Colorado. Keep it short.\u{201d}"),
                     ui::named("about", field("About you", &self.prefs.about).on_input(Msg::PrefAbout)),
                 ]
                 .spacing(6)
@@ -36,12 +36,12 @@ impl App {
                 if !apps.is_empty() {
                     let mut rows: Vec<Item<Msg>> = Vec::new();
                     for (name, file) in apps {
-                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveApp(name.clone())))].spacing(6).align_y(Alignment::Center).into())));
+                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove {name}?"), "It leaves the app menu. The page in its chat stays.", "Remove", Msg::RemoveApp(name.clone()))))].spacing(6).align_y(Alignment::Center).into())));
                     }
                     c = c.push(section("Your apps", rows));
                 }
-                c = c.push(section("", vec![switch("Morning brief", "The day, the weather and what finished overnight, when you first open Local AI. Your town is in Tools \u{203a} Weather.", self.prefs.morning_brief, Some(Msg::PrefBrief))]));
-                c = c.push(section("", vec![self.item("Help with words in any app", format!("Highlight words anywhere, then press {}. It fixes, shortens, explains or translates them, and puts the new words in their place.", words::SHORTCUT), Some(btn("Try it", Some(Msg::TryWords))))]));
+                c = c.push(section("", vec![switch("Morning brief", "The day, the weather and what finished overnight. Your town is in Tools \u{203a} Weather.", self.prefs.morning_brief, Some(Msg::PrefBrief))]));
+                c = c.push(section("", vec![self.item("Help with words in any app", format!("Highlight them and press {}: fix, shorten, explain or translate", words::SHORTCUT), Some(btn("Try it", Some(Msg::TryWords))))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { pick(l, (self.prefs.text_scale - z).abs() < 0.05, Some(Msg::TextSize(z))) };
                 c = c.push(section("", vec![self.item("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 // What it does first, its keys at the right: a list to look things up in.
@@ -53,7 +53,7 @@ impl App {
             }
             Tab::Voice => {
                 c = c.push(body("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
-                c = c.push(self.addon_card("voice", "Voice", "Hearing (Parakeet) and eleven speaking voices (Kokoro), made to run on any recent computer.", addons::voice().bytes()));
+                c = c.push(self.addon_card("voice", "Voice", "Hearing (Parakeet) and eleven voices to answer with (Kokoro)", addons::voice().bytes()));
                 if voice::ready(&self.home) {
                     let picks: Vec<VoicePick> = voice::VOICES.iter().map(|(k, n)| VoicePick(k, n)).collect();
                     let key = self.voice_key();
@@ -68,21 +68,26 @@ impl App {
                         .spacing(6)
                         
                         .into(),
-                        self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200).into())),
+                        self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(row![
+                            // COSMIC's slider can't be reached with Tab; these can.
+                            icon_btn("list-remove-symbolic", "Slower", false, (self.prefs.speed > 0.71).then(|| Msg::PrefSpeed((self.prefs.speed - 0.05).max(0.7)))),
+                            container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200),
+                            icon_btn("list-add-symbolic", "Faster", false, (self.prefs.speed < 1.39).then(|| Msg::PrefSpeed((self.prefs.speed + 0.05).min(1.4)))),
+                        ].spacing(4).align_y(Alignment::Center).into())),
                     ]));
                 }
                 c = c.push(section("", vec![column![
                     body("Two ways to talk"),
-                    row![symbol("audio-input-microphone-symbolic", 16, Tone::Accent), small("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.")].spacing(10),
-                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Talk back and forth, in the menu beside the microphone, is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
-                    small("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself."),
+                    row![symbol("audio-input-microphone-symbolic", 16, Tone::Accent), small("The microphone writes what you say into the question box.")].spacing(10),
+                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Talk back and forth, in the menu beside it, answers out loud and listens again. Talk over it to cut in.")].spacing(10),
+                    small("With speakers, speak up a little to cut in."),
                 ]
                 .spacing(8)
                 
                 .into()]));
             }
             Tab::Pictures => {
-                c = c.push(body("Ask for a picture in any chat (\u{201c}draw a fox in the snow\u{201d}), then for changes (\u{201c}make the sky darker\u{201d}). Say \u{201c}in the wallpaper style\u{201d} for DiscoveryOS's own look, sized for the desktop."));
+                c = c.push(body("Ask in any chat: \u{201c}draw a fox in the snow\u{201d}, then \u{201c}make the sky darker\u{201d}. Say \u{201c}in the wallpaper style\u{201d} for a desktop picture in DiscoveryOS's look."));
                 c = c.push(self.pictures_part());
             }
             Tab::Memory => {
@@ -92,13 +97,13 @@ impl App {
                     rows.push(self.item("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
                 }
                 for n in &notes {
-                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(n.clone()))))));
+                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Forget(n.clone())))))));
                 }
                 c = c.push(section("Things it remembers", rows));
                 let r = extras::ratings(&self.home);
-                let about = "Thumbs up or down under an answer shape how long answers are and how they're laid out.";
+                let about = "Thumbs under an answer shape how long the next ones are and how they look.";
                 let (said, about) = if r.is_empty() { ("Nothing yet".to_string(), about) } else { (extras::taste_words(&r), about) };
-                c = c.push(section("What it has learned from your thumbs", vec![self.item(said, about, (!r.is_empty()).then(|| btn("Start over", Some(Msg::ForgetTaste))))]));
+                c = c.push(section("What it has learned from your thumbs", vec![self.item(said, about, (!r.is_empty()).then(|| btn("Start over", Some(sure("Start over?", "What your thumbs up and down taught it is gone for good.", "Start over", Msg::ForgetTaste)))))]));
             }
             Tab::Tools => match self.tool_page {
                 Some(k) => c = c.push(self.tool_page_view(k)),
@@ -118,7 +123,7 @@ impl App {
                     self.item("Delete chats after", "Pinned chats and chats in projects are kept", Some(ui::buttons(vec![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")]))),
                     self.item("Export everything", "All chats as Markdown files, in a folder you pick", Some(btn("Export\u{2026}", Some(Msg::ExportAll)))),
                 ]));
-                c = c.push(body("Chats, projects and memory stay in your home folder, readable only by you, and are part of your backups. Private chats are never written down."));
+                c = c.push(body("Chats, projects and memory stay in your home folder, readable only by you, and are in your backups. Private chats are never kept."));
             }
         }
         c.into()
@@ -204,7 +209,7 @@ impl App {
     fn mcp_card(&self) -> Element<'_, Msg> {
         let f = &self.mcp;
         let mut col = Column::new().spacing(10);
-        col = col.push(small("Pick a ready one or add your own. It is started only when a model uses it."));
+        col = col.push(small("Pick a ready one or add your own. It starts only when it's used."));
         let mut chips = Row::new().spacing(6);
         for (i, (name, _, cmd, _)) in discovery_core::localai_mcp::READY.iter().enumerate() {
             let have = self.prefs.extra_tools.iter().any(|x| x.kind == "mcp" && x.url == *cmd);
@@ -236,7 +241,7 @@ impl App {
     /// Settings › Tools: each tool with its switch, and a page of its own.
     fn tools_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(20);
-        c = c.push(body("Click a tool for its own choices. The Tools button in a chat switches them for that chat only."));
+        c = c.push(body("The Tools button in a chat switches them for that chat only."));
         let mut rows: Vec<Item<Msg>> = Vec::new();
         for (k, name, _) in discovery_core::localai_tools::SWITCHES {
             // The switch and the way to the tool's page have separate hit targets.
@@ -250,18 +255,19 @@ impl App {
         }
         c = c.push(section("", rows));
         let mut t: Vec<Item<Msg>> = Vec::new();
+        let drop_tool = |name: &str, i| sure(&format!("Remove {name}?"), "Chats can't use it any more, and its key is forgotten.", "Remove", Msg::RemoveTool(i));
         for (i, x) in self.prefs.extra_tools.iter().enumerate() {
             if x.kind == "mcp" {
                 let n = discovery_core::localai_mcp::tools(&self.home, &discovery_core::localai_tools::slug(&x.name)).len();
                 let what = format!("{} \u{00b7} {}", if n == 0 { "No tools found yet".to_string() } else { format!("{n} tool{}", if n == 1 { "" } else { "s" }) }, x.url);
-                t.push(self.item(&x.name, &what, Some(row![btn("Refresh", Some(Msg::McpRefresh(i))), icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveTool(i)))].spacing(6).align_y(Alignment::Center).into())));
+                t.push(self.item(&x.name, &what, Some(row![btn("Refresh", Some(Msg::McpRefresh(i))), icon_btn("edit-delete-symbolic", "Remove", false, Some(drop_tool(&x.name, i)))].spacing(6).align_y(Alignment::Center).into())));
                 continue;
             }
-            t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveTool(i))))));
+            t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(drop_tool(&x.name, i))))));
         }
         t.push(column![
             body("Add a tool"),
-            small("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command)."),
+            small("A tool server's address (OpenAPI), or a tool file (.json)"),
             row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), ui::named("tool-url", field("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer)), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center),
             btn("Add a tool file\u{2026}", Some(Msg::AddToolFile)),
         ]
@@ -283,27 +289,27 @@ impl App {
             Some(st) if st.running => {
                 let p = st.progress.clone().unwrap_or_default();
                 let words = if p.state == "getting" { format!("Getting the search model: {}%", p.done) } else if p.total > 0 { format!("Reading your folders: {} of {} files", p.done, p.total) } else { "Starting\u{2026}".into() };
-                rows.push(self.item(&words, "It carries on in the background, also with Local AI closed.", None));
+                rows.push(self.item(&words, "Goes on with Local AI closed", None));
             }
             Some(st) => {
-                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
+                let when = if st.updated > 0 { discovery_core::util::fmt_time(st.updated, "%A, %B %-d, %-I:%M %p", true) } else { String::new() };
                 if !st.model {
-                    rows.push(self.item("Not set up yet", format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
+                    rows.push(self.item("Not set up yet", format!("Find files by what they say. Needs a small model (about {} GB), then reads your folders once.", ix::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
                 } else if st.updated == 0 {
-                    rows.push(self.item("Your folders haven't been read yet", "Reading takes a while the first time; only changed files after that.", Some(btn("Read now", Some(Msg::IndexStart)))));
+                    rows.push(self.item("Your folders haven't been read yet", "The first time takes a while", Some(btn("Read now", Some(Msg::IndexStart)))));
                 } else {
-                    rows.push(self.item(format!("{} files can be searched by meaning", st.with_text), format!("Kept up to date at night and when Local AI opens. Last read {when}."), Some(btn("Read now", Some(Msg::IndexStart)))));
+                    rows.push(self.item(format!("{} files can be searched by meaning", st.with_text), format!("Last read {when}"), Some(btn("Read now", Some(Msg::IndexStart)))));
                 }
                 if !st.scans {
-                    rows.push(self.item("Scans and photos of pages", "Skipped for now: they need a reader for printed letters.", Some(btn("Add it", Some(Msg::IndexScans)))));
+                    rows.push(self.item("Scans and photos of pages", "Skipped until you add a reader for printed letters", Some(btn("Add it", Some(Msg::IndexScans)))));
                 }
                 if st.updated > 0 {
-                    rows.push(self.item("Start the search over", "Throws away what was read; it is read again at the next update.", Some(btn("Clear", Some(Msg::IndexForget)))));
+                    rows.push(self.item("Start the search over", "Your folders are read again at the next update", Some(btn("Clear", Some(sure("Start the search over?", "What was read of your folders is thrown away, and reading it again can take a while. Your files stay as they are.", "Clear", Msg::IndexForget))))));
                 }
             }
         }
         c = c.push(section("Find by meaning", rows));
-        c = c.push(small("All of this happens on this computer. Folders you stop sharing drop out of answers at once."));
+        c = c.push(small("This all stays on this computer."));
         c.into()
     }
 
@@ -311,7 +317,7 @@ impl App {
     fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
         let mut c = Column::new().spacing(20);
-        c = c.push(row![with_icon("go-previous-symbolic", "Tools", false, Some(Msg::ToolPage(None)))]);
+        c = c.push(row![ui::link("go-previous-symbolic", "Tools", Msg::ToolPage(None))]);
         c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { pick(t, on, Some(m)) };
         let p = &self.prefs;
@@ -322,7 +328,7 @@ impl App {
                     self.item("Results it reads", "Fewer is quicker and uses less of the model's memory", Some(row![n(3, "3"), n(5, "5"), n(0, "All")].spacing(4).into())),
                     switch("Strict safe search", "Leaves out adult results", p.safe_search, Some(Msg::SafeSearch)),
                 ]));
-                c = c.push(body("Searches go to DuckDuckGo without an account. Answers name the pages they came from, and Offline only pauses searching."));
+                c = c.push(body("Searches go to DuckDuckGo, without an account."));
             }
             "library" => {
                 let mut rows: Vec<Item<Msg>> = Vec::new();
@@ -332,10 +338,10 @@ impl App {
                     rows.push(ui::tick(b.title.clone(), on, move |v| Msg::BookOn(nm.clone(), v)));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("No books found yet", "Kiwix books (.zim files) in your Kiwix folder, Downloads or another drive show up here by themselves.", None));
+                    rows.push(self.item("No books found yet", "Kiwix books (.zim) in your Kiwix folder, Downloads or another drive show up here.", None));
                 }
                 c = c.push(section("Books it may look in", rows));
-                c = c.push(body("Newer editions come in by themselves, and what you pick here carries over to them."));
+                c = c.push(body("Newer editions come in by themselves."));
             }
             "files" => {
                 let mut rows: Vec<Item<Msg>> = Vec::new();
@@ -361,11 +367,11 @@ impl App {
                 }
                 add = add.push(btn("Add another folder\u{2026}", Some(Msg::FolderPick)));
                 c = c.push(add.wrap());
-                c = c.push(body("With \u{201c}Read and edit\u{201d} it can change files there. It asks you each time and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
+                c = c.push(body("To change a file it asks you first, and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
                 c = c.push(self.index_rows());
             }
             "fix" => {
-                c = c.push(body("Say what's wrong, like \u{201c}there's no sound\u{201d} or \u{201c}my computer is slow\u{201d}. It looks for the cause by itself and changes nothing. A fix shows on a card and is done when you press Do it."));
+                c = c.push(body("Say what's wrong, like \u{201c}there's no sound\u{201d}. It looks for the cause and changes nothing until you press Do it."));
             }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
@@ -417,9 +423,9 @@ impl App {
                 let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));
                 c = c.push(section("", vec![
                     self.item("Time limit for each run", "A program still running then is stopped", Some(row![s(10, "10 s"), s(0, "20 s"), s(60, "1 min"), s(120, "2 min")].spacing(4).wrap().into())),
-                    switch("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", p.code_net, Some(Msg::CodeNet)),
+                    switch("Let code use the internet", "Your files stay sealed off either way", p.code_net, Some(Msg::CodeNet)),
                 ]));
-                c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+                c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run sealed off: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;
@@ -453,7 +459,7 @@ impl App {
                     rows.push(self.item("No Obsidian vault found", "Open Obsidian once, or share the folder your vault is in under Tools \u{203a} Your folders.", Some(btn("Share a folder\u{2026}", Some(Msg::FolderPick)))));
                 }
                 c = c.push(section("Your vaults", rows));
-                c = c.push(body("Ask things like \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Answers link the notes they used, and those links open in Obsidian. Adding to a note waits for your OK, and the earlier version is kept."));
+                c = c.push(body("Ask \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Adding waits for your OK, and the earlier version is kept."));
             }
             "skills" => {
                 let n = discovery_core::localai_skills::all(&self.home).len();
@@ -471,7 +477,7 @@ impl App {
                 c = c.push(section("", vec![
                     column![
                         body("Your town"),
-                        small("For the weather, in the morning brief and when you ask. Only the town's name is looked up (Open-Meteo, no account)."),
+                        small("Only its name is looked up (Open-Meteo, no account)."),
                         row![ui::named("place", field("Town, like Denver", &self.place_text).on_input(Msg::PlaceText).on_submit(move |_| Msg::PlaceFind)), btn("Set", Some(Msg::PlaceFind))].spacing(6).align_y(Alignment::Center),
                     ]
                     .spacing(6)
@@ -492,13 +498,13 @@ impl App {
                     rows.push(self.item(&t.label, &left, Some(btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Some(Msg::CancelTimer(t.id.clone()))))));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("No timers running", "Ask in a chat, typed or out loud: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                    rows.push(self.item("No timers running", "Say \u{201c}set a 10 minute timer for the tea\u{201d}. It rings even with Local AI closed.", None));
                 }
                 c = c.push(section("", rows));
             }
             "today" => {
                 let set = self.account.set_up();
-                let what = if set { "Which mail and calendars it reads, and whether it checks by itself every three hours." } else { "Connect your mail or a calendar first. It only reads, and nothing is sent until you press Send." };
+                let what = if set { "What it reads, and how often" } else { "Nothing is sent until you press Send" };
                 c = c.push(section("", vec![self.item(if set { "Your mail and calendars" } else { "Nothing connected yet" }, what, Some(btn("Open Check-ins", Some(Msg::SettingsTab(Tab::Checkins)))))]));
             }
             _ => {
@@ -511,7 +517,7 @@ impl App {
                     rows.push(self.item(if j.title.is_empty() { &j.task } else { &j.title }, &state, Some(act)));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
+                    rows.push(self.item("Nothing for tonight", "Say \u{201c}summarize my tax papers by morning\u{201d}. It's done at night, while the computer is plugged in and idle.", None));
                 }
                 c = c.push(section("", rows));
                 if js.iter().any(|j| !j.done) {
@@ -587,7 +593,7 @@ impl App {
             }
             c = c.push(section("On Hugging Face", f));
         }
-        c = c.push(body("Slower models draw better pictures. Some share files, so a second one can be a smaller download. From Hugging Face, Stable Diffusion and SDXL models that come as one file work best."));
+        c = c.push(body("From Hugging Face, Stable Diffusion and SDXL models that come as one file work best."));
         c.into()
     }
 
@@ -650,7 +656,8 @@ impl App {
             }
             r.push(go(says, self.addon.is_none().then_some(get))).into()
         };
-        let room = if left == 0 { format!("Takes about {takes} on the drive.") } else { format!("Downloads {}, takes about {takes} on the drive.", gb(a.bytes())) };
+        // The button says how much is downloaded.
+        let room = format!("Takes about {takes} on the drive");
         col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
         if let Some((_, done, total, _)) = going {
             let last = a.finish.is_some() && done >= total;
@@ -670,15 +677,15 @@ impl App {
             let mut form = Column::new().spacing(14);
             form = form.push(bold(if f.was.is_some() { "Change the skill" } else { "A new skill" }));
             if f.shown && f.was.is_none() {
-                form = form.push(body("Written down from what you just did. Read the steps through and change what isn't right. What is in brackets was so this time, and can be something else next time. Passwords aren't in it. It's kept only when you press Save."));
+                form = form.push(body("Written down from what you just did, without passwords. Change what isn't right. What is in brackets can be something else next time."));
             } else if f.from.is_some() {
-                form = form.push(body("Written down from your chat. Change anything you like; it's kept only when you press Save."));
+                form = form.push(body("Written down from your chat. Change anything you like."));
             }
             form = form.push(boxed("Name", "Like Plain letter", &f.name, Msg::SkillName));
             form = form.push(boxed("When to use it", "When I share a letter", &f.when, Msg::SkillWhen));
             form = form.push(column![
                 body("The steps"),
-                text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(px(14.0)),
+                ui::lines(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220),
             ].spacing(6));
             if let Some(e) = &f.error {
                 form = form.push(body(e.clone()).tone(Tone::Warn));
@@ -688,10 +695,10 @@ impl App {
             return c.into();
         }
         if let Some(s) = self.showing.as_ref().filter(|s| s.writing) {
-            let words = column![bold("Writing down what you did"), small(format!("{}. The pictures are looked at on this computer only, and aren't kept.", s.words))].spacing(4);
+            let words = column![bold("Writing down what you did"), small(format!("{}. The pictures stay on this computer and aren't kept.", s.words))].spacing(4);
             c = c.push(section("", vec![ui::beside(self.narrow(), words.width(Length::Fill).into(), Some(btn("Stop", Some(Msg::ShowStop)))).into()]));
         }
-        c = c.push(body("Your own way of doing a kind of job, like what goes in your weekly review. When a request fits a skill, Local AI follows its steps. You can also say \u{201c}save this as a skill\u{201d} in a chat."));
+        c = c.push(body("Your own way of doing a job, like your weekly review. Local AI follows it when you ask for that job. Or say \u{201c}save this as a skill\u{201d} in a chat."));
         if let Some(n) = &self.skill_note {
             c = c.push(body(n.clone()).tone(Tone::Accent));
         }
@@ -719,11 +726,11 @@ impl App {
         }
         c = c.push(section("", rows));
         c = c.push(row![go("Show it once", self.showing.is_none().then_some(Msg::ShowOnce)), btn("New skill", Some(Msg::SkillNew)), btn("Add a skill folder\u{2026}", Some(Msg::SkillAdd)), quiet("Open the skills folder", Some(Msg::SkillFolder))].spacing(8).align_y(Alignment::Center).wrap());
-        c = c.push(section("", vec![switch("Offer to save a skill", "After a job that took many steps, a card asks whether to write down how it was done", !self.prefs.skill_offers_off, Some(Msg::SkillOffers))]));
+        c = c.push(section("", vec![switch("Offer to save a skill", "After a job that took many steps", !self.prefs.skill_offers_off, Some(Msg::SkillOffers))]));
         if !self.prefs.tool_on("skills") {
             c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));
         }
-        c = c.push(body("Skill folders from other assistants work too (a folder with a SKILL.md). Local AI only reads them; nothing in them is run."));
+        c = c.push(body("Skill folders from other assistants (with a SKILL.md) work too. Nothing in them is run."));
         c.into()
     }
 
@@ -741,7 +748,7 @@ impl App {
             form = form.push(column![body("Name"), boxed("Like Weekly review", &f.name, Msg::PlanName)].spacing(6));
             form = form.push(column![
                 body("What to do"),
-                text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(px(14.0)),
+                ui::lines(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120),
             ].spacing(6));
             form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every other week", f.kind == Repeat::OtherWeek, Msg::PlanKind(Repeat::OtherWeek)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
             match f.kind {
@@ -750,7 +757,7 @@ impl App {
                     for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
                         days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
                     }
-                    form = form.push(column![days.wrap(), row![quiet("Every day", Some(Msg::PlanDays((0..7).collect()))), quiet("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
+                    form = form.push(column![days.wrap(), row![ui::flush("Every day", Msg::PlanDays((0..7).collect())), ui::flush("Weekdays", Msg::PlanDays((0..5).collect()))].spacing(18)].spacing(6));
                 }
                 Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
                 Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(200)].spacing(6)),
@@ -769,7 +776,7 @@ impl App {
             form = form.push(row![fill(), btn("Cancel", Some(Msg::PlanCancel)), go("Save", Some(Msg::PlanSave))].spacing(8).align_y(Alignment::Center));
             return c.push(section("", vec![form.into()])).into();
         }
-        c = c.push(body("Local AI does these by itself at the times you set, open or closed, with the most capable model on this computer. Each answer goes into the job's own chat, with a notice. You can also just ask in a chat: \u{201c}every Friday at 5 PM, write my weekly review\u{201d}."));
+        c = c.push(body("Jobs done by themselves, with Local AI open or closed. Or ask in a chat: \u{201c}every Friday at 5 PM, write my weekly review\u{201d}."));
         if let Some(n) = &self.plan_note {
             c = c.push(body(n.clone()).tone(Tone::Accent));
         }
@@ -795,20 +802,19 @@ impl App {
             btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::PlanEdit(s.id.clone()))));
             btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
             btns = btns.push(ui::flip(s.on, move |v| Msg::PlanOn(id.clone(), v)));
-            let quiet = |t: &str, m: Msg| quiet(t.to_string(), Some(m));
             let mut acts = Row::new().spacing(18);
             if waiting.is_none() {
-                acts = acts.push(quiet("Do it now", Msg::PlanRun(s.id.clone())));
+                acts = acts.push(ui::flush("Do it now", Msg::PlanRun(s.id.clone())));
             }
             if !s.chat.is_empty() {
-                acts = acts.push(quiet("Open its chat", Msg::OpenChat(s.chat.clone())));
+                acts = acts.push(ui::flush("Open its chat", Msg::OpenChat(s.chat.clone())));
             }
             let row = ui::beside(self.narrow(), label(&s.title, what), Some(btns.into()));
             rows.push(column![row, acts].spacing(4).into());
         }
         c = c.push(section("", rows));
         c = c.push(btn("New job", Some(Msg::PlanNew)));
-        c = c.push(body("A time that passes while the computer is off or asleep is made up for once, when it's back on. A job can look things up, read what you've shared and make files, but anything it wants to change or send waits in its chat for your OK."));
+        c = c.push(body("A time missed while the computer is off is made up for when it's back on. Anything a job wants to change or send waits for your OK."));
         c.into()
     }
 
@@ -817,7 +823,7 @@ impl App {
         let mut c = Column::new().spacing(14);
         let on = drop::is_on(&self.home);
         let dir = drop::folder(&self.home);
-        c = c.push(body(format!("Put a file into \u{201c}{}\u{201d} in your home folder and its job is done by itself, Local AI open or closed. Your file stays as it is: you find it in Done, beside what was made.", drop::FOLDER)));
+        c = c.push(body(format!("Put a file into \u{201c}{}\u{201d} in your home folder and its job is done by itself. Your file ends up in Done, unchanged, beside what was made.", drop::FOLDER)));
         let mut rows = vec![switch("Drop folder", "A notice tells you when something is ready", on, Some(Msg::DropOn))];
         if on {
             if dir.is_dir() {
@@ -853,16 +859,16 @@ impl App {
     fn checkins_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(16);
         let a = &self.account;
-        c = c.push(body("Local AI reads new mail and your calendar and fills your Today list: what needs you, replies ready to send, and what's coming up. It only reads, and nothing is sent until you press Send."));
+        c = c.push(body("Fills your Today list with what needs you, replies ready to send, and what's coming up. Nothing is sent until you press Send."));
         let mut rows = vec![switch("Check every three hours", if a.set_up() { "A notice tells you when something new needs you" } else { "Connect your mail or a calendar below first" }, self.prefs.checkins && a.set_up(), a.set_up().then_some(Msg::PrefCheckins))];
         if a.set_up() {
-            let when = if self.today.checked > 0 { format!("Last looked {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
-            rows.push(self.item("Check now", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
+            let when = if self.today.checked > 0 { format!("Looked at {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
+            rows.push(self.item("Mail and calendar", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
         }
         c = c.push(section("", rows));
         // Mail.
         if a.has_mail() {
-            c = c.push(section("Mail", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(Msg::MailForget))))]));
+            c = c.push(section("Mail", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(sure(&format!("Remove {}?", a.address), "Its password is forgotten. Your mail itself isn't touched.", "Remove", Msg::MailForget)))))]));
         } else {
             let f = &self.mail;
             let mut chips = Row::new().spacing(6);
@@ -904,7 +910,7 @@ impl App {
         let mut rows: Vec<Item<Msg>> = Vec::new();
         for (n, u) in a.calendars.iter().enumerate() {
             let host = u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
-            rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(Msg::CalRemove(n))))));
+            rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(sure(&format!("Remove calendar {}?", n + 1), "Its address is forgotten. The calendar itself isn't touched.", "Remove", Msg::CalRemove(n)))))));
         }
         let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
         let mut add = column![
@@ -917,17 +923,17 @@ impl App {
         }
         rows.push(add.into());
         c = c.push(section("Calendars", rows));
-        c = c.push(body("Your sign-in and mail stay on this computer; an online model never sees them. Ask in any chat, too: \u{201c}what's on my calendar this week?\u{201d}"));
+        c = c.push(body("Your sign-in and mail stay on this computer; an online model never sees them."));
         c.into()
     }
 
     fn phone_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(16);
         let p = &self.phone;
-        c = c.push(body("Message Local AI from your phone, wherever you are, and the models on this computer answer. Questions, photos, files and voice messages all work. It uses SimpleX Chat, a free app without accounts or phone numbers."));
+        c = c.push(body("Message Local AI from your phone, wherever you are, and this computer answers. It uses SimpleX Chat, a free app without accounts or phone numbers."));
         let ready = addons::ready(&self.home, "phone");
         if !ready || !self.prefs.phone {
-            c = c.push(self.addon_card("phone", "SimpleX for this computer", "The part that sends and receives the messages. It is kept in your home folder, and nothing is installed on the system.", addons::phone().bytes()));
+            c = c.push(self.addon_card("phone", "SimpleX for this computer", "Sends and receives the messages. Kept in your home folder.", addons::phone().bytes()));
         }
         if ready {
             let what = if self.prefs.offline {
@@ -949,7 +955,7 @@ impl App {
         if ready && self.prefs.phone && !self.prefs.offline {
             let mut rows: Vec<Item<Msg>> = Vec::new();
             for f in &p.state.phones {
-                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%-d %B %Y", true)), Some(btn("Remove", Some(Msg::PhoneRemove(f.id))))));
+                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%B %-d, %Y", true)), Some(btn("Remove", Some(sure(&format!("Remove {}?", f.name), "It can't write to Local AI until you link it again.", "Remove", Msg::PhoneRemove(f.id)))))));
             }
             if let Some((_, code)) = &p.code {
                 let step = |n: &str, t: &str| row![bold(n).tone(Tone::Accent), body(t).width(Length::Fill)].spacing(10);
@@ -982,7 +988,7 @@ impl App {
                 col = col.push(ui::beside(self.narrow(), label("Your own servers", what), Some(btn("Use SimpleX's", Some(Msg::PhoneServersUsual)))));
             } else {
                 col = col.push(body("SimpleX's servers"));
-                col = col.push(small("Messages are scrambled from your phone to this computer, so the servers in between can't read them. To use servers you run yourself, put their addresses here: smp:// for messages and xftp:// for files. Set the same ones in the app on your phone."));
+                col = col.push(small("The servers in between can't read your messages. To use your own, add smp:// for messages and xftp:// for files, and set the same ones on your phone."));
                 col = col.push(row![ui::named("phone-servers", field("smp://\u{2026}@my.server", &p.servers).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave)), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
             }
             if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
@@ -990,7 +996,7 @@ impl App {
             }
             c = c.push(section("Servers", vec![col.into()]));
         }
-        c = c.push(body("This computer has to be on, awake and online to answer. Otherwise your messages wait for it, up to three weeks (photos and files two days). From your phone, Local AI never uses your apps or runs commands, whatever is switched on in Tools, and an online model never answers. Each conversation is also a chat here in Local AI, and the results of your schedules are sent to your phone too."));
+        c = c.push(body("This computer has to be on and online to answer. Otherwise messages wait, up to three weeks (photos and files two days). From your phone it never uses your apps, runs commands or asks an online model. Results of your schedules go to your phone too."));
         c.into()
     }
 }
