@@ -2279,6 +2279,8 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
             // Small files go in whole; the rest are named, for read_project_file.
             let mut budget = 24_000usize;
             s.push_str("\n\nProject files:");
+            let heading_end = s.len();
+            let mut labelled_one = false;
             for f in files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if stop.load(Ordering::Relaxed) { break; }
@@ -2289,8 +2291,20 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                 } else {
                     match cache.managed(home, &project_files_dir(home, &p.id), &f, stop) {
                         Ok(t) if t.len() <= budget => {
-                            budget -= t.len();
-                            s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                            // Every cell in a small plain table is kept, paired
+                            // with its column rather than making a weak model
+                            // infer the layout twice. The original file remains
+                            // available through read_project_file.
+                            let labelled = (model.tools && !model.online && !model.id.contains(":cloud") && !model.id.ends_with("-cloud") && room_for(model) <= 8_192)
+                                .then(|| crate::localai_read::labelled_rows(&name, &t)).flatten().filter(|r| r.len() <= budget);
+                            if let Some(rows) = labelled {
+                                labelled_one = true;
+                                budget -= rows.len();
+                                s.push_str(&format!("\n\n--- {name} (column-labelled view; read_project_file for original text) ---\n{rows}"));
+                            } else {
+                                budget -= t.len();
+                                s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                            }
                             if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t, "")).flatten() {
                                 s.push_str(&format!("\n{x}"));
                             }
@@ -2299,6 +2313,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                         Err(e) => s.push_str(&format!("\n- {name} ({})", e.words())),
                     }
                 }
+            }
+            if labelled_one {
+                s.insert_str(heading_end, "\nRead the specific column the person asked for; match names or IDs across files before giving the answer. Check before stating a fact, not after.");
             }
         }
     }
@@ -5330,6 +5347,29 @@ mod tests {
         assert_eq!(cache.state.borrow().extractions, 1);
         assert!(cache.validate(&h, &stop).is_ok());
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn only_small_labelled_projects_get_the_table_instructions() {
+        let h = tmp_home("label-project");
+        let p = new_project(&h, "Files").unwrap();
+        let dir = project_files_dir(&h, &p.id);
+        fs::create_dir_all(&dir).unwrap();
+        let model = Model { id:"qwen3.5:2b".into(), tools:true, ..Default::default() };
+        if room_for(&model) > 8192 { let _ = fs::remove_dir_all(h); return; }
+        let c = Chat::new(&p.id, "m", 0);
+        let prefs = Prefs::default();
+        fs::write(dir.join("plain.md"), "A plain document, no tables.").unwrap();
+        let plain = system_prompt(&h, &c, &model, &prefs, Some(&p));
+        assert!(!plain.contains("Read the specific column"));
+        fs::write(dir.join("rota.md"), "# Rota\n| Day | Morning | Evening |\n|---|---|---|\n| Thursday | Dev | Imani |\n").unwrap();
+        fs::write(dir.join("people.csv"), "name,phone\nDev,555-0135\nImani,555-0177\n").unwrap();
+        let with = system_prompt(&h, &c, &model, &prefs, Some(&p));
+        assert!(with.contains("Read the specific column") && with.contains(r#""Evening": "Imani""#) && with.contains(r#""phone": "555-0177""#));
+        assert!(!with.contains("| Thursday | Dev | Imani |") && with.contains("read_project_file for original text") && with.contains("A plain document"));
+        let without = system_prompt(&h, &c, &Model { tools:false, ..model }, &prefs, Some(&p));
+        assert!(!without.contains("Read the specific column") && without.contains("| Thursday | Dev | Imani |"));
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
