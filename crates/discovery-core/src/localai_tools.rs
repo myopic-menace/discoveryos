@@ -129,7 +129,7 @@ fn chat_private(chat: &localai::Chat) -> bool {
 /// command or a program prints, and what a model wrote about its work, may
 /// be put together from what this chat knows.
 fn brings_addresses(name: &str) -> bool {
-    from_outside(name) && !matches!(name, "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
+    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
 }
 
 /// Every http(s) address written out in a text.
@@ -318,13 +318,13 @@ fn asked_for(chat: &localai::Chat, words: &[&str]) -> bool {
 /// Tools that read what is the person's own: their files, notes and mail,
 /// what a command printed, what was on their screen, what helpers found.
 fn reads_private(name: &str) -> bool {
-    matches!(name, "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers")
+    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers")
 }
 
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
+    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -621,6 +621,15 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             let names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));
         }
+    }
+    // Built-in executable skills: only available for suitable attached/project
+    // files, with no interpreter or extra model call needed.
+    let (compare, review) = crate::localai_workflows::offered(ctx);
+    if compare {
+        add(crate::localai_workflows::COMPARE, "skills", "Compare two attached or project documents, listing exact changed text lines with counts. Use this instead of guessing changes. Call again with next_change to see more.", obj(json!({ "before": s("Exact old file name"), "after": s("Exact new file name"), "from_change": {"type": "integer"} }), &["before", "after"]));
+    }
+    if review {
+        add(crate::localai_workflows::REVIEW, "skills", "Check an attached or project document for literal required or forbidden phrases, giving counts and extracted line numbers. Use for exact wording checks; not a check of meaning.", obj(json!({ "name": s("Exact file name"), "checks": {"type": "array", "items": obj(json!({"text": s("Literal phrase"), "expected": {"type": "string", "enum": ["present", "absent"]}}), &["text", "expected"])} }), &["name", "checks"]));
     }
     if !vaults.is_empty() {
         let names: Vec<String> = vaults.iter().map(|v| v.name.clone()).collect();
@@ -919,6 +928,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read the note {}", v["note"].as_str().unwrap_or("")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that note"),
         },
+        crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => crate::localai_workflows::run(ctx, name, args),
         "use_skill" => match crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().find(|k| k.name == crate::localai_skills::tidy_name(&a("name"))) {
             None => err(&format!("There is no skill called {} that's switched on.", a("name")), "Looked for a skill that isn't there"),
             Some(k) if !a("file").is_empty() => match crate::localai_skills::read_file(&k, &a("file")) {
@@ -1309,7 +1319,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
         "write_file" | "propose_plan" | "tidy_movies" => "act",
-        "use_skill" => "skills",
+        "use_skill" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => "skills",
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
         "run_command" => "terminal",
