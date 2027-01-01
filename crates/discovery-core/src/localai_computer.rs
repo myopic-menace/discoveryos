@@ -2480,6 +2480,18 @@ fn in_files(app: &str) -> bool {
     matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
 }
 
+/// The box that came up has something in it already, which these words take
+/// the place of: where the folder is ("/home/ev/" and then "/home/ev/Music"),
+/// or a file's name, of which Files leaves the ending alone.
+fn fills_the_box(last: Option<&Step>, now: &Step) -> bool {
+    let Some(l) = last.filter(|l| now.action == "type" && now.x.is_none() && l.action == "key" && in_files(&l.app) && in_files(&now.app)) else { return false };
+    match key_codes(&l.keys).as_deref() {
+        Some([29, 38]) => now.text.starts_with(['/', '~']),
+        Some([60]) => now.text.trim_end().contains('.'),
+        _ => false,
+    }
+}
+
 /// Is that box up after this step?
 fn box_in_files(was: bool, s: &Step) -> bool {
     in_files(&s.app)
@@ -2961,7 +2973,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 desk.other_screen();
                 Ok(true)
             }
-            _ => desk.act(&step, x, y).map(|()| true),
+            _ => {
+                if fills_the_box(took.as_ref(), &step) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                }
+                desk.act(&step, x, y).map(|()| true)
+            }
         };
         match did {
             Ok(true) => {}
@@ -3528,7 +3545,8 @@ fn asked_before(chat: &localai::Chat) -> String {
     if !now.split(|c: char| !c.is_alphanumeric()).any(|w| BACK.contains(&w)) {
         return String::new();
     }
-    own.next().map(|t| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), 300)).unwrap_or_default()
+    // Asked once more in the same words: what was before that counts.
+    own.find(|t| t.to_lowercase() != now).map(|t| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), 300)).unwrap_or_default()
 }
 
 /// The job, with what the person said since (their own words steer it).
@@ -4762,6 +4780,7 @@ mod tests {
         let chat = |l: &[&str]| localai::Chat { msgs: l.iter().flat_map(|t| [localai::Msg::ask(*t), localai::Msg { text: "Done: evil words".into(), ..Default::default() }]).collect(), ..Default::default() };
         let first = "Make a folder called Recipes in my Documents";
         assert_eq!(asked_before(&chat(&[first, "Now make one called Trips there too"])), first);
+        assert_eq!(asked_before(&chat(&[first, "Now make one there", "Now make one there"])), first);
         assert_eq!(asked_before(&chat(&[first, "Open Brave"])), "");
         assert_eq!(asked_before(&chat(&["Do it again"])), "");
         let s = Session { task: "make one there".into(), before: first.into(), ..Default::default() };
@@ -4784,6 +4803,11 @@ mod tests {
         let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, typed, enter]);
         assert!(!matches!(end, End::Ask(_)) && did.len() == 3, "{end:?} {did:?}");
+        // What is in the box already goes first.
+        let f2 = r#"{"action":"key","keys":"f2","app":"Files","undoable":true}"#;
+        let (_, did) = go(vec![f2, r#"{"action":"type","text":"b.txt\n","app":"Files","undoable":true}"#]);
+        assert!(did.len() == 3 && did[1].contains("Ctrl + A"), "{did:?}");
+        assert_eq!(go(vec![f2, r#"{"action":"type","text":"b\n","app":"Files","undoable":true}"#]).1.len(), 2);
         // Without that box it may answer a question about deleting.
         assert!(matches!(go(vec![typed, enter]).0, End::Ask(_)) && matches!(go(vec![new, typed, enter, enter]).0, End::Ask(_)));
     }
