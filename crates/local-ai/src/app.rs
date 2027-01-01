@@ -563,6 +563,8 @@ pub enum Msg {
     AddonGet(&'static str),
     AddonEvent(AddonEvent),
     AddonStop,
+    /// A kit that waits for the download before it, not wanted after all.
+    AddonNotNext(&'static str),
     AddonRemove(&'static str),
     /// A kit's files are off the drive.
     KitGone,
@@ -949,6 +951,8 @@ pub struct App {
     level: f32,
     /// An add-on on its way: (key, done, total, stop).
     addon: Option<(&'static str, u64, u64, Arc<AtomicBool>)>,
+    /// Forge's kits and guides asked for while another was on its way.
+    addon_next: Vec<&'static str>,
     brief: Option<extras::Brief>,
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
@@ -1156,6 +1160,7 @@ impl App {
             spoken_upto: 0,
             level: 0.0,
             addon: None,
+            addon_next: Vec::new(),
             brief: None,
             today: td::Today::default(),
             plan: None,
@@ -2139,6 +2144,7 @@ impl App {
             p.3.store(true, Ordering::Relaxed);
             self.keep_half();
         }
+        self.addon_next.clear();
         if let Some(a) = &self.addon {
             a.3.store(true, Ordering::Relaxed);
         }
@@ -4001,6 +4007,9 @@ impl App {
             }
             Msg::AddonGet(key) => {
                 if self.addon.is_some() {
+                    if addons::kit(key).is_some() && !self.addon_next.contains(&key) {
+                        self.addon_next.push(key);
+                    }
                     return Task::none();
                 }
                 let a = match key {
@@ -4012,6 +4021,9 @@ impl App {
                 self.addon = Some((key, 0, a.bytes(), stop.clone()));
                 self.notice = None;
                 let h = self.home.clone();
+                if cfg!(test) {
+                    return Task::none();
+                }
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
@@ -4029,6 +4041,16 @@ impl App {
                 }
             }
             Msg::AddonEvent(AddonEvent::Done(err)) => {
+                let mut line = std::mem::take(&mut self.addon_next);
+                if !line.is_empty() {
+                    let next = line.remove(0);
+                    let told = self.update(Msg::AddonEvent(AddonEvent::Done(err)));
+                    self.addon_next = line;
+                    let note = self.notice.take();
+                    let go = self.update(Msg::AddonGet(next));
+                    self.notice = note;
+                    return Task::batch([told, go]);
+                }
                 let stopped = self.addon.as_ref().map(|a| a.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let key = self.addon.take().map(|a| a.0).unwrap_or("");
                 let model = self.addon_model.take();
@@ -4058,6 +4080,7 @@ impl App {
                     _ => {}
                 }
             }
+            Msg::AddonNotNext(key) => self.addon_next.retain(|k| *k != key),
             Msg::AddonStop => {
                 if let Some(a) = &self.addon {
                     a.3.store(true, Ordering::Relaxed);
