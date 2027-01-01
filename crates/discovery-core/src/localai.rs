@@ -1730,7 +1730,7 @@ pub(crate) fn known_remote_ollama(id: &str) -> bool {
     remote_ollama_name(id) || ollama_get("/api/tags").is_some_and(|tags| remote_in_tags(&tags, id))
 }
 
-const REMOTE_OLLAMA: &str = "That Ollama model uses a remote service, not this computer. Choose a downloaded local model.";
+const REMOTE_OLLAMA: &str = "That model runs on somebody else's computer, though Ollama lists it with the ones here, so nothing was sent to it. Choose another model.";
 
 #[test]
 #[ignore = "requires a loopback-only synthetic Ollama fixture"]

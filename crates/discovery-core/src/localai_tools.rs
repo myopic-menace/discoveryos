@@ -144,6 +144,48 @@ fn addresses(text: &str) -> Vec<String> {
     }).collect()
 }
 
+/// The links of an answer's list of sources, where it has one. A bracket may
+/// be a part of the address, as in Wikipedia's.
+fn source_links(answer: &str) -> Vec<&str> {
+    let (mut on, mut code) = (false, false);
+    let mut out: Vec<&str> = Vec::new();
+    for l in answer.lines().map(str::trim) {
+        if l.starts_with("```") || l.starts_with("~~~") {
+            code = !code;
+        }
+        if code {
+            continue;
+        }
+        let bare = l.split("](").next().unwrap_or("").trim_matches(|c: char| c.is_whitespace() || "#*_:[-".contains(c)).to_lowercase();
+        let head = bare.split(':').next().unwrap_or("").trim_matches(['*', '_', ' ']);
+        if matches!(head, "source" | "sources" | "references" | "citations") {
+            on = true;
+        } else if l.starts_with('#') {
+            on = false;
+        }
+        if !on {
+            continue;
+        }
+        for (i, _) in l.match_indices("](") {
+            let tail = l[i + 2..].trim_start();
+            let url = if let Some(t) = tail.strip_prefix('<') {
+                t.split('>').next().unwrap_or("")
+            } else {
+                let mut deep = 0i32;
+                let end = tail.find(|c: char| {
+                    deep += i32::from(c == '(') - i32::from(c == ')');
+                    deep < 0 || c.is_whitespace()
+                });
+                &tail[..end.unwrap_or(tail.len())]
+            };
+            if (url.starts_with("https://") || url.starts_with("http://")) && !out.contains(&url) {
+                out.push(url);
+            }
+        }
+    }
+    out
+}
+
 impl Trail {
     /// Keep a call's result, for when the model asks for the very same thing
     /// again: a second timer, the same page read twice. Not where the answer
@@ -202,18 +244,43 @@ impl Trail {
         self.web_pages.truncate(6);
     }
 
-    /// Small models sometimes give an accurate answer but forget the source
-    /// the person requested. Give the actual read pages separately, not as
-    /// claims that the model's answer is supported by them.
+    /// What belongs under an answer about its links, worked out here and not
+    /// by the model: the pages it read, when it was asked for its source and
+    /// forgot to give one, and a word about a source it never came across.
     pub fn source_footer(&self, chat: &localai::Chat, answer: &str) -> Option<String> {
-        let asked = own_words(chat).next_back()?.to_lowercase();
-        if self.web_pages.is_empty() || answer.trim().is_empty() || !asked.split(|c: char| !c.is_alphanumeric())
-            .any(|w| matches!(w, "source" | "sources" | "citation" | "citations" | "cite" | "references")) { return None; }
-        let page = |s: &str| s.split('#').next().unwrap_or(s).to_owned();
-        let links = addresses(answer);
-        if links.iter().any(|l| self.web_pages.iter().any(|u| page(l) == page(u))) { return None; }
-        let links = self.web_pages.iter().take(3).enumerate().map(|(i, u)| format!("- [Page {}](<{}>)", i + 1, u)).collect::<Vec<_>>().join("\n");
-        Some(format!("\n\n**Pages read while answering** (not a verification of the answer):\n{links}"))
+        if self.web_pages.is_empty() || answer.trim().is_empty() {
+            return None;
+        }
+        // The same page with or without its scheme, www, last slash or place on it.
+        let page = |u: &str| {
+            let u = u.split('#').next().unwrap_or(u).to_lowercase();
+            let u = u.split_once("://").map_or(u.clone(), |x| x.1.to_string());
+            u.trim_start_matches("www.").trim_end_matches('/').to_string()
+        };
+        let mut known = self.seen.to_lowercase();
+        for t in chat.msgs.iter().map(|m| &m.text).chain(chat.msgs.iter().flat_map(|m| &m.tools).flat_map(|t| &t.links)) {
+            known.push(' ');
+            known.push_str(&t.to_lowercase());
+        }
+        let strange: Vec<&str> = source_links(answer).into_iter().filter(|l| !known.contains(&page(l))).collect();
+        let mut out = match strange[..] {
+            [] => String::new(),
+            [one] => format!("\n\n*The link to {} isn't one I came across while looking this up, so it may not lead anywhere.*", url_host(one).unwrap_or_default()),
+            _ => format!("\n\n*{} of these links aren't ones I came across while looking this up, so they may not lead anywhere.*", strange.len()),
+        };
+        let asked = own_words(chat).next_back().unwrap_or("").to_lowercase().replace(['-', '\n'], " ").replace("open source", "").replace("source code", "").replace("source file", "");
+        let asked = asked.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "source" | "sources" | "citation" | "citations" | "cite" | "references"));
+        let named = |u: &String| {
+            let want = page(u);
+            source_links(answer).iter().any(|l| page(l) == want) || answer.split(BETWEEN).any(|w| page(w.trim_end_matches(['.', ',', ';', ':', '!', '?'])) == want)
+        };
+        if asked && !self.web_pages.iter().any(named) {
+            out.push_str("\n\n**Pages I read for this:**");
+            for u in self.web_pages.iter().take(3) {
+                out.push_str(&format!("\n- [{}](<{u}>)", url_host(u).unwrap_or_default()));
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     fn brought(&self, name: &str, result: &Value) -> Vec<String> {
@@ -3054,12 +3121,20 @@ mod tests {
         trail.note("open_web_page", &json!({"url":"https://current.example/item","text":"Current price 79"}));
         trail.note("open_web_page", &json!({"url":"https://private.example/oops","error":"Refused"}));
         let footer = trail.source_footer(&chat, "It costs $79.").unwrap();
-        assert!(footer.contains("not a verification") && footer.contains("https://current.example/item"));
+        assert!(footer.contains("Pages I read") && footer.contains("https://current.example/item"));
         assert!(footer.find("current.example").unwrap() < footer.find("old.example").unwrap());
         assert!(!footer.contains("preview.example") && !footer.contains("failed.example") && !footer.contains("oops"));
         assert!(trail.source_footer(&chat, "It costs $79. [Report](https://current.example/item#price)").is_none());
+        assert!(trail.source_footer(&chat, "It costs $79.\n\nSource: current.example/item").is_none());
         // A made-up link is not a substitute for a real page.
         assert!(trail.source_footer(&chat, "See [report](https://current.example/item-wrong)").is_some());
+        // A source it never came across is said to be one, asked for or not.
+        chat.msgs.push(localai::Msg::ask("Is there an open source one?"));
+        assert!(trail.source_footer(&chat, "It costs $79.").is_none());
+        let made_up = trail.source_footer(&chat, "Yes.\n\n**Sources:**\n- [A](https://www.current.example/item/)\n- [B](https://made-up.example/wiki/Item_(thing))").unwrap();
+        assert!(made_up.contains("made-up.example isn't one") && !made_up.contains("Pages I read"), "{made_up}");
+        assert!(trail.source_footer(&chat, "Yes, see [B](https://made-up.example/wiki).").is_none());
+        assert_eq!(source_links("Source: [B](https://a.example/Item_(thing)), [C](<https://b.example>)\n```\n[D](https://c.example)\n```\n## More\n[E](https://d.example)"), ["https://a.example/Item_(thing)", "https://b.example"]);
         chat.msgs.push(localai::Msg::ask("Tell me more"));
         assert!(trail.source_footer(&chat, "It costs $79.").is_none());
         assert!(Trail::default().source_footer(&chat, "It costs $79.").is_none());

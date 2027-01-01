@@ -1,6 +1,7 @@
 #!/bin/bash
 # Exercise the box and aur entry points without touching real containers.
 set -eu
+exec </dev/null
 root="$(cd "$(dirname "$0")/.." && pwd)"
 t="$(mktemp -d)"
 trap 'rm -rf "$t"' EXIT
@@ -11,13 +12,14 @@ cp "$root/iso/airootfs/usr/lib/discovery/bin/box" "$t/bin/aur"
 printf '#!/bin/sh\nexit 0\n' > "$t/bin/podman"
 cat > "$t/bin/distrobox" <<'STUB'
 #!/bin/bash
+cat >/dev/null # the real one reads what is waiting for it
 shift 3 # enter NAME --
 case "$1" in
     env) [[ ${!#} != missing ]] ;;
     paru) [[ ${!#} != refuse && ${2:-} != -Syu ]] ;;
     pacman) if [ "$2" = -Qlq ]; then
         echo /usr/share/applications/test.desktop
-        [ ! -f "$HOME/test-command" ] || echo /usr/bin/shortcut
+        [ ! -f "$HOME/test-command" ] || printf '%s\n' /usr/bin/shortcut /usr/bin/second
     fi ;;
     find) [ ! -f "$HOME/offline" ] || exit 1
         printf '%s\n' Base.desktop 'New App.desktop' ;;
@@ -58,6 +60,11 @@ rm "$HOME/.local/bin/shortcut"
 aur install good
 grep -Fxq '# distrobox_binary' "$HOME/.local/bin/shortcut"
 grep -Fxq 'good shortcut' "$state/arch.bins"
+test "$(grep -c shortcut "$state/arch.bins")" = 1
+# Every command comes along, not only the first, and again makes no second note.
+grep -Fxq '# distrobox_binary' "$HOME/.local/bin/second"
+if aur install good 2>&1 | grep -q 'already have a command'; then echo 'its own command was taken for the person'"'"'s'; exit 1; fi
+test "$(grep -c shortcut "$state/arch.bins")" = 1
 # If the user has replaced the wrapper since, don't delete their replacement.
 printf 'my edited command\n' > "$HOME/.local/bin/shortcut"
 aur remove good

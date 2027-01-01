@@ -27,7 +27,8 @@ if [[ "$1" == -n && "${FAIL_CHECK:-}" == 1 ]]; then
 fi
 "$REAL_RSYNC" "$@" || exit $?
 # Simulate silent corruption after a successful copy, preserving time and size.
-if [[ "$1" != -n && "${CORRUPT_COPY:-}" == 1 ]]; then
+if [[ "$1" != -n && ( "${CORRUPT_COPY:-}" == 1 || ( "${CORRUPT_COPY:-}" == once && ! -e "$HOME/corrupted" ) ) ]]; then
+    touch "$HOME/corrupted"
     dest="${@: -1}"
     touch -r "$dest/model.bin" "$dest/stamp"
     printf 'WRONG' > "$dest/model.bin"
@@ -68,9 +69,13 @@ if CORRUPT_COPY=1 bash tools/move-ai-models.sh "$DEST" > "$T/corrupt.log" 2>&1; 
     echo 'FAIL: identical-size corrupted data was accepted'; exit 1
 fi
 [[ ! -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT ]]
+# Wrong once, as from a loose cable: what differs is copied again.
+prepare once
+CORRUPT_COPY=once bash tools/move-ai-models.sh "$DEST" > "$T/once.log" 2>&1
+[[ -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT ]]
 prepare good
 bash tools/move-ai-models.sh "$DEST" > "$T/good.log" 2>&1
 [[ -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT && ! -e "$SRC.old-before-move" ]]
 bash tools/move-ai-models.sh "$DEST" --undo > "$T/undo.log" 2>&1
 [[ ! -L "$SRC" && "$(cat "$SRC/model.bin")" == RIGHT ]]
-echo 'All 4 model move checks passed.'
+echo 'All 5 model move checks passed.'

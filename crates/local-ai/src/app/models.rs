@@ -110,7 +110,7 @@ impl App {
                 let part = if h.total > 0 { h.done as f32 / h.total as f32 } else { 0.0 };
                 let name = of(&h.id).map(|o| o.name.clone()).unwrap_or_else(|| h.id.clone());
                 let how = if h.total == 0 { String::new() } else if self.narrow() { format!("{:.0}%", part * 100.0) } else { format!("{} of {}", gb(h.done), gb(h.total)) };
-                let ask = sure(&format!("Remove {name}?"), "Only downloaded pieces not shared with another paused model are deleted.", "Remove", Msg::PullDrop(h.id.clone()));
+                let ask = sure(&format!("Remove {name}?"), "What has been downloaded so far is deleted.", "Remove", Msg::PullDrop(h.id.clone()));
                 let ends = row![
                     icon_btn("media-playback-start-symbolic", "Resume", false, can_manage.then(|| Msg::PullNow(h.id.clone()))),
                     icon_btn("edit-delete-symbolic", "Remove", false, can_manage.then_some(ask))
