@@ -242,7 +242,7 @@ impl App {
         if let Some(w) = &p.missing {
             about = w.clone();
         }
-        rows.push(self.item(tilde(&p.shown), about, Some(btn("Change\u{2026}", Some(Msg::Place(PlaceMsg::Pick))))));
+        rows.push(self.item(if p.shown.is_empty() { "Looking\u{2026}".into() } else { tilde(&p.shown) }, about, Some(btn("Change\u{2026}", Some(Msg::Place(PlaceMsg::Pick))))));
         for f in p.others.iter().take(3) {
             rows.push(self.item(format!("{} found in {}", count(f.models.len()), pl::shown(&f.dir).display()), format!("{} \u{00b7} no download needed", pl::list_words(f)), Some(go("Use them", Some(Msg::Place(PlaceMsg::Picked(Some(f.dir.clone()))))))));
         }

@@ -1454,7 +1454,7 @@ pub fn when_words(e: &CalEvent, now: i64) -> String {
         0 => "Today".to_string(),
         1 => "Tomorrow".to_string(),
         -1 => "Yesterday".to_string(),
-        _ => util::fmt_time(e.start, "%A %-d %B", true),
+        _ => util::fmt_time(e.start, "%A, %B %-d,", true),
     };
     if e.all_day {
         format!("{day}, all day")

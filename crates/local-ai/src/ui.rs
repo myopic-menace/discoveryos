@@ -5,6 +5,7 @@
 use cosmic::iced::widget::text::{LineHeight, Wrapping};
 use cosmic::iced::{Alignment, Color, Length, Padding};
 use cosmic::theme;
+use cosmic::widget::text_editor::{self, text_editor};
 use cosmic::widget::{self, button, column, icon, list, row, settings, text_input, tooltip};
 use cosmic::Theme;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -116,6 +117,18 @@ pub fn danger<'a, M: Clone + 'static>(label: impl Into<String>, m: Option<M>) ->
     fit(button::destructive(label.into()), m).into()
 }
 
+/// A symbol and words that lead somewhere or open something, in line with
+/// what stands above and below them.
+pub fn link<'a, M: Clone + 'static>(name: &'static str, label: impl Into<String>, m: M) -> El<'a, M> {
+    let r = row::with_capacity(2).spacing(6).align_y(Alignment::Center).push(symbol(name, 16, Tone::Accent)).push(body(label).tone(Tone::Accent));
+    button::custom(r).class(plain()).padding([6, 0]).on_press(m).into()
+}
+
+/// The same with only words.
+pub fn flush<'a, M: Clone + 'static>(label: impl Into<String>, m: M) -> El<'a, M> {
+    button::custom(body(label).tone(Tone::Accent)).class(plain()).padding([6, 0]).on_press(m).into()
+}
+
 fn handle(name: &'static str) -> icon::Handle {
     icon::from_name(name).size(16).symbolic(true).handle()
 }
@@ -139,9 +152,25 @@ pub fn icon_btn<'a, M: Clone + 'static>(name: &'static str, what: &'static str, 
     icon_of(handle(name), what, on, m)
 }
 
-/// The same with a drawing of our own.
+/// The same with a drawing of our own. COSMIC draws a chosen one like any
+/// other, so this lights it up: what is on can be seen.
 pub fn icon_of<'a, M: Clone + 'static>(icon: icon::Handle, what: &'static str, on: bool, m: Option<M>) -> El<'a, M> {
-    let b = button::icon(icon).selected(on).name(what).on_press_maybe(m);
+    fn lit(focused: bool, t: &Theme) -> button::Style {
+        let c = t.cosmic();
+        let accent = Color::from(c.accent_text_color());
+        let mut s = button::Style::new();
+        s.border_radius = c.corner_radii.radius_xl.into();
+        s.background = Some(accent.scale_alpha(0.18).into());
+        (s.icon_color, s.text_color) = (Some(accent), Some(accent));
+        if focused {
+            (s.outline_width, s.outline_color) = (2.0, c.accent.base.into());
+        }
+        s
+    }
+    let mut b = button::icon(icon).selected(on).name(what).on_press_maybe(m);
+    if on {
+        b = b.class(theme::Button::Custom { active: Box::new(lit), disabled: Box::new(|t| lit(false, t)), hovered: Box::new(lit), pressed: Box::new(lit) });
+    }
     tooltip(b, small(what), tooltip::Position::Top).into()
 }
 
@@ -196,6 +225,23 @@ pub fn field<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) ->
     #[cfg(test)]
     assert!(hint.chars().count() <= HINT, "too long to fit in a small window: {hint}");
     text_input::text_input(hint, value).size(px(14.0)).width(Length::Fill)
+}
+/// A box for more than one line, in the same frame as `field`. COSMIC's own
+/// has square corners and a frame twice as thick.
+pub fn lines<'a, M: Clone + 'static>(text: &'a text_editor::Content) -> text_editor::TextEditor<'a, M> {
+    fn look(t: &Theme, s: text_editor::Status) -> text_editor::Style {
+        let (c, around) = (t.cosmic(), t.current_container());
+        let on = Color::from(around.component.on);
+        let edge = if matches!(s, text_editor::Status::Focused { .. }) { c.accent.base } else { around.component.divider };
+        text_editor::Style {
+            background: Color { a: 0.25, ..around.small_widget.into() }.into(),
+            border: cosmic::iced::Border { color: edge.into(), width: 2.0, radius: c.corner_radii.radius_s.into() },
+            placeholder: on.scale_alpha(0.7),
+            value: on,
+            selection: Color::from(c.accent.base).scale_alpha(0.4),
+        }
+    }
+    text_editor(text).padding(10).size(px(14.0)).style(look)
 }
 /// The same for a password or a key.
 pub fn secret<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
@@ -339,9 +385,28 @@ pub fn tick<'a, M: Clone + 'static>(words: impl Into<String>, on: bool, set: imp
     Item::Press(list::button(r).on_press(press))
 }
 
+/// A name short enough for one line of a small window: its start and its end,
+/// so that a file's kind still shows.
+fn short_name(words: &str, room: usize) -> Option<String> {
+    let all: Vec<char> = words.chars().collect();
+    (all.len() > room).then(|| {
+        let end = room / 2 - 1;
+        let start = room - 1 - end;
+        format!("{}\u{2026}{}", all[..start].iter().collect::<String>().trim_end(), all[all.len() - end..].iter().collect::<String>().trim_start())
+    })
+}
+
 /// Something that goes away when it is pressed: an added file, a timer.
+/// A button is one line high, so a long name is cut short in its middle.
 pub fn closable<'a, M: Clone + 'static>(name: &'static str, words: impl Into<String>, close: M) -> El<'a, M> {
-    fit(button::standard(words.into()).leading_icon(handle(name)).trailing_icon(handle("window-close-symbolic")), Some(close)).into()
+    let words = words.into();
+    // Bigger words, fewer letters.
+    let short = short_name(&words, (900.0 / px(30.0)) as usize);
+    let b = fit(button::standard(short.clone().unwrap_or_else(|| words.clone())).leading_icon(handle(name)).trailing_icon(handle("window-close-symbolic")), Some(close));
+    match short {
+        Some(_) => tooltip(b, small(words), tooltip::Position::Top).into(),
+        None => b.into(),
+    }
 }
 
 /// Send, and Stop: the one round button.
@@ -381,4 +446,16 @@ pub fn flip<'a, M: Clone + 'static>(on: bool, set: impl Fn(bool) -> M + 'static)
 pub fn choose<'a, S: AsRef<str> + Clone + Send + Sync + 'static, M: Clone + 'static>(names: Vec<S>, on: Option<usize>, set: impl Fn(usize) -> M + Send + Sync + 'static) -> El<'a, M> {
     let next = (!names.is_empty()).then(|| set(on.map_or(0, |i| (i + 1) % names.len())));
     button::custom(widget::dropdown(names, on, set).text_size(px(14.0))).class(plain()).padding(0).on_press_maybe(next).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_keeps_its_start_and_its_end() {
+        assert_eq!(short_name("Photo.jpg", 30), None);
+        let s = short_name("Lease agreement for the apartment above the bakery.pdf", 30).unwrap();
+        assert!(s.starts_with("Lease agree") && s.ends_with("bakery.pdf") && s.chars().count() <= 30, "{s}");
+    }
 }

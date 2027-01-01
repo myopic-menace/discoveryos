@@ -129,7 +129,7 @@ impl App {
         let sending = self.today_sending.as_deref() == Some(i.id.as_str());
         match (&i.draft, &self.today_edit) {
             (Some(_), Some((id, content))) if id == &i.id => {
-                col = col.push(container(text_editor(content).on_action(Msg::TodayEditAct).height(Length::Shrink).padding(10).size(px(14.0))).max_height(260));
+                col = col.push(container(ui::lines(content).on_action(Msg::TodayEditAct).height(Length::Shrink)).max_height(260));
                 col = col.push(row![fill(), btn("Cancel", Some(Msg::TodayEditCancel)), go("Keep", Some(Msg::TodayEditSave))].spacing(8));
             }
             (Some(d), _) => {
@@ -150,24 +150,23 @@ impl App {
     }
 
     fn project_sheet(&self, id: &str) -> Element<'_, Msg> {
-        let mut c = column![
-            ui::named("proj-name", field("Name", &self.proj_name).on_input(Msg::ProjName)),
+        let told = column![
             bold("Instructions"),
             small("Every chat in this project starts with these."),
-            text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(px(14.0)),
-            bold("Files"),
-            small("Every chat in this project can read them."),
+            ui::lines(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140),
         ]
         .spacing(8);
+        let mut files = column![bold("Files"), small("Every chat in this project can read them.")].spacing(8);
         for f in ai::project_files(&self.home, id) {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut r = row![symbol("text-x-generic-symbolic", 16, Tone::Accent), body(name.clone()).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
             if self.busy.is_none() {
-                r = r.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::ProjRemoveFile(name))));
+                r = r.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove {name} from the project?"), "This project's copy is deleted. The file you added it from stays.", "Remove", Msg::ProjRemoveFile(name.clone())))));
             }
-            c = c.push(r);
+            files = files.push(r);
         }
-        c = c.push(row![btn("Add files\u{2026}", Some(Msg::ProjAddFile)), btn("Export\u{2026}", Some(Msg::ProjExport))].spacing(6));
+        files = files.push(row![btn("Add files\u{2026}", Some(Msg::ProjAddFile)), btn("Export\u{2026}", Some(Msg::ProjExport))].spacing(6));
+        let mut c = column![ui::named("proj-name", field("Name", &self.proj_name).on_input(Msg::ProjName)), told, files].spacing(20);
         if let Some(n) = self.notice.as_ref().filter(|_| self.core.window.context_is_overlay) {
             c = c.push(body(n.clone()).tone(Tone::Warn));
         }

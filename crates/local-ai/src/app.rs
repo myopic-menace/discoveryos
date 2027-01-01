@@ -6091,7 +6091,8 @@ impl cosmic::Application for App {
 
     fn header_start(&self) -> Vec<Element<'_, Msg>> {
         if self.sheet == Sheet::Settings {
-            return vec![];
+            // With the side put away, its way back would be too.
+            return if self.core.nav_bar_active() { vec![] } else { vec![icon_btn("go-previous-symbolic", "Back to chats", false, Some(Msg::Sheet(Sheet::None)))] };
         }
         // With the side put away, a new chat is still one press.
         let mut v = if self.core.nav_bar_active() { vec![] } else { vec![icon_btn("list-add-symbolic", "New chat", false, Some(Msg::NewChat))] };

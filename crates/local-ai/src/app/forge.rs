@@ -285,7 +285,7 @@ impl App {
         }
         for p in &f.apps {
             let made = p.pieces.iter().filter(|x| !matches!(x.state, build::State::Todo | build::State::LeftOut)).count();
-            let about = format!("{} \u{00b7} {}", if p.unfinished() { format!("{made} of {} pieces done; say \u{201c}carry on building\u{201d} in its chat", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { "In your app menu".into() }, discovery_core::util::fmt_time(p.updated, "%-d %B", true));
+            let about = format!("{} \u{00b7} {}", if p.unfinished() { format!("{made} of {} pieces done; say \u{201c}carry on building\u{201d} in its chat", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { "In your app menu".into() }, discovery_core::util::fmt_time(p.updated, "%B %-d", true));
             let mut b = Row::new().spacing(6).align_y(Alignment::Center);
             if !p.made.is_empty() && !p.kind.phone() {
                 b = b.push(btn("Open", say(ForgeMsg::Open(p.id.clone()))));
@@ -297,7 +297,7 @@ impl App {
                 let mut l = Column::new().spacing(8);
                 l = l.push(small(if f.points.is_empty() { "None yet: there's one after every piece that works." } else { "The app as it was after each step, the newest first. What you entered in it stays." }));
                 for x in f.points.iter().rev().take(20) {
-                    l = l.push(ui::beside(self.narrow(), label(&x.words, &discovery_core::util::fmt_time(x.at, "%-d %B, %H:%M", true)), Some(btn("Go back to this", say(ForgeMsg::Back(p.id.clone(), x.n))))));
+                    l = l.push(ui::beside(self.narrow(), label(&x.words, &discovery_core::util::fmt_time(x.at, "%B %-d, %-I:%M %p", true)), Some(btn("Go back to this", say(ForgeMsg::Back(p.id.clone(), x.n))))));
                 }
                 rows.push(l.into());
             }

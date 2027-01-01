@@ -36,7 +36,7 @@ impl App {
                 if !apps.is_empty() {
                     let mut rows: Vec<Item<Msg>> = Vec::new();
                     for (name, file) in apps {
-                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveApp(name.clone())))].spacing(6).align_y(Alignment::Center).into())));
+                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove {name}?"), "It leaves the app menu. The page in its chat stays.", "Remove", Msg::RemoveApp(name.clone()))))].spacing(6).align_y(Alignment::Center).into())));
                     }
                     c = c.push(section("Your apps", rows));
                 }
@@ -92,13 +92,13 @@ impl App {
                     rows.push(self.item("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
                 }
                 for n in &notes {
-                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::Forget(n.clone()))))));
+                    rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Forget(n.clone())))))));
                 }
                 c = c.push(section("Things it remembers", rows));
                 let r = extras::ratings(&self.home);
                 let about = "Thumbs up or down under an answer shape how long answers are and how they're laid out.";
                 let (said, about) = if r.is_empty() { ("Nothing yet".to_string(), about) } else { (extras::taste_words(&r), about) };
-                c = c.push(section("What it has learned from your thumbs", vec![self.item(said, about, (!r.is_empty()).then(|| btn("Start over", Some(Msg::ForgetTaste))))]));
+                c = c.push(section("What it has learned from your thumbs", vec![self.item(said, about, (!r.is_empty()).then(|| btn("Start over", Some(sure("Start over?", "What your thumbs up and down taught it is gone for good.", "Start over", Msg::ForgetTaste)))))]));
             }
             Tab::Tools => match self.tool_page {
                 Some(k) => c = c.push(self.tool_page_view(k)),
@@ -250,14 +250,15 @@ impl App {
         }
         c = c.push(section("", rows));
         let mut t: Vec<Item<Msg>> = Vec::new();
+        let drop_tool = |name: &str, i| sure(&format!("Remove {name}?"), "Chats can't use it any more, and its key is forgotten.", "Remove", Msg::RemoveTool(i));
         for (i, x) in self.prefs.extra_tools.iter().enumerate() {
             if x.kind == "mcp" {
                 let n = discovery_core::localai_mcp::tools(&self.home, &discovery_core::localai_tools::slug(&x.name)).len();
                 let what = format!("{} \u{00b7} {}", if n == 0 { "No tools found yet".to_string() } else { format!("{n} tool{}", if n == 1 { "" } else { "s" }) }, x.url);
-                t.push(self.item(&x.name, &what, Some(row![btn("Refresh", Some(Msg::McpRefresh(i))), icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveTool(i)))].spacing(6).align_y(Alignment::Center).into())));
+                t.push(self.item(&x.name, &what, Some(row![btn("Refresh", Some(Msg::McpRefresh(i))), icon_btn("edit-delete-symbolic", "Remove", false, Some(drop_tool(&x.name, i)))].spacing(6).align_y(Alignment::Center).into())));
                 continue;
             }
-            t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::RemoveTool(i))))));
+            t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(drop_tool(&x.name, i))))));
         }
         t.push(column![
             body("Add a tool"),
@@ -286,7 +287,7 @@ impl App {
                 rows.push(self.item(&words, "It carries on in the background, also with Local AI closed.", None));
             }
             Some(st) => {
-                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
+                let when = if st.updated > 0 { discovery_core::util::fmt_time(st.updated, "%A, %B %-d, %-I:%M %p", true) } else { String::new() };
                 if !st.model {
                     rows.push(self.item("Not set up yet", format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
                 } else if st.updated == 0 {
@@ -298,7 +299,7 @@ impl App {
                     rows.push(self.item("Scans and photos of pages", "Skipped for now: they need a reader for printed letters.", Some(btn("Add it", Some(Msg::IndexScans)))));
                 }
                 if st.updated > 0 {
-                    rows.push(self.item("Start the search over", "Throws away what was read; it is read again at the next update.", Some(btn("Clear", Some(Msg::IndexForget)))));
+                    rows.push(self.item("Start the search over", "Throws away what was read; it is read again at the next update.", Some(btn("Clear", Some(sure("Start the search over?", "What was read of your folders is thrown away, and reading it again can take a while. Your files stay as they are.", "Clear", Msg::IndexForget))))));
                 }
             }
         }
@@ -311,7 +312,7 @@ impl App {
     fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
         let mut c = Column::new().spacing(20);
-        c = c.push(row![with_icon("go-previous-symbolic", "Tools", false, Some(Msg::ToolPage(None)))]);
+        c = c.push(row![ui::link("go-previous-symbolic", "Tools", Msg::ToolPage(None))]);
         c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { pick(t, on, Some(m)) };
         let p = &self.prefs;
@@ -674,7 +675,7 @@ impl App {
             form = form.push(boxed("When to use it", "When I share a letter", &f.when, Msg::SkillWhen));
             form = form.push(column![
                 body("The steps"),
-                text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(px(14.0)),
+                ui::lines(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220),
             ].spacing(6));
             if let Some(e) = &f.error {
                 form = form.push(body(e.clone()).tone(Tone::Warn));
@@ -737,7 +738,7 @@ impl App {
             form = form.push(column![body("Name"), boxed("Like Weekly review", &f.name, Msg::PlanName)].spacing(6));
             form = form.push(column![
                 body("What to do"),
-                text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(px(14.0)),
+                ui::lines(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120),
             ].spacing(6));
             form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every other week", f.kind == Repeat::OtherWeek, Msg::PlanKind(Repeat::OtherWeek)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
             match f.kind {
@@ -746,7 +747,7 @@ impl App {
                     for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
                         days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
                     }
-                    form = form.push(column![days.wrap(), row![quiet("Every day", Some(Msg::PlanDays((0..7).collect()))), quiet("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
+                    form = form.push(column![days.wrap(), row![ui::flush("Every day", Msg::PlanDays((0..7).collect())), ui::flush("Weekdays", Msg::PlanDays((0..5).collect()))].spacing(18)].spacing(6));
                 }
                 Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
                 Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(200)].spacing(6)),
@@ -791,13 +792,12 @@ impl App {
             btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::PlanEdit(s.id.clone()))));
             btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
             btns = btns.push(ui::flip(s.on, move |v| Msg::PlanOn(id.clone(), v)));
-            let quiet = |t: &str, m: Msg| quiet(t.to_string(), Some(m));
             let mut acts = Row::new().spacing(18);
             if waiting.is_none() {
-                acts = acts.push(quiet("Do it now", Msg::PlanRun(s.id.clone())));
+                acts = acts.push(ui::flush("Do it now", Msg::PlanRun(s.id.clone())));
             }
             if !s.chat.is_empty() {
-                acts = acts.push(quiet("Open its chat", Msg::OpenChat(s.chat.clone())));
+                acts = acts.push(ui::flush("Open its chat", Msg::OpenChat(s.chat.clone())));
             }
             let row = ui::beside(self.narrow(), label(&s.title, what), Some(btns.into()));
             rows.push(column![row, acts].spacing(4).into());
@@ -852,13 +852,13 @@ impl App {
         c = c.push(body("Local AI reads new mail and your calendar and fills your Today list: what needs you, replies ready to send, and what's coming up. It only reads, and nothing is sent until you press Send."));
         let mut rows = vec![switch("Check every three hours", if a.set_up() { "A notice tells you when something new needs you" } else { "Connect your mail or a calendar below first" }, self.prefs.checkins && a.set_up(), a.set_up().then_some(Msg::PrefCheckins))];
         if a.set_up() {
-            let when = if self.today.checked > 0 { format!("Last looked {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
-            rows.push(self.item("Check now", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
+            let when = if self.today.checked > 0 { format!("Looked at {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
+            rows.push(self.item("Mail and calendar", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
         }
         c = c.push(section("", rows));
         // Mail.
         if a.has_mail() {
-            c = c.push(section("Mail", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(Msg::MailForget))))]));
+            c = c.push(section("Mail", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(sure(&format!("Remove {}?", a.address), "Its password is forgotten. Your mail itself isn't touched.", "Remove", Msg::MailForget)))))]));
         } else {
             let f = &self.mail;
             let mut chips = Row::new().spacing(6);
@@ -900,7 +900,7 @@ impl App {
         let mut rows: Vec<Item<Msg>> = Vec::new();
         for (n, u) in a.calendars.iter().enumerate() {
             let host = u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
-            rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(Msg::CalRemove(n))))));
+            rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(sure(&format!("Remove calendar {}?", n + 1), "Its address is forgotten. The calendar itself isn't touched.", "Remove", Msg::CalRemove(n)))))));
         }
         let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
         let mut add = column![
@@ -945,7 +945,7 @@ impl App {
         if ready && self.prefs.phone && !self.prefs.offline {
             let mut rows: Vec<Item<Msg>> = Vec::new();
             for f in &p.state.phones {
-                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%-d %B %Y", true)), Some(btn("Remove", Some(Msg::PhoneRemove(f.id))))));
+                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%B %-d, %Y", true)), Some(btn("Remove", Some(sure(&format!("Remove {}?", f.name), "It can't write to Local AI until you link it again.", "Remove", Msg::PhoneRemove(f.id)))))));
             }
             if let Some((_, code)) = &p.code {
                 let step = |n: &str, t: &str| row![bold(n).tone(Tone::Accent), body(t).width(Length::Fill)].spacing(10);

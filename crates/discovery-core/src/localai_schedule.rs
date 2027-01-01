@@ -165,7 +165,7 @@ impl When {
     pub fn words(&self) -> String {
         let at = clock(self.time);
         if !self.date.is_empty() {
-            let day = day_of(&self.date).map(|d| util::fmt_time(self.at(d), "%A, %-d %B %Y", true)).unwrap_or_else(|| self.date.clone());
+            let day = day_of(&self.date).map(|d| util::fmt_time(self.at(d), "%A, %B %-d, %Y", true)).unwrap_or_else(|| self.date.clone());
             return format!("Once, on {day} at {at}");
         }
         if self.month_day > 0 {
@@ -478,7 +478,7 @@ pub fn find(home: &Path, name: &str) -> Option<Schedule> {
     }
 }
 
-/// How a job stands, for the list, beside its `words`: "Next: Friday, 1 January".
+/// How a job stands, for the list, beside its `words`: "Next: Friday, January 1".
 pub fn state(s: &Schedule, now: i64) -> String {
     let next = s.when.next(now).filter(|_| s.on);
     match next {
@@ -490,16 +490,16 @@ pub fn state(s: &Schedule, now: i64) -> String {
     }
 }
 
-/// "today", "Friday, 1 January".
+/// "today", "Friday, January 1".
 fn day_words(t: i64, now: i64) -> String {
     match local_days(t) - local_days(now) {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),
-        _ => util::fmt_time(t, "%A, %-d %B", true),
+        _ => util::fmt_time(t, "%A, %B %-d", true),
     }
 }
 
-/// "today at 5:00 PM", "Friday, 1 January at 5:00 PM".
+/// "today at 5:00 PM", "Friday, January 1 at 5:00 PM".
 pub fn moment(t: i64, now: i64) -> String {
     format!("{} at {}", day_words(t, now), util::fmt_time(t, "%-I:%M %p", true))
 }
@@ -745,7 +745,7 @@ pub fn note(j: &extras::Job, now: i64) -> String {
     if j.slot == 0 {
         return "(A scheduled job, started by hand. Do it fully without asking anything.)".into();
     }
-    let at = util::fmt_time(j.slot, "%A %-d %B, %-I:%M %p", true);
+    let at = util::fmt_time(j.slot, "%A, %B %-d, %-I:%M %p", true);
     let late = if now - j.slot > 3600 { " It is done later because the computer was off or busy then." } else { "" };
     format!("(A scheduled job, for {at}.{late} Do it fully without asking anything.)")
 }
@@ -840,7 +840,7 @@ mod tests {
         let once = When { time: 720, date: "2027-01-02".into(), ..Default::default() };
         assert_eq!((once.next(noon), once.last(noon)), (Some(at(2027, 1, 2, 12, 0)), None));
         assert_eq!(once.last(at(2027, 5, 1, 0, 0)), Some(at(2027, 1, 2, 12, 0)));
-        assert_eq!(once.words(), "Once, on Saturday, 2 January 2027 at 12:00 PM");
+        assert_eq!(once.words(), "Once, on Saturday, January 2, 2027 at 12:00 PM");
         // Every other week, the next of its days first, over the new year too.
         let pay = fri.clone().every_other_week(noon);
         assert_eq!(pay.next(noon), Some(at(2027, 1, 1, 17, 0)));
