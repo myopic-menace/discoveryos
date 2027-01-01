@@ -197,7 +197,7 @@ pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
         let e = set(&tidy_name_long(e));
         e.len() >= 3 && e.intersection(&words).count() * 4 >= e.union(&words).count() * 3
     });
-    let named = |k: &Skill| k.name.contains('-') && asked_l.contains(&format!("-{}-", k.name));
+    let named = |k: &Skill| { let n = k.name.trim_end_matches("-skill"); n.contains('-') && asked_l.contains(&format!("-{n}-")) };
     skills.iter().filter(|k| named(k)).max_by_key(|k| k.name.len()).or_else(|| skills.iter().find(|k| same(k)))
 }
 
@@ -661,8 +661,8 @@ mod tests {
             let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
             assert_eq!(d.when.contains(said), kept, "{said}");
         }
-        let all = [Skill { name: "expense-report".into(), description: "When asked to sum up. For example: \u{201c}Sum up my spending from this file.\u{201d}".into(), ..Default::default() }, Skill { name: "trip-sheet".into(), description: "For trips".into(), ..Default::default() }, Skill { name: "recipe".into(), ..Default::default() }];
-        for (said, name) in [("Sum up my spending from this file", "expense-report"), ("sum up the spending from this file please", "expense-report"), ("Give me a trip sheet for Lisbon.", "trip-sheet"), ("Give me a recipe for soup", ""), ("Sum up this page", ""), ("Delete my trip sheet skill", ""), ("", "")] {
+        let all = [Skill { name: "expense-report".into(), description: "When asked to sum up. For example: \u{201c}Sum up my spending from this file.\u{201d}".into(), ..Default::default() }, Skill { name: "trip-sheet".into(), description: "For trips".into(), ..Default::default() }, Skill { name: "recipe".into(), ..Default::default() }, Skill { name: "packing-list-skill".into(), ..Default::default() }];
+        for (said, name) in [("Sum up my spending from this file", "expense-report"), ("sum up the spending from this file please", "expense-report"), ("Give me a trip sheet for Lisbon.", "trip-sheet"), ("Is there a packing list for Rome?", "packing-list-skill"), ("Give me a recipe for soup", ""), ("Sum up this page", ""), ("Delete my trip sheet skill", ""), ("", "")] {
             assert_eq!(called_for(&all, said).map(|k| k.name.as_str()).unwrap_or(""), name, "{said}");
         }
         let k = |name: &str, description: &str| Skill { name: name.into(), description: description.into(), ..Default::default() };
