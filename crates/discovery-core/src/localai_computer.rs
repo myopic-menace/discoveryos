@@ -577,6 +577,24 @@ fn own_window(w: &Win) -> bool {
 /// Goes before what a step noted for later.
 const NOTED: &str = " (noted: ";
 
+/// A slider moves with down and up. Left and right are the same to it, and a
+/// key that was left out is taken from why ("to the right, for slower").
+fn slider_keys(s: &mut Step) {
+    let why = s.why.to_lowercase();
+    let says = |l: &[&str]| l.iter().any(|w| contains_word(&why, w));
+    let up = match s.keys.to_lowercase().as_str() {
+        "right" | "arrow_right" | "arrowright" => true,
+        "left" | "arrow_left" | "arrowleft" => false,
+        "" if says(&["left"]) != says(&["right"]) => says(&["right"]),
+        "" if says(&["down", "less", "lower"]) != says(&["up", "more", "higher"]) => says(&["up", "more", "higher"]),
+        _ => return,
+    };
+    if s.keys.is_empty() && s.times.is_none() {
+        s.times = Some(20);
+    }
+    s.keys = if up { "up" } else { "down" }.into();
+}
+
 /// Read the model's answer: the JSON object in it.
 pub fn read_step(answer: &str) -> Result<Step, String> {
     let a = answer.rfind("</think>").map(|i| &answer[i + 8..]).unwrap_or(answer);
@@ -623,6 +641,9 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
     if s.action == "key" && s.keys.is_empty() {
         s.keys = std::mem::take(&mut s.text).trim().to_string();
     }
+    if s.action == "key" && contains_word(&s.target.to_lowercase(), "slider") {
+        slider_keys(&mut s);
+    }
     // "Type this and press Enter" in one: Enter goes by its own rule still.
     if s.action == "type" && !s.text.is_empty() && !s.text.ends_with('\n') && ["enter", "return"].contains(&s.keys.to_lowercase().as_str()) {
         s.text.push('\n');
@@ -640,6 +661,7 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
             }
         }
         "type" if s.text.is_empty() => return Err("The model asked to type nothing.".into()),
+        "key" if s.keys.is_empty() => return Err("No key was named: put it in keys, such as enter or down.".into()),
         "key" if key_codes(&s.keys).is_none() => return Err(format!("The model asked for a key Local AI doesn't know: {}.", s.keys)),
         "open" | "drag" | "other_screen" | "type" | "key" | "scroll" | "wait" | "done" | "give_up" => {}
         other => return Err(format!("The model asked for \u{201c}{other}\u{201d}, which isn't a step Local AI takes.")),
@@ -4994,6 +5016,11 @@ mod tests {
         assert_eq!((words(&s).as_str(), held(&s)), ("Ctrl + click b.txt", Some(vec![29])));
         // Other keys aren't held: Super + click moves windows about.
         assert_eq!(held(&Step { keys: "super".into(), ..s.clone() }), None);
+        let slide = |keys: &str, why: &str| read_step(&format!(r#"{{"action":"key","keys":"{keys}","why":"{why}","target":"Repeat delay slider","undoable":true}}"#)).map(|s| (s.keys, s.times));
+        assert_eq!(slide("", "Move repeat delay slider to the right for slower repeat"), Ok(("up".into(), Some(20))));
+        assert_eq!(slide("left", ""), Ok(("down".into(), None)));
+        assert_eq!(slide("down", "to the right"), Ok(("down".into(), None)));
+        assert!(slide("", "move it").unwrap_err().contains("No key was named"));
         let s = read_step(r#"{"action":"key","keys":"down","times":4,"undoable":true}"#).unwrap();
         assert_eq!((words(&s).as_str(), needs_ok(&s, false)), ("Press Down 4 times", false));
         let s = read_step(r#"{"action":"hover","x":5,"y":5,"target":"the File menu"}"#).unwrap();
