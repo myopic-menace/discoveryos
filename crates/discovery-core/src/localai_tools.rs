@@ -1107,10 +1107,15 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if secs <= 0 || secs > 7 * 86400 {
                 return err("Give a time between a second and a week.", "Couldn't set the timer");
             }
+            let before = changed_timer(ctx, &a("label"));
             let t = match crate::localai_extras::set_timer(ctx.home, secs, &a("label"), ctx.chat.phone) {
                 Ok(t) => t,
                 Err(e) => return err(&e.0, "Couldn't set the timer"),
             };
+            // "Make it twelve minutes": the first one would ring as well.
+            if let Some(id) = before {
+                crate::localai_extras::cancel_timer(ctx.home, &id);
+            }
             Outcome { result: json!({ "set": t.label, "rings_in": crate::localai_extras::mmss(secs) }), words: format!("Set a timer: {} ({})", t.label, crate::localai_extras::mmss(secs)), file: None }
         }
         "timers" => {
@@ -1459,19 +1464,48 @@ pub fn wants_it_stopped(asked: &str) -> bool {
     starts || ["don't need it any", "don't need that any", "don't need this any", "no longer need", " can stop now", " stop doing ", " stop telling ", " stop sending "].iter().any(|w| t.contains(w))
 }
 
-/// "Make that 8 o'clock": the job this chat set last, by its title. Under a
-/// new title a second one was set, and both ran.
+/// "Make that 8 o'clock", "twelve minutes instead": about the one that was
+/// just set, not another. "Remind me to change the filter" is another.
+fn changes_the_last(asked: &str) -> bool {
+    let t: String = asked.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    if has(&[" another ", " second one", " new one", " as well as", " one more", " also "]) {
+        return false;
+    }
+    if t.contains(" instead ") && !t.contains(" instead of ") {
+        return true;
+    }
+    has(&[" make that ", " make it ", " change it ", " change that ", " change the time", " change the timer", " move it ", " move that ", " switch it ", " push it ", " i'd rather "]) && !has(&[" remind me ", " set a ", " set an ", " make it to "])
+}
+
+/// The job this chat set last, by its title. Under a new title a second one
+/// was set, and both ran.
 fn changed_job(ctx: &Ctx, asked: &str, title: &str) -> Option<String> {
     use crate::localai_schedule as plan;
-    let t = format!(" {} ", asked.to_lowercase().replace('\u{2019}', "'"));
-    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
-    let changes = has(&[" make that ", " make it ", " change ", " move it ", " move that ", " instead", " rather ", " not at ", " switch it ", " push it ", " actually"]);
-    if !changes || has(&[" another ", " second ", " new one", " as well as", " one more"]) || plan::find(ctx.home, title).is_some() {
+    if !changes_the_last(asked) || plan::find(ctx.home, title).is_some() {
         return None;
     }
     let last = ctx.chat.msgs.iter().rev().flat_map(|m| m.tools.iter().rev()).find(|n| n.name == "schedule_job" && n.words.contains('\u{201c}'))?;
     let name = last.words.split_once('\u{201c}')?.1.rsplit_once('\u{201d}')?.0;
     plan::all(ctx.home).into_iter().map(|s| s.title).find(|t| t == name)
+}
+
+/// The same for a timer: the one of that name, or the only one there is.
+fn changed_timer(ctx: &Ctx, label: &str) -> Option<String> {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("");
+    if ctx.private || !changes_the_last(asked) {
+        return None;
+    }
+    let now = util::now_unix();
+    let all: Vec<_> = crate::localai_extras::timers(ctx.home).into_iter().filter(|t| t.id != "stopwatch" && t.ends > now).collect();
+    let set_here = |l: &str| ctx.chat.msgs.iter().flat_map(|m| m.tools.iter()).any(|n| n.name == "set_timer" && n.words.contains(l));
+    let named: Vec<_> = all.iter().filter(|t| !label.is_empty() && t.label.eq_ignore_ascii_case(label)).collect();
+    match (named.as_slice(), all.as_slice()) {
+        ([one], _) => Some(one.id.clone()),
+        ([], [one]) if set_here(&one.label) => Some(one.id.clone()),
+        _ => None,
+    }
 }
 
 fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
@@ -3615,6 +3649,34 @@ mod tests {
 
     /// Ordinary ways to ask for something only a tool can do. Small models
     /// seldom ask for more tools: they say "Okay, I'll remind you" instead.
+    #[test]
+    fn a_timer_changed_is_one_timer() {
+        for (said, yes) in [
+            ("Make it 12 minutes", true),
+            ("Actually, 12 minutes instead.", true),
+            ("remind me at 9 instead", true),
+            ("Make that 8 o\u{2019}clock, and Saturdays too.", true),
+            ("Remind me in 40 minutes to change the laundry", false),
+            ("Set a timer for 10 minutes so I make it to the bus", false),
+            ("remind me to walk instead of driving", false),
+            ("Set another one for 12 minutes", false),
+        ] {
+            assert_eq!(changes_the_last(said), yes, "{said}");
+        }
+        let home = std::env::temp_dir().join(format!("discovery-tools-timer-changed-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (cache, stop, prefs) = (localai::ExtractionCache::default(), std::sync::atomic::AtomicBool::new(false), Default::default());
+        let mut chat = localai::Chat::default();
+        for (said, label, n) in [("Timer for 10 minutes", "", 1), ("Make it 12 minutes", "Pasta", 1), ("And one for the eggs, 5 minutes", "Eggs", 2), ("Make it 6 minutes", "Cake", 3), ("Make it 7 minutes", "Eggs", 3)] {
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let c = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            let o = run(&c, "set_timer", &json!({ "minutes": 10, "label": label }));
+            assert_eq!(crate::localai_extras::timers(&home).len(), n, "{said}");
+            chat.msgs.push(localai::Msg { tools: vec![localai::ToolNote { name: "set_timer".into(), words: o.words, ..Default::default() }], ..Default::default() });
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn everyday_words_bring_the_right_tools() {
         let mut missed = Vec::new();
