@@ -2491,6 +2491,17 @@ fn opens_in_files(s: &Step) -> bool {
         && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
 }
 
+/// "Click the Settings icon in the dock": the app is what is meant, and its
+/// name opens it for sure. A small picture is missed easily.
+fn from_the_dock(s: &Step, desk: &dyn Desk) -> Option<String> {
+    let t = s.target.to_lowercase();
+    if s.action != "click" || held(s).is_some() || !["dock", "taskbar", "task bar"].iter().any(|w| contains_word(&t, w)) {
+        return None;
+    }
+    let name = t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !matches!(*w, "the" | "icon" | "button" | "app" | "in" | "on" | "at" | "of" | "from" | "dock" | "taskbar" | "task" | "bar" | "bottom" | "")).collect::<Vec<_>>().join(" ");
+    desk.app_called(&name)
+}
+
 /// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
 /// the box up, then the words; with ctrl+s it is the other way round. (Only
 /// the words were typed, and landed nowhere.)
@@ -2700,6 +2711,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 now
             }
             Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: true, x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
                 before = None;
@@ -4301,7 +4313,7 @@ mod tests {
             Ok(())
         }
         fn app_called(&self, name: &str) -> Option<String> {
-            ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| *a == name).map(String::from)
+            ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| a.eq_ignore_ascii_case(name)).map(String::from)
         }
         fn files_since(&self, _: i64) -> Vec<String> {
             self.did.iter().filter(|w| w.contains("Recipes")).map(|_| "\u{201c}Documents/Recipes\u{201d} (a folder)".into()).collect()
@@ -4883,6 +4895,11 @@ mod tests {
         let (_, did) = go(vec![r#"{"why":"Click Documents to open it","action":"click","app":"COSMIC Files","target":"Documents folder","x":437,"y":297,"undoable":true}"#]);
         assert!(did[0].starts_with("Double-click"), "{did:?}");
         let (_, did) = go(vec![r#"{"why":"to open the menu","action":"click","app":"Files","target":"the File menu","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Click"), "{did:?}");
+        // An app's picture in the dock: the app is opened by its name.
+        let (_, did) = go(vec![r#"{"action":"click","app":"Files","target":"Calculator icon in the dock","x":343,"y":962,"undoable":true}"#]);
+        assert_eq!(did, ["open Calculator"]);
+        let (_, did) = go(vec![r#"{"action":"click","app":"Files","target":"the clock in the dock","x":343,"y":962,"undoable":true}"#]);
         assert!(did[0].starts_with("Click"), "{did:?}");
         // What is in the box already goes first.
         let f2 = r#"{"action":"key","keys":"f2","app":"Files","undoable":true}"#;
