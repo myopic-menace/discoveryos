@@ -2144,7 +2144,7 @@ pub fn wants(home: &Path, chat: &str, text: &str) -> bool {
     let app = has(&[" app ", " apps ", " application ", " program ", " launcher ", " player ", " reader ", " tracker ", " organizer ", " planner "]);
     let small = has(&[" small ", " simple ", " quick ", " tiny ", " little ", " calculator ", " web page ", " webpage ", " website ", " one page "]);
     let big = has(&[" bigger ", " big ", " full ", " proper ", " complete ", " whole ", " project ", " piece by piece "]);
-    make && app && (big || !small && text.split_whitespace().count() >= 12)
+    make && app && (big || !small && (text.split_whitespace().count() >= 12 || asks_outright(text)))
 }
 
 /// The app of their own, its code saved here, that a message names.
@@ -2197,6 +2197,20 @@ pub fn nudge(home: &Path, chat: &str, text: &str) -> Option<&'static str> {
     (says_change(text) && projects(home).iter().any(|p| !chat.is_empty() && p.chat == chat)).then_some(CHANGE)
 }
 
+/// "Make me an app that ...", "I need a plant tracker": and not "make a list
+/// of apps for ..." or "how do I make an app".
+fn asks_outright(t: &str) -> bool {
+    let low = t.to_lowercase();
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if w.first().is_some_and(|f| ["how", "what", "why", "should", "is", "are", "does", "did", "who", "where", "when", "which"].contains(f)) {
+        return false;
+    }
+    let Some(verb) = w.iter().take(6).position(|w| ["make", "build", "create", "need", "want"].contains(w)) else { return false };
+    let Some(thing) = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w)) else { return false };
+    let between = &w[verb + 1..verb + 1 + thing];
+    between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document", "to", "with", "in"].contains(w))
+}
+
 /// What is plain without a model: an app asked for outright, the answer to
 /// its questions, a yes to its plan, "carry on building", or a change to the
 /// app that was just handed over or is named. Saves the minute
@@ -2234,13 +2248,7 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     if !first || !own_name(home, t).is_empty() || !made_name(home, t).is_empty() || !wants(home, &chat.id, t) {
         return None;
     }
-    let low = t.to_lowercase();
-    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let verb = w.iter().take(6).position(|w| ["make", "build", "create"].contains(w))?;
-    // "Make me an app that ..." and not "make a list of apps for ...".
-    let thing = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w))?;
-    let between = &w[verb + 1..verb + 1 + thing];
-    (between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document"].contains(w))).then(|| json!({ "action": "new" }))
+    asks_outright(t).then(|| json!({ "action": "new" }))
 }
 
 /// The app of this chat whose building was broken off.

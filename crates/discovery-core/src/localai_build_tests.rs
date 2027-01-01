@@ -678,10 +678,10 @@ fn what_is_plain_goes_straight_to_forge() {
     let home = std::env::temp_dir().join(format!("forge-plain-{}", std::process::id()));
     let chat = |l: &[&str]| crate::localai::Chat { id: "c1".into(), msgs: l.iter().map(|t| crate::localai::Msg { user: true, text: t.to_string(), ..Default::default() }).collect(), ..Default::default() };
     let act = |l: &[&str]| at_once(&home, &chat(l)).map(|v| v["action"].as_str().unwrap().to_string());
-    for t in ["make me an app that keeps track of my plants and tells me what to water", "Could you please build me an Android app that shows my knitting charts and counts the rows?", "Create a music player for my computer with playlists, albums, search and shuffle"] {
+    for t in ["make me an app that keeps track of my plants and tells me what to water", "Could you please build me an Android app that shows my knitting charts and counts the rows?", "Create a music player for my computer with playlists, albums, search and shuffle", "make me a recipe app", "I need an app for my plants", "can you build me a habit tracker?"] {
         assert_eq!(act(&[t]).as_deref(), Some("new"), "{t}");
     }
-    for t in ["make me a list of the best apps for keeping track of plants on my phone", "I need help with an app that keeps crashing whenever I open it on my phone", "write a letter to the maker of an app that took money from me twice", "make a small app that counts days"] {
+    for t in ["make me a list of the best apps for keeping track of plants on my phone", "I need help with an app that keeps crashing whenever I open it on my phone", "write a letter to the maker of an app that took money from me twice", "make a small app that counts days", "how do I make an app that runs on my phone and keeps my recipes in it?", "I want to delete an app", "make me a tip calculator app", "I want to open an app"] {
         assert_eq!(act(&[t]), None, "{t}");
     }
     // With a talk before it the model says what is meant.

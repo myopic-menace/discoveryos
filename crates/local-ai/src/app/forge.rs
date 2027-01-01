@@ -301,7 +301,7 @@ impl App {
         let f = &self.forge;
         let say = |m: ForgeMsg| Some(Msg::Forge(m));
         let mut c = Column::new().spacing(16);
-        c = c.push(body("Ask for an app in any chat, big or small. Forge asks a few questions, shows you a short plan, then builds it piece by piece: each piece is tried out and put right before the next one. You can stop at any time and carry on later."));
+        c = c.push(body("Ask for an app in any chat. Forge asks a few questions, shows you a short plan, then builds it piece by piece: each piece is tried out and put right before the next one. You can stop at any time and carry on later."));
 
         // The apps it made.
         let mut rows: Vec<Item<Msg>> = Vec::new();
