@@ -385,7 +385,12 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
             }
             opens |= names_app(what, all);
         }
-        did |= after(&DOES).is_some();
+        // "Write a list with milk, eggs and bread in the text editor": the
+        // commas of a list don't end the wish.
+        if did && !words_of(&t).any(|w| matches!(w, "script" | "code" | "function" | "essay" | "story" | "poem" | "report")) && p.split_whitespace().count() <= 8 && [" in ", " into ", " using "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all)) {
+            return true;
+        }
+        did |= after(&DOES).is_some() || after(&["write ", "type ", "note down ", "jot down "]).is_some();
         if asks_for_a_setting(p, &t) {
             return true;
         }
@@ -679,6 +684,8 @@ mod tests {
             "scroll down a bit",
             "In the text editor, type a shopping list",
             "Type hello in the text editor",
+            "Write a shopping list with milk, eggs and bread in the text editor and save it as market.txt in my Documents",
+            "Type hello, how are you in the text editor",
             "Work it out, then open the calculator and check",
             "Use my computer to turn on dark mode",
             "Could you go to the settings and turn off sounds",
