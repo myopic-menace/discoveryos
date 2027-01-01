@@ -68,7 +68,12 @@ impl App {
                         .spacing(6)
                         
                         .into(),
-                        self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200).into())),
+                        self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(row![
+                            // COSMIC's slider can't be reached with Tab; these can.
+                            icon_btn("list-remove-symbolic", "Slower", false, (self.prefs.speed > 0.71).then(|| Msg::PrefSpeed((self.prefs.speed - 0.05).max(0.7)))),
+                            container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200),
+                            icon_btn("list-add-symbolic", "Faster", false, (self.prefs.speed < 1.39).then(|| Msg::PrefSpeed((self.prefs.speed + 0.05).min(1.4)))),
+                        ].spacing(4).align_y(Alignment::Center).into())),
                     ]));
                 }
                 c = c.push(section("", vec![column![

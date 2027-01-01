@@ -803,6 +803,14 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         a.on.offer = Some(("openai".into(), ["gpt-6", "gpt-6-mini", "gpt-5-codex", "o5"].map(String::from).into(), vec!["gpt-6".into()]));
     }, empty);
     add("online-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Models)); a.online_open = true; a.on.preset = "other"; a.on.error = Some("The key wasn't accepted.".into()); }, empty);
+    add("voice-used", |a, _| {
+        let (tts, d) = (discovery_core::localai_addons::voice_files(&a.home).tts, discovery_core::localai_addons::dir(&a.home, "voice"));
+        std::fs::create_dir_all(tts.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(tts, "x").unwrap();
+        std::fs::write(d.join(".ready"), "x").unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Voice));
+    }, empty);
     add("memory-used", |a, _| {
         ai::remember(&a.home, "Grows tomatoes in zone 5b, in raised beds").unwrap();
         ai::remember(&a.home, "Has a sister called Ana").unwrap();
