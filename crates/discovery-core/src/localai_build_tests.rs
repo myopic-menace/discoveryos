@@ -168,6 +168,28 @@ fn a_box_with_a_when_comes_and_goes() {
     assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 1, "{t:?}");
 }
 
+/// What was typed in a form went when the mouse was let go beside it, or its
+/// edge was pressed, and a copy that didn't fit was half brought back.
+#[test]
+fn a_form_stays_and_a_copy_comes_back_whole() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'help', draw(el) { el.append(button('Log', () => form('Write', [{ name: 'kind', label: 'Kind' }], {}, () => {}))); } });".into());
+    f.insert("tests-01.js".into(), "\
+const press = (from, x, y, tx, ty) => { const d = document.querySelector('dialog'), at = (x, y) => ({ bubbles: true, clientX: x, clientY: y }); (from || d).dispatchEvent(new PointerEvent('pointerdown', at(x, y))); d.dispatchEvent(new MouseEvent('click', at(tx ?? x, ty ?? y))); return wait(60); };
+const wait = ms => new Promise(r => setTimeout(r, ms)), open = () => !!document.querySelector('dialog[open]');
+test('a form stays', async t => { await t.tap('Log', 0); const b = document.querySelector('dialog').getBoundingClientRect(); await press(null, b.left + 4, b.top + 4); t.check(open(), 'its edge closed it'); await press(document.querySelector('dialog input'), b.left + 40, b.top + 40, 2, 2); t.check(open(), 'a mouse let go beside it closed it'); await press(null, 2, 2); t.check(!open(), 'a press beside it should close it'); });
+test('what was typed stays', async t => { await t.tap('Log', 0); await t.fill('Kind', 'long words'); await press(null, 2, 2); t.check(open(), 'what was typed is gone'); });
+test('a copy that does not fit changes nothing', async t => { save('a', 'mine'); save('b', 'too'); window.File = Blob; HTMLInputElement.prototype.click = function () { Object.defineProperty(this, 'files', { value: [new Blob([JSON.stringify({ app: document.title, kept: { a: '\"old\"', c: 'x'.repeat(6e6) } })])] }); this.onchange(); }; await t.tap('More', 0); await t.tap('Bring back a copy'); await t.tap('Replace', 0); await t.see('no room for that copy'); t.same([load('a', 0), load('b', 0), load('c', 0)], ['mine', 'too', 0]); });
+".into());
+    let p = Project { id: "app-form".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 3, "{t:?}");
+}
+
 /// Pages opened from a folder share what a browser keeps: two apps with the
 /// same words for things must not read each other's.
 #[test]
