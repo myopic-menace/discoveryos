@@ -298,6 +298,50 @@ pub fn number(cell: &str) -> Option<f64> {
 /// what it names ("Halden", "in October") are added up first. None when it
 /// isn't plainly a table.
 pub fn sums(t: &str, ask: &str) -> Option<String> {
+    // A workbook with several sheets: each on its own.
+    if t.starts_with(crate::office::SHEET) {
+        let all: Vec<String> = format!("\n{t}").split(&format!("\n{}", crate::office::SHEET)).skip(1).filter_map(|s| {
+            let (name, rows) = s.split_once('\n')?;
+            Some(format!("Sheet {}: {}", name.trim(), sums_of(rows, ask)?))
+        }).take(4).collect();
+        return (!all.is_empty()).then(|| all.join("\n"));
+    }
+    sums_of(t, ask)
+}
+
+/// The same for the tables inside a document or a page, as office.rs and
+/// library.rs write them: each row on a line of its own that starts with a
+/// bar. At most three, of those that add up to something.
+pub fn sums_inside(t: &str, ask: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut table = String::new();
+    for l in t.lines().chain([""]) {
+        if let Some(r) = l.trim().strip_prefix('|') {
+            let cells: Vec<String> = r.strip_suffix('|').unwrap_or(r).split('|').map(|c| c.replace(['\t', '"'], " ").trim().to_string()).collect();
+            // The line of dashes under a head written in Markdown.
+            if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|c| "-: ".contains(c))) {
+                table.push_str(&format!("{}\n", cells.join("\t")));
+            }
+            continue;
+        }
+        if !table.is_empty() {
+            let name = table.lines().next().unwrap_or("").split('\t').find(|c| !c.is_empty()).unwrap_or("").to_string();
+            out.extend(sums_of(&table, ask).map(|s| format!("The table that starts with {name}: {s}")));
+            table.clear();
+            if out.len() == 3 {
+                break;
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// The sums of a file by its name: a table, or the tables in a document.
+pub fn worked_out(name: &str, t: &str, ask: &str) -> Option<String> {
+    if is_table(name) { sums(t, ask) } else { sums_inside(t, ask) }
+}
+
+fn sums_of(t: &str, ask: &str) -> Option<String> {
     const MOST: usize = 2_000;
     let head = t.lines().find(|l| !l.trim().is_empty())?;
     let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
@@ -406,6 +450,20 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tables_in_documents_and_on_every_sheet_add_up() {
+        let doc = "# Report\nMembers: 58 | 41.\n\n| Item | In | Out |\n|---|---|---|\n| Fees | $2,320 |  |\n| Sale | $1,145 |  |\n| Water |  | $612 |\n| Shed |  | $1,890 |\n| Soil |  | $437 |\n\nMore text.\n| one | two |\n";
+        let s = worked_out("r.docx", doc, "what did we spend?").unwrap();
+        assert!(s.starts_with("The table that starts with Item") && s.contains("Out: sum 2939") && s.contains("In: sum 3465"), "{s}");
+        assert!(!s.contains('\n'), "only the one that adds up: {s}");
+        // As a web page's text has them.
+        assert!(sums_inside("| What | Price\n| A | 4\n| B | 5\n| C | 6\n| D | 7", "").is_some_and(|s| s.contains("Price: sum 22")));
+        assert!(sums_inside("| a | b |\n\n|\n||", "").is_none() && sums_inside("no table", "").is_none());
+        let book = "Sheet: May\nitem,cost\na,1\nb,2\nc,3\nd,4\n\nSheet: June\nitem,cost\na,10\nb,20\nc,30\nd,40\n";
+        let s = worked_out("b.xlsx", book, "").unwrap();
+        assert!(s.contains("Sheet May: ") && s.contains("cost: sum 10,") && s.contains("Sheet June: ") && s.contains("cost: sum 100,"), "{s}");
+    }
 
     fn handbook() -> String {
         (1..=200).map(|n| format!("Section {n}. Rules for item {n}\n\nEveryone keeps the yard tidy and the gate closed. {}\n\n", if n == 97 { "The café's boiler key hangs behind the blue door, code 4471." } else { "Nothing special here, the usual rules hold for all who come and go through the hall." })).collect()

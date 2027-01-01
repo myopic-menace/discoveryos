@@ -580,7 +580,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("shared_folders", "files", "List the person's shared folders and which you may change.", obj(json!({}), &[]));
         add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
         add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
-        add("read_file", "files", "Read a text file or a PDF's text: from the beginning, on from a character, or the parts about some words.", obj(json!({ "path": s("Full path"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["path"]));
+        add("read_file", "files", "Read a text file, a PDF or an office document (Word, Excel, slides) as text: from the beginning, on from a character, or the parts about some words.", obj(json!({ "path": s("Full path"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["path"]));
     }
     // Doing things (5.131): every change waits for the person's one OK.
     {
@@ -809,9 +809,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "shared_folders" | "list_folder" | "search_files" | "read_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
             let g = crate::ai::Guard::new(&ai, ctx.home);
-            // A PDF is read as its text.
-            if name == "read_file" && a("path").to_lowercase().ends_with(".pdf") {
-                return read_pdf(ctx, &g, &a("path"), args);
+            // A PDF or an office document is read as its text.
+            if name == "read_file" && (a("path").to_lowercase().ends_with(".pdf") || localai::is_office(std::path::Path::new(&a("path")))) {
+                return read_document_there(ctx, &g, &a("path"), args);
             }
             let path = match name {
                 "shared_folders" => "/folders",
@@ -826,7 +826,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
             }
-            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::sums(t, own_words(ctx.chat).next_back().unwrap_or(""))) {
+            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::worked_out(&a("path"), t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
             // A file dropped into the chat, looked for in their folders.
@@ -870,7 +870,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         },
         "calculate" => match calc(&a("expression")) {
             Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
-            Err(e) => err(&e, "Couldn't work out the sum"),
+            Err(e) => match calc_several(&a("expression")) {
+                Some(v) => Outcome { words: format!("Worked out {} sums", v.len()), result: json!({ "results": v.iter().map(|(n, r)| format!("{n} = {r}")).collect::<Vec<_>>() }), file: None },
+                None => err(&e, "Couldn't work out the sum"),
+            },
         },
         "dates" => match dates(&a("what"), &a("date"), &a("change"), &a("other_date")) {
             Ok(v) => Outcome { result: v, words: "Checked the date".into(), file: None },
@@ -882,6 +885,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 // where it goes, and gives up or makes an address up.
                 let ask = own_words(ctx.chat).next_back().unwrap_or("").to_string();
                 let on = links_about(v.as_object_mut().and_then(|m| m.remove("_named")).as_ref().and_then(Value::as_array).map_or(&[][..], |a| a), &ask);
+                if let Some(s) = v["text"].as_str().and_then(|t| crate::localai_read::sums_inside(t, &ask)) {
+                    v["worked_out"] = json!(s);
+                }
                 if !on.is_empty() {
                     v["links_on_this_page"] = json!(on);
                     v["note"] = json!("If the answer isn't in the text, open the link that leads to it with open_web_page.");
@@ -1381,13 +1387,14 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
             result["further_on_about_the_question"] = json!(more);
         }
     }
-    if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text, own_words(ctx.chat).next_back().unwrap_or(""))).flatten() {
+    if let Some(s) = crate::localai_read::worked_out(name, text, own_words(ctx.chat).next_back().unwrap_or("")) {
         result["worked_out"] = json!(s);
     }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
 }
 
-fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
+/// A document in a shared folder, by way of the program that can read it.
+fn read_document_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
     match g.existing(asked, ctx.home) {
         Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
             Ok(t) => {
@@ -1395,7 +1402,7 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outco
                 o.result["path"] = json!(p.display().to_string());
                 o
             }
-            Err(e) => Outcome { result: json!({ "error": e.words() }), words: "Couldn't read the PDF".into(), file: None },
+            Err(e) => Outcome { result: json!({ "error": e.words() }), words: format!("Couldn't read {}", p.file_name().unwrap_or_default().to_string_lossy()), file: None },
         },
         Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
     }
@@ -1560,6 +1567,50 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
         return Err("I couldn't read the whole sum.".into());
     }
     finite(v)
+}
+
+/// Several sums in one go, as models like to send them: "flour = 250 * 1.5;
+/// milk = 500 * 1.5", a name used again in the next one, or "2*3 and 4*5".
+/// All of them come out, or none.
+fn calc_several(text: &str) -> Option<Vec<(String, String)>> {
+    let mut parts: Vec<&str> = text.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if let [one] = parts[..] {
+        parts = [" and ", ", "].iter().map(|by| one.split(by).map(str::trim).collect::<Vec<_>>()).find(|p| p.len() > 1).unwrap_or(parts);
+    }
+    if parts.len() > 60 {
+        return None;
+    }
+    let mut known: std::collections::HashMap<String, f64> = Default::default();
+    let mut out = Vec::new();
+    for p in parts {
+        let (name, sum) = match p.split_once('=') {
+            // Not "a == b" or "x <= 3".
+            Some((n, s)) if !s.starts_with('=') => (n.trim(), s.trim()),
+            Some(_) => return None,
+            None => ("", p),
+        };
+        if name.chars().any(|c| !c.is_alphanumeric() && c != '_' && c != ' ') || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let mut t = tokens(&thousands(&sum.replace('\u{00d7}', "*").replace('\u{00f7}', "/").replace('\u{2212}', "-"))).ok()?;
+        for i in 0..t.len() {
+            if t.get(i + 1) == Some(&Tok::Op('(')) {
+                continue;
+            }
+            if let Tok::Name(n) = &t[i] {
+                if let Some(v) = known.get(n) {
+                    t[i] = Tok::Num(*v);
+                }
+            }
+        }
+        let mut of = Parser { t, i: 0, deep: 0 };
+        let v = of.sum().and_then(finite).ok().filter(|_| of.i == of.t.len())?;
+        if !name.is_empty() {
+            known.insert(name.to_lowercase(), v);
+        }
+        out.push((if name.is_empty() { sum } else { name }.to_string(), fmt_result(sum, v)));
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Asked of every part, not only of the whole: min(8/0, 86) came out as 86.
@@ -2908,6 +2959,14 @@ mod tests {
         assert!(calc("2 +").is_err());
         assert!(calc("(1").is_err());
         assert!(calc("rm -rf").is_err());
+        let several = |e: &str| calc_several(e).map(|v| v.iter().map(|(n, r)| format!("{n}={r}")).collect::<Vec<_>>().join(" "));
+        assert_eq!(several("scale = 6 / 4; flour = 250 * scale; milk = 500 * Scale").as_deref(), Some("scale=1.5 flour=375 milk=750"));
+        assert_eq!(several("250 * (6/4) and 30 * (6/4)").as_deref(), Some("250 * (6/4)=375 30 * (6/4)=45"));
+        assert_eq!(several("24*1.2, 16.5*1.2").as_deref(), Some("24*1.2=28.8 16.5*1.2=19.8"));
+        assert_eq!(several("total = 1,234.5 * 2").as_deref(), Some("total=2469"));
+        for bad in ["a = b", "a == 2", "3 <= 4", "x = 1; rm -rf", "max = 3; max(1, 2) +", "", "x = 1/0", "1 = 2"] {
+            assert_eq!(several(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -1006,7 +1006,7 @@ const IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 /// Word, Excel and PowerPoint files and their open kin, read through the office app.
 const OFFICE_EXT: [&str; 10] = ["docx", "odt", "doc", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp"];
 
-fn is_office(p: &Path) -> bool {
+pub fn is_office(p: &Path) -> bool {
     p.extension().map(|e| OFFICE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
 }
 
@@ -2291,7 +2291,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                         Ok(t) if t.len() <= budget => {
                             budget -= t.len();
                             s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
-                            if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t, "")).flatten() {
+                            if let Some(x) = crate::localai_read::worked_out(&name, &t, "") {
                                 s.push_str(&format!("\n{x}"));
                             }
                         }
@@ -2408,6 +2408,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
+    if m.user && m.at > 0 {
+        let (y, mo, d) = (util::fmt_time(m.at, "%Y", true), util::fmt_time(m.at, "%m", true), util::fmt_time(m.at, "%d", true));
+        if let (Ok(y), Ok(mo), Ok(d)) = (y.parse(), mo.parse(), d.parse()) {
+            if let Some(s) = crate::localai_days::named(&m.text, crate::localai_today::days_from_civil(y, mo, d)) {
+                t.push_str(&format!("\n\n{s}"));
+            }
+        }
+    }
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
@@ -2420,7 +2428,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::is_table(&a.name).then(|| crate::localai_read::sums(&x, &m.text)).flatten();
+                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
