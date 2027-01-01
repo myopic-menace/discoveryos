@@ -4111,6 +4111,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     emit(Event::TakeBack(text.clone()));
                     text.clear();
                     calls.push(json!({ "function": { "name": "schedule_job", "arguments": args } }));
+                } else if let Some(tool) = Some(n).and_then(|n| if let NotDone::Unseen(w) = n { Some(w) } else { None }).filter(|w| !asked.iter().any(|a| a.starts_with(w))) {
+                    // Looking changes nothing, so the app looks by itself.
+                    emit(Event::TakeBack(text.clone()));
+                    text.clear();
+                    let args = match tool { "today_list" => json!({ "action": "read" }), "scheduled_jobs" => json!({ "action": "list" }), _ => json!({}) };
+                    calls.push(json!({ "function": { "name": tool, "arguments": args } }));
                 } else if !told_undone {
                     told_undone = true;
                     wanted.extend(n.group().filter(|g| !wanted.contains(g)));
@@ -4119,7 +4125,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
-                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::When(_) | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
+                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::When(_) | NotDone::Unseen(_) | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
                         _ => {
                             msgs.push(json!({ "role": "assistant", "content": text }));
                             msgs.push(json!({ "role": "user", "content": n.nudge() }));
@@ -4546,13 +4552,14 @@ enum NotDone {
     Source,
     PlanAgain,
     When(&'static str),
+    Unseen(&'static str),
 }
 
 impl NotDone {
     fn tool(self) -> &'static str {
         match self {
             NotDone::Plan | NotDone::PlanAgain => "propose_plan",
-            NotDone::When(tool) => tool,
+            NotDone::When(tool) | NotDone::Unseen(tool) => tool,
             NotDone::Change => "edit_file",
             NotDone::File => "save_file",
             NotDone::Search => "web_search",
@@ -4570,6 +4577,7 @@ impl NotDone {
             NotDone::Listed => Some("today"),
             NotDone::Timer | NotDone::When("set_timer") => Some("time"),
             NotDone::When(_) => Some("later"),
+            NotDone::Unseen(tool) => tools::group_of(tool),
             NotDone::Job => Some("later"),
             _ => None,
         }
@@ -4582,6 +4590,7 @@ impl NotDone {
             NotDone::Source => "(From the app, not the person.) You named a file as the source, but you read no file, so that answer was made up. Call search_my_files now, with the words the person used, and read_file for what it finds. Answer only with what is there, and say so if it isn't.",
             NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
             NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
+            NotDone::Unseen(_) => "(From the app, not the person.) You haven't looked, so that answer was made up. Look now: today_list with action read for their to-dos, read_calendar for the calendar, timers or scheduled_jobs for those. Answer only with what is there.",
             NotDone::When("set_timer") => "(From the app, not the person.) The timer is still as it was. Call set_timer now with the same label and the whole new time. Then answer.",
             NotDone::When(_) => "(From the app, not the person.) The job still runs when it did: nothing was changed. Call schedule_job now with the same title and task, and the new time and days. Then answer.",
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
@@ -4602,11 +4611,43 @@ impl NotDone {
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
+            NotDone::Unseen(_) => Some("The model didn't look this up, so don't count on the answer. Ask again, or look on Today."),
             NotDone::When("set_timer") => Some("The timer wasn't changed: the model said so but didn't do it. Ask again, or change it under the clock yourself."),
             NotDone::When(_) => Some("The job wasn't changed: the model said so but didn't do it. Change it in Settings \u{203a} Schedules."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
+}
+
+/// A question about the person's own list, calendar, timers or jobs, which
+/// only looking can answer: the tool that looks.
+fn asks_to_look(chat: &Chat) -> Option<&'static str> {
+    let i = chat.msgs.iter().rposition(|m| m.user)?;
+    let m = &chat.msgs[i];
+    let t = m.text.to_lowercase().replace('\u{2019}', "'");
+    let t = format!(" {} ", t.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(&format!(" {w} ")));
+    let asks = [" what ", " what's ", " whats ", " which ", " show me ", " read me ", " tell me what ", " do i ", " am i ", " is there ", " are there ", " how many ", " when is my ", " how much longer "].iter().any(|w| t.starts_with(w)) || has(&["what's left", "what is left"]);
+    if !asks || !m.attachments.is_empty() || m.text.len() > 200 {
+        return None;
+    }
+    let tool = if has(&["my to-do list", "my to do list", "my todo list", "the to-do list", "my to-dos", "my todos", "my today list", "my tasks", "on my list", "left on the list"]) {
+        "today_list"
+    } else if has(&["my calendar", "my agenda", "my appointments", "my next appointment"]) {
+        "read_calendar"
+    } else if has(&["my timers", "on the timer", "timers are running", "my timer"]) {
+        "timers"
+    } else if has(&["scheduled jobs", "my jobs for later", "my schedules"]) {
+        "scheduled_jobs"
+    } else {
+        return None;
+    };
+    // A list that is written out in this chat is the one that's meant, and
+    // what was looked at a moment ago needn't be looked at again.
+    let before = &chat.msgs[i.saturating_sub(2)..i];
+    let written = tool == "today_list" && has(&["on my list", "left on the list"]) && before.iter().any(|m| m.text.lines().filter(|l| l.trim_start().starts_with(['-', '*', '\u{2022}', '1', '2', '3'])).count() > 1);
+    let looked = before.iter().flat_map(|m| &m.tools).any(|x| x.name == tool && x.words.starts_with("Looked"));
+    (!written && !looked).then_some(tool)
 }
 
 /// Does this answer end with the report of a plan that was carried out?
@@ -4627,6 +4668,14 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
+    }
+    // "What's left on my list?", answered with groceries and a garage that
+    // nobody ever wrote down.
+    if let Some(tool) = asks_to_look(chat).filter(|w| !used(&[w]) && !acted && !planned) {
+        // Only a bare question back ("Which list?") is an answer without looking.
+        if !asks_back || t.trim().trim_end_matches('?').contains(['.', ':', '!', '\n']) {
+            return Some(NotDone::Unseen(tool));
+        }
     }
     // "I'll move all three for you", and then nothing.
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
@@ -7363,6 +7412,15 @@ mod tests {
         assert_eq!(not_done(said, &job, &["schedule_job {}".into()], false), None);
         job.msgs[0].tools[0].name = "set_timer".into();
         assert_eq!(not_done("Done, it's now 12 minutes.", &job, &[], false), Some(NotDone::When("set_timer")));
+        let made_up = "Here's what's left on your list:\n1. Buy groceries\n2. Clean the garage\n\nWant to tick off anything else?";
+        for (q, tool) in [("What's left on my list?", Some("today_list")), ("What is on my calendar tomorrow?", Some("read_calendar")), ("How much longer on the timer?", Some("timers")), ("What is a good to-do app?", None), ("How do I list files in Python?", None), ("Add milk to my list", None), ("What's the capital of Peru?", None)] {
+            assert_eq!(asks_to_look(&ask(q, &[])), tool, "{q}");
+        }
+        let mut left = ask("What's left on my list?", &[]);
+        assert_eq!(not_done(made_up, &left, &[], false), Some(NotDone::Unseen("today_list")));
+        assert_eq!(not_done(made_up, &left, &["today_list {\"action\":\"read\"}".into()], false), None);
+        left.msgs[0].text = "Your shopping:\n- eggs\n- milk".into();
+        assert_eq!(asks_to_look(&left), None, "the one in the chat");
         let mut again = ask("Rename the April invoice to \"2026-04 plumber.pdf\".", &[]);
         let moved = "Done \u{2014} it's now Documents/Invoices/2026-04 plumber.pdf.";
         assert_eq!(not_done(moved, &again, &[], false), None, "no plan before it");
