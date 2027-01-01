@@ -2429,6 +2429,16 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
     s
 }
 
+/// Said to the model when it presses "Accept all" on a page's cookie question.
+const LEAST: &str = "that allows all cookies";
+
+fn takes_all_cookies(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    let about = format!("{t} {} {}", s.why, s.note).to_lowercase();
+    s.action == "click" && (t.contains("accept") || t.contains("allow all") || contains_word(&t, "agree")) && !["necessary", "essential", "required", "selected"].iter().any(|w| t.contains(w))
+        && ["cookie", "consent"].iter().any(|w| about.contains(w))
+}
+
 /// "Go to YouTube in Brave": the first step is the site, not an empty window
 /// whose address bar has to be found and typed into. Only the front page of a
 /// well-known site the person asked to go to, and only one of them.
@@ -2826,6 +2836,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let step = read_step(&answer).map(|x| to_the_site(with_address(x, desk), s)).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
             Some(why) => Err(why),
             None if x.action == "open" && x.app.contains("://") && !may_go_to(s, &x.app) => Err("Only web addresses the person gave can be opened.".into()),
+            // The person would be asked about it, and the job would wait for
+            // that, with the other answer right beside it.
+            None if takes_all_cookies(&x) && !s.done.iter().any(|d| d.contains(LEAST)) && !s.said.iter().chain([&s.task]).any(|t| t.to_lowercase().contains("cookie")) => Err(format!("{LEAST}: click Reject all, Decline, or Only necessary instead. Only if there is no such button, click this one again")),
             // Done before the first step ("it is dark already", from the
             // wallpaper): it has to look properly once.
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
@@ -5013,6 +5026,15 @@ mod tests {
         let mut d = Told::new(&[("Files", false), ("Text Editor", true)]);
         go(&mut d, vec![r#"{"action":"click","x":100,"y":100,"target":"Downloads","app":"Files","undoable":true}"#]);
         assert_eq!(d.did, ["Click Downloads in Files"]);
+        // All cookies are never its own first choice: the other button is right there.
+        let all = r#"{"action":"click","x":100,"y":100,"target":"Accept all button","why":"The cookie pop-up is in the way","app":"Brave","undoable":true}"#;
+        let mut d = Told::new(&[("Brave", true)]);
+        let (_, s, _) = go(&mut d, vec![all, r#"{"action":"click","x":80,"y":100,"target":"Reject all button","why":"The cookie pop-up is in the way","app":"Brave","undoable":true}"#]);
+        assert!(d.did == ["Click Reject all button in Brave"] && s.done[0].contains(LEAST), "{:?} {:?}", d.did, s.done);
+        // With no other one, the person is asked.
+        let mut d = Told::new(&[("Brave", true)]);
+        let (end, ..) = go(&mut d, vec![all, all]);
+        assert!(matches!(end, End::Ask(_)) && d.did.is_empty());
         // Enter in the app that is really in front goes by that app's rule.
         let mut d = Told::new(&[("Files", true)]);
         let (end, ..) = go(&mut d, vec![r#"{"action":"key","keys":"enter","app":"some calculator","undoable":true}"#]);
