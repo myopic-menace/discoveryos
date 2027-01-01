@@ -317,9 +317,23 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
     load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
 }
 
-/// When a saved chat was last written, to notice that something else wrote it.
-pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
-    fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).and_then(|m| m.modified()).ok()
+/// When a saved chat was last written, and which file it is, to notice that
+/// something else wrote it: two writes can carry the same time.
+pub type Stamp = (std::time::SystemTime, u64);
+
+pub fn chat_stamp(home: &Path, id: &str) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).ok()?;
+    Some((m.modified().ok()?, m.ino()))
+}
+
+/// Held from looking at a saved chat to having written it. The window, the
+/// jobs' runner and the phone's service are programs of their own: an answer
+/// one of them wrote in between was gone for good (5.173). Where no lock can
+/// be had (a full drive) it goes on without. Never take it twice at once.
+#[must_use]
+pub fn chat_turn(home: &Path) -> Option<fs::File> {
+    crate::localai_mend::turn(&data_dir(home).join("chats.lock")).ok()
 }
 
 /// How a job's answer is signed: "Qwen4 35B · overnight".

@@ -753,6 +753,33 @@ fn a_job_done_while_an_answer_comes_keeps_the_two_apart() {
     }
 }
 
+/// A job (a program of its own) reads the chat, and the window saves before
+/// the job has written its answer: each waits for the other, so both stay.
+#[test]
+fn a_job_and_the_window_saving_at_once_lose_nothing() {
+    let mut a = app("job-at-once");
+    a.chat.msgs = vec![Turn::ask("One"), Turn { text: "First.".into(), ..Default::default() }];
+    a.reparse();
+    a.save();
+    let (home, id) = (a.home.clone(), a.chat.id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = std::thread::spawn(move || {
+        let _turn = ai::chat_turn(&home);
+        let mut c = ai::load_chat(&home, &id).unwrap();
+        tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        c.msgs.push(Turn { text: "The job's answer.".into(), by: "Q \u{b7} overnight".into(), at: 5, ..Default::default() });
+        ai::save_chat(&home, &c).unwrap();
+    });
+    rx.recv().unwrap();
+    a.chat.msgs.push(Turn::ask("Two"));
+    a.save();
+    job.join().unwrap();
+    let said: Vec<String> = ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+    assert!(said.iter().any(|t| t == "Two") && said.iter().any(|t| t == "The job's answer."), "{said:?}");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
 #[test]
 fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");

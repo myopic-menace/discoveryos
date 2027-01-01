@@ -619,6 +619,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         }
         // The person may have gone on writing in this chat meanwhile (or
         // deleted it): the answer joins what is there now.
+        let turn = localai::chat_turn(home);
         let (chat, gone) = match localai::load_chat(home, &job.chat) {
             Some(mut now) => {
                 localai::take_in_jobs(&mut now, &chat, false);
@@ -637,6 +638,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
             notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
             break;
         }
+        drop(turn);
         let marked = change_jobs(home, |js| {
             if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
                 j.done = true;

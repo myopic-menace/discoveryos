@@ -1037,6 +1037,7 @@ impl Desk {
     /// Put these at the end of a saved chat. None when it is gone, else
     /// whether that could be saved.
     fn join(&self, chat: &str, new: Vec<Msg>, summary: Option<(String, usize)>) -> Option<bool> {
+        let _turn = localai::chat_turn(&self.home);
         let mut c = localai::load_chat(&self.home, chat)?;
         if let Some((words, upto)) = summary.filter(|s| s.1 > c.summary_upto) {
             (c.summary, c.summary_upto) = (words, upto);

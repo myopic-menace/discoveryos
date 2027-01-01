@@ -1018,7 +1018,7 @@ pub struct App {
     kept_at: Option<std::time::Instant>,
     checkpoint_dirty: bool,
     /// When this chat's file was last written by this window.
-    chat_stamp: Option<std::time::SystemTime>,
+    chat_stamp: Option<ai::Stamp>,
     /// When the answer coming in was last read for drawing, and whether
     /// words have come since (shown at most every `REDRAW_EVERY`).
     drawn_at: Option<std::time::Instant>,
@@ -2230,6 +2230,7 @@ impl App {
         if self.chat.temporary {
             return;
         }
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         self.chat.updated = updated;
         // Only the on-disk tail is stopped. Restore it before handling either result.
@@ -2287,6 +2288,7 @@ impl App {
     }
 
     fn save(&mut self) {
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         self.chat.updated = discovery_core::util::now_unix();
         let saved = ai::save_chat(&self.home, &self.chat);
@@ -2308,6 +2310,7 @@ impl App {
             self.write_unfinished(self.chat.updated);
             return !self.checkpoint_dirty;
         }
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         let saved = ai::save_chat(&self.home, &self.chat);
         self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
@@ -2323,12 +2326,17 @@ impl App {
             f(&mut self.chat, self.busy.is_some());
             self.reparse();
             self.save();
-        } else if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
+            return;
+        }
+        if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
             self.with_elsewhere(|a| {
                 f(&mut a.chat, true);
                 a.keep_unfinished();
             });
-        } else if let Some(mut c) = ai::load_chat(&self.home, id) {
+            return;
+        }
+        let _turn = ai::chat_turn(&self.home);
+        if let Some(mut c) = ai::load_chat(&self.home, id) {
             f(&mut c, false);
             if let Err(e) = ai::save_chat(&self.home, &c) {
                 self.notice = Some(format!("What was done couldn't be written into \u{201c}{}\u{201d} ({e}).", c.title));
@@ -5894,7 +5902,7 @@ const CODE_KEYS: usize = 1 << 32;
 /// A chat that is answered while another one is open.
 struct Elsewhere {
     chat: Chat,
-    stamp: Option<std::time::SystemTime>,
+    stamp: Option<ai::Stamp>,
     stop: Arc<AtomicBool>,
     status: String,
     /// Deleted meanwhile.
