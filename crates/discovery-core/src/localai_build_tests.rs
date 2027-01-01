@@ -746,3 +746,19 @@ fn a_build_outlives_an_engine_that_starts_again() {
     stop.store(true, Ordering::Relaxed);
     assert_eq!(again(&[9], &stop, &mut || -> Result<(), String> { Err("Couldn't connect (7)".into()) }), Err("stopped".into()));
 }
+
+#[test]
+fn a_yes_and_a_no_are_told_from_a_wish() {
+    for t in ["go", "Go!", "yes please go ahead and build it", "looks good to me", "let\u{2019}s do it", "\u{1f44d}", "Alright, start", "do it", "sounds great, thank you"] {
+        assert!(yes(t) && !calls_off(t), "{t}");
+    }
+    for t in ["go, but with a dark background", "yes and add notes", "do I need the internet", "I want to see the plants", "no"] {
+        assert!(!yes(t), "{t}");
+    }
+    for t in ["never mind", "No, cancel it", "actually don't build it", "no thanks", "stop", "forget it, I changed my mind", "not now please"] {
+        assert!(calls_off(t), "{t}");
+    }
+    for t in ["a stop button please", "add a stopwatch", "I want to stop smoking", "a way to cancel a reminder", "no reminders, thanks", "ok", "no", "cancel button on the first page", "don't build reminders"] {
+        assert!(!calls_off(t), "{t}");
+    }
+}

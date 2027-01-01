@@ -1926,18 +1926,34 @@ fn plan_words(p: &Project) -> String {
     format!("**The plan for {}{}.** {}\n\nI'd make it in {}, and try each one out before the next:\n\n{}\n\nSay \u{201c}go\u{201d} and I start, or tell me what should be different. You can stop at any time and carry on later.", p.name, if p.kind.phone() { ", for your phone" } else { "" }, p.summary, if l.len() == 1 { "one piece".into() } else { format!("{} pieces", l.len()) }, l.join("\n"))
 }
 
-/// A plain yes to the plan. Anything with a wish in it isn't one.
-fn yes(t: &str) -> bool {
-    let t: String = t.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
-    let w: Vec<&str> = t.split_whitespace().collect();
-    const YES: [&str; 32] = ["go", "yes", "yep", "yeah", "ok", "okay", "sure", "start", "build", "do", "it", "ahead", "for", "please", "looks", "good", "great", "perfect", "sounds", "fine", "that", "that's", "this", "the", "plan", "let's", "love", "like", "i", "now", "thanks", "building"];
-    !w.is_empty() && w.len() <= 9 && w.iter().all(|x| YES.contains(x)) && w.iter().any(|x| ["go", "yes", "yep", "yeah", "ok", "okay", "sure", "start", "build", "good", "great", "perfect", "fine", "love", "like"].contains(x))
+/// The words of a short reply, whatever keyboard it came from.
+fn plain_words(t: &str) -> Vec<String> {
+    let t: String = t.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    t.split_whitespace().map(str::to_string).collect()
 }
 
-/// Not after all.
+/// A plain yes to the plan. Anything with a wish in it isn't one.
+fn yes(t: &str) -> bool {
+    let w = plain_words(t);
+    if w.is_empty() {
+        return ['\u{1f44d}', '\u{1f44c}', '\u{2705}', '\u{2714}', '\u{1f680}'].iter().any(|c| t.contains(*c));
+    }
+    const YES: [&str; 25] = ["go", "yes", "yep", "yup", "yeah", "ok", "okay", "sure", "start", "begin", "build", "good", "great", "perfect", "fine", "love", "like", "alright", "right", "absolutely", "definitely", "proceed", "awesome", "excellent", "correct"];
+    const WITH: [&str; 31] = ["do", "it", "ahead", "for", "please", "looks", "look", "sounds", "that", "that's", "this", "the", "plan", "let's", "i", "now", "thanks", "thank", "you", "building", "and", "to", "me", "all", "is", "a", "can", "i'm", "with", "way", "making"];
+    w.len() <= 12 && w.iter().all(|x| YES.contains(&x.as_str()) || WITH.contains(&x.as_str())) && (w.iter().any(|x| YES.contains(&x.as_str())) || w.join(" ").contains("do it"))
+}
+
+/// Not after all: that and nothing else. "A stop button, please" is an answer.
 fn calls_off(t: &str) -> bool {
-    let t = t.trim().to_lowercase();
-    t.split_whitespace().count() <= 8 && ["never mind", "nevermind", "forget it", "cancel", "don't build", "do not build", "not now", "no thanks", "stop"].iter().any(|w| t.contains(w))
+    let w = plain_words(t);
+    let lead = ["no", "actually", "oh", "ok", "okay", "please", "sorry", "hmm", "you", "know", "what", "just", "let's", "wait"];
+    let at = w.iter().position(|x| !lead.contains(&x.as_str())).unwrap_or(w.len());
+    let rest = w[at..].join(" ");
+    let with = ["it", "that", "this", "please", "the", "app", "plan", "build", "building", "for", "now", "thanks", "thank", "you", "about", "anymore", "any", "more", "i", "changed", "my", "mind", "don't", "need", "want"];
+    if rest.is_empty() {
+        return false;
+    }
+    ["never mind", "nevermind", "forget it", "forget about it", "cancel", "don't build", "do not build", "not now", "thanks", "stop"].iter().filter(|p| **p != "thanks" || w[..at].contains(&"no".to_string())).any(|p| rest.strip_prefix(p).is_some_and(|r| (r.is_empty() || r.starts_with(' ')) && r.split_whitespace().all(|x| with.contains(&x))))
 }
 
 /// They want it made without being asked first.
@@ -2278,6 +2294,9 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         }
         if p.stage == Stage::Plan && yes(&newest) {
             return begin(p, w);
+        }
+        if p.stage == Stage::Plan && ["no", "nope", "not really", "not quite", "no not really"].contains(&plain_words(&newest).join(" ").as_str()) {
+            return say("What should be different? Or say \u{201c}never mind\u{201d} and I won't build it.".into());
         }
         if p.stage == Stage::Questions {
             let q = p.questions.join("\n");
