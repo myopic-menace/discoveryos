@@ -1,5 +1,5 @@
 # Run inside the sealed box (localai_check.rs): runs a program and says how it went.
-import ast, builtins, json, os, re, sys, traceback
+import ast, builtins, json, math, os, re, sys, traceback
 
 job = json.load(sys.stdin)
 code, tests = job["code"], job.get("tests", [])
@@ -188,10 +188,20 @@ def plain(v):
 
 
 def alike(got, said, words):
-    if isinstance(got, bool) != isinstance(said, bool) and isinstance(got, (bool, int)):
-        return False
     if isinstance(got, (int, float)) and isinstance(said, (int, float)):
-        return abs(got - said) <= max(abs(got) * 0.01, 0.01) if isinstance(got, float) or isinstance(said, float) else got == said
+        if isinstance(got, bool) != isinstance(said, bool):
+            return False
+        # Infinite differences and infinite tolerances compare equal, but
+        # infinity is not evidence for a finite expected answer. An integer
+        # may also be far too large to convert into a float for subtraction.
+        if any(isinstance(v, float) and not math.isfinite(v) for v in (got, said)):
+            return got == said
+        if not (isinstance(got, float) or isinstance(said, float)):
+            return got == said
+        try:
+            return abs(got - said) <= max(abs(got) * 0.01, 0.01)
+        except OverflowError:
+            return False
     try:
         return bool(plain(got) == plain(said)) or str(got) == words
     except Exception:

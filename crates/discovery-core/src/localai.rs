@@ -389,11 +389,18 @@ pub fn change_chat(home: &Path, id: &str, title: Option<&str>, project: Option<&
     Some(c)
 }
 
-pub fn delete_chat(home: &Path, id: &str) {
-    let _ = fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id))));
+pub fn delete_chat(home: &Path, id: &str) -> Result<()> {
+    // Don't strip a chat of its files or pending work if its transcript
+    // couldn't be removed. A temporary chat may have no transcript at all.
+    match fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id)))) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let _ = fs::remove_dir_all(attachments_dir(home, id));
     let _ = fs::remove_dir_all(outputs_dir(home, id));
     forget_waiting(home, id);
+    Ok(())
 }
 
 // What a program that was ended from outside (signing out, a crash) left
@@ -418,7 +425,7 @@ pub fn sweep(home: &Path) {
     for id in mend::list::<String>(&temporary_file(home)) {
         // One that is saved after all isn't temporary.
         if !chats_dir(home).join(format!("{}.json", safe_id(&id))).exists() {
-            delete_chat(home, &id);
+            let _ = delete_chat(home, &id);
         }
     }
     let _ = fs::remove_file(temporary_file(home));
@@ -534,7 +541,7 @@ fn tidy_old_when(home: &Path, keep_days: u32, clock_is_right: bool) {
             if load_chat(home, &c.id).is_some_and(|full| {
                 full.id == c.id && full.project.is_empty() && !full.pinned && full.updated < cut
             }) {
-                delete_chat(home, &c.id);
+                let _ = delete_chat(home, &c.id);
             }
         }
     }
@@ -6169,6 +6176,35 @@ mod tests {
         fs::write(data_dir(&h).join("prefs.json"), "not json").unwrap();
         tidy_old_when(&h, 365, true);
         assert!(load_chat(&h, &chat.id).is_some());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn failed_chat_removal_preserves_attachments_and_outputs() {
+        let h = tmp_home("failed-chat-delete");
+        let mut c = Chat::new("", "m", 1);
+        c.msgs.push(Msg::ask("Keep both files"));
+        save_chat(&h, &c).unwrap();
+        let transcript = chats_dir(&h).join(format!("{}.json", c.id));
+        let attachment = attachments_dir(&h, &c.id).join("source.txt");
+        let output = outputs_dir(&h, &c.id).join("answer.txt");
+        for f in [&attachment, &output] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "irreplaceable").unwrap();
+        }
+        // A filesystem error at the transcript unlink. This is deterministic
+        // even on the root CI runner, unlike a chmod-based fault.
+        let saved = fs::read(&transcript).unwrap();
+        fs::remove_file(&transcript).unwrap();
+        fs::create_dir(&transcript).unwrap();
+        assert!(delete_chat(&h, &c.id).is_err());
+        assert_eq!(fs::read_to_string(&attachment).unwrap(), "irreplaceable");
+        assert_eq!(fs::read_to_string(&output).unwrap(), "irreplaceable");
+        // Once the failure clears, deleting really removes the chat and files.
+        fs::remove_dir(&transcript).unwrap();
+        fs::write(&transcript, saved).unwrap();
+        delete_chat(&h, &c.id).unwrap();
+        assert!(!transcript.exists() && !attachment.exists() && !output.exists());
         let _ = fs::remove_dir_all(&h);
     }
 
