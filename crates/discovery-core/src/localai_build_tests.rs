@@ -933,3 +933,14 @@ fn an_app_half_put_in_the_menu_gets_no_double() {
     let _ = fs::remove_dir_all(&h);
 }
 
+
+/// As Qwen4 wrote a change to an app once: the two halves under notes.
+#[test]
+fn find_and_replace_with_as_notes_are_read() {
+    let t = "### EDIT: a-screen.js\n```javascript\n// Find:\n    one(1,\n      two);\n// Replace with:\n    one(2,\n      two);\n```\n\n```javascript\n// Find:\n  end();\n// Replace with:\n  end(3);\n```\n\n### TESTS\n```javascript\ntest('x', async t => { await t.see('y'); });\n```\n";
+    let now: Files = [("a-screen.js".to_string(), "start();\n    one(1,\n      two);\n  end();\n".to_string())].into();
+    let (f, wrong) = put_in(Kind::Desktop, &now, &read_answer(t, true), "tests-01.js", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(f["a-screen.js"].trim(), "start();\n    one(2,\n      two);\n  end(3);");
+    assert!(f["tests-01.js"].contains("t.see('y')"));
+}

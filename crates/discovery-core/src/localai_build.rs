@@ -852,7 +852,8 @@ fn marked(text: &str) -> String {
     let word = |l: &str, w: &str| {
         let t = l.trim_matches(['#', '*', ':', ' ', '`', '/']);
         // FIND only as a heading: it's a likely word in an app.
-        t.eq_ignore_ascii_case(w) || w == "SEARCH" && l.trim_start().starts_with(['#', '*']) && t == "FIND"
+        let noted = l.trim_start().starts_with("//") && l.trim_end().ends_with(':');
+        t.eq_ignore_ascii_case(w) || w == "SEARCH" && (l.trim_start().starts_with(['#', '*']) && t == "FIND" || noted && t.eq_ignore_ascii_case("find")) || w == "REPLACE" && noted && t.eq_ignore_ascii_case("replace with")
     };
     let fence = |l: &str| l.trim_start().starts_with("```");
     let text = &full_marks(text);
@@ -1809,8 +1810,10 @@ impl Work<'_> {
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
                 let helps = guide::help(self.home, p, &said);
                 said.push_str(&helps);
+                // What didn't get in comes first: the tests below mostly fail over it.
                 if !told.is_empty() {
-                    said.push_str(&format!("{}\n", told.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")));
+                    let note = if tried.is_some() { "Something in your answer itself wasn't right. Do this first; what doesn't pass below may only come from it:\n" } else { "" };
+                    said = format!("{note}{}\n{said}", told.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n"));
                 }
                 let same = said == last;
                 last = said.clone();
