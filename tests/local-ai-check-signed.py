@@ -17,6 +17,8 @@ cases = [
     ("-5", 5, "-5"),
     ("expected: 5", 5, None),
     ("outputs => 5", -5, "5"),
+    ("output - 5", 5, None),
+    ("- 5", 5, None),
     ("a descriptive remark", -5, None),
 ]
 for comment, actual, wrong in cases:

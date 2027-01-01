@@ -33,14 +33,14 @@ check "repeated migration preserves both previous package settings" 'grep -qx "#
 rm "$P/etc/pacman.conf.before-discovery"
 mkdir "$P/etc/pacman.conf.before-discovery"
 printf '[options]\n# keep live file\n' > "$P/etc/pacman.conf"
-cp "$P/etc/pacman.conf" "$P/expected"
-check "when saving previous package settings fails, live settings stay intact" '! DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults && cmp -s "$P/expected" "$P/etc/pacman.conf"'
+check "when saving previous package settings fails, the person's own stay" '! DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults 2>/dev/null && grep -qx "# keep live file" "$P/etc/pacman.conf" && ! grep -q discovery-options.conf "$P/etc/pacman.conf"'
+check "and the other settings are put in all the same" 'grep -q "^NAME=\"DiscoveryOS\"" "$P/usr/lib/os-release" && [ -e "$P/etc/pacman.d/discovery-options.conf" ]'
 rmdir "$P/etc/pacman.conf.before-discovery"
 mkdir "$P/bin"
 real_install="$(command -v install)"
 printf '#!/bin/bash\ncase "${@: -1}" in */pacman.conf|*.discovery-new.*) printf partial > "${@: -1}"; exit 1 ;; esac\nexec "%s" "$@"\n' "$real_install" > "$P/bin/install"
 chmod +x "$P/bin/install"
-check "an interrupted replacement preserves the live package settings" '! PATH="$P/bin:$PATH" DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults && cmp -s "$P/expected" "$P/etc/pacman.conf" && cmp -s "$P/expected" "$P/etc/pacman.conf.before-discovery"'
+check "an interrupted replacement preserves the live package settings" '! PATH="$P/bin:$PATH" DISCOVERY_ROOT="$P" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults 2>/dev/null && grep -qx "# keep live file" "$P/etc/pacman.conf" && ! grep -q "partial" "$P/etc/pacman.conf" && grep -qx "# keep live file" "$P/etc/pacman.conf.before-discovery" && [ -z "$(ls "$P"/etc/*.discovery-new* 2>/dev/null)" ]'
 check "the terminal colours are switched on for every shell, once" 'run; [ "$(grep -c /usr/share/discovery/bashrc "$T/etc/bash.bashrc")" = 1 ]'
 check "system is named DiscoveryOS, still marked Arch-like" 'grep -q "^NAME=\"DiscoveryOS\"" "$T/usr/lib/os-release" && grep -q "^ID_LIKE=arch" "$T/usr/lib/os-release"'
 check "package settings include the 32-bit repository and the options file" 'grep -q "^\[multilib\]" "$T/etc/pacman.conf" && grep -q "^Include = /etc/pacman.d/discovery-options.conf" "$T/etc/pacman.conf" && [ -f "$T/etc/pacman.d/discovery-options.conf" ]'

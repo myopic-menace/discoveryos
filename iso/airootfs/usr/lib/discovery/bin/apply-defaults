@@ -5,6 +5,7 @@
 set -u
 R="${DISCOVERY_ROOT:-}"
 D="$R/usr/share/discovery/defaults"
+failed=0
 
 # Name of the system.
 if [ -f "$D/os-release" ] && ! cmp -s "$D/os-release" "$R/usr/lib/os-release"; then
@@ -13,22 +14,20 @@ fi
 
 # Package manager settings (kept if someone has customised them since).
 if [ -f "$D/pacman.conf" ] && ! grep -q 'discovery-options.conf' "$R/etc/pacman.conf" 2>/dev/null; then
-    # Keep every previous backup if the owner restores or replaces this file
-    # again. If the copy fails, leave the live configuration untouched.
+    # A file someone wrote themselves is kept beside it, and so is every
+    # earlier one. When it can't be, it stays as it is; the other settings
+    # below are still put in, and the script says at its end that it failed.
     pc="$R/etc/pacman.conf"
-    if [ -e "$pc" ] || [ -L "$pc" ]; then
-        if [ ! -f "$pc" ] || ! cp -pT --backup=numbered "$pc" "$pc.before-discovery"; then
-            echo "Package settings were not replaced: could not save the previous file." >&2
-            exit 1
-        fi
-    fi
-    # Prepare the replacement beside the live file, then rename it into place.
-    # A failed or interrupted copy must not truncate the live settings.
-    new="$(mktemp "$pc.discovery-new.XXXXXXXX")" || exit 1
-    if ! install -m 644 "$D/pacman.conf" "$new" || ! mv -fT "$new" "$pc"; then
-        rm -f "$new"
+    new=""
+    if { [ -e "$pc" ] || [ -L "$pc" ]; } && ! { [ -f "$pc" ] && cp -pT --backup=numbered "$pc" "$pc.before-discovery"; }; then
+        echo "Package settings were not replaced: could not save the previous file." >&2
+        failed=1
+    # The new file is made beside it and then takes its place in one go: one
+    # that was broken off must not leave half of it.
+    elif ! { new="$(mktemp "$pc.discovery-new.XXXXXXXX")" && install -m 644 "$D/pacman.conf" "$new" && mv -fT "$new" "$pc"; }; then
+        [ -n "$new" ] && rm -f "$new"
         echo "Package settings were not replaced: could not install the new file." >&2
-        exit 1
+        failed=1
     fi
 fi
 [ -e "$R/etc/pacman.d/discovery-options.conf" ] || echo "# Filled in by the installer." > "$R/etc/pacman.d/discovery-options.conf"
@@ -234,4 +233,4 @@ for svc in cosmic-greeter greetd login; do
     keyring_line "$svc" session "session    optional     pam_gnome_keyring.so auto_start"
 done
 keyring_line passwd password "password   optional     pam_gnome_keyring.so"
-exit 0
+exit "$failed"
