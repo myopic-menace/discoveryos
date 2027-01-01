@@ -2711,7 +2711,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 now
             }
             Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
-            Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: true, x: None, y: None, number: None, ..x },
+            Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
                 before = None;
