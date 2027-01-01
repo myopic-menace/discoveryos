@@ -131,6 +131,8 @@ pub enum Popup {
     Add,
     /// The ways to talk, beside the microphone.
     Voice,
+    /// What else can be done with a made file: `App::file_menu` says which.
+    File,
 }
 
 /// What to begin a new chat with.
@@ -592,6 +594,8 @@ pub enum Msg {
     TodaySend(String),
     TodaySent(Result<(), String>),
     TodayEdit(String),
+    /// Unfolds one mail on the Today list, or folds it again.
+    TodayOpen(String),
     TodayEditAct(text_editor::Action),
     TodayEditSave,
     TodayEditCancel,
@@ -710,6 +714,7 @@ pub enum Msg {
     DownloadFile(String),
     /// Small apps (5.126): add a made page to the app menu, or take one away.
     AddApp(String),
+    FileMenu(usize, String),
     /// A page into an Android app (5.137), then the app's file for that chat.
     MakeAndroid(String),
     AndroidMade(String, String, Result<String, String>),
@@ -1001,6 +1006,8 @@ pub struct App {
     heard_at: std::time::Instant,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
+    /// The mail that is unfolded there.
+    today_open: Option<String>,
     today_sending: Option<String>,
     checking: bool,
     account: td::Account,
@@ -1032,6 +1039,8 @@ pub struct App {
     chat_menu: Option<(String, MenuPart)>,
     renaming: Option<(String, String)>,
     popup: Popup,
+    /// The made file whose menu is open: which message, and its path.
+    file_menu: (usize, String),
     tool_page: Option<&'static str>,
     books: Vec<discovery_core::library::Book>,
     model_filter: &'static str,
@@ -1190,6 +1199,7 @@ impl App {
             heard_at: std::time::Instant::now(),
             today_new: String::new(),
             today_edit: None,
+            today_open: None,
             today_sending: None,
             checking: false,
             account: td::Account::default(),
@@ -1212,6 +1222,7 @@ impl App {
             chat_menu: None,
             renaming: None,
             popup: Popup::None,
+            file_menu: Default::default(),
             tool_page: None,
             books: Vec::new(),
             model_filter: "",
@@ -2373,7 +2384,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -4187,6 +4198,7 @@ impl App {
                     Err(e) => e,
                 });
             }
+            Msg::TodayOpen(id) => self.today_open = (self.today_open.as_ref() != Some(&id)).then_some(id),
             Msg::TodayEdit(id) => {
                 if !self.can_edit_reply(&id) {
                     return Task::none();
@@ -5064,6 +5076,12 @@ impl App {
                 return self.update(Msg::OpenSettingsAt(Tab::Models));
             }
             // ------------------------------------------------ made files
+            Msg::FileMenu(i, f) => {
+                let again = self.popup == Popup::File && self.file_menu == (i, f.clone());
+                self.chat_menu = None;
+                self.file_menu = (i, f);
+                self.popup = if again { Popup::None } else { Popup::File };
+            }
             Msg::AddApp(f) => {
                 match extras::add_app(&self.home, Path::new(&f)) {
                     Ok(name) => self.notice = Some(format!("{name} is in your app menu now. Settings \u{203a} General lists your apps.")),

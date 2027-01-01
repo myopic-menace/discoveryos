@@ -113,18 +113,27 @@ impl App {
         c.into()
     }
 
+    /// A mail on one line; pressing it shows the reply, or why it is here.
     fn today_item<'a>(&'a self, i: &'a td::Item) -> Element<'a, Msg> {
-        let mut col = Column::new().spacing(6);
-        col = col.push(bold(i.title.clone()));
-        let mut who = i.from.clone();
-        if !i.why.is_empty() {
-            if !who.is_empty() {
-                who.push_str(" \u{00b7} ");
-            }
-            who.push_str(&i.why);
+        let editing = self.today_edit.as_ref().is_some_and(|e| e.0 == i.id);
+        let open = editing || self.today_open.as_ref() == Some(&i.id);
+        let more = i.draft.is_some() || !i.why.is_empty();
+        let who = [i.from.as_str(), if i.draft.is_some() { "reply ready" } else { "" }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let mut head = row![label(i.title.clone(), who)].spacing(12).align_y(Alignment::Center);
+        if more {
+            head = head.push(symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain));
         }
-        if !who.is_empty() {
-            col = col.push(small(who));
+        let head = cosmic::widget::button::custom(head).class(ui::plain()).padding(0).width(Length::Fill).on_press_maybe((more && !editing).then(|| Msg::TodayOpen(i.id.clone())));
+        let mut line = row![head].spacing(8).align_y(Alignment::Center);
+        if i.draft.is_none() {
+            line = line.push(icon_btn("object-select-symbolic", "Done", false, Some(Msg::TodayDone(i.id.clone(), true))));
+        }
+        let mut col = Column::new().spacing(8).push(line);
+        if !open {
+            return card(col).into();
+        }
+        if !i.why.is_empty() {
+            col = col.push(small(i.why.clone()));
         }
         let sending = self.today_sending.as_deref() == Some(i.id.as_str());
         match (&i.draft, &self.today_edit) {
@@ -142,9 +151,7 @@ impl App {
                     go(if sending { "Sending\u{2026}" } else { "Send" }, (!sending && self.today_sending.is_none()).then(|| Msg::TodaySend(i.id.clone()))),
                 ].spacing(8).align_y(Alignment::Center));
             }
-            (None, _) => {
-                col = col.push(row![fill(), btn("Done", Some(Msg::TodayDone(i.id.clone(), true)))]);
-            }
+            (None, _) => {}
         }
         card(col).into()
     }

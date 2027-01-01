@@ -708,6 +708,15 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         let f = a.chat.msgs[1].files[1].clone();
         a.saved.insert(f, "/home/x/Downloads/Budget.xlsx".into());
     }, talk);
+    add("now-files-menu", |a, _| {
+        let d = a.home.join("made");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("Tip calculator.html");
+        std::fs::write(&f, vec![b'x'; 4200]).unwrap();
+        a.chat.msgs[1].files = vec![f.display().to_string()];
+        a.saved.insert(f.display().to_string(), "/home/x/Downloads/Tip calculator.html".into());
+        let _ = a.update(Msg::FileMenu(1, f.display().to_string()));
+    }, talk);
     add("now-plan", |a, _| {
         let s = |action: &str, path: &str, to: &str, subject: &str, text: &str| act::Step { action: action.into(), path: path.into(), to: to.into(), subject: subject.into(), text: text.into() };
         a.plan = Some(act::Plan { summary: "Put the bills in order and tell Sam".into(), steps: vec![s("make_folder", "/home/x/Documents/Bills/2026", "", "", ""), s("move", "/home/x/Downloads/Electric bill December.pdf", "/home/x/Documents/Bills/2026/Electric bill December.pdf", "", ""), s("send_email", "", "Sam <sam@example.org>", "The electric bill", "Hi Sam,\n\nThe electric bill went up by $14 a month.\n\nThanks"), s("run_command", "", "", "", "ls -la ~/Documents/Bills/2026")], made: 1 });
@@ -756,6 +765,8 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         };
     }
     add("today-used", |a, now| { mail(a, now); let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); }, talk);
+    add("today-open", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); let _ = a.update(Msg::TodayOpen("m1".into())); }, talk);
+    add("today-why", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); let _ = a.update(Msg::TodayOpen("m2".into())); }, talk);
     add("today-edit", |a, now| { let _ = a.update(Msg::Sheet(Sheet::Today)); mail(a, now); a.today_edit = Some(("m1".into(), text_editor::Content::with_text("Hi Ana,\n\n3 works for me."))); }, talk);
     add("checkins-used", |a, now| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); mail(a, now); a.prefs.checkins = true; }, empty);
     add("checkins-form", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Checkins)); a.mail.preset = "proton"; a.mail.error = Some("That password wasn't accepted. Use the one Bridge shows, not your Proton password.".into()); a.mail.cal_error = Some("That isn't a calendar's address.".into()); }, empty);
@@ -904,6 +915,8 @@ fn draw_every_screen() {
         })
     };
     all.push(("kit-getting".into(), kit(|a| a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default()))), None));
+    all.push(("kit-open".into(), kit(|a| { a.forge.kit = Some("rust"); }), None));
+    all.push(("kit-next".into(), kit(|a| { a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default())); a.addon_next = vec!["android"]; }), None));
     all.push(("kit-making".into(), kit(|a| a.addon = Some(("rust", 290_000_000, 290_000_000, Default::default()))), None));
     all.push(("kit-begun".into(), kit(|a| {
         for p in discovery_core::localai_addons::kit("rust").unwrap().parts {

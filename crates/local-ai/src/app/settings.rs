@@ -628,45 +628,61 @@ impl App {
         section("", vec![col.into()])
     }
 
-    /// One of Forge's kits (localai_addons::kit): what it is, its real size
-    /// before anything is fetched, how far it is, and Remove.
-    #[allow(dead_code)] // For Forge's page, which holds it.
-    pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
-        let Some(a) = addons::kit(key) else { return Space::new().into() };
+    /// One of Forge's extras on one line, like a model: what it's for, how big
+    /// and its button. Pressing it says more.
+    pub(super) fn kit_row(&self, key: &'static str, line: &'static str, about: &'static str) -> Option<Item<'_, Msg>> {
+        let a = addons::kit(key)?;
         // Small enough to be told in MB.
         let gb = |b: u64| if b < 1_000_000_000 { format!("{} MB", b.div_ceil(1_000_000)) } else { gb(b) };
         let (left, takes) = (addons::left(&self.home, &a), gb(a.takes.max(a.bytes())));
         let going = self.addon.as_ref().filter(|x| x.0 == key);
-        let gone = |ask: &str| sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key));
-        let mut col = Column::new().spacing(8);
-        let right: Element<Msg> = if going.is_some() {
-            btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
+        let (ready, begun) = (going.is_none() && addons::ready(&self.home, key), going.is_none() && addons::begun(&self.home, &a));
+        let gone = |ask: &str| Some(sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key)));
+        let share = |done: u64, total: u64| if total > 0 { done as f32 / total as f32 } else { 0.0 };
+        let mut ends = Row::new().spacing(4).align_y(Alignment::Center);
+        let (size, tone) = if going.is_some() {
+            ends = ends.push(icon_btn("media-playback-pause-symbolic", if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, false, (!self.pausing_addon()).then_some(Msg::AddonStop)));
+            (String::new(), Tone::Plain)
         } else if self.addon_next.contains(&key) {
-            row![small("Next in line"), btn("Cancel", Some(Msg::AddonNotNext(key)))].spacing(10).align_y(Alignment::Center).into()
-        } else if addons::ready(&self.home, key) {
-            row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
+            ends = ends.push(icon_btn("window-close-symbolic", "Cancel", false, Some(Msg::AddonNotNext(key))));
+            ("Next".to_string(), Tone::Accent)
+        } else if ready {
+            ends = ends.push(icon_btn("edit-delete-symbolic", "Remove", false, gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))));
+            ("Ready".to_string(), Tone::Good)
         } else {
             let get = match a.terms {
                 Some(t) if left > 0 => sure(&format!("Get the {}?", a.name), t, "Agree and get", Msg::AddonGet(key)),
                 _ => Msg::AddonGet(key),
             };
-            let begun = addons::begun(&self.home, &a);
-            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Resume \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
-            let mut r = Row::new().spacing(8).align_y(Alignment::Center);
+            let (mark, what) = if left == 0 { ("media-playback-start-symbolic", "Make it ready") } else if begun { ("media-playback-start-symbolic", "Resume") } else { ("folder-download-symbolic", "Get") };
+            ends = ends.push(icon_btn(mark, what, false, Some(get)));
             if begun {
-                r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));
+                ends = ends.push(icon_btn("edit-delete-symbolic", "Remove", false, gone("What has been downloaded so far is deleted.")));
             }
-            r.push(go(says, Some(get))).into()
+            (if begun { String::new() } else { gb(left) }, Tone::Plain)
         };
-        // The button says how much is downloaded.
-        let room = format!("Takes about {takes} on the drive");
-        col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
-        if let Some((_, done, total, _)) = going {
-            let last = a.finish.is_some() && done >= total;
-            let says = if last { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
-            col = col.push(column![meter(if *total > 0 { *done as f32 / *total as f32 } else { 0.0 }), small(says)].spacing(5));
+        let mut r = Row::new().spacing(16).align_y(Alignment::Center);
+        if self.narrow() {
+            r = r.push(ui::one_line(body(a.name)).width(Length::Fill));
+        } else {
+            r = r.push(ui::one_line(body(a.name)).width(ui::px(210.0))).push(ui::one_line(small(line)).width(Length::Fill));
         }
-        section("", vec![col.into()])
+        if !size.is_empty() {
+            r = r.push(small(size).tone(tone));
+        }
+        let press = cosmic::widget::button::custom(r).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::Forge(super::forge::ForgeMsg::Kit(key)));
+        let mut col = column![row![press, ends].spacing(12).align_y(Alignment::Center)].width(Length::Fill).spacing(4);
+        if let Some((_, done, total, _)) = going {
+            let says = if a.finish.is_some() && done >= total { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {}", gb(*done), gb(*total)) };
+            col = col.push(column![meter(share(*done, *total)), small(says)].spacing(6));
+        } else if begun {
+            let (all, here) = (a.bytes(), a.bytes().saturating_sub(left));
+            col = col.push(column![meter(share(here, all)), small(if left == 0 { "All here. It only has to be made ready.".to_string() } else { format!("{} of {}", gb(here), gb(all)) })].spacing(6));
+        }
+        if self.forge.kit == Some(key) {
+            col = col.push(container(small(format!("{about} Takes about {takes} on the drive."))).padding(ui::sides(2.0, 0.0, 8.0, 0.0)));
+        }
+        Some(col.into())
     }
 
     /// Settings › Skills (5.132).

@@ -240,6 +240,23 @@ impl App {
         };
         let mut c = Column::new().spacing(2);
         match p {
+            Popup::File => {
+                let f = &self.file_menu.1;
+                let path = Path::new(f);
+                let item = |i: &'static str, t: &str, m: Option<Msg>| ui::menu_item(side_row(i, t), m);
+                c = c.push(item("document-save-symbolic", "Save as\u{2026}", Some(Msg::SaveFileAs(f.clone()))));
+                if let Some(to) = self.saved.get(f) {
+                    c = c.push(item("folder-symbolic", "Show in folder", Some(Msg::ShowFile(to.clone()))));
+                }
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
+                    c = c.push(if extras::is_app(&self.home, path) { container(ui::said("object-select-symbolic", Tone::Good, body("In your apps"))).padding([6, 12]).into() } else { item("list-add-symbolic", "Add to apps", Some(Msg::AddApp(f.clone()))) });
+                    // An app already made from this very page is right below it.
+                    let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+                    if self.android_making.as_deref() != Some(f) && when(&path.with_extension("apk")).is_none_or(|a| when(path).is_some_and(|p| p > a)) {
+                        c = c.push(item("smartphone-symbolic", "Make Android app", (self.busy.is_none() && self.android_making.is_none()).then(|| Msg::MakeAndroid(f.clone()))));
+                    }
+                }
+            }
             Popup::Model => {
                 if self.can_think() {
                     const WHAT: [&str; 3] = ["Answers straight away", "Thinks briefly when it helps", "Slower, more careful"];
@@ -560,7 +577,7 @@ impl App {
             c = c.push(body(if m.tools.is_empty() { "\u{2026}" } else { "Working\u{2026}" }));
         }
         for f in &m.files {
-            c = c.push(self.file_card(f));
+            c = c.push(self.file_card(i, f));
         }
         if !m.sources.is_empty() {
             c = c.push(column![small("From your files"), ui::buttons(m.sources.iter().map(|s| self.source_card(s)).collect())].spacing(4));
@@ -724,9 +741,9 @@ impl App {
         cosmic::widget::button::custom(r).padding([6, 14]).class(theme::Button::Standard).on_press(Msg::OpenFile(src.path.clone())).into()
     }
 
-    /// A file it made, like Claude's (5.91): what it is, Open first, then
-    /// Download (straight into Downloads) or Save as, and where it went.
-    fn file_card<'a>(&'a self, f: &'a str) -> Element<'a, Msg> {
+    /// A file it made, on one line: what it is, Download (straight into
+    /// Downloads), Open, and the rest in its menu. A picture is over it.
+    fn file_card<'a>(&'a self, i: usize, f: &'a str) -> Element<'a, Msg> {
         let path = Path::new(f);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -750,33 +767,28 @@ impl App {
         };
         let size = std::fs::metadata(path).map(|m| m.len()).map(|n| if n < 1_000_000 { format!("{} KB", n.div_ceil(1000)) } else { format!("{:.1} MB", n as f64 / 1e6) }).unwrap_or_default();
         let saved = self.saved.get(f);
+        // What came of it, or what it is.
+        let under: Element<Msg> = if self.android_making.as_deref() == Some(f) {
+            small("Making the Android app\u{2026}").into()
+        } else if let Some(to) = saved {
+            let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            small(format!("In {place}")).tone(Tone::Good).into()
+        } else {
+            small(format!("{kind} \u{b7} {size}")).into()
+        };
+        let down = icon_btn("folder-download-symbolic", "Download", false, Some(Msg::DownloadFile(f.to_string())));
+        let open = self.popup == Popup::File && self.file_menu.0 == i && self.file_menu.1 == f;
+        let more = self.menu_over(open, Popup::File, icon_btn("view-more-horizontal-symbolic", "More", open, Some(Msg::FileMenu(i, f.to_string()))));
+        let ends = row![down, more, btn("Open", Some(Msg::OpenFile(f.to_string())))].spacing(4).align_y(Alignment::Center);
+        let what = row![symbol(mark, 24, Tone::Plain), column![body(name), under].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+        // Big words in a small window: the buttons go under the name.
+        let room = self.width - if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
+        let r: Element<Msg> = if room < ui::px(420.0) { column![what, row![fill(), ends]].spacing(4).into() } else { what.push(ends).into() };
         let mut col = Column::new().spacing(10);
         if ai::is_image(path) {
             col = col.push(container(cosmic::widget::image(f).content_fit(cosmic::iced::ContentFit::Contain)).max_width(520).max_height(520));
-        } else {
-            col = col.push(row![symbol(mark, 32, Tone::Plain), column![bold(name), small(format!("{kind} \u{00b7} {size}"))].spacing(2)].spacing(12).align_y(Alignment::Center));
         }
-        let mut b = vec![
-            go("Open", Some(Msg::OpenFile(f.to_string()))),
-            btn(if saved.is_some() { "Downloaded" } else { "Download" }, Some(Msg::DownloadFile(f.to_string()))),
-            quiet("Save as\u{2026}", Some(Msg::SaveFileAs(f.to_string()))),
-        ];
-        if ext == "html" || ext == "htm" {
-            b.push(if extras::is_app(&self.home, path) { ui::said("object-select-symbolic", Tone::Good, body("In your apps")) } else { quiet("Add to apps", Some(Msg::AddApp(f.to_string()))) });
-            // An app already made from this very page is right below it.
-            let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-            if self.android_making.as_deref() == Some(f) {
-                b.push(quiet("Making the app\u{2026}", None));
-            } else if when(&path.with_extension("apk")).is_none_or(|a| when(path).is_some_and(|p| p > a)) {
-                b.push(quiet("Make Android app", self.busy.is_none().then(|| Msg::MakeAndroid(f.to_string()))));
-            }
-        }
-        col = col.push(ui::buttons(b));
-        if let Some(to) = saved {
-            let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            col = col.push(ui::buttons(vec![ui::said("object-select-symbolic", Tone::Good, body(format!("In {place}"))), quiet("Show in folder", Some(Msg::ShowFile(to.clone())))]));
-        }
-        card(col).max_width(620).into()
+        card(col.push(r)).max_width(620).into()
     }
 
     /// The morning brief: the day, the weather, what finished overnight.
@@ -889,8 +901,12 @@ impl App {
 
     /// A menu that opens upward: the question box is at the foot of the window.
     fn menu_above<'a>(&'a self, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+        self.menu_over(self.popup == p, p, button)
+    }
+
+    fn menu_over<'a>(&'a self, open: bool, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
         let mut pop = popover(button).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
-        if self.popup == p && self.sheet == Sheet::None {
+        if open && self.sheet == Sheet::None {
             let room = (self.window_height - 120.0).clamp(160.0, 620.0);
             let menu = container(id_container(scrollable(self.menu(p)).spacing(4), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));

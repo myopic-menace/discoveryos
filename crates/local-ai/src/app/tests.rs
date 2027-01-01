@@ -1873,3 +1873,32 @@ fn a_tool_taken_out_while_it_is_asked_stays_out() {
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("1 tool.")) && a.mcp.name == "half typed");
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn a_made_files_menu_opens_on_one_card_and_closes_once_used() {
+    let mut a = app("file-menu");
+    let f = a.home.join("Tip calculator.html").display().to_string();
+    let _ = a.update(Msg::FileMenu(1, f.clone()));
+    assert!(a.popup == Popup::File && a.file_menu == (1, f.clone()));
+    // The same file under another answer: its menu moves there.
+    let _ = a.update(Msg::FileMenu(3, f.clone()));
+    assert!(a.popup == Popup::File && a.file_menu.0 == 3);
+    let _ = a.update(Msg::FileMenu(3, f.clone()));
+    assert!(a.popup == Popup::None);
+    let _ = a.update(Msg::FileMenu(3, f.clone()));
+    let _ = a.update(Msg::AddApp(f));
+    assert!(a.popup == Popup::None);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_mail_unfolds_and_folds_again() {
+    let mut a = app("today-open");
+    let _ = a.update(Msg::TodayOpen("m1".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m1"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m2"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert!(a.today_open.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}

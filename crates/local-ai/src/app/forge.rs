@@ -17,6 +17,8 @@ pub struct Forge {
     pub here: Vec<(String, usize)>,
     pub phone: Vec<code::PhoneApp>,
     pub signed_in: bool,
+    /// The extra that says more about itself.
+    pub kit: Option<&'static str>,
     /// Saving now: what it's at, and what stops it.
     pub saving: Option<(String, Arc<AtomicBool>)>,
     /// An app is being put back to an undo point, which builds it anew.
@@ -39,6 +41,7 @@ pub enum ForgeMsg {
     Back(String, u32),
     WentBack(Result<String, String>),
     Delete(String),
+    Kit(&'static str),
     Deleted(String, Result<(), String>),
     Name(String),
     Folder,
@@ -169,6 +172,7 @@ impl App {
                 }
                 return self.read_forge();
             }
+            ForgeMsg::Kit(k) => self.forge.kit = (self.forge.kit != Some(k)).then_some(k),
             ForgeMsg::Name(n) => self.forge.settings.github = n,
             ForgeMsg::Folder => {
                 let at = code::dir(&h);
@@ -330,12 +334,12 @@ impl App {
         c = c.push(section("Apps it made", rows));
 
         // What can be fetched for it.
-        c = c.push(section("Extras for Forge", vec![column![small("Forge works without these. Once here, they need no internet.")].into()]));
-        c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
-        c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
-        for g in discovery_core::localai_guides::Guide::ALL {
-            c = c.push(self.kit_card(g.key(), g.about()));
-        }
+        let mut kits = vec![
+            self.kit_row(discovery_core::localai_kit::KEY, "COSMIC desktop apps", RUST_KIT),
+            self.kit_row(discovery_core::localai_kit_android::KEY, "Apps for your phone", ANDROID_KIT),
+        ];
+        kits.extend(discovery_core::localai_guides::Guide::ALL.map(|g| self.kit_row(g.key(), "Examples to build from", g.about())));
+        c = c.push(section("Extras for Forge", kits.into_iter().flatten().collect()));
 
         // Their own code.
         let mut mine: Vec<Item<Msg>> = Vec::new();
@@ -403,5 +407,5 @@ impl App {
     }
 }
 
-const RUST_KIT: &str = "Builds COSMIC desktop apps in Rust: the compiler, its manuals and 27 crates. Other crates need the internet.";
-const ANDROID_KIT: &str = "Builds Android apps in Java: makes new ones, changes yours, and shows them without a phone.";
+const RUST_KIT: &str = "Builds COSMIC desktop apps in Rust without internet: the compiler, its manuals and 27 crates. Other crates need it.";
+const ANDROID_KIT: &str = "Builds Android apps in Java without internet: makes new ones, changes yours, and shows them without a phone.";
