@@ -597,13 +597,26 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         let v: BTreeSet<String> = rows.iter().map(|r| cell(r, c)).filter(|x| named(x)).collect();
         (!v.is_empty() && v.len() <= 4).then(|| (c, v.into_iter().collect()))
     }).collect();
-    if let Some(d) = days.first().filter(|_| !months.is_empty()) {
+    // "Without the rent": its rows go out, and the sum is of all the others.
+    let out_now = |x: &str| {
+        let x = x.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        ["without", "except", "except for", "excluding", "not counting", "apart from", "leave out", "leaving out", "ignore", "ignoring", "minus", "other than", "not including"].iter().any(|w| ["", "the ", "my ", "our ", "any "].iter().any(|a| said.contains(&format!(" {w} {a}{x} ")) || said.contains(&format!(" {w} {a}{x}s "))))
+    };
+    let mut not: Vec<(usize, String)> = Vec::new();
+    for (c, v) in &mut only {
+        v.retain(|x| if out_now(x) { not.push((*c, x.clone())); false } else { true });
+    }
+    only.retain(|o| !o.1.is_empty());
+    // "Except in June": left to the sums by month below.
+    if MONTHS.iter().any(|m| out_now(m) || out_now(&format!("in {m}"))) {
+        (only, not) = (Vec::new(), Vec::new());
+    } else if let Some(d) = days.first().filter(|_| !months.is_empty()) {
         only.push((*d, months));
     }
-    if !only.is_empty() {
-        let fits = |r: &&Vec<String>| only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
+    if !only.is_empty() || !not.is_empty() {
+        let fits = |r: &&Vec<String>| !not.iter().any(|(c, x)| cell(r, *c) == *x) && only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
         let hit: Vec<&Vec<String>> = rows.iter().filter(fits).collect();
-        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).collect();
+        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).chain(not.iter().map(|(c, x)| format!("{} not {x}", names[*c]))).collect();
         let what = what.join(" and ");
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
         parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
@@ -691,6 +704,10 @@ mod tests {
         assert!(s.contains("(region North and date in month 01): 1 rows, sum of amount 10"), "{s}");
         assert!(sums("day,kind,n\n2026-01-03,a,10\n,a,2\n2026-01-09,b,3\n2026-02-02,b,4\n", "a in january").is_none_or(|s| !s.contains("NaN")));
         assert!(!sums(t, "What does it say?").unwrap().contains("this question names"));
+        let s = sums("what,amount\nRent,900\nFood,312.40\nBus,48\nCinema,22\n", "Biggest first please, and without the rent.").unwrap();
+        assert!(s.contains("(what not Rent): 3 rows, sum of amount 382.4"), "{s}");
+        let s = sums(t, "How much in the North, except in June?").unwrap();
+        assert!(!s.contains(NAMED), "{s}");
         // Its own total isn't counted twice, and labels aren't added up.
         let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n", "").unwrap();
         assert!(s.contains("4 rows (without the total") && s.contains("price: sum 14") && !s.contains("id: sum"), "{s}");

@@ -599,7 +599,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         if p.tool_on("terminal") {
             can.push("run_command (text: one terminal command, as the person, no sudo)");
         }
-        can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list; for when the person asks you to remember how to do a kind of job)");
+        can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list, with the person's own rules word for word and nothing they didn't ask for, like looking in files or asking questions first; for when the person asks you to remember how to do a kind of job)");
         let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else if ai.files && !ai.folders.is_empty() {
             // Said, so that it doesn't do something else instead (5.143).
             " It can't change or add to the person's files or notes yet: when they ask for that, tell them to pick \u{201c}Read and edit\u{201d} for the folder in Settings \u{203a} Tools \u{203a} Your folders first.".to_string()
@@ -798,7 +798,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
-        "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
+        "propose_plan" => match crate::localai_actions::from_args(args).map(|p| keep_their_words(ctx, p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
@@ -1168,6 +1168,20 @@ fn dropped_in(ctx: &Ctx, name: &str) -> bool {
 fn asks_for_change(t: &str) -> bool {
     const WORDS: [&str; 18] = ["add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
+}
+
+/// "Save this as a skill: exactly three lines, …": small models add steps of
+/// their own ("search the notes first") and lose what was asked. So the
+/// person's words go into the skill as well.
+fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::localai_actions::Plan {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("");
+    let said = asked.to_lowercase().find("skill").and_then(|i| asked.get(i..)).and_then(|t| t.split_once(':')).filter(|(a, b)| a.chars().count() < 60 && (30..2_000).contains(&b.trim().chars().count())).map(|(_, b)| b.trim());
+    if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
+        if one.action == "save_skill" && !one.text.contains(said) {
+            one.text = format!("{}\n\nThe person's own words, which count over the steps above: {said}", one.text.trim_end());
+        }
+    }
+    p
 }
 
 /// "Take the stove off my packing list", "add it to my notes": about
@@ -3301,6 +3315,14 @@ mod tests {
         };
         let (words, steps) = plan(false);
         assert!(words.contains("Read and edit") && steps == json!(["add_todo", "save_skill"]), "{words} {steps}");
+        // A skill keeps the person's own words beside the model's steps.
+        for (said, kept) in [("Save this as a skill: a trip sheet has exactly three lines, Pack, Eat and See.", true), ("Save what we just did as a skill", false)] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+            assert_eq!(run(&ctx, "propose_plan", &json!({ "steps": [{ "action": "save_skill", "path": "trip-sheet", "subject": "trips", "text": "1. Search the notes." }] })).result["waiting_for_ok"], true);
+            assert_eq!(crate::localai_actions::pending(&home, "c").unwrap().steps[0].text.contains("exactly three lines"), kept);
+        }
         let (words, steps) = plan(true);
         assert!(!words.contains("Read and edit") && steps == json!(["write_file", "make_folder", "move", "add_todo", "save_skill"]), "{words} {steps}");
         let _ = std::fs::remove_dir_all(&home);
