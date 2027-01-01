@@ -5,7 +5,7 @@
       "version": "5.175",
       "date": "2027-01-01",
       "changes": [
-        "\"Go to YouTube in Brave\" opens YouTube right away, instead of an empty window first. The same goes for other well-known sites and browsers. A cookie question on the way gets \"Reject all\", without waiting for you",
+        "\"Go to YouTube in Brave\" opens YouTube right away, and the browser isn't opened a second time when it is slow to show. The same goes for other well-known sites and browsers. A cookie question on the way gets \"Reject all\", without waiting for you",
         "Asked what is on your list, in your calendar, or still to come as a timer or a job, Local AI looks it up instead of sometimes making a list up",
         "Forge notices when a new button in one of your apps would do nothing when pressed, and puts it right before it says the change works",
         "A file you add to a chat never replaces another one of the same name, and a chat that can't be deleted keeps its files",

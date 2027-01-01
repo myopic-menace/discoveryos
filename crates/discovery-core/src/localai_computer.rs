@@ -2333,6 +2333,14 @@ pub struct Rules {
     pub every_step: bool,
 }
 
+/// Has more than the dock and the panel changed, by more than a speck?
+fn drawn(a: &[u8], b: &[u8]) -> bool {
+    let (row, h) = (GLANCE.0 as usize * 3, GLANCE.1 as usize);
+    let mid = h / 12 * row..(h - h / 12) * row;
+    let (Some(a), Some(b)) = (a.get(mid.clone()), b.get(mid)) else { return true };
+    a.chunks_exact(3).zip(b.chunks_exact(3)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 6)).count() * 200 > a.len() / 3
+}
+
 /// How long an app may take from the first change on the screen to its window.
 const SLOW_APP: u128 = 10_000;
 
@@ -2358,7 +2366,10 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     let mut changed_at = None;
     // Something else can change first, such as a picture in the dock: it went
     // on without the app's window, and opened the app once more.
-    let mut up = step.action != "open" || window_up(desk, step);
+    // And a window counts before it has drawn anything: the picture was still
+    // the empty desktop, and the browser was opened once more.
+    let there = |desk: &dyn Desk, seen: &Option<Vec<u8>>| step.action != "open" || window_up(desk, step) && seen.as_ref().is_none_or(|n| drawn(old, n));
+    let mut up = there(desk, &seen);
     let spent = |t: &std::time::Instant| if cfg!(test) { u128::MAX } else { t.elapsed().as_millis() };
     while !stopped(stop) {
         if changed_at.is_none() && !seen.as_ref().is_some_and(|n| same_screen(old, n)) {
@@ -2374,7 +2385,7 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         let now = glance(&next.png);
         let quiet = matches!((&seen, &now), (Some(a), Some(b)) if same_screen(a, b));
         (shot, seen) = (next, now);
-        up = up || window_up(desk, step);
+        up = up || there(desk, &seen);
         if quiet && changed_at.is_some() && up {
             break;
         }
@@ -4101,6 +4112,21 @@ mod tests {
         for no in ["https://youtube.com/redirect?q=evil", "https://youtube.evil.com", "https://youtube.com.evil.net", "https://youtube-login.com", "https://tube.com", "https://in.com", "https://youtube.zip"] {
             assert!(!may_go_to(&s, no), "{no}");
         }
+    }
+
+    #[test]
+    fn a_window_counts_once_it_has_drawn_something() {
+        let (w, h) = (GLANCE.0 as usize, GLANCE.1 as usize);
+        let desktop = vec![20u8; w * h * 3];
+        let with = |rows: std::ops::Range<usize>, cols: usize| {
+            let mut p = desktop.clone();
+            for y in rows {
+                p[y * w * 3..(y * w + cols) * 3].fill(200);
+            }
+            p
+        };
+        assert!(!drawn(&desktop, &desktop) && !drawn(&desktop, &with(h - h / 14..h, w)) && !drawn(&desktop, &with(0..h / 14, w)));
+        assert!(drawn(&desktop, &with(h / 4..h / 2, w / 4)) && drawn(&desktop, &with(0..h, w)));
     }
 
     #[test]
