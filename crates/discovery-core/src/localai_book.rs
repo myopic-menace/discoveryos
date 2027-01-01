@@ -1253,15 +1253,20 @@ pub fn book_tool(ctx: &Ctx, asked: &str, say: &mut dyn FnMut(&str)) -> Outcome {
     let pick = if want.is_empty() { here.iter().find(|p| !done(p)).or(here.first()) } else { here.iter().find(|p| name_of(p).to_lowercase() == want).or_else(|| here.iter().find(|p| name_of(p).to_lowercase().contains(want.trim_end_matches(".pdf")))) };
     let pdf = match pick {
         Some(p) => p.clone(),
-        None if asked.contains('/') => {
+        None if asked.contains('/') || here.is_empty() && !want.is_empty() => {
             // One in a folder they share, held to the same rules as reading it.
             if !ctx.prefs.tool_on("files") {
                 return no("Reading the person's folders is switched off. They can add the PDF to this chat with the + button.", "Couldn't open the PDF");
             }
             let ai = crate::ai::Settings::for_user(ctx.home);
-            let found = if ai.files { crate::ai::Guard::new(&ai, ctx.home).existing(asked, ctx.home).ok() } else { None };
-            match found.filter(|p| is_pdf(p)) {
+            let g = crate::ai::Guard::new(&ai, ctx.home);
+            let found = if ai.files { g.existing(asked, ctx.home).ok() } else { None };
+            // A name that was guessed: the person hears "I can't find it"
+            // while it is right there.
+            let like: Vec<PathBuf> = if ai.files && found.is_none() { crate::localai_actions::meant_by(ctx.home, &g, Path::new(asked), false).into_iter().filter(|p| is_pdf(p)).collect() } else { Vec::new() };
+            match found.filter(|p| is_pdf(p)).or_else(|| crate::localai_actions::same_but_written_otherwise(&like, Path::new(asked))) {
                 Some(p) => p,
+                None if !like.is_empty() => return no(&format!("There is no PDF at that place, but these have a name like it: {}. Call make_book again with the full path of the one the person means.", like.iter().take(8).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")), "Looked for the PDF"),
                 None => return no("There is no PDF at that place in the folders the person shares. They can add it to this chat with the + button.", "Couldn't find the PDF"),
             }
         }

@@ -587,6 +587,30 @@ fn money_in_a_sheet_is_a_number() {
 /// A spreadsheet out of rows of cells: numbers as numbers, =SUM(A1:A3) as a
 /// sum that Excel and LibreOffice work out, the rest as words.
 pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
+    book(&[("Sheet1".into(), rows.to_vec())])
+}
+
+/// A workbook out of what a model wrote: one sheet, or several, each under
+/// its "Sheet: NAME" line, as office.rs reads them.
+pub fn workbook(t: &str) -> Vec<u8> {
+    let mark = crate::office::SHEET;
+    if !t.trim_start().starts_with(mark) {
+        return xlsx(&sheet_rows(t));
+    }
+    let mut all: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+    for s in format!("\n{}", t.trim_start()).split(&format!("\n{mark}")).skip(1).take(50) {
+        let (name, rows) = s.split_once('\n').unwrap_or((s, ""));
+        // What Excel takes as a name: 31 letters, none of these, each once.
+        let name: String = name.trim().trim_matches('\'').chars().filter(|c| !"[]:*?/\\".contains(*c) && !c.is_control()).take(27).collect();
+        let name = if name.trim().is_empty() { format!("Sheet{}", all.len() + 1) } else { name };
+        let twice = all.iter().any(|a| a.0.eq_ignore_ascii_case(&name));
+        all.push((if twice { format!("{name} {}", all.len() + 1) } else { name }, sheet_rows(rows.trim_matches('\n'))));
+    }
+    book(&all)
+}
+
+/// One sheet's rows: its XML.
+fn sheet(rows: &[Vec<String>]) -> String {
     let col = |mut i: usize| {
         let mut s = String::new();
         loop {
@@ -622,20 +646,25 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
     }
     let n = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: String = (0..n).map(|c| format!("<col min=\"{0}\" max=\"{0}\" width=\"{1}\" customWidth=\"1\"/>", c + 1, rows.iter().filter_map(|r| r.get(c)).map(|v| if v.starts_with('=') { 10 } else { v.chars().count() }).max().unwrap_or(8).clamp(8, 60) + 2)).collect();
-    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    format!("{XML}<worksheet xmlns=\"{SHEETS}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>{}<sheetData>{x}</sheetData></worksheet>", if n > 0 { format!("<cols>{widths}</cols>") } else { String::new() })
+}
+
+const SHEETS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+fn book(sheets: &[(String, Vec<Vec<String>>)]) -> Vec<u8> {
+    let ns = SHEETS;
     let ct = "application/vnd.openxmlformats-officedocument.spreadsheetml";
     let f = |n: &str, t: String| (n.to_string(), t.into_bytes());
-    zip(
-        &[
-            f("[Content_Types].xml", format!("{XML}<Types xmlns=\"{PKG}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{ct}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{ct}.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"{ct}.styles+xml\"/></Types>")),
+    let each = |say: &dyn Fn(usize, &str) -> String| sheets.iter().enumerate().map(|(i, (name, _))| say(i + 1, name)).collect::<String>();
+    let mut parts = vec![
+            f("[Content_Types].xml", format!("{XML}<Types xmlns=\"{PKG}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{ct}.sheet.main+xml\"/>{}<Override PartName=\"/xl/styles.xml\" ContentType=\"{ct}.styles+xml\"/></Types>", each(&|n, _| format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"{ct}.worksheet+xml\"/>")))),
             f("_rels/.rels", format!("{XML}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R_NS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")),
-            f("xl/workbook.xml", format!("{XML}<workbook xmlns=\"{ns}\" xmlns:r=\"{R_NS}\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>")),
-            f("xl/_rels/workbook.xml.rels", format!("{XML}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R_NS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{R_NS}/styles\" Target=\"styles.xml\"/></Relationships>")),
-            f("xl/worksheets/sheet1.xml", format!("{XML}<worksheet xmlns=\"{ns}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>{}<sheetData>{x}</sheetData></worksheet>", if n > 0 { format!("<cols>{widths}</cols>") } else { String::new() })),
+            f("xl/workbook.xml", format!("{XML}<workbook xmlns=\"{ns}\" xmlns:r=\"{R_NS}\"><sheets>{}</sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>", each(&|n, name| format!("<sheet name=\"{}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>", esc(name))))),
+            f("xl/_rels/workbook.xml.rels", format!("{XML}<Relationships xmlns=\"{PKG}/relationships\">{}<Relationship Id=\"rId{}\" Type=\"{R_NS}/styles\" Target=\"styles.xml\"/></Relationships>", each(&|n, _| format!("<Relationship Id=\"rId{n}\" Type=\"{R_NS}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>")), sheets.len() + 1)),
             f("xl/styles.xml", format!("{XML}<styleSheet xmlns=\"{ns}\"><numFmts count=\"3\"><numFmt numFmtId=\"164\" formatCode=\"&quot;$&quot;#,##0.00\"/><numFmt numFmtId=\"165\" formatCode=\"&quot;\u{20ac}&quot;#,##0.00\"/><numFmt numFmtId=\"166\" formatCode=\"&quot;\u{a3}&quot;#,##0.00\"/></numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"5\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" applyFont=\"1\"/><xf xfId=\"0\" numFmtId=\"164\" applyNumberFormat=\"1\"/><xf xfId=\"0\" numFmtId=\"165\" applyNumberFormat=\"1\"/><xf xfId=\"0\" numFmtId=\"166\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>")),
-        ],
-        false,
-    )
+    ];
+    parts.extend(sheets.iter().enumerate().map(|(i, (_, rows))| f(&format!("xl/worksheets/sheet{}.xml", i + 1), sheet(rows))));
+    zip(&parts, false)
 }
 
 /// Rows out of comma-separated text, quotes and all.
@@ -1036,6 +1065,15 @@ mod tests {
     #[test]
     fn a_table_becomes_a_spreadsheet() {
         assert_eq!(sheet_rows("Item,Cost\nRent,900\nTotal formula: =SUM(B2:B4)")[2], ["Total formula", "=SUM(B2:B4)"]);
+        // Several sheets, there and back.
+        let two = workbook("Sheet: May & June\nItem,Cost\nRent,900\nAll,=SUM(B2:B2)\n\nSheet: a/b\nx,y\n1,2\n\nSheet: AB\nz,w\n");
+        let f = std::env::temp_dir().join(format!("two-sheets-{}.xlsx", std::process::id()));
+        std::fs::write(&f, &two).unwrap();
+        if crate::office::available() {
+            let t = crate::office::text(&f).expect("the office app reads it");
+            assert!(t.starts_with("Sheet: May & June\nItem,Cost\nRent,900\nAll,900\n\nSheet: ab\nx,y\n1,2\n\nSheet: AB 3\nz,w"), "{t}");
+        }
+        let _ = std::fs::remove_file(&f);
         assert_eq!(sheet_rows("All,=SUM(B2,B3,B4),ok")[0], ["All", "=SUM(B2,B3,B4)", "ok"]);
         assert_eq!(sheet_rows("x = about ten\nE=mc2")[0], ["x = about ten"]);
         assert_eq!(sheet_rows("x\nE=mc2")[1], ["E=mc2"]);

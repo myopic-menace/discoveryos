@@ -136,14 +136,25 @@ const NAV: &[(Page, &str, &str, bool)] = &[
     (Page::Tools, "Fix a problem", "applications-utilities-symbolic", false),
     (Page::Personal, "Personalization", "preferences-appearance-symbolic", false),
     (Page::Settings, "Settings", "preferences-system-symbolic", false),
-    (Page::Apps, "Change your apps", "preferences-applications-symbolic", true),
-    (Page::Android, "Android", "smartphone-symbolic", false),
-    (Page::Boxes, "Dev boxes", "package-x-generic-symbolic", false),
+    (Page::Apps, "Your apps", "preferences-applications-symbolic", true),
     (Page::Ai, "AI helpers", "chat-symbolic", false),
     (Page::Backup, "Back up your files", "document-open-recent-symbolic", false),
-    (Page::Help, "Get help", "system-users-symbolic", false),
-    (Page::Guide, "Guide and what's new", "help-contents-symbolic", false),
+    (Page::Help, "Help and guide", "system-users-symbolic", false),
 ];
+
+/// The page another one is reached from, for those not in the list at the side.
+fn inside(p: Page) -> Option<Page> {
+    match p {
+        Page::Android | Page::Boxes => Some(Page::Apps),
+        Page::Guide => Some(Page::Help),
+        _ => None,
+    }
+}
+
+/// A page's name in the list at the side.
+fn page_name(p: Page) -> &'static str {
+    NAV.iter().find(|n| n.0 == p).map_or("", |n| n.1)
+}
 
 /// Below this width a row's buttons go under its words.
 const NARROW: f32 = 640.0;
@@ -234,7 +245,7 @@ const TOUR: &[(&str, &str)] = &[
     ),
     (
         "Getting apps",
-        "The COSMIC Store has thousands of apps from Flathub. \"Change your apps\" in Ground Control offers the ones picked for DiscoveryOS, the same list as when installing.",
+        "The COSMIC Store has thousands of apps from Flathub. \"Your apps\" in Ground Control offers the ones picked for DiscoveryOS, the same list as when installing.",
     ),
     (
         "Updates take care of themselves",
@@ -357,7 +368,6 @@ pub enum Msg {
     ChatsToggle,
     ChatOpen(String),
     ChatNew,
-    ChatMenu,
     ChatCopy,
     ChatForget,
     Pick(ModelPick),
@@ -378,9 +388,15 @@ pub enum Msg {
     IconsRemove(String),
     /// Open the KDE Store's icon themes in the browser.
     IconsFind,
-    /// Fold or unfold: 0 more fixes, 1 every check, 2 older versions,
-    /// 3 Claude settings, 4 Local AI settings, 8 the microphone.
+    /// Fold or unfold: 0 more fixes, 1 every check, 2 versions, 3 the AI
+    /// helpers' settings, 5 mouse buttons, 7 app permissions, 8 the
+    /// microphone, 9 apps on a drive, 10 the checks that passed, 11 the TV hotspot.
     Fold(u8),
+    /// Open or close a line, or the longer words behind its "i", by its key.
+    Open(String),
+    /// Open or close a row's three dots, by its key; something picked in them.
+    Dots(Option<String>),
+    Picked(Box<Msg>),
     /// Settings › Microphone (5.108): listen for a few seconds, each
     /// moment's level, what it heard; unmute or turn up; pick another.
     MicTest,
@@ -616,7 +632,6 @@ struct ClaudeUi {
     chat_id: Option<String>,
     chats: Vec<claude::ChatInfo>,
     show_chats: bool,
-    menu: bool,
     /// The model picked above the chat ("" = automatic) and the choices.
     pick: String,
     models: Vec<ModelPick>,
@@ -667,11 +682,10 @@ impl ClaudeUi {
             explain: self.explain,
             limit_input: self.limit_input,
             ask_input: self.ask_input,
-            // A question still on its way, a key being typed, an open menu.
+            // A question still on its way, a key being typed.
             asking: self.asking,
             key_input: self.key_input,
             key_open: self.key_open,
-            menu: self.menu,
             copied: self.copied,
             pick,
             ..n
@@ -1155,6 +1169,11 @@ pub struct App {
     upgrade: Option<(PathBuf, String)>,
     /// A newer signed DiscoveryOS build on GitHub.
     online: Option<discovery_core::online::Latest>,
+    /// The lines that are open, by key; every page starts with none. In the
+    /// looks check "*" opens them all.
+    open: std::collections::BTreeSet<String>,
+    /// The row whose three dots are open.
+    dots: Option<String>,
     more_fixes: bool,
     mouse: MouseUi,
     all_checks: bool,
@@ -1163,7 +1182,6 @@ pub struct App {
     old_versions: bool,
     claude_settings: bool,
     /// Settings › Android is open (5.27).
-    android_open: bool,
     /// Settings › App permissions is open, and its apps (5.47).
     perm_open: bool,
     /// The app whose folder chooser is open.
@@ -1175,7 +1193,6 @@ pub struct App {
     /// The Android page (5.28).
     android: AndroidUi,
     android_reset_ask: bool,
-    local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
     /// The window is the one in use.
@@ -1435,22 +1452,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-
-/// The Local AI fold's summary: how many folders, and what it may do there.
-fn ai_shared_words(a: &discovery_core::ai::Settings) -> String {
-    if !a.files || a.folders.is_empty() {
-        return "No folders shared".to_string();
-    }
-    let n = a.folders.len();
-    let e = a.editable().len();
-    let what = match e {
-        0 => "read only".to_string(),
-        _ if e == n => "read and edit".to_string(),
-        _ => format!("{e} of them read and edit"),
-    };
-    format!("{} shared, {what}", plural(n, "folder", "folders"))
-}
-
 /// Where an update is, for the Updates page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpdState {
@@ -1464,9 +1465,6 @@ enum UpdState {
 fn nav_model() -> nav_bar::Model {
     let mut m = nav_bar::Model::default();
     for (page, name, icon, line) in NAV {
-        if *page == Page::Android && !android_installed() {
-            continue;
-        }
         let e = m.insert().text(*name).icon(widget::icon::from_name(*icon)).data(*page).divider_above(*line);
         if *page == Page::Home {
             e.activate();
@@ -1530,13 +1528,14 @@ impl App {
             close_after: false,
             upgrade: None,
             online: None,
+            open: Default::default(),
+            dots: None,
             more_fixes: false,
             mouse: MouseUi::read(),
             all_checks: false,
             good_checks: false,
             old_versions: false,
             claude_settings: false,
-            android_open: false,
             perm_open: false,
             perm_folders: None,
             perms: Vec::new(),
@@ -1544,7 +1543,6 @@ impl App {
             tv: TvUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
-            local_settings: false,
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
             focused: true,
             app_drives: Vec::new(),
@@ -1717,15 +1715,15 @@ impl App {
         for id in ids {
             let Some(p) = self.nav.data::<Page>(id).copied() else { continue };
             // What runs on a page that is not the one being looked at.
-            let job = self.job.as_ref().filter(|j| j.page == p && p != self.page);
-            let name = NAV.iter().find(|n| n.0 == p).map_or("", |n| n.1);
+            let job = self.job.as_ref().filter(|j| j.page != self.page && (j.page == p || inside(j.page) == Some(p)));
+            let name = page_name(p);
             self.nav.text_set(id, match job {
                 Some(j) if j.ask.is_some() => format!("{name} (asks you)"),
                 Some(j) if !j.running() => format!("{name} (finished)"),
                 _ if p == Page::Updates && ready => "Updates (1 ready)".into(),
                 _ => name.to_string(),
             });
-            if p == self.page {
+            if p == self.page || inside(self.page) == Some(p) {
                 self.nav.activate(id);
             }
         }
@@ -1745,6 +1743,8 @@ impl App {
         if self.page == was {
             return task;
         }
+        self.open.clear();
+        self.dots = None;
         Task::batch([task, to_top()])
     }
 
@@ -2164,8 +2164,16 @@ impl App {
             Msg::Fold(0) => self.more_fixes = !self.more_fixes,
             Msg::Fold(2) => self.old_versions = !self.old_versions,
             Msg::Fold(3) => self.claude_settings = !self.claude_settings,
-            Msg::Fold(4) => self.local_settings = !self.local_settings,
-            Msg::Fold(6) => self.android_open = !self.android_open,
+            Msg::Open(key) => {
+                if !self.open.remove(&key) {
+                    self.open.insert(key);
+                }
+            }
+            Msg::Dots(key) => self.dots = key,
+            Msg::Picked(msg) => {
+                self.dots = None;
+                return self.update_page(*msg);
+            }
             Msg::Fold(7) => {
                 self.perm_open = !self.perm_open;
                 if self.perm_open {
@@ -2712,7 +2720,6 @@ impl App {
                 self.claude.ask_input.clear();
                 self.claude.asking = true;
                 self.claude.error = None;
-                self.claude.menu = false;
                 let pick = Some(self.claude.pick.clone()).filter(|p| !p.is_empty());
                 let q = claude::Question { kind: claude::Kind::Ask, turns: claude::recent_turns(&self.claude.turns), local: false, pick };
                 return work(move || { ask_now(q) }, Msg::Answered);
@@ -2759,7 +2766,6 @@ impl App {
                     self.claude.bys = c.by;
                     self.claude.chat_id = Some(c.id);
                     self.claude.error = None;
-                    self.claude.menu = false;
                     // In a narrow window the list covers the chat, so it closes.
                     if self.narrow() {
                         self.claude.show_chats = false;
@@ -2775,12 +2781,9 @@ impl App {
                 self.claude.by.clear();
                 self.claude.chat_id = None;
                 self.claude.error = None;
-                self.claude.menu = false;
                 self.claude.show_chats = false;
             }
-            Msg::ChatMenu => self.claude.menu = !self.claude.menu,
             Msg::ChatCopy => {
-                self.claude.menu = false;
                 self.claude.copied = Some((usize::MAX, 0));
                 return Task::batch([clipboard::write(self.claude.chat_text()), copied_later()]);
             }
@@ -3077,6 +3080,11 @@ impl cosmic::Application for App {
         self.size = Size::new(width, height);
     }
 
+    fn on_escape(&mut self) -> cosmic::app::Task<Msg> {
+        self.dots = None;
+        Task::none()
+    }
+
     /// The window's own close button: something may still be going.
     fn on_app_exit(&mut self) -> Option<Msg> {
         Some(Msg::CloseRequested)
@@ -3149,13 +3157,14 @@ mod tests {
             bug: BugUi::default(),
             upgrade: None,
             online: None,
+            open: Default::default(),
+            dots: None,
             more_fixes: false,
             mouse: MouseUi::default(),
             all_checks: false,
             good_checks: false,
             old_versions: false,
             claude_settings: false,
-            android_open: false,
             perm_open: false,
             perm_folders: None,
             perms: Vec::new(),
@@ -3163,7 +3172,6 @@ mod tests {
             tv: TvUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
-            local_settings: false,
             backup_pick: Default::default(),
             focused: true,
             app_drives: Vec::new(),

@@ -723,6 +723,63 @@ fn a_report_never_lands_in_the_answer_being_written() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// The helpers' wrap-up, or a job's answer, comes into the chat whose next
+/// answer is being written: the words still coming stay in their own answer.
+#[test]
+fn a_job_done_while_an_answer_comes_keeps_the_two_apart() {
+    for away in [false, true] {
+        let mut a = app(&format!("job-amid-{away}"));
+        a.chat.msgs = vec![Turn::ask("Split it up"), Turn { text: "Handed out.".into(), ..Default::default() }, Turn::ask("And why?"), Turn::default()];
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let id = a.chat.id.clone();
+        let _ = a.update(Msg::Engine(Event::Text("Because ".into())));
+        a.keep_unfinished();
+        if away {
+            let _ = a.update(Msg::NewChat);
+            assert_ne!(a.chat.id, id);
+        }
+        let mut there = ai::load_chat(&a.home, &id).unwrap();
+        there.msgs.push(Turn::ask("(Written when the helpers were done.)"));
+        there.msgs.push(Turn { text: "All parts are done.".into(), by: "Q \u{b7} wrap-up".into(), at: 5, ..Default::default() });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ai::save_chat(&a.home, &there).unwrap();
+        if away { a.with_elsewhere(|a| a.keep_unfinished()) } else { a.keep_unfinished() }
+        let _ = a.update(Msg::Engine(Event::Text("it is faster.".into())));
+        let _ = a.update(Msg::Engine(Event::Done(None)));
+        let said: Vec<String> = ai::load_chat(&a.home, &id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+        assert_eq!(said[2..], ["(Written when the helpers were done.)", "All parts are done.", "And why?", "Because it is faster."], "{away}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+/// A job (a program of its own) reads the chat, and the window saves before
+/// the job has written its answer: each waits for the other, so both stay.
+#[test]
+fn a_job_and_the_window_saving_at_once_lose_nothing() {
+    let mut a = app("job-at-once");
+    a.chat.msgs = vec![Turn::ask("One"), Turn { text: "First.".into(), ..Default::default() }];
+    a.reparse();
+    a.save();
+    let (home, id) = (a.home.clone(), a.chat.id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = std::thread::spawn(move || {
+        let _turn = ai::chat_turn(&home);
+        let mut c = ai::load_chat(&home, &id).unwrap();
+        tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        c.msgs.push(Turn { text: "The job's answer.".into(), by: "Q \u{b7} overnight".into(), at: 5, ..Default::default() });
+        ai::save_chat(&home, &c).unwrap();
+    });
+    rx.recv().unwrap();
+    a.chat.msgs.push(Turn::ask("Two"));
+    a.save();
+    job.join().unwrap();
+    let said: Vec<String> = ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.into_iter().map(|m| m.text).collect();
+    assert!(said.iter().any(|t| t == "Two") && said.iter().any(|t| t == "The job's answer."), "{said:?}");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
 #[test]
 fn web_switches_keep_chat_and_settings_separate() {
     let mut a = app("web");
@@ -1066,6 +1123,37 @@ fn the_model_gets_ready_while_the_question_is_typed() {
     assert!(a.ready.is_none());
     a.get_ready("Can you explain ", false);
     assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+    // Unless this chat stays with its model whatever comes next.
+    a.ready = None;
+    (a.room, a.run_room) = (16 << 30, 40 << 30);
+    a.chat.msgs = vec![Turn::ask("Explain tides"), Turn { text: "The moon.".into(), by: format!("{}{}", ai::AUTO_SIGN, a.models[0].label()), ..Default::default() }];
+    a.get_ready("And ", false);
+    assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+    // One that is picked is loaded before a word is typed.
+    let _ = a.update(Msg::PickModel(Pick { id: "small".into(), label: "small".into() }));
+    assert!(a.ready.as_ref().unwrap().0.contains("|small|"));
+}
+
+#[test]
+fn a_model_stays_while_the_answer_is_read() {
+    let mut a = app("stay");
+    a.focused = true;
+    // Nothing was asked yet: nothing to keep.
+    let _ = a.update(Msg::Focus(true));
+    assert!(!a.stay_due);
+    a.in_use = Some(("m".into(), std::time::Instant::now()));
+    let _ = a.update(Msg::Focus(true));
+    assert!(a.stay_due);
+    // Another window is in use when the reminder comes: the memory is let go.
+    let _ = a.update(Msg::Focus(false));
+    let _ = a.update(Msg::StayReady);
+    assert!(!a.stay_due);
+    // Back, and half an hour later: not for ever.
+    let _ = a.update(Msg::Focus(true));
+    assert!(a.stay_due);
+    a.in_use = std::time::Instant::now().checked_sub(STAY_READY).map(|t| ("m".into(), t));
+    let _ = a.update(Msg::StayReady);
+    assert!(!a.stay_due);
 }
 
 #[test]
@@ -1075,12 +1163,18 @@ fn streamed_answer_lands_in_the_chat_and_is_saved() {
     a.chat.title = ai::title_for("Hi there");
     a.chat.msgs.push(Turn { user: false, by: "M 7B".into(), ..Default::default() });
     a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.focused = true;
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
     let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into(), ..Default::default() })));
     let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
     let _ = a.update(Msg::Engine(Event::CutShort));
     let _ = a.update(Msg::Engine(Event::Done(None)));
     assert!(a.busy.is_none() && a.chat.msgs.last().unwrap().cut);
+    // A long one is summed up now, and the next question's first word still gets the model ready.
+    assert_eq!(a.ready.as_ref().unwrap().0, "");
+    let early = a.ready.as_ref().unwrap().2.clone();
+    a.get_ready("Why is that so, and ", false);
+    assert!(!a.ready.as_ref().unwrap().0.is_empty() && early.load(Ordering::Relaxed));
     let m = a.chat.msgs.last().unwrap();
     assert_eq!(m.text, "It's **42**.");
     assert_eq!(m.thinking, "hmm");
@@ -1210,6 +1304,24 @@ fn a_shown_job_is_looked_over_saved_and_done_again() {
     let _ = a.update(Msg::SkillName("Month end".into()));
     let _ = a.update(Msg::SkillSave);
     assert_eq!(show::shown(&a.home, &a.prefs).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["month-end"]);
+    // Switched off, it stays off under another name. And when the note that
+    // it was looked over can't be written, Save works the next time.
+    let _ = a.update(Msg::SkillOn("month-end".into(), false));
+    let _ = a.update(Msg::SkillEdit("month-end".into()));
+    let _ = a.update(Msg::SkillName("Month over".into()));
+    // What came with it, or was put beside it, comes along.
+    std::fs::write(sk::find(&a.home, "month-end").unwrap().dir.join("words.md"), "mine").unwrap();
+    let note = ai::data_dir(&a.home).join("shown.json");
+    std::fs::rename(&note, a.home.join("aside")).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.as_ref().is_some_and(|f| f.error.is_some()));
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::rename(a.home.join("aside"), &note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.is_none() && a.prefs.skills_off == ["month-over"] && ai::load_prefs(&a.home).skills_off == ["month-over"]);
+    assert_eq!(sk::extra_files(&sk::find(&a.home, "month-over").unwrap()), ["words.md"]);
+    assert!(sk::find(&a.home, "month-end").is_none() && show::is_shown(&a.home, &sk::find(&a.home, "month-over").unwrap()));
     let _ = a.update(Msg::NewChat);
     assert!(a.sheet == Sheet::None, "Ctrl + N leaves the settings");
     // Stopped, or the window closed: nothing comes of it later.
@@ -1871,5 +1983,62 @@ fn a_tool_taken_out_while_it_is_asked_stays_out() {
     assert!(a.prefs.extra_tools.len() == 1 && !a.mcp.busy && a.notice.is_none());
     let _ = a.update(Msg::McpRefreshed("two".into(), Ok(1)));
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("1 tool.")) && a.mcp.name == "half typed");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_made_files_menu_opens_on_one_card_and_closes_once_used() {
+    let mut a = app("file-menu");
+    let f = a.home.join("Tip calculator.html").display().to_string();
+    let _ = a.update(Msg::RowMenu(Popup::File, 1, f.clone()));
+    assert!(a.popup == Popup::File && a.row_menu == (1, f.clone()));
+    // The same file under another answer: its menu moves there.
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    assert!(a.popup == Popup::File && a.row_menu.0 == 3);
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    assert!(a.popup == Popup::None);
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    let _ = a.update(Msg::AddApp(f));
+    assert!(a.popup == Popup::None);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_mail_unfolds_and_folds_again() {
+    let mut a = app("today-open");
+    let _ = a.update(Msg::TodayOpen("m1".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m1"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m2"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert!(a.today_open.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
+    let mut a = app("row-menus");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    let w = jobs::When { time: 485, days: vec![0], ..Default::default() };
+    jobs::save(&a.home, "", "Weekly review", "Do it", w, "").unwrap();
+    let id = jobs::all(&a.home)[0].id.clone();
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    assert!(a.popup == Popup::Plan);
+    // Esc closes the menu first, and Settings stays.
+    let _ = a.update(Msg::Sheet(Sheet::None));
+    assert!(a.popup == Popup::None && a.sheet == Sheet::Settings);
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(Msg::PlanEdit(id.clone()));
+    assert!(a.popup == Popup::None && a.plan_form.is_some());
+    let _ = a.update(Msg::PlanCancel);
+    // Another page of Settings takes the menu away, and Remove asks first.
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(Msg::SettingsTab(Tab::Skills));
+    assert!(a.popup == Popup::None);
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(sure("Remove it?", "", "Remove", Msg::PlanRemove(id)));
+    assert!(a.popup == Popup::Sure && jobs::all(&a.home).len() == 1);
+    let _ = a.update(Msg::SureYes);
+    assert!(a.popup == Popup::None && jobs::all(&a.home).is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }

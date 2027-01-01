@@ -113,7 +113,8 @@ pub struct Msg {
     pub user: bool,
     pub text: String,
     /// When a question was asked (0 in chats from before 5.143), or a job's
-    /// answer was begun (from 5.151; 0 for other answers).
+    /// or the phone's answer was begun (0 for other answers, and for the
+    /// phone's before 5.173), which tells two with the same words apart.
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -316,9 +317,23 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
     load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
 }
 
-/// When a saved chat was last written, to notice that something else wrote it.
-pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
-    fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).and_then(|m| m.modified()).ok()
+/// When a saved chat was last written, and which file it is, to notice that
+/// something else wrote it: two writes can carry the same time.
+pub type Stamp = (std::time::SystemTime, u64);
+
+pub fn chat_stamp(home: &Path, id: &str) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).ok()?;
+    Some((m.modified().ok()?, m.ino()))
+}
+
+/// Held from looking at a saved chat to having written it. The window, the
+/// jobs' runner and the phone's service are programs of their own: an answer
+/// one of them wrote in between was gone for good (5.173). Where no lock can
+/// be had (a full drive) it goes on without. Never take it twice at once.
+#[must_use]
+pub fn chat_turn(home: &Path) -> Option<fs::File> {
+    crate::localai_mend::turn(&data_dir(home).join("chats.lock")).ok()
 }
 
 /// How a job's answer is signed: "Qwen4 35B · overnight".
@@ -326,8 +341,10 @@ pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " 
 
 /// Answers a job (overnight, helpers) or a message from the phone wrote into the saved chat while a
 /// window had it open: they join the window's copy, each with the question
-/// it answers, before whatever is being asked right now. True when any came.
-pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
+/// it answers, before whatever is being asked right now. `writing`: the last
+/// message of ours is an answer still being written, and has to stay last.
+/// True when any came.
+pub fn take_in_jobs(ours: &mut Chat, saved: &Chat, writing: bool) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
@@ -346,6 +363,8 @@ pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
     }
     // What was asked since the two copies parted stays last.
     let same = ours.msgs.iter().zip(&saved.msgs).take_while(|(a, b)| a.user == b.user && a.text.starts_with(b.text.as_str())).count();
+    let now = ours.msgs.iter().rposition(|m| m.user).filter(|_| writing).unwrap_or(ours.msgs.len());
+    let same = same.min(now);
     ours.msgs.splice(same..same, new);
     true
 }
@@ -1006,7 +1025,7 @@ const IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 /// Word, Excel and PowerPoint files and their open kin, read through the office app.
 const OFFICE_EXT: [&str; 10] = ["docx", "odt", "doc", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp"];
 
-fn is_office(p: &Path) -> bool {
+pub fn is_office(p: &Path) -> bool {
     p.extension().map(|e| OFFICE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
 }
 
@@ -1213,7 +1232,65 @@ pub(crate) fn run_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::
 }
 
 fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let converted = ext == "pdf" || OFFICE_EXT.contains(&ext.as_str());
+    if let Some(text) = converted.then(|| KEPT_TEXT.get(p, stamp)).flatten() {
+        return Ok(text);
+    }
+    let r = extract_anew(p, stamp, stop);
+    if let (true, Ok(text)) = (converted, &r) {
+        KEPT_TEXT.put(p, stamp, text);
+    }
+    r
+}
+
+/// The same, kept nowhere: for going through many files once.
+fn extract_anew(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
     extract_document_with(p, stamp, stop, |program| util::have(program).then(|| PathBuf::from(program)))
+}
+
+/// The text of documents that were converted, for the next question about
+/// them: each one went through the office app or pdftotext again at every
+/// question, and while it was typed. Only in this program's memory, for half
+/// an hour after it was last needed, and never for a file that is gone or
+/// was changed.
+struct KeptText(std::sync::Mutex<Vec<KeptDoc>>);
+struct KeptDoc {
+    path: PathBuf,
+    stamp: FileStamp,
+    text: Arc<str>,
+    at: std::time::Instant,
+}
+static KEPT_TEXT: KeptText = KeptText(std::sync::Mutex::new(Vec::new()));
+const KEPT_TEXT_TIME: std::time::Duration = std::time::Duration::from_secs(1800);
+const KEPT_TEXT_LIMIT: usize = 32 << 20;
+const KEPT_TEXT_FILES: usize = 64;
+
+impl KeptText {
+    /// What is still good, the one needed longest ago first.
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<KeptDoc>> {
+        let mut k = util::held(&self.0);
+        k.retain(|d| d.at.elapsed() < KEPT_TEXT_TIME && FileStamp::at(&d.path).ok().as_ref() == Some(&d.stamp));
+        k
+    }
+
+    fn get(&self, p: &Path, stamp: &FileStamp) -> Option<Arc<str>> {
+        let mut k = self.list();
+        let i = k.iter().position(|d| d.path == p && d.stamp == *stamp)?;
+        let d = KeptDoc { at: std::time::Instant::now(), ..k.remove(i) };
+        let text = d.text.clone();
+        k.push(d);
+        Some(text)
+    }
+
+    fn put(&self, p: &Path, stamp: &FileStamp, text: &Arc<str>) {
+        let mut k = self.list();
+        k.retain(|d| d.path != p);
+        k.push(KeptDoc { path: p.into(), stamp: stamp.clone(), text: text.clone(), at: std::time::Instant::now() });
+        while k.iter().map(|d| d.text.len()).sum::<usize>() > KEPT_TEXT_LIMIT || k.len() > KEPT_TEXT_FILES {
+            k.remove(0);
+        }
+    }
 }
 
 // Inject converter lookup, not PATH or process-wide environment, in tests.
@@ -1399,7 +1476,7 @@ pub fn index_text(p: &Path, stop: &AtomicBool) -> ExtractResult {
     if OCR_IMAGE_EXT.contains(&ext.as_str()) {
         return ocr_image(p, &stamp, stop);
     }
-    match extract_document(p, &stamp, stop) {
+    match extract_anew(p, &stamp, stop) {
         Err(ExtractError::Empty) if ext == "pdf" => ocr_pdf(p, &stamp, stop),
         r => r,
     }
@@ -1986,7 +2063,7 @@ fn tell_apart(models: &mut [Model]) {
     let alike: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
     for (m, _) in models.iter_mut().zip(alike).filter(|x| x.1) {
         let tag = m.id.rsplit_once(':').map_or("latest", |x| x.1);
-        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(&w[w.len().min(1)..]).is_some()).collect();
+        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(w.get(1..).unwrap_or("")).is_some()).collect();
         if !rest.is_empty() {
             m.name = format!("{} {}", m.label(), rest.join("-").to_uppercase());
             m.size.clear();
@@ -2469,7 +2546,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                                 budget -= t.len();
                                 s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
                             }
-                            if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t, "")).flatten() {
+                            if let Some(x) = crate::localai_read::worked_out(&name, &t, "") {
                                 s.push_str(&format!("\n{x}"));
                             }
                         }
@@ -2486,6 +2563,15 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     s
 }
 
+/// Is this only what a model says to itself before its next step? Every
+/// paragraph begins like that, and nothing in it is for the person to keep.
+fn only_the_way(text: &str) -> bool {
+    const SO: [&str; 22] = ["let me ", "let's ", "i need to ", "i'll ", "i will ", "i should ", "i have to ", "i'm going to ", "i am going to ", "now i ", "now let", "now, i", "next, i", "first, i", "first, let", "first i", "then i", "okay, ", "ok, ", "it looks like i ", "i see the ", "i made a mistake"];
+    let t = text.trim();
+    !t.is_empty() && t.len() < 700 && !t.contains(['|', '#', '`']) && !t.ends_with('?')
+        && t.split('\n').map(|p| p.trim().to_lowercase().replace('\u{2019}', "'")).filter(|p| !p.is_empty()).all(|p| SO.iter().any(|s| p.starts_with(s)))
+}
+
 /// Does the clock matter to this question? Then it carries the time it was
 /// asked, the same each time the chat is read.
 fn about_time(text: &str) -> bool {
@@ -2499,8 +2585,12 @@ fn about_time(text: &str) -> bool {
 /// the model needn't read the chat again because its tools changed (5.143).
 fn wanted_tools(home: &Path, chat: &Chat) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for m in &chat.msgs {
+    let newest = chat.msgs.iter().rposition(|m| m.user);
+    for (i, m) in chat.msgs.iter().enumerate() {
         let mut asked = if m.user { tools::route(&m.text) } else { Vec::new() };
+        if Some(i) == newest && !m.not_theirs && !asked.contains(&"today") && !crate::localai_today::told_done(home, &m.text).is_empty() {
+            asked.push("today");
+        }
         if m.user && !asked.contains(&"computer") && crate::localai_apps::wants(home, &m.text) {
             asked.push("computer");
         }
@@ -2541,6 +2631,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if c.msgs.iter().rposition(|m| m.user) != Some(i) {
         return t;
     }
+    // "I've called the dentist": models were glad to hear it, and the to-do
+    // stayed. Their list isn't shown to an online model unasked.
+    if req.model.tools && !req.model.online && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("today") && !c.tools_off.iter().any(|t| t == "today") {
+        let done = crate::localai_today::told_done(&req.home, &c.msgs[i].text);
+        if !done.is_empty() {
+            t.push_str(&format!("\n\n(From the app, not the person: still open on their to-do list: \u{201c}{}\u{201d}. If their words mean that it is done, call today_list now with action done and that title, then answer.)", done.join("\u{201d}, \u{201c}")));
+        }
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -2555,6 +2653,11 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
             seen.push(&a.path);
             let Ok(x) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop) else { continue };
+            // The sums that went with the first question don't have the rows
+            // that this one is about.
+            if let Some(s) = crate::localai_read::worked_out(&a.name, &x, &c.msgs[i].text).filter(|s| s.contains(crate::localai_read::NAMED) && s.len() < 6_000) {
+                t.push_str(&format!("\n\n{}: {s}", a.name));
+            }
             if k >= from && x.chars().count() <= most {
                 continue;
             }
@@ -2589,6 +2692,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
+    if m.user && m.at > 0 {
+        let (y, mo, d) = (util::fmt_time(m.at, "%Y", true), util::fmt_time(m.at, "%m", true), util::fmt_time(m.at, "%d", true));
+        if let (Ok(y), Ok(mo), Ok(d)) = (y.parse(), mo.parse(), d.parse()) {
+            if let Some(s) = crate::localai_days::named(&m.text, crate::localai_today::days_from_civil(y, mo, d)) {
+                t.push_str(&format!("\n\n{s}"));
+            }
+        }
+    }
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
@@ -2601,7 +2712,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::is_table(&a.name).then(|| crate::localai_read::sums(&x, &m.text)).flatten();
+                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
@@ -2942,11 +3053,16 @@ fn carried(req: &Request) -> Option<&str> {
 /// when it also made files, which are told of after its words.
 fn left_off(req: &Request) -> Option<&str> {
     let t = carried(req).filter(|_| req.chat.msgs.last().is_some_and(|m| m.files.is_empty()))?;
-    let mut from = t.len().saturating_sub(room_for(&req.model) * 4 / 3);
+    Some(newest_part(t, room_for(&req.model)))
+}
+
+/// As much of the end of it as a model with this much room can be handed back.
+fn newest_part(t: &str, room: usize) -> &str {
+    let mut from = t.len().saturating_sub(room * 4 / 3);
     while !t.is_char_boundary(from) {
         from += 1;
     }
-    Some(&t[from..])
+    &t[from..]
 }
 
 /// The last words of an answer, for finding the place again.
@@ -3068,7 +3184,10 @@ fn to_sum_up(msgs: &[Msg], most: usize) -> Vec<(String, usize)> {
 /// The notes on the start of a long chat, with the files that went by there:
 /// they aren't in what the model reads any more, but can still be looked at.
 fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
-    let (mut summary, from) = sum_up_start(req, system, tools, cache, stop, emit);
+    with_files(req, sum_up_start(req, system, tools, cache, stop, emit))
+}
+
+fn with_files(req: &Request, (mut summary, from): (String, usize)) -> (String, usize) {
     if !summary.is_empty() {
         summary.push_str(&files_before(&req.chat.msgs[..from.min(req.chat.msgs.len())], req.model.tools));
     }
@@ -3100,13 +3219,28 @@ fn files_before(msgs: &[Msg], tools: bool) -> String {
 
 /// `tools`: about how many tokens the tools on offer take, which count too.
 fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
+    // It may have been done while the last answer was being read.
+    let made = if req.model.online { None } else { crate::localai_ahead::ready(&req.chat, &req.model.id, stop) };
+    if let Some((notes, upto)) = &made {
+        emit(Event::Summary(notes.clone(), *upto));
+    }
+    sum_up_from(req, made.unwrap_or_else(|| summed_up(&req.chat)), 100, system, tools, cache, stop, emit)
+}
+
+/// The summary a chat has, and how many messages it stands for.
+fn summed_up(c: &Chat) -> (String, usize) {
+    let from = c.summary_upto.min(c.msgs.len());
+    (if from > 0 { c.summary.clone() } else { String::new() }, from)
+}
+
+/// `full`: at how many hundredths of the room for a chat it is time.
+#[allow(clippy::too_many_arguments)]
+fn sum_up_from(req: &Request, (mut summary, mut from): (String, usize), full: usize, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     let c = &req.chat;
-    let mut from = c.summary_upto.min(c.msgs.len());
-    let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
     let budget = room_for(&req.model) * 6 / 10;
     let text = |m: &Msg| user_text(m, &req.home, &c.id, no_screen(c), room_for(&req.model), req.model.tools, cache, stop);
     let size = |from: usize, summary: &str| tokens_of(system) + tools + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + PICTURE_TOKENS * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
-    if size(from, &summary) <= budget || c.msgs.len() < 4 {
+    if size(from, &summary) <= budget * full / 100 || c.msgs.len() < 4 {
         return (summary, from);
     }
     // Keep the newest messages that fit in half the room; sum up the rest.
@@ -3123,13 +3257,14 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
     if keep <= from {
         return (summary, from);
     }
+    emit(Event::Status("Going over the start of this chat\u{2026}".into()));
     // Everything goes into the summary, a part at a time when it is more than
     // the model can read at once (the end of it used to be left out).
     for (old, upto) in to_sum_up(&c.msgs[from..keep], budget * 3) {
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-        let Ok(s) = quick_answer(req, &ask, None, stop) else { break };
+        let Ok(s) = quick_answer(req, &ask, None, SUMMARY_MOST, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
             break;
@@ -3144,14 +3279,14 @@ fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCac
 /// One answer from a model, without tools or a chat (the check-in's mail sorting).
 pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
     let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
-    quick_answer(&req, ask, None, stop)
+    quick_answer(&req, ask, None, ANSWER_MOST, stop)
 }
 
 /// The same for an answer in JSON that keeps to what it was given. A model on
 /// this computer is held to `shape`, a JSON schema; others are only asked.
 pub fn exact_answer(home: &Path, model: &Model, ask: &str, shape: &Value, stop: &AtomicBool) -> std::result::Result<String, String> {
     let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
-    quick_answer(&req, ask, Some(shape), stop)
+    quick_answer(&req, ask, Some(shape), ANSWER_MOST, stop)
 }
 
 /// Claude's address (a stand-in one in tests, which the release build runs without debug_assertions).
@@ -3174,8 +3309,16 @@ fn count_claude(req: &Request, used_in: u64, used_out: u64) {
     }
 }
 
-/// One answer, not streamed and without tools (for the summary).
-fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBool) -> std::result::Result<String, String> {
+/// The most a model on this computer writes, in bytes, when nobody is
+/// watching: notes on a long chat (asked for in under 250 words), and any
+/// other answer. A small model can go on until its memory is full, which took
+/// 19 minutes once, with the person's question waiting behind it.
+const SUMMARY_MOST: usize = 6_000;
+const ANSWER_MOST: usize = 24_000;
+
+/// One answer, not streamed and without tools (for the summary). What a model
+/// on this computer writes past `most` bytes is left out.
+fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, most: usize, stop: &AtomicBool) -> std::result::Result<String, String> {
     if !req.model.online && known_remote_ollama(&req.model.id) {
         return Err(REMOTE_OLLAMA.into());
     }
@@ -3224,11 +3367,31 @@ fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBo
             careful(&mut body["options"]);
             body["format"] = s.clone();
         }
-        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+        // For what a model thinks without showing it.
+        body["options"]["num_predict"] = json!(most / 3 + 3_000);
+        let halt = AtomicBool::new(false);
+        let mut looked_at = 0;
+        stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |l| {
+            if halt.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(v) = serde_json::from_str::<Value>(l) {
                 out.push_str(v["message"]["content"].as_str().unwrap_or(""));
             }
+            if out.len() >= looked_at + 200 {
+                looked_at = out.len();
+                let said = out.rfind("</think>").map_or(out.len(), |i| out.len() - i - 8);
+                if said > most || shape.is_none() && repeating(&out) {
+                    halt.store(true, Ordering::Relaxed);
+                }
+            }
         })?;
+        // Broken off in the middle of a line: that line says nothing for sure.
+        if halt.load(Ordering::Relaxed) && shape.is_none() {
+            if let Some(i) = out.trim_end().rfind('\n') {
+                out.truncate(i);
+            }
+        }
     }
     let t = match out.rfind("</think>") {
         Some(i) => out[i + 8..].trim().to_string(),
@@ -3398,11 +3561,30 @@ fn think_setting(m: &Model, effort: u8) -> Option<Value> {
 /// question as far as it is typed. Nothing is answered or kept. `stop` ends
 /// the reading (what was read is still used), never a load half way.
 pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
+    get_ready(home, chat, model, false, stop)
+}
+
+/// After an answer, while it is being read: when the chat has grown so long
+/// that its start has to be summed up for the next question, that is done now
+/// and the rest read again. A short chat is left alone.
+pub fn sum_up_ahead(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
+    let words: usize = chat.msgs[chat.summary_upto.min(chat.msgs.len())..].iter().map(|m| tokens_of(&m.text)).sum();
+    let files = chat.msgs.iter().any(|m| !m.attachments.is_empty());
+    if model.online || (!files && words + 4_000 < room_for(model) / 2) || !ollama_loaded(&model.id) {
+        return;
+    }
+    let mut chat = chat.clone();
+    chat.msgs.push(Msg { user: true, ..Default::default() });
+    get_ready(home, &chat, model, true, stop);
+}
+
+/// `after`: only when there is something to sum up.
+fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<AtomicBool>) {
     if model.online || !chat.msgs.last().is_some_and(|m| m.user) || stop.load(Ordering::Relaxed) {
         return;
     }
     if known_remote_ollama(&model.id) { return; }
-    let url = format!("{OLLAMA}/api/chat");
+    let url = answers_at();
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
         let _ = stream_lines(&url, &[], &json!({ "model": model.id, "messages": [], "options": run_options(&model.id) }), &AtomicBool::new(false), &mut quiet);
@@ -3415,14 +3597,29 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     let ctx = Ctx { home, chat_id: &chat.id, chat, stop, prefs: &prefs, project: project.as_ref(), private: chat.temporary, trail: Default::default(), cache: &cache };
     let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(home, chat)) } else { Vec::new() };
     let req = Request { home: home.to_path_buf(), chat: chat.clone(), model: model.clone(), carry_on: false };
-    let from = chat.summary_upto.min(chat.msgs.len() - 1);
-    let mut msgs = opening(&system, if from > 0 { &chat.summary } else { "" });
+    let sizes = tool_defs_claude(&tl).to_string();
+    let have = crate::localai_ahead::ready(chat, &model.id, stop).unwrap_or_else(|| summed_up(chat));
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    // A question on its way doesn't end the summing up: it waits for it.
+    let Some(turn) = crate::localai_ahead::begin(chat, &model.id) else { return };
+    let mut made = false;
+    let got = sum_up_from(&req, have, 90, &system, tokens_of(&sizes), &cache, &turn.stop, &mut |e| {
+        if let Event::Summary(notes, upto) = e {
+            crate::localai_ahead::keep(chat, upto, &notes);
+            made = true;
+        }
+    });
+    let ended = turn.stop.load(Ordering::Relaxed);
+    drop(turn);
+    if ended || after && !made || stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let (summary, from) = with_files(&req, got);
+    let mut msgs = opening(&system, &summary);
     let Ok(past) = ollama_history(&req, &ctx, from, chat.msgs.len() - 1, stop) else { return };
     msgs.extend(past);
-    let words: usize = msgs.iter().map(|m| tokens_of(m["content"].as_str().unwrap_or(""))).sum();
-    if words > room_for(model) * 6 / 10 {
-        return; // the start of the chat is about to be summed up instead
-    }
     let only_opening = msgs.len() == 1;
     let mut options = run_options(&model.id);
     options["num_predict"] = json!(1);
@@ -3438,6 +3635,19 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
         body["think"] = t;
     }
     let _ = stream_lines(&url, &[], &body, stop, &mut quiet);
+}
+
+/// Keep a model that was just used in memory for five minutes more, with the
+/// chat it has read: after that Ollama takes it out, and the next question
+/// waits for it to be loaded and to read everything again. It never brings a
+/// model back, and never loads it anew with other settings.
+pub fn keep_ready(id: &str) {
+    let here = |m: &Value| (m["name"] == id || m["model"] == id) && m["context_length"].as_u64().is_none_or(|n| n == crate::library::ollama_context() as u64);
+    if !ollama_get("/api/ps").is_some_and(|v| v["models"].as_array().is_some_and(|a| a.iter().any(here))) {
+        return;
+    }
+    let body = json!({ "model": id, "stream": false, "options": run_options(id) }).to_string();
+    let _ = ollama_curl().args(["-sS", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{OLLAMA}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// What a question calls for, for telling whether `warm` read the right
@@ -3487,6 +3697,46 @@ fn answers_at() -> String {
     format!("{OLLAMA}/api/chat")
 }
 
+/// More words of an answer. With `joint` they go on from words written before
+/// the engine fell over, and are held until it is clear where they fit.
+fn go_on(text: &mut String, new: String, joint: &mut Option<Joint>, all: bool, emit: &mut dyn FnMut(Event)) {
+    let events = match joint {
+        Some(j) => match j.take(&new, all) {
+            Some(events) => {
+                *joint = None;
+                events
+            }
+            None => return,
+        },
+        None if new.is_empty() => return,
+        None => vec![Event::Text(new)],
+    };
+    for e in events {
+        match &e {
+            Event::Text(t) => text.push_str(t),
+            Event::TakeBack(t) => text.truncate(text.len() - t.len()),
+            _ => {}
+        }
+        emit(e);
+    }
+}
+
+/// Did the engine, or the program that runs the model, end or stand still in
+/// the middle? Both start again by themselves, so that is worth another go.
+fn engine_fell(e: &str) -> bool {
+    let low = e.to_lowercase();
+    e == STOOD_STILL || low.starts_with("the connection broke off") || low.contains("couldn't connect") || ["no longer running", "unexpected eof", "runner process", "runner has unexpectedly", "device lost", "connection refused", "connection reset"].iter().any(|w| low.contains(w))
+}
+
+/// Until the engine answers again, for about half a minute.
+fn wait_for_engine(stop: &AtomicBool) {
+    let most = if cfg!(test) { 1 } else { 30 };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(most);
+    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < end && !ollama_up() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
@@ -3515,6 +3765,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         ctx.trail.borrow_mut().prompt = msgs.clone();
     }
     let (mut made_file, mut file_failed) = (false, false);
+    let mut plan_failed = false;
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut told_undone = false;
@@ -3548,6 +3799,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
     }
     let mut pad = LongJob::new(req);
+    // The engine can end or stand still in the middle (an update, a graphics
+    // driver after sleep, another program taking the memory): what was written
+    // so far, which it then goes on from, and whether that was just tried.
+    let (mut so_far, mut fell) = (String::new(), false);
     for round in 0..LONG_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         if let Some(note) = pad.before_round(round, m, stop, emit) {
@@ -3564,14 +3819,19 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if req.chat.exact {
             careful(&mut options);
         }
+        let mut text = std::mem::take(&mut so_far);
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": options });
+        if let Some(all) = body["messages"].as_array_mut().filter(|_| !text.is_empty()) {
+            all.push(json!({ "role": "assistant", "content": newest_part(&text, room_for(m)) }));
+        }
         if !tl.is_empty() {
             body["tools"] = tool_defs_ollama(&tl);
         }
-        if let Some(t) = think_setting(m, effort) {
+        if let Some(t) = think_setting(m, if text.is_empty() { effort } else { 0 }) {
             body["think"] = t;
         }
-        let (mut text, mut calls, mut err) = (String::new(), Vec::<Value>::new(), None::<String>);
+        let mut joint = (!text.is_empty()).then(|| Joint::new(&text, true));
+        let (mut calls, mut err) = (Vec::<Value>::new(), None::<String>);
         let mut in_think = false;
         let mut cut = false;
         let halt = AtomicBool::new(false);
@@ -3579,7 +3839,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut aloud = String::new();
         // What may be the start of a mark: "</th".
         let mut held = String::new();
-        stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
+        let streamed = stream_lines_until(&answers_at(), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
                 Err(_) => return,
@@ -3623,8 +3883,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     t = t.trim_start_matches('\n').to_string();
                 }
                 if !t.is_empty() {
-                    text.push_str(&t);
-                    emit(Event::Text(t));
+                    go_on(&mut text, t, &mut joint, false, emit);
                 }
             }
             if let Some(c) = v["message"]["tool_calls"].as_array() {
@@ -3643,10 +3902,33 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     halt.store(true, Ordering::Relaxed);
                 }
             }
-        })
-        .map_err(|e| {
+        });
+        if !std::mem::replace(&mut fell, false) && !stop.load(Ordering::Relaxed) && !halt.load(Ordering::Relaxed) {
+            let broke = match (&streamed, &err) {
+                (Err(e), _) | (_, Some(e)) => engine_fell(e),
+                _ => false,
+            };
+            if broke && crate::localai_place::missing_now().is_none() {
+                fell = true;
+                if !in_think {
+                    go_on(&mut text, held, &mut joint, true, emit);
+                }
+                let end = text.split_off(text.trim_end().len());
+                if !end.is_empty() {
+                    emit(Event::TakeBack(end));
+                }
+                so_far = text;
+                emit(Event::Status("The model stopped part way. Starting it again\u{2026}".into()));
+                wait_for_engine(stop);
+                continue;
+            }
+        }
+        go_on(&mut text, String::new(), &mut joint, true, emit);
+        streamed.map_err(|e| {
             if let Some(w) = crate::localai_place::missing_now() {
                 w
+            } else if e == STOOD_STILL {
+                format!("{} stopped answering. Press Try again, or restart the computer if it happens again.", m.label())
             } else if e.contains("Couldn't connect") || e.contains("(7)") {
                 "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string()
             } else if e.starts_with("The connection broke off") {
@@ -3723,7 +4005,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool()) && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+            let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
                     // The whole changed file is in the answer: put it in the file.
@@ -3735,8 +4018,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     calls.push(json!({ "function": { "name": "edit_file", "arguments": args } }));
                 } else if !told_undone {
                     told_undone = true;
+                    wanted.extend(n.group().filter(|g| !wanted.contains(g)));
                     emit(Event::TakeBack(text.clone()));
-                    match (n, change_it_now(&req.chat)) {
+                    match (n, change_it_now(&req.chat, tl.iter().any(|t| t.name == "edit_file"))) {
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
@@ -3786,7 +4070,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::Text(if file_failed { "\n\n*The file wasn't changed: the model's change didn't fit it. Ask again, or pick a bigger model for files.*" } else { "\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*" }.into()));
             return Ok(());
         }
-        wrote |= !text.trim().is_empty();
+        // What it says to itself on the way to the next step ("I need to fix
+        // the edit. Let me...") isn't part of the answer.
+        let aside = !calls.is_empty() && !no_tools && !stop.load(Ordering::Relaxed) && only_the_way(&text);
+        if aside {
+            emit(Event::TakeBack(text.clone()));
+            emit(Event::Thinking(format!("\n{}\n", text.trim())));
+        }
+        wrote |= !aside && !text.trim().is_empty();
         // Small models sometimes stop without a word, or with a tool call too
         // garbled to read: asked once more, that nearly always comes right.
         if calls.is_empty() && !wrote && !made_file && !cut && !silent && !req.carry_on && !stop.load(Ordering::Relaxed) {
@@ -3830,7 +4121,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             for c in &calls {
                 msgs.push(json!({ "role": "tool", "tool_name": c["function"]["name"], "content": ASKED_ALREADY }));
             }
-            if !text.is_empty() {
+            if !aside && !text.is_empty() {
                 emit(Event::Text("\n\n".into()));
             }
             continue;
@@ -3842,6 +4133,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
             pad.did(&name, &args, &result);
+            if name == "propose_plan" {
+                plan_failed = !result["error"].is_null();
+            }
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
                 made_file |= ok;
@@ -3862,7 +4156,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if let Some(png) = look.filter(|_| m.vision).and_then(|p| fs::read(p).ok()) {
             msgs.push(json!({ "role": "user", "content": LOOK, "images": [base64(&png)] }));
         }
-        if !text.is_empty() {
+        if !aside && !text.is_empty() {
             emit(Event::Text("\n\n".into()));
         }
     }
@@ -4140,20 +4434,47 @@ enum NotDone {
     Change,
     File,
     Search,
+    Listed,
+    Timer,
+    Job,
+    Tools,
+    Source,
+    PlanAgain,
 }
 
 impl NotDone {
     fn tool(self) -> &'static str {
         match self {
-            NotDone::Plan => "propose_plan",
+            NotDone::Plan | NotDone::PlanAgain => "propose_plan",
             NotDone::Change => "edit_file",
             NotDone::File => "save_file",
             NotDone::Search => "web_search",
+            NotDone::Listed => "today_list",
+            NotDone::Timer => "set_timer",
+            NotDone::Job => "scheduled_jobs",
+            NotDone::Tools => "more_tools",
+            NotDone::Source => "search_my_files",
+        }
+    }
+
+    /// The tools this needs, when the question's own words didn't bring them.
+    fn group(self) -> Option<&'static str> {
+        match self {
+            NotDone::Listed => Some("today"),
+            NotDone::Timer => Some("time"),
+            NotDone::Job => Some("later"),
+            _ => None,
         }
     }
 
     fn nudge(self) -> &'static str {
         match self {
+            NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::PlanAgain => "(From the app, not the person.) Nothing was laid out and nothing has changed: your last plan was sent back. Do what it said and call propose_plan again with the plan put right. Only if nothing has to change, tell the person so in a sentence.",
+            NotDone::Source => "(From the app, not the person.) You named a file as the source, but you read no file, so that answer was made up. Call search_my_files now, with the words the person used, and read_file for what it finds. Answer only with what is there, and say so if it isn't.",
+            NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
+            NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
+            NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
             NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
             NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Call save_file now with its name and whole content.",
@@ -4166,7 +4487,11 @@ impl NotDone {
             NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
-            NotDone::File | NotDone::Search => None,
+            NotDone::File | NotDone::Search | NotDone::Tools | NotDone::PlanAgain => None,
+            NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
+            NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
+            NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),
+            NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
 }
@@ -4182,6 +4507,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    if let Some(n) = said_set(&t, &q, chat, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
+        return Some(n);
+    }
     // "I'll move all three for you", and then nothing.
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
         return Some(NotDone::Plan);
@@ -4216,8 +4544,61 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
+    if asked.is_empty() && chat.project.is_empty() && made_up_source(text, chat) {
+        return Some(NotDone::Source);
+    }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
-    (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
+    if look && !used(&["web_search", "open_web_page", "research", "more_tools"]) {
+        return Some(NotDone::Search);
+    }
+    // "I don't have access to your calendar", with the tools for it one call
+    // away: no list of words knows every way to ask (localai_tools::route).
+    let cannot = has(&["don't have access to", "do not have access to", "don't have direct access", "can't access", "cannot access", "don't have the ability", "don't have a way to", "no way to access", "don't have real-time", "don't have live", "can't check your", "can't see your", "can't set ", "cannot set ", "can't look up", "can't browse", "don't have any information about your", "don't have your", "can't send you", "can't remind you", "as an ai"]);
+    (cannot && asked.is_empty()).then_some(NotDone::Tools)
+}
+
+/// "Source: /Documents/House/Notes.txt (page 2)", and there is no such file
+/// in anything it was given: seen with Qwen 3.5 4B on a question about the
+/// person's own papers.
+fn made_up_source(text: &str, chat: &Chat) -> bool {
+    const ENDS: [&str; 12] = [".docx", ".doc", ".pdf", ".pptx", ".xlsx", ".csv", ".txt", ".md", ".odt", ".ods", ".rtf", ".eml"];
+    let known: String = chat.msgs.iter().flat_map(|m| m.files.iter().map(String::as_str).chain(m.attachments.iter().map(|a| a.name.as_str())).chain(m.tools.iter().map(|t| t.words.as_str())).chain([m.text.as_str()])).collect::<Vec<_>>().join("\n").to_lowercase();
+    text.to_lowercase().lines().filter_map(|l| l.split_once("source")).any(|(before, l)| {
+        let names = l.trim_start_matches('s').trim_start_matches(['*', '_', ' ']);
+        before.trim_matches(['*', '_', '-', '(', '[', ' ', '#']).is_empty() && names.starts_with(':') && ENDS.iter().any(|e| {
+            let Some(i) = names.find(e) else { return false };
+            let end = i + e.len();
+            let whole = names[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+            let name = names[..end].rsplit(['/', ':', ',', '`', '"', '[', '(']).next().unwrap_or("").trim_matches(['*', '_', ' ']);
+            whole && !name.is_empty() && !known.contains(name)
+        })
+    })
+}
+
+/// "I'll remind you at five", "Added to your to-do list", with nothing set or
+/// added: worse than a wrong answer, because they count on it.
+fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Option<NotDone> {
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    // Asked about one, not for one; or told that it can't.
+    if q.trim_end().ends_with('?') && !["can you", "could you", "will you", "would you", "please"].iter().any(|w| q.contains(w)) || has(&["n't ", "cannot", "not able", "unable"]) {
+        return None;
+    }
+    let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    // Made in an earlier answer, and only spoken of again.
+    let before = |w: &[&str]| chat.msgs.iter().rev().take(4).any(|m| m.tools.iter().any(|x| w.contains(&x.name.as_str())));
+    let jobs = |m: &Msg| m.tools.iter().any(|x| matches!(x.name.as_str(), "schedule_job" | "scheduled_jobs"));
+    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
+        return Some(NotDone::Job);
+    }
+    const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
+    let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set"]);
+    let want = q_has(&["remind", "timer", "timers", "alarm", "reminder", "wake"]);
+    if set && want && !used(&CLOCK) && !used(&["today_list", "stopwatch"]) && !before(&CLOCK) && !["timer app", "page", "program", "code"].iter().any(|w| q.contains(w)) {
+        return Some(NotDone::Timer);
+    }
+    let list = has(&["to-do list", "to do list", "todo list", "to-dos", "today list"]);
+    let did = has(&["added", "i've put", "are now on", "is now on", "ticked", "crossed", "checked off", "marked", "removed", "taken off"]);
+    (list && did && q_has(&["add", "put", "tick", "cross", "done", "finished", "remove", "mark", "check", "remind"]) && !used(&["today_list", "add_todo", "add_to"]) && !before(&["today_list"])).then_some(NotDone::Listed)
 }
 
 /// "The spreadsheet now looks like this:" and the changed file in a block:
@@ -4260,10 +4641,14 @@ fn a_change_written_into_the_answer_is_found() {
 
 /// The change asked for once more, with the file's name and its text, so
 /// that the next thing the model writes is the call.
-fn change_it_now(chat: &Chat) -> Option<String> {
+/// Without edit_file (`edit`), for a Word or Excel file dropped in: written anew.
+fn change_it_now(chat: &Chat, edit: bool) -> Option<String> {
     let f = newest_to_change(chat)?;
     let name = Path::new(&f).file_name()?.to_string_lossy().into_owned();
     let now = small_made_file(Path::new(&f), 0).filter(|t| t.len() < 6000).map(|t| format!(" Its text now:\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
+    if !edit {
+        return Some(format!("(From the app, not the person.) There is no changed file yet: the person has only {name} as it was. Call save_file now, with name \"{name}\" and the whole content: everything that is in it, with what the person asked for changed or added. Answer after it has run."));
+    }
     Some(format!("(From the app, not the person.) {name} hasn't been changed yet. Only edit_file changes it; saying so in an answer doesn't.{now} Call edit_file now, with name \"{name}\" and the changes the person asked for, a total or anything else that goes with them too. Answer after it has run."))
 }
 
@@ -4363,7 +4748,7 @@ fn ollama_words(e: &str, m: &Model) -> String {
         w
     } else if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
-    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
+    } else if ["memory", "oom", "unable to allocate", "runner process", "runner has unexpectedly", "unexpected eof", "encountered while running the model", "exit status", "terminated", "device lost", "no longer running"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
@@ -4758,14 +5143,28 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
     stream_looking(url, headers, body, stop, halt, each, crate::localai_jam::USUAL)
 }
 
-/// The same; a jammed Ollama is freed and asked again, once.
+/// What a question ends with when the model stood still in the middle of it.
+pub const STOOD_STILL: &str = "The model stood still.";
+
+/// The same; a jammed Ollama is freed and asked again, once. One that stands
+/// still after its first words, or a second time, is freed and told of.
 fn stream_looking(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: crate::localai_jam::Look) -> std::result::Result<i32, String> {
     let model = crate::localai_jam::base(url).and_then(|b| Some((b.to_string(), serde_json::to_value(body).ok()?["model"].as_str()?.to_string())));
     let mut jammed = false;
     let r = stream_once(url, headers, body, stop, halt, each, model.as_ref().map(|m| (m, look)), &mut jammed);
     let Some((base, id)) = model.filter(|_| jammed) else { return r };
     crate::localai_jam::free(&base, &id);
-    stream_once(url, headers, body, stop, halt, each, None, &mut jammed)
+    if r.is_err() {
+        return r;
+    }
+    jammed = false;
+    let m = (base, id);
+    let r = stream_once(url, headers, body, stop, halt, each, Some((&m, look)), &mut jammed);
+    if !jammed {
+        return r;
+    }
+    crate::localai_jam::free(&m.0, &m.1);
+    Err(STOOD_STILL.into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4801,12 +5200,13 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         }
         let pid = child.id() as i32;
         let done = Arc::new(AtomicBool::new(false));
-        // Whether anything came yet, and whether nothing will (localai_jam.rs).
-        let (came, still) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        // How much came so far, and whether nothing more will (localai_jam.rs).
+        let (came, still) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         // A watcher stops curl as soon as Stop is pressed, without waiting for the next line.
         let watcher = {
             let (done, came, still) = (done.clone(), came.clone(), still.clone());
             let mut watch = look.map(|(m, l)| (m.clone(), crate::localai_jam::Watch::new(l)));
+            let mut seen = 0;
             let stop_ptr = stop as *const AtomicBool as usize;
             let halt_ptr = halt as *const AtomicBool as usize;
             std::thread::spawn(move || {
@@ -4818,8 +5218,13 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
                         unsafe { libc::kill(pid, libc::SIGTERM) };
                         return;
                     }
-                    if let Some((m, w)) = watch.as_mut().filter(|_| !came.load(Ordering::Relaxed)) {
-                        if w.still() && crate::localai_jam::in_memory(&m.0, &m.1) && !came.load(Ordering::Relaxed) {
+                    if let Some((m, w)) = watch.as_mut() {
+                        let now = came.load(Ordering::Relaxed);
+                        if now != seen {
+                            seen = now;
+                            w.again();
+                        }
+                        if w.still() && crate::localai_jam::in_memory(&m.0, &m.1) && came.load(Ordering::Relaxed) == seen {
                             still.store(true, Ordering::Relaxed);
                             unsafe { libc::kill(pid, libc::SIGTERM) };
                             return;
@@ -4836,7 +5241,7 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(out) = out else { return };
             for line in BufReader::new(out).lines() {
-                came.store(true, Ordering::Relaxed);
+                came.fetch_add(1, Ordering::Relaxed);
                 match line {
                     Ok(l) => {
                         some = true;
@@ -4864,9 +5269,9 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
         if stop.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
             return Ok(0);
         }
-        if still.load(Ordering::Relaxed) && !some {
+        if still.load(Ordering::Relaxed) {
             *jammed = true;
-            return Ok(0);
+            return if some { Err(STOOD_STILL.into()) } else { Ok(0) };
         }
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ").to_string();
@@ -5557,6 +5962,37 @@ mod tests {
     }
 
     #[test]
+    fn a_documents_text_is_kept_until_it_changes() {
+        let d = std::env::temp_dir().join(format!("discovery-kept-text-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let kept = KeptText(std::sync::Mutex::new(Vec::new()));
+        let (a, b) = (d.join("a.pdf"), d.join("b.pdf"));
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let (sa, sb) = (FileStamp::at(&a).unwrap(), FileStamp::at(&b).unwrap());
+        kept.put(&a, &sa, &Arc::from("text of a"));
+        kept.put(&b, &sb, &Arc::from("text of b"));
+        assert_eq!(kept.get(&a, &sa).as_deref(), Some("text of a"));
+        // Changed: not that text any more, and it isn't kept either.
+        fs::write(&a, "another").unwrap();
+        assert!(kept.get(&a, &FileStamp::at(&a).unwrap()).is_none() && kept.get(&a, &sa).is_none());
+        assert_eq!(kept.list().len(), 1);
+        // Gone with its file.
+        fs::remove_file(&b).unwrap();
+        assert!(kept.list().is_empty());
+        // Too much: the one needed longest ago goes.
+        let half: Arc<str> = "x".repeat(KEPT_TEXT_LIMIT / 2).into();
+        for n in 0..3 {
+            let f = d.join(format!("{n}.pdf"));
+            fs::write(&f, "x").unwrap();
+            kept.put(&f, &FileStamp::at(&f).unwrap(), &half);
+        }
+        assert_eq!(kept.list().iter().map(|d| d.path.file_name().unwrap().to_owned()).collect::<Vec<_>>(), ["1.pdf", "2.pdf"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn document_cache_extracts_once_per_request() {
         let h = tmp_home("doc-cache");
         let c = Chat::new("", "m", 1);
@@ -6110,6 +6546,27 @@ mod tests {
     /// A stand-in Ollama gives these answers one after another (the last one
     /// for the rest): the words shown, how it ended, what it was sent.
     fn with_answers(name: &str, answers: Vec<Value>) -> (String, Option<String>, Vec<Value>) {
+        let seen = stand_in(answers);
+        let h = std::env::temp_dir().join(format!("discovery-loop-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "Is six times seven the same as forty-two?".into(), ..Default::default() }], ..Default::default() };
+        let req = Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let (mut a, mut end) = (Msg::default(), None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => a.text.push_str(&t),
+            Event::TakeBack(t) => a.take_back(&t),
+            Event::Done(e) => end = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        let _ = fs::remove_dir_all(&h);
+        let seen = seen.lock().unwrap().clone();
+        (a.text.trim().to_string(), end, seen)
+    }
+
+    /// The stand-in itself, for this test's thread: what it was sent.
+    fn stand_in(answers: Vec<Value>) -> Arc<std::sync::Mutex<Vec<Value>>> {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         STAND_IN.with(|s| *s.borrow_mut() = format!("http://{}/api/chat", l.local_addr().unwrap()));
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -6133,25 +6590,83 @@ mod tests {
                 keep.lock().unwrap().push(serde_json::from_slice(&b).unwrap_or(Value::Null));
                 let a = &answers[n.min(answers.len() - 1)];
                 let out = if let Some(parts) = a.as_array() { parts.iter().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + "{\"done\":true,\"done_reason\":\"stop\"}\n" } else if a["error"].is_string() { format!("{a}\n") } else { format!("{}\n{}\n", json!({ "message": a }), json!({ "message": { "content": "" }, "done": true, "done_reason": "stop" })) };
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                // "broke": some words, and then the engine is gone (with these words, or none).
+                let (out, missing) = match a["broke"].as_str() {
+                    Some(e) => (a["words"].as_array().into_iter().flatten().map(|p| format!("{}\n", json!({ "message": { "content": p } }))).collect::<String>() + &if e.is_empty() { String::new() } else { format!("{}\n", json!({ "error": e })) }, if e.is_empty() { 99 } else { 0 }),
+                    None => (out, 0),
+                };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len() + missing);
             }
         });
-        let h = std::env::temp_dir().join(format!("discovery-loop-{name}-{}", std::process::id()));
+        seen
+    }
+
+    /// A long chat is summed up while its last answer is read: the next
+    /// question only asks, and what was read ahead is what it sends.
+    #[test]
+    fn a_long_chat_is_summed_up_before_the_next_question() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({ "content": "It is called Marigold." })]);
+        let h = std::env::temp_dir().join(format!("discovery-ahead-{}", std::process::id()));
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
-        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "Is six times seven the same as forty-two?".into(), ..Default::default() }], ..Default::default() };
-        let req = Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false };
-        let (mut a, mut end) = (Msg::default(), None);
-        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
-            Event::Text(t) => a.text.push_str(&t),
-            Event::TakeBack(t) => a.take_back(&t),
-            Event::Done(e) => end = e,
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let long = "the river and the boat ".repeat(room_for(&model) / 75);
+        let mut msgs = Vec::new();
+        for i in 0..4 {
+            msgs.push(Msg { user: true, text: format!("Question {i}: {long}"), ..Default::default() });
+            msgs.push(Msg { text: format!("Answer {i}: {long}"), files: vec![format!("/tmp/made-{i}.txt")], ..Default::default() });
+        }
+        let mut chat = Chat { id: "ahead-long".into(), msgs, ..Default::default() };
+        let no = Arc::new(AtomicBool::new(false));
+        sum_up_ahead(&h, &chat, &model, &no);
+        let ahead = seen.lock().unwrap().clone();
+        let sent = ahead.len();
+        assert!((2..4).contains(&sent), "the notes, then one reading: {sent}");
+        assert!(ahead[0]["messages"][0]["content"].as_str().unwrap().contains("Write notes on this conversation"));
+        // Once is enough, and a short chat is left alone.
+        sum_up_ahead(&h, &Chat { msgs: chat.msgs[..2].to_vec(), ..chat.clone() }, &model, &no);
+        assert_eq!(seen.lock().unwrap().len(), sent);
+        chat.msgs.push(Msg { user: true, text: "What is the boat called?".into(), ..Default::default() });
+        let (mut kept, mut said) = (None, String::new());
+        run(&Request { home: h.clone(), chat, model, carry_on: false }, &no, &mut |e| match e {
+            Event::Summary(s, n) => kept = Some((s, n)),
+            Event::Text(t) => said.push_str(&t),
             _ => {}
         });
         STAND_IN.with(|s| s.borrow_mut().clear());
         let _ = fs::remove_dir_all(&h);
-        let seen = seen.lock().unwrap().clone();
-        (a.text.trim().to_string(), end, seen)
+        let all = seen.lock().unwrap().clone();
+        assert_eq!((said.as_str(), all.len()), ("It is called Marigold.", sent + 1));
+        let (notes, upto) = kept.unwrap();
+        assert!(notes.contains("Marigold") && upto >= 4, "{upto}");
+        let (read, asked) = (all[sent - 1]["messages"].as_array().unwrap(), all[sent]["messages"].as_array().unwrap());
+        assert_eq!(read[..], asked[..read.len()]);
+    }
+
+    /// The engine ends in the middle (an update, a graphics driver after
+    /// sleep): the answer goes on from where it was, once.
+    #[test]
+    fn an_answer_goes_on_after_the_engine_ended() {
+        let rest = json!({ "content": ", and so it has been since people first learned their tables." });
+        for (name, e) in [("eof", "an error was encountered while running the model: unexpected EOF"), ("gone", "llama-server process no longer running: unknown "), ("line", "")] {
+            let (text, end, seen) = with_answers(&format!("fell-{name}"), vec![json!({ "broke": e, "words": ["Yes, both ", "are forty-two "] }), rest.clone()]);
+            assert_eq!((text.as_str(), end, seen.len()), ("Yes, both are forty-two, and so it has been since people first learned their tables.", None, 2), "{name}");
+            // It is handed its own words.
+            let last = seen[1]["messages"].as_array().unwrap().last().unwrap().clone();
+            assert_eq!(last, json!({ "role": "assistant", "content": "Yes, both are forty-two" }));
+        }
+        // Nothing was written yet: simply asked again.
+        let (text, end, seen) = with_answers("fell-first", vec![json!({ "broke": "", "words": [] }), json!({ "content": "Yes, both are 42." })]);
+        assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
+        assert_eq!(seen[0], seen[1]);
+        // It began all over: the first go is taken back, not said twice.
+        let whole = "Yes, both are forty-two, whichever way round you work it out on paper.";
+        let (text, end, _) = with_answers("fell-over", vec![json!({ "broke": "", "words": ["Yes, both are forty-two, whichever way round you work it"] }), json!({ "content": whole })]);
+        assert_eq!((text.as_str(), end), (whole, None));
+        // Every time: told, with what there was still there.
+        let (text, end, seen) = with_answers("fell-always", vec![json!({ "broke": "unexpected EOF", "words": ["Yes"] })]);
+        assert!(text.starts_with("Yes") && end.unwrap().contains("memory") && seen.len() == 2, "{text}");
     }
 
     fn sum(e: &str) -> Value {
@@ -6166,6 +6681,13 @@ mod tests {
         assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
         assert!(seen[2]["tools"].is_array() && seen[3]["tools"].is_null());
         assert!(seen[3]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("exactly this before"));
+        // What it says to itself on the way isn't the answer, a finding is.
+        let way = |t: &str| json!({ "content": t, "tool_calls": sum("6*7")["tool_calls"] });
+        let (text, _, seen) = with_answers("way", vec![way("I need to work that out first.\n\nLet me use the calculator:"), yes.clone()]);
+        assert_eq!(text, "Yes, both are 42.");
+        assert!(seen[1]["messages"].to_string().contains("work that out first"));
+        let (text, _, _) = with_answers("way2", vec![way("Six sevens are easy. Let me check."), yes.clone()]);
+        assert_eq!(text, "Six sevens are easy. Let me check.\n\nYes, both are 42.");
         // It won't stop even then.
         let (_, end, seen) = with_answers("never", vec![sum("6*7")]);
         assert_eq!((end.as_deref(), seen.len()), (Some(TOO_MANY_ROUNDS), 4));
@@ -6185,6 +6707,47 @@ mod tests {
         let over = json!({ "content": "The answer is forty-two, as anybody can see from here. ".repeat(30) });
         let (text, end, _) = with_answers("words3", vec![over, json!({ "content": "" })]);
         assert!(text.is_empty() && end.unwrap().contains("without writing an answer"));
+    }
+
+    /// Notes on a long chat end, also when the model would write on for ever.
+    #[test]
+    fn notes_nobody_sees_being_written_come_to_an_end() {
+        use std::io::{BufRead, BufReader};
+        let ask = |line: fn(usize) -> String, most: usize| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            STAND_IN.with(|s| *s.borrow_mut() = format!("http://{}/api/chat", l.local_addr().unwrap()));
+            let t = std::thread::spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut b = vec![0; len];
+                std::io::Read::read_exact(&mut r, &mut b).unwrap();
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                // Far more than anybody waits for, until nobody listens.
+                let wrote = (0..200_000).take_while(|n| writeln!(c, "{}", json!({ "message": { "content": line(*n) } })).is_ok()).count();
+                (serde_json::from_slice::<Value>(&b).unwrap(), wrote)
+            });
+            let req = Request { home: std::env::temp_dir(), chat: Chat::default(), model: Model { id: "small".into(), ..Default::default() }, carry_on: false };
+            let got = quick_answer(&req, "Write notes.", None, most, &AtomicBool::new(false)).unwrap();
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let (body, wrote) = t.join().unwrap();
+            assert!(body["options"]["num_predict"].as_u64().unwrap() > most as u64 / 4 && wrote < 200_000, "{wrote}");
+            got
+        };
+        let notes = ask(|n| format!("- Fact number {n} stays.\n"), SUMMARY_MOST);
+        assert!(notes.starts_with("- Fact number 0 stays.") && notes.ends_with("stays.") && (4_000..=SUMMARY_MOST + 200).contains(&notes.len()), "{}", notes.len());
+        // The same words over and over: stopped long before that.
+        let same = ask(|_| "- The dinner is on Friday, and everybody knows.\n".into(), ANSWER_MOST);
+        assert!(same.len() < 1_000, "{}", same.len());
     }
 
     /// Something going wrong while an answer is read leaves nothing behind:
@@ -6454,6 +7017,9 @@ mod tests {
                     let out = if got.starts_with("GET") {
                         json!({ "models": if freed { json!([]) } else { json!([{ "name": "m:1b" }]) } }).to_string()
                     } else if got.contains("/api/chat") && !freed {
+                        if got.contains("halfway") {
+                            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{{\"message\":{{\"content\":\"h\"}}}}\n");
+                        }
                         let _ = s.read(&mut b); // until the other end goes away
                         return;
                     } else {
@@ -6472,6 +7038,13 @@ mod tests {
         let log = said.lock().unwrap().clone();
         assert_eq!(log.iter().filter(|l| l.starts_with("/api/chat")).count(), 2, "{log:?}");
         assert!(log.iter().any(|l| l.starts_with("/api/generate") && l.contains("\"keep_alive\":0") && l.contains("m:1b")));
+        // Still in the middle of an answer: freed, and told of.
+        said.lock().unwrap().clear();
+        lines.clear();
+        let half = json!({ "model": "m:1b", "messages": ["halfway"], "stream": true });
+        let r = stream_looking(&format!("{base}/api/chat"), &[], &half, &stop, &halt, &mut |l| lines.push(l.to_string()), look(|| Some(4)));
+        assert!(r == Err(STOOD_STILL.into()) && lines.len() == 1, "{r:?} {lines:?}");
+        assert!(said.lock().unwrap().iter().any(|l| l.starts_with("/api/generate")));
         // Stop still works at once while it stands still.
         said.lock().unwrap().clear();
         let t = std::time::Instant::now();
@@ -6504,7 +7077,7 @@ mod tests {
         assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
         assert_eq!(not_done(said, &mail, &[], true), None);
         let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
-        assert!(change_it_now(&bills).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail).is_none());
+        assert!(change_it_now(&bills, true).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail, true).is_none());
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
@@ -6538,6 +7111,38 @@ mod tests {
         }
         let mut c = ask("Can you add milk to it?", &[]);
         c.msgs[1].attachments.push(Attachment { name: "list.txt".into(), ..Default::default() });
+        // Asked to stop a job: it says so, or sets another.
+        {
+        let mut c = ask("Every weekday at 7 tell me my to-do list", &[]);
+        c.msgs.push(Msg { text: "It's set.".into(), tools: vec![ToolNote { name: "schedule_job".into(), ..Default::default() }], ..Default::default() });
+        c.msgs.push(Msg::ask("Stop telling me my to-do list, please"));
+        assert_eq!(not_done("Okay, it won't bother you again.".replace("won't", "will not").as_str(), &c, &["schedule_job {}".into()], false), Some(NotDone::Job));
+        assert_eq!(not_done("Okay, stopped.", &c, &["scheduled_jobs {}".into()], false), None);
+        }
+        // A source nobody gave it.
+        let mut h = ask("And which color did we paint the hallway?", &[]);
+        let said = "**You painted it _Sage Green_.**\n\nSource: /Documents/House/Notes.txt (page 2)";
+        assert_eq!(not_done(said, &h, &[], false), Some(NotDone::Source));
+        assert_eq!(not_done(said, &h, &["search_my_files {}".into()], false), None);
+        assert_eq!(not_done("It was green. *Sources:* [Wikipedia](https://x.org)", &h, &[], false), None);
+        h.msgs.insert(0, Msg { text: "It is in notes.txt.".into(), ..Default::default() });
+        assert_eq!(not_done(said, &h, &[], false), None);
+        // Nothing was set or listed.
+        for (q, a, want) in [
+            ("Remind me to take the bread out in 20 minutes", "Okay! I'll remind you in 20 minutes.", Some(NotDone::Timer)),
+            ("Set a timer for 5 minutes", "Your timer is set for 5 minutes.", Some(NotDone::Timer)),
+            ("Is my timer still running?", "Your timer is running.", None),
+            ("Remind me how to set a timer", "Open the clock and press Timer.", None),
+            ("Set a timer for 5 minutes", "I can't set a timer here.", Some(NotDone::Tools)),
+            ("Write a web page with a timer", "The page has a button to set a timer.", None),
+            ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
+            ("When do I see Anna next?", "I don't have access to your calendar, so I can't tell.", Some(NotDone::Tools)),
+            ("What makes a good to-do list?", "Items that are added early.", None),
+        ] {
+            let c = ask(q, &[]);
+            assert_eq!(not_done(a, &c, &[], false), want, "{q}");
+            assert_eq!(not_done(a, &c, &["set_timer {}".into(), "today_list {}".into()], false), None, "{q}");
+        }
         assert_eq!(not_done("Sure, I added milk.", &c, &[], false), Some(NotDone::Change));
         let museum = ask("Is the museum open? Please look it up.", &[]);
         assert_eq!(not_done("I couldn't find it.", &museum, &[], false), Some(NotDone::Search));

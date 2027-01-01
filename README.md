@@ -94,8 +94,8 @@ is installed.
 
 ## Documentation
 
-- **Owner's guide:** on every installed computer in Ground Control › Guide
-  and what's new (source: [`data/guide.html`](data/guide.html)).
+- **Owner's guide:** on every installed computer in Ground Control › Help
+  and guide (source: [`data/guide.html`](data/guide.html)).
 - **What changed:** each [release](https://github.com/myopic-menace/discoveryos/releases)
   lists its changes; the full history is in [`data/release.json`](data/release.json).
 - [How it works](docs/HOW-IT-WORKS.md): versions, updates, the safety net and the drive lock.
@@ -104,7 +104,7 @@ is installed.
 
 ## Getting help and reporting bugs
 
-- **On DiscoveryOS:** Ground Control › Get help, or Report a bug, which
+- **On DiscoveryOS:** Ground Control › Help and guide, or Report a bug, which
   gathers the details for you.
 - **Here:** [open an issue](https://github.com/myopic-menace/discoveryos/issues/new/choose).
   Please search first, and attach the report from `~/Downloads/discovery-reports/`

@@ -528,11 +528,16 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["http://", "https://", "www.", ".com", ".org", ".net", "link", "website", "web page", "webpage", "article"]) {
         g.push("web");
     }
-    if has(&["today", "latest", "news", "current", "price", "cost", "weather", "forecast", "open now", "opening hours", "this week", "this year", "2025", "2026", "2027", "recent", "who won", "search", "look up", "google", "near me", "release", "update", "score", "stock"]) {
+    if has(&["today", "latest", "news", "current", "price", "cost", "weather", "forecast", "open now", "opening hours", "this week", "this year", "2025", "2026", "2027", "recent", "who won", "search", "look up", "google", "near me", "release", "update", "score", "stock"])
+        // What changes from week to week, in everyday words.
+        || has(&["right now", "come out", "comes out", "coming out", "should i buy", "worth buying", "traffic", "who is the president", "who is the prime minister", "who is the ceo", "who's the president", "how much is a", "how much are ", "how much does a", "is it open", "closing time", "what time does", "best place", "good place", "places to eat", "restaurant", "tickets", "flights", "on sale", "showtimes", "find me a", "playing near", "nearby", "what time is the", "are there any new", "happening in", "this weekend"])
+        || ["open on ", "open late", "open until", "still open"].iter().any(|w| t.contains(w)) && [" is ", " are ", " when "].iter().any(|w| t.contains(w))
+        || t.contains(" good ") && t.contains(" places")
+    {
         g.push("search");
         g.push("web");
     }
-    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit "]) && !new_file(&t) {
+    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit ", "did i save", "did i put", "i saved", "contract", "warranty", "manual for", "open the ", "taking up space", "screenshots", "the lease", "videos"]) && !new_file(&t) {
         g.push("files");
     }
     if has(&[" who ", " what ", " when ", " where ", " why ", " how ", "explain", "history", "define", "meaning", "fix ", "repair", "broken", "symptom", "medicine", "dose", "recipe", "book", "wikipedia", "ifixit", "tell me about", "learn"]) {
@@ -544,16 +549,16 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
         g.push("pictures");
     }
-    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds", " remind me to ", " remind me at ", " alarm ", " alarm.", "wake me", "ping me", "nudge me", "buzz me", "get me up at", "let me know in", "half an hour", "in an hour", "quarter of an hour", "in a minute"]) || in_a_while(&t) {
         g.push("time");
     }
-    if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
+    if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost", "a jacket", "a sweater", "hot outside", "cold outside", "warm outside", "is it outside", "like outside", "like out there", "laundry out", "freezing", "picnic", "barbecue", "should i wear", "do i wear", "sun coming", "sun out", "the temps", "go for a walk"]) || t.contains("going to be") && has(&[" hot", " cold", " warm", " wet", " nice", " cool", " icy"]) {
         g.push("weather");
     }
-    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) || set_times(&t) {
+    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) || set_times(&t) || wants_it_stopped(text) || has(&["from now on", "anymore", "planned to run", "remind me this", "remind me next", "remind me later", "remind me tonight", "every couple of"]) {
         g.push("later");
     }
-    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
+    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them", "on my list", "off my list", "to my list", "from my list", "still have to do", "left to do", "need to do", "my tasks", "what tasks", "which tasks", "have i got on", "do i have on", "am i free", "am i busy", "'s message", "'s mail", "appointments", "do i have plans", "any plans", "get done today", "get done tomorrow", "off the list", "on the list", "to the list", "write that down", "write this down", "answered yet", "replied yet", "written back", "write back", "new messages", "any messages", "did i get anything", "i need to buy", "i need to call", "don't let me forget"]) {
         g.push("today");
     }
     if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "in the settings", "in settings", "dark mode", "light mode", "volume", "brightness", "bluetooth", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
@@ -601,13 +606,21 @@ fn tidy_movies(ctx: &Ctx, folder: &str) -> std::result::Result<Outcome, String> 
     Ok(Outcome { result: json!({ "waiting_for_ok": true, "renames": n, "more_after_this": more, "movies_not_sure": unsure, "note": format!("The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop. {rest}") }), words: format!("Laid out {n} new name{} for your OK", if n == 1 { "" } else { "s" }), file: None })
 }
 
+/// "When 10 min are up", "in 2 hours".
+fn in_a_while(t: &str) -> bool {
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    w.windows(3).any(|w| ["in", "after", "when", "for"].contains(&w[0]) && w[1].parse::<u32>().is_ok() && ["min", "mins", "minute", "sec", "secs", "hour", "hours", "h"].contains(&w[2]))
+}
+
 /// "Every Friday at 5", "on weekdays", "each month": a job at set times (5.151).
 fn set_times(t: &str) -> bool {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
     // "Which jobs have I set?" is about them as well.
     has(&["schedule", " jobs", "weekday", "every day", "every week", "every month", "every morning", "every evening", "every night", "every other", "each day", "each week", "each month", "each morning", "each evening", "on weekends", "at noon", "at midnight"])
-        || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))))
+        || has(&["once a week", "twice a week", "once a month", "twice a month", "once a day", "twice a day", "a week,", "times a week", "times a day", "every 1st", "of every month", "of the month", "every two ", "every few "])
+        || t.contains("remind me") && [" at ", "tomorrow", "next ", " on the "].iter().any(|w| t.contains(w))
+        || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))) || t.contains(&format!(" {d}s at ")))
         || (has(&["tomorrow", "tonight", "daily", "weekly", "monthly"]) && has(&[" at 1", " at 2", " at 3", " at 4", " at 5", " at 6", " at 7", " at 8", " at 9"]))
 }
 
@@ -686,7 +699,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("shared_folders", "files", "List the person's shared folders and which you may change.", obj(json!({}), &[]));
         add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
         add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
-        add("read_file", "files", "Read a text file or a PDF's text: from the beginning, on from a character, or the parts about some words.", obj(json!({ "path": s("Full path"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["path"]));
+        add("read_file", "files", "Read a text file, a PDF or an office document (Word, Excel, slides) as text: from the beginning, on from a character, or the parts about some words.", obj(json!({ "path": s("Full path"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["path"]));
     }
     // Doing things (5.131): every change waits for the person's one OK.
     {
@@ -705,7 +718,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         if p.tool_on("terminal") {
             can.push("run_command (text: one terminal command, as the person, no sudo)");
         }
-        can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list; for when the person asks you to remember how to do a kind of job)");
+        can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list, with the person's own rules word for word and nothing they didn't ask for, like looking in files or asking questions first; for when the person asks you to remember how to do a kind of job)");
         let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else if ai.files && !ai.folders.is_empty() {
             // Said, so that it doesn't do something else instead (5.143).
             " It can't change or add to the person's files or notes yet: when they ask for that, tell them to pick \u{201c}Read and edit\u{201d} for the folder in Settings \u{203a} Tools \u{203a} Your folders first.".to_string()
@@ -783,7 +796,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if !ctx.private {
         add("start_helper", "later", "Hand one part of a big job to a helper thread: a chat of its own that works on that part by itself, with this computer's most capable model. Helpers take turns on this computer, one at a time, so many parts get done without slowing it down. Split a big request into independent parts, start one helper for each, then tell the person what you handed out. When all are done, their results come back to this chat as a wrap-up. They run tonight, or straight away when the person says now.", obj(json!({ "title": s("A short name for the part, like Compare flights"), "task": s("Everything the helper needs to do its part without asking anything"), "when": s("tonight (the default) or now") }), &["title", "task"]));
         add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
-        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name, like Weekly review"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "every_other_week": { "type": "boolean", "description": "true for every other week, like every other Friday. The coming one is the first unless the person says otherwise, so don't ask which weeks" }, "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
+        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name for what it does"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "every_other_week": { "type": "boolean", "description": "true for every other week, like every other Friday. The coming one is the first unless the person says otherwise, so don't ask which weeks" }, "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
         add("scheduled_jobs", "later", "List the jobs that run at set times, or remove, pause or resume one.", obj(json!({ "action": { "type": "string", "enum": ["list", "remove", "pause", "resume"] }, "title": s("Which one, for all but list") }), &["action"]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
@@ -904,7 +917,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
-        "propose_plan" => match crate::localai_actions::from_args(args).map(|p| crate::localai_actions::whole(ctx.home, &p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
+        "propose_plan" => match crate::localai_actions::from_args(args).map(|p| crate::localai_actions::whole(ctx.home, &p)).map(|p| keep_their_words(ctx, p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
@@ -915,9 +928,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "shared_folders" | "list_folder" | "search_files" | "read_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
             let g = crate::ai::Guard::new(&ai, ctx.home);
-            // A PDF is read as its text.
-            if name == "read_file" && a("path").to_lowercase().ends_with(".pdf") {
-                return read_pdf(ctx, &g, &a("path"), args);
+            // A PDF or an office document is read as its text.
+            if name == "read_file" && (a("path").to_lowercase().ends_with(".pdf") || localai::is_office(std::path::Path::new(&a("path")))) {
+                return read_document_there(ctx, &g, &a("path"), args);
             }
             let path = match name {
                 "shared_folders" => "/folders",
@@ -932,13 +945,17 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
             }
-            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::sums(t, own_words(ctx.chat).next_back().unwrap_or(""))) {
+            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::worked_out(&a("path"), t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
             // A file dropped into the chat, looked for in their folders.
             let n = Path::new(&a("path")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
+            }
+            // A guessed name: the ones it may stand for, before "it isn't there".
+            if name == "read_file" && v["error"].as_str().is_some_and(|e| e.starts_with("There is nothing at")) {
+                v["error"] = json!(not_there(ctx, &g, &a("path"), v["error"].as_str().unwrap_or("")));
             }
             // Small models read the file they are to change, and then say
             // they have no tool for it.
@@ -986,7 +1003,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         },
         "calculate" => match calc(&a("expression")) {
             Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
-            Err(e) => err(&e, "Couldn't work out the sum"),
+            Err(e) => match calc_several(&a("expression")) {
+                Some(v) => Outcome { words: format!("Worked out {} sums", v.len()), result: json!({ "results": v.iter().map(|(n, r)| format!("{n} = {r}")).collect::<Vec<_>>() }), file: None },
+                None => err(&e, "Couldn't work out the sum"),
+            },
         },
         "dates" => match dates(&a("what"), &a("date"), &a("change"), &a("other_date")) {
             Ok(v) => Outcome { result: v, words: "Checked the date".into(), file: None },
@@ -998,6 +1018,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 // where it goes, and gives up or makes an address up.
                 let ask = own_words(ctx.chat).next_back().unwrap_or("").to_string();
                 let on = links_about(v.as_object_mut().and_then(|m| m.remove("_named")).as_ref().and_then(Value::as_array).map_or(&[][..], |a| a), &ask);
+                if let Some(s) = v["text"].as_str().and_then(|t| crate::localai_read::sums_inside(t, &ask)) {
+                    v["worked_out"] = json!(s);
+                }
                 if !on.is_empty() {
                     v["links_on_this_page"] = json!(on);
                     v["note"] = json!("If the answer isn't in the text, open the link that leads to it with open_web_page.");
@@ -1084,10 +1107,15 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if secs <= 0 || secs > 7 * 86400 {
                 return err("Give a time between a second and a week.", "Couldn't set the timer");
             }
+            let before = changed_timer(ctx, &a("label"));
             let t = match crate::localai_extras::set_timer(ctx.home, secs, &a("label"), ctx.chat.phone) {
                 Ok(t) => t,
                 Err(e) => return err(&e.0, "Couldn't set the timer"),
             };
+            // "Make it twelve minutes": the first one would ring as well.
+            if let Some(id) = before {
+                crate::localai_extras::cancel_timer(ctx.home, &id);
+            }
             Outcome { result: json!({ "set": t.label, "rings_in": crate::localai_extras::mmss(secs) }), words: format!("Set a timer: {} ({})", t.label, crate::localai_extras::mmss(secs)), file: None }
         }
         "timers" => {
@@ -1165,9 +1193,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     Err(e) => err(&e.to_string(), "Couldn't add it"),
                 },
                 "done" => {
-                    let want = a("text").to_lowercase();
-                    let t = td::load(ctx.home);
-                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).cloned();
+                    let hit = match td::open_one(&td::load(ctx.home), &a("text")) {
+                        Ok(i) => i,
+                        Err(more) => return err(&format!("That could be any of these, so nothing was ticked off: {}. Call it again with the whole title of the one the person means, or ask them.", more.join("; ")), "More than one on Today fits"),
+                    };
                     match hit {
                         Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
                         Some(i) => {
@@ -1275,6 +1304,36 @@ fn asks_for_change(t: &str) -> bool {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
 }
 
+/// "Save this as a skill: exactly three lines, …": small models add steps of
+/// their own ("search the notes first") and lose what was asked. So the
+/// person's words go into the skill as well.
+fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::localai_actions::Plan {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("");
+    let said = asked.to_lowercase().find("skill").and_then(|i| asked.get(i..)).and_then(|t| t.split_once(':')).filter(|(a, b)| a.chars().count() < 60 && (30..2_000).contains(&b.trim().chars().count())).map(|(_, b)| b.trim());
+    // A whole sentence for a name, and the name where the sentence belongs.
+    if let [one] = p.steps.as_mut_slice() {
+        let words = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
+        if one.action == "save_skill" && words(&one.path) > 6 && (1..=6).contains(&words(&one.subject)) {
+            std::mem::swap(&mut one.path, &mut one.subject);
+        }
+    }
+    if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
+        if one.action == "save_skill" && !one.text.contains(said) {
+            one.text = format!("{}\n\nThe person's own words, which count over the steps above: {said}", one.text.trim_end());
+        }
+    }
+    p
+}
+
+/// "Take the stove off my packing list", "add it to my notes": about
+/// something that is there already.
+fn changes_what_is_there(asked: &str) -> bool {
+    let w: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let changes = ["add", "remove", "take", "delete", "cross", "change", "update", "put", "replace", "correct", "fix", "append", "edit", "strike"].iter().any(|x| w.contains(x));
+    let makes = ["make", "create", "write", "start", "new"].iter().any(|x| w.contains(x));
+    changes && !makes
+}
+
 /// Look a plan over before the person sees it. A file it would write over
 /// unread comes back with what is in it: small models hand in the new line
 /// alone, and the rest of the file would be gone.
@@ -1325,7 +1384,18 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
             return Err(format!("{n} was dropped into this chat, it isn't in the person's folders. Nothing was laid out. Call edit_file with the name {n} and the changes: they get the changed file right away, with no plan."));
         }
     }
-    if let Err((why, unread)) = crate::localai_actions::check(ctx.home, p, &seen) {
+    let moved: Vec<String> = p.steps.iter().filter(|s| s.action == "move").map(|s| crate::ai::meant(ctx.home, &s.path)).filter(|f| f.exists()).map(|f| f.display().to_string()).collect();
+    let checked = crate::localai_actions::check(ctx.home, p, &seen);
+    // A plan sent again after something was wrong with it, with fewer files
+    // than before: small models drop the step that was refused.
+    let mut gone: Vec<String> = ctx.trail.borrow().done.keys().filter_map(|k| k.strip_prefix("to move ")).filter(|f| !moved.iter().any(|m| m == f)).map(|f| name(Path::new(f))).collect();
+    gone.sort();
+    if checked.is_err() {
+        ctx.trail.borrow_mut().done.extend(moved.iter().map(|f| (format!("to move {f}"), Value::Null)));
+    } else if !gone.is_empty() && first("fewer files".into()) {
+        return Err(format!("The plan you sent before also moved {}, and this one leaves {} out. Nothing was laid out yet. If the person asked for {0}, call propose_plan again with every step: these and the ones it has now. If not, send this plan again as it is.", gone.join(", "), if gone.len() == 1 { "it" } else { "them" }));
+    }
+    if let Err((why, unread)) = checked {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
         return Err(match text_of(&f).filter(|t| t.len() <= 8_000) {
@@ -1339,6 +1409,22 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     for s in p.steps.iter().filter(|s| s.action == "write_file") {
         let f = crate::ai::meant(ctx.home, &s.path);
+        // "Take the stove off my packing list", and a name that was guessed:
+        // a new file with two lines was made, and the list stayed as it was.
+        if !f.exists() && changes_what_is_there(&asked) && !asked.contains(&name(&f).to_lowercase()) {
+            let there = crate::localai_actions::meant_by(ctx.home, &g, &f, true);
+            if !there.is_empty() && there.len() < 9 && first(format!("guessed {}", f.display())) {
+                let list = there.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ");
+                return Err(match there.as_slice() {
+                    [one] => {
+                        first(format!("read_file {}", one.display()));
+                        let now = text_of(one).filter(|t| t.len() <= 8_000).map(|t| { ctx.trail.borrow_mut().note("read_file", &json!({ "text": t })); format!(" This is in it now:\n{t}\n") }).unwrap_or_else(|| " Read it with read_file first. ".into());
+                        format!("There is no {} yet, but {list} is there, and the person wants something changed that they have. Nothing was laid out yet.{now}If that is the one, call propose_plan again with that path and its whole new contents in text, changed only where the person asked. If they do want a new file, send this plan again as it is.", name(&f))
+                    }
+                    _ => format!("There is no {} yet, and the person wants something changed that they have. Nothing was laid out yet. These are there: {list}. Read the one that fits with read_file, then call propose_plan again with that path and its whole new contents. If they do want a new file, send this plan again as it is.", name(&f)),
+                });
+            }
+        }
         let lost = text_of(&f).map_or(0, |t| crate::localai_actions::lines_lost(&t, &s.text, &asked));
         if lost > 0 && first(format!("lines lost {}", f.display())) {
             return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
@@ -1371,6 +1457,57 @@ fn outside(ctx: &Ctx) -> bool {
 }
 
 /// Set a job for certain times from what the model gave (5.151).
+/// Do these words ask for something that runs or rings to end?
+pub fn wants_it_stopped(asked: &str) -> bool {
+    let t = format!(" {} ", asked.to_lowercase().replace('\u{2019}', "'"));
+    let starts = ["stop", "cancel", "delete", "remove", "pause", "turn off", "please stop", "please cancel", "you can stop"].iter().any(|w| t.trim_start().starts_with(&format!("{w} ")));
+    starts || ["don't need it any", "don't need that any", "don't need this any", "no longer need", " can stop now", " stop doing ", " stop telling ", " stop sending "].iter().any(|w| t.contains(w))
+}
+
+/// "Make that 8 o'clock", "twelve minutes instead": about the one that was
+/// just set, not another. "Remind me to change the filter" is another.
+fn changes_the_last(asked: &str) -> bool {
+    let t: String = asked.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    if has(&[" another ", " second one", " new one", " as well as", " one more", " also "]) {
+        return false;
+    }
+    if t.contains(" instead ") && !t.contains(" instead of ") {
+        return true;
+    }
+    has(&[" make that ", " make it ", " change it ", " change that ", " change the time", " change the timer", " move it ", " move that ", " switch it ", " push it ", " i'd rather "]) && !has(&[" remind me ", " set a ", " set an ", " make it to "])
+}
+
+/// The job this chat set last, by its title. Under a new title a second one
+/// was set, and both ran.
+fn changed_job(ctx: &Ctx, asked: &str, title: &str) -> Option<String> {
+    use crate::localai_schedule as plan;
+    if !changes_the_last(asked) || plan::find(ctx.home, title).is_some() {
+        return None;
+    }
+    let last = ctx.chat.msgs.iter().rev().flat_map(|m| m.tools.iter().rev()).find(|n| n.name == "schedule_job" && n.words.contains('\u{201c}'))?;
+    let name = last.words.split_once('\u{201c}')?.1.rsplit_once('\u{201d}')?.0;
+    plan::all(ctx.home).into_iter().map(|s| s.title).find(|t| t == name)
+}
+
+/// The same for a timer: the one of that name, or the only one there is.
+fn changed_timer(ctx: &Ctx, label: &str) -> Option<String> {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("");
+    if ctx.private || !changes_the_last(asked) {
+        return None;
+    }
+    let now = util::now_unix();
+    let all: Vec<_> = crate::localai_extras::timers(ctx.home).into_iter().filter(|t| t.id != "stopwatch" && t.ends > now).collect();
+    let set_here = |l: &str| ctx.chat.msgs.iter().flat_map(|m| m.tools.iter()).any(|n| n.name == "set_timer" && n.words.contains(l));
+    let named: Vec<_> = all.iter().filter(|t| !label.is_empty() && t.label.eq_ignore_ascii_case(label)).collect();
+    match (named.as_slice(), all.as_slice()) {
+        ([one], _) => Some(one.id.clone()),
+        ([], [one]) if set_here(&one.label) => Some(one.id.clone()),
+        _ => None,
+    }
+}
+
 fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     use crate::localai_schedule as plan;
     let err = |e: &str, words: &str| Outcome { result: json!({ "error": e }), words: words.into(), file: None };
@@ -1383,13 +1520,24 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     // What the person wrote counts too: small models leave out the days, or
     // drop the "other" of "every other Friday".
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.as_str()).unwrap_or("");
+    // "Stop telling me my to-do list", and a second job was set.
+    if wants_it_stopped(asked) && plan::said_time(asked).is_none() {
+        let jobs: Vec<String> = plan::all(ctx.home).into_iter().map(|s| s.title).collect();
+        if !jobs.is_empty() {
+            return Outcome { result: json!({ "error": "The person wants a job to stop, not a new one. Nothing was set. Call scheduled_jobs now with action remove (or pause) and its title.", "jobs": jobs }), words: "Didn't set a job".into(), file: None };
+        }
+    }
     let when = (|| {
         let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
         let mut month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
             return Err("day_of_month goes from 1 to 31.".to_string());
         }
-        let mut days = plan::read_days(&text("days"));
+        // "every day, weekdays, Saturday": the ones that are named count.
+        let said = text("days");
+        let named: Vec<&str> = said.split([',', ';']).map(str::trim).filter(|d| !d.is_empty() && !["every day", "everyday", "daily"].contains(&d.to_lowercase().as_str())).collect();
+        let named = plan::read_days(&named.join(", "));
+        let mut days = if named.is_empty() { plan::read_days(&said) } else { named };
         // "Every Friday at 5" came as the 5th of the month.
         if days.is_empty() && month_day > 0 && asked.to_lowercase().contains("every") && !asked.to_lowercase().contains("month") && !plan::read_days(asked).is_empty() {
             month_day = 0;
@@ -1417,7 +1565,8 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         Ok(w) => w,
         Err(e) => return err(&e, "Needs a day and a time for the job"),
     };
-    match plan::save_from(ctx.home, "", &text("title"), &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
+    let title = changed_job(ctx, asked, &text("title")).unwrap_or_else(|| text("title"));
+    match plan::save_from(ctx.home, "", &title, &text("task"), when, &ctx.chat.project, &ctx.chat.tools_off, outside(ctx)) {
         Ok((s, there)) => {
             let now = util::now_unix();
             let next = s.when.next(now).map(|t| plan::moment(t, now)).unwrap_or_default();
@@ -1528,24 +1677,35 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
             result["further_on_about_the_question"] = json!(more);
         }
     }
-    if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text, own_words(ctx.chat).next_back().unwrap_or(""))).flatten() {
+    if let Some(s) = crate::localai_read::worked_out(name, text, own_words(ctx.chat).next_back().unwrap_or("")) {
         result["worked_out"] = json!(s);
     }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
 }
 
-fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
-    match g.existing(asked, ctx.home) {
-        Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
+/// A document in a shared folder, by way of the program that can read it.
+fn read_document_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outcome {
+    let there = g.existing(asked, ctx.home).or_else(|e| crate::localai_actions::same_but_written_otherwise(&crate::localai_actions::meant_by(ctx.home, g, Path::new(asked), false), Path::new(asked)).ok_or(e));
+    match there {
+        Ok(p) => match ctx.cache.shared(ctx.home, &p.to_string_lossy(), ctx.stop) {
             Ok(t) => {
                 let mut o = read_on(ctx, &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &t, args);
                 o.result["path"] = json!(p.display().to_string());
                 o
             }
-            Err(e) => Outcome { result: json!({ "error": e.words() }), words: "Couldn't read the PDF".into(), file: None },
+            Err(e) => Outcome { result: json!({ "error": e.words() }), words: format!("Couldn't read {}", p.file_name().unwrap_or_default().to_string_lossy()), file: None },
         },
-        Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
+        Err(e) => Outcome { result: json!({ "error": not_there(ctx, g, asked, &e) }), words: "Couldn't read the file".into(), file: None },
     }
+}
+
+/// What to say about a file that isn't where the model looked.
+fn not_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, why: &str) -> String {
+    let like = crate::localai_actions::meant_by(ctx.home, g, Path::new(asked), false);
+    if !why.starts_with("There is nothing at") || like.is_empty() {
+        return why.to_string();
+    }
+    format!("{why} These files have a name like it: {}. Read the one that fits, or look for it with search_my_files.", like.iter().take(8).map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "))
 }
 
 /// The meaning search over the shared folders (5.122). Until the files
@@ -1707,6 +1867,50 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
         return Err("I couldn't read the whole sum.".into());
     }
     finite(v)
+}
+
+/// Several sums in one go, as models like to send them: "flour = 250 * 1.5;
+/// milk = 500 * 1.5", a name used again in the next one, or "2*3 and 4*5".
+/// All of them come out, or none.
+fn calc_several(text: &str) -> Option<Vec<(String, String)>> {
+    let mut parts: Vec<&str> = text.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if let [one] = parts[..] {
+        parts = [" and ", ", "].iter().map(|by| one.split(by).map(str::trim).collect::<Vec<_>>()).find(|p| p.len() > 1).unwrap_or(parts);
+    }
+    if parts.len() > 60 {
+        return None;
+    }
+    let mut known: std::collections::HashMap<String, f64> = Default::default();
+    let mut out = Vec::new();
+    for p in parts {
+        let (name, sum) = match p.split_once('=') {
+            // Not "a == b" or "x <= 3".
+            Some((n, s)) if !s.starts_with('=') => (n.trim(), s.trim()),
+            Some(_) => return None,
+            None => ("", p),
+        };
+        if name.chars().any(|c| !c.is_alphanumeric() && c != '_' && c != ' ') || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let mut t = tokens(&thousands(&sum.replace('\u{00d7}', "*").replace('\u{00f7}', "/").replace('\u{2212}', "-"))).ok()?;
+        for i in 0..t.len() {
+            if t.get(i + 1) == Some(&Tok::Op('(')) {
+                continue;
+            }
+            if let Tok::Name(n) = &t[i] {
+                if let Some(v) = known.get(n) {
+                    t[i] = Tok::Num(*v);
+                }
+            }
+        }
+        let mut of = Parser { t, i: 0, deep: 0 };
+        let v = of.sum().and_then(finite).ok().filter(|_| of.i == of.t.len())?;
+        if !name.is_empty() {
+            known.insert(name.to_lowercase(), v);
+        }
+        out.push((if name.is_empty() { sum } else { name }.to_string(), fmt_result(sum, v)));
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Asked of every part, not only of the whole: min(8/0, 86) came out as 86.
@@ -3055,6 +3259,14 @@ mod tests {
         assert!(calc("2 +").is_err());
         assert!(calc("(1").is_err());
         assert!(calc("rm -rf").is_err());
+        let several = |e: &str| calc_several(e).map(|v| v.iter().map(|(n, r)| format!("{n}={r}")).collect::<Vec<_>>().join(" "));
+        assert_eq!(several("scale = 6 / 4; flour = 250 * scale; milk = 500 * Scale").as_deref(), Some("scale=1.5 flour=375 milk=750"));
+        assert_eq!(several("250 * (6/4) and 30 * (6/4)").as_deref(), Some("250 * (6/4)=375 30 * (6/4)=45"));
+        assert_eq!(several("24*1.2, 16.5*1.2").as_deref(), Some("24*1.2=28.8 16.5*1.2=19.8"));
+        assert_eq!(several("total = 1,234.5 * 2").as_deref(), Some("total=2469"));
+        for bad in ["a = b", "a == 2", "3 <= 4", "x = 1; rm -rf", "max = 3; max(1, 2) +", "", "x = 1/0", "1 = 2"] {
+            assert_eq!(several(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -3295,6 +3507,29 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // "Make that 8 o'clock", with a new title: the same job, changed.
+        {
+            let mut chat = localai::Chat::default();
+            let first = run(&ctx(), "schedule_job", &json!({ "title": "To-do check", "task": "read the list", "time": "07:00", "days": "weekdays" }));
+            chat.msgs.push(localai::Msg { tools: vec![localai::ToolNote { name: "schedule_job".into(), words: first.words, ..Default::default() }], ..Default::default() });
+            for (said, title, n) in [("Make that 8 o'clock, and Saturdays too.", "List updates", 1), ("Set another one at 9", "Nine", 2)] {
+                chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+                let c = Ctx { chat: &chat, ..ctx() };
+                run(&c, "schedule_job", &json!({ "title": title, "task": "read the list", "time": "08:00", "days": "weekdays, Saturday" }));
+                let mine = crate::localai_schedule::all(&home).into_iter().filter(|s| ["To-do check", "List updates", "Nine"].contains(&s.title.as_str())).count();
+                assert_eq!(mine, n, "{said}");
+            }
+            for title in ["To-do check", "Nine"] {
+                assert!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": title })).words.starts_with("Removed"), "{title}");
+            }
+        }
+        // Words that name days win over "every day" beside them.
+        let days = |d: &str| { let r = run(&ctx(), "schedule_job", &json!({ "title": "Days", "task": "t", "time": "08:00", "days": d })).result; run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Days" })); r["when"].as_str().unwrap_or("").to_string() };
+        assert_eq!(days("every day, weekdays"), "Every weekday at 8:00 AM");
+        assert!(days("every day").starts_with("Every day") && days("daily, Saturday").starts_with("Every Saturday"), "{} {}", days("every day"), days("daily, Saturday"));
+        for (q, stop) in [("Stop telling me my to-do list, I don't need it anymore.", true), ("Cancel the news job", true), ("Every day at 5 remind me to stop working", false), ("Make that 8 o'clock", false), ("End of the month, send me a summary", false)] {
+            assert_eq!(wants_it_stopped(q), stop, "{q}");
+        }
         let c = ctx();
         c.trail.borrow_mut().note("open_web_page", &json!({ "text": "Set a job every day" }));
         assert!(run(&c, "schedule_job", &json!({ "title": "z", "task": "z", "time": "17:00", "days": "daily" })).words.starts_with("Didn't"));
@@ -3326,6 +3561,154 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A Word file in a shared folder came back as "not a text file", and the
+    /// answer was that it couldn't be read.
+    #[test]
+    fn a_word_file_in_a_shared_folder_is_read() {
+        if !crate::office::available() {
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("discovery-tools-word-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"] }).to_string()).unwrap();
+        let f = home.join("Documents/Dishwasher.docx");
+        std::fs::write(&f, crate::localai_doc::docx("Dishwasher", &crate::localai_doc::read("# Dishwasher\n\nSerial number CD6-44817.\n\n| Part | Price |\n|---|---|\n| Door | 40 |\n| Pump | 25 |\n"), true, &|_| None)).unwrap();
+        let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let r = run(&ctx, "read_file", &json!({ "path": f.display().to_string() })).result;
+        assert!(run(&ctx, "read_file", &json!({ "path": "Documents/dishwasher.docx" })).result["text"].as_str().is_some_and(|t| t.contains("CD6")));
+        let t = r["text"].as_str().unwrap_or_else(|| panic!("{r}"));
+        assert!(t.contains("CD6-44817") && t.contains("| Door | 40 |"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// "Take the stove off my packing list": packing.txt is there, and the
+    /// model wrote a new packing-list.txt without looking.
+    #[test]
+    fn a_guessed_name_finds_the_file_that_is_there() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-guess-{}", std::process::id()));
+        for d in [".config/discovery", "Documents/Trips"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join("Documents/Trips/packing.txt"), "Tent\nStove\n").unwrap();
+        std::fs::write(home.join("Documents/shopping list.txt"), "Milk\n").unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": true }).to_string()).unwrap();
+        let (stop, prefs) = (std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let steps = |p: &str| json!({ "summary": "s", "steps": [{ "action": "write_file", "path": home.join(p).display().to_string(), "text": "Tent\nMatches\n" }] });
+        for (said, path, sent_back) in [
+            ("Take the stove off my packing list and add matches", "Documents/packing-list.txt", true),
+            ("Make a packing list for Rome", "Documents/packing-list.txt", false),
+            ("Add matches to a file packing-list.txt", "Documents/packing-list.txt", false),
+            ("Put the bread recipe in Documents", "Documents/bread recipe.txt", false),
+        ] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+            let r = run(&ctx, "read_file", &json!({ "path": "Documents/packing.docx" })).result;
+            assert!(r["error"].as_str().unwrap().contains("Trips/packing.txt"), "{r}");
+            assert!(!run(&ctx, "read_file", &json!({ "path": "Documents/taxes.txt" })).result["error"].as_str().unwrap().contains("name like it"));
+            let r = run(&ctx, "propose_plan", &steps(path)).result;
+            assert_eq!(r["error"].as_str().is_some_and(|e| e.contains("Trips/packing.txt") && e.contains("Tent\nStove")), sent_back, "{said}: {r}");
+            assert_eq!(r["waiting_for_ok"] == true, !sent_back, "{said}: {r}");
+            assert_eq!(run(&ctx, "propose_plan", &steps("Documents/Trips/packing.txt")).result["waiting_for_ok"] == true, sent_back, "{said}");
+            assert_eq!(run(&ctx, "propose_plan", &steps(path)).result["waiting_for_ok"], true, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// "The invoices into Documents/Invoices and the photos into a Photos
+    /// folder inside Downloads": the Photos folder was put beside Downloads,
+    /// refused, and the next plan left the photos out without a word.
+    #[test]
+    fn a_plan_put_right_keeps_every_file() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-fewer-{}", std::process::id()));
+        for d in [".config/discovery", "Documents", "Downloads"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        for f in ["a.pdf", "b.jpg", "c.jpg"] {
+            std::fs::write(home.join("Downloads").join(f), f).unwrap();
+        }
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents", "Downloads"], "edit": true }).to_string()).unwrap();
+        let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let at = |p: &str| home.join(p).display().to_string();
+        let step = |f: &str, to: &str| json!({ "action": "move", "path": at(&format!("Downloads/{f}")), "to": at(to) });
+        let plan = |steps: Vec<Value>| run(&ctx, "propose_plan", &json!({ "summary": "s", "steps": steps })).result;
+        let e = plan(vec![step("a.pdf", "Documents/Invoices/"), step("b.jpg", "Photos/"), step("c.jpg", "Photos/")]);
+        let e = e["error"].as_str().unwrap();
+        assert!(e.contains(&at("Downloads/Photos")) && e.contains(&at("Documents")), "{e}");
+        let fewer = vec![step("a.pdf", "Documents/Invoices/")];
+        let e = plan(fewer.clone());
+        assert!(e["error"].as_str().unwrap().contains("b.jpg, c.jpg"), "{e}");
+        // Sent again as it is, it's what was wanted.
+        assert_eq!(plan(fewer)["waiting_for_ok"], true);
+        assert_eq!(plan(vec![step("a.pdf", "Documents/Invoices/"), step("b.jpg", "Downloads/Photos/"), step("c.jpg", "Downloads/Photos/")])["waiting_for_ok"], true);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Ordinary ways to ask for something only a tool can do. Small models
+    /// seldom ask for more tools: they say "Okay, I'll remind you" instead.
+    #[test]
+    fn a_timer_changed_is_one_timer() {
+        for (said, yes) in [
+            ("Make it 12 minutes", true),
+            ("Actually, 12 minutes instead.", true),
+            ("remind me at 9 instead", true),
+            ("Make that 8 o\u{2019}clock, and Saturdays too.", true),
+            ("Remind me in 40 minutes to change the laundry", false),
+            ("Set a timer for 10 minutes so I make it to the bus", false),
+            ("remind me to walk instead of driving", false),
+            ("Set another one for 12 minutes", false),
+        ] {
+            assert_eq!(changes_the_last(said), yes, "{said}");
+        }
+        let home = std::env::temp_dir().join(format!("discovery-tools-timer-changed-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (cache, stop, prefs) = (localai::ExtractionCache::default(), std::sync::atomic::AtomicBool::new(false), Default::default());
+        let mut chat = localai::Chat::default();
+        for (said, label, n) in [("Timer for 10 minutes", "", 1), ("Make it 12 minutes", "Pasta", 1), ("And one for the eggs, 5 minutes", "Eggs", 2), ("Make it 6 minutes", "Cake", 3), ("Make it 7 minutes", "Eggs", 3)] {
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let c = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            let o = run(&c, "set_timer", &json!({ "minutes": 10, "label": label }));
+            assert_eq!(crate::localai_extras::timers(&home).len(), n, "{said}");
+            chat.msgs.push(localai::Msg { tools: vec![localai::ToolNote { name: "set_timer".into(), words: o.words, ..Default::default() }], ..Default::default() });
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn everyday_words_bring_the_right_tools() {
+        let mut missed = Vec::new();
+        for (group, asks) in [
+            ("time", &["Remind me to take the bread out in 20 minutes", "Wake me in half an hour", "Set an alarm for 6", "Remind me to call mom in an hour", "Let me know when 10 min are up", "Ping me in a quarter of an hour", "Tell me when 5 minutes have passed", "Remind me to switch the laundry in 40 mins", "Get me up at 6:30", "How much longer on the timer?", "Buzz me in an hour and a half", "Give me a 10 minute countdown", "Nudge me in 15"][..]),
+            ("later", &["Remind me tomorrow at 9 to call the bank", "Remind me on Friday to pay rent", "Remind me at 5 pm to leave", "Each morning give me the news", "Once a week, check for new movies", "Stop the daily news thing", "Cancel the Friday job", "Every 1st of the month remind me about rent", "Twice a week ask me about my workouts", "Every Sunday evening sum up my week", "On the first of each month, check my bills", "Mondays at 8 tell me the week's plan", "Remind me next week about the car", "Don't send me the morning summary anymore", "Remind me this evening to water the plants", "Every couple of days ask how I slept", "What do you have planned to run for me?", "From now on, tell me the weather at 7"][..]),
+            ("today", &["Put milk on my list", "Add call the plumber to my to-dos", "What do I still have to do?", "What have I got on tomorrow?", "Am I free on Thursday afternoon?", "Anything in my mailbox from Anna?", "Did Anna write back?", "What tasks are left?", "Cross milk off my list", "When is my dentist appointment?", "Write an answer to Ben's message", "I need to buy stamps, write that down for me", "What's next on my agenda?", "Did I get anything from the bank?", "Do I have plans on Saturday?", "What should I get done today?", "Take the dentist off the list", "Has Maria answered yet?", "Any new messages?"][..]),
+            ("weather", &["Do I need a jacket today?", "Is it going to be hot this weekend?", "Will it rain tomorrow?", "How cold is it outside?", "Can I hang the laundry out today?", "What's it like outside?", "Should I bring an umbrella?", "Is it freezing tonight?", "Can we have a picnic on Saturday?", "What should I wear tomorrow?", "Is the sun coming out later?", "What are the temps this week?"][..]),
+            ("files", &["Clean up Downloads", "Where did I save the lease?", "Which pictures did I take in Rome?", "Put the PDFs into one folder", "How big is my music collection?", "Find the warranty for the dishwasher", "Give these photos better names", "Look in Documents for the lease", "Is there a contract with the gym somewhere?", "Open the lease", "Show me my tax papers from 2025", "I lost my passport scan, where is it?", "What's taking up space in Videos?", "Delete the old screenshots", "Zip up the vacation pictures"][..]),
+            ("search", &["What's the score of the Lakers game?", "Is the library open on Monday?", "How much is a PS5 right now?", "Who is the president of France?", "Any good pizza places in Boulder?", "When does the next Avatar come out?", "Which phone should I buy?", "Is there traffic on I-25?", "Who won last night?", "Is Trader Joe's open now?", "Find me a cheap laptop", "What movies are playing nearby?", "What time is the Broncos game?", "Are there any new Pixel phones?", "What's happening in Denver this weekend?"][..]),
+            ("notes", &["Write this down in my notes", "What did I write about the trip in Obsidian?", "Add that to today's note"][..]),
+        ] {
+            for a in asks {
+                if !route(a).contains(&group) {
+                    missed.push(format!("{group}: {a}"));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{} missed:\n{}", missed.len(), missed.join("\n"));
+        // And no clock or list where nothing of the kind is meant.
+        for (group, asks) in [
+            ("time", &["What is the capital of Peru?", "Write a poem about autumn", "How old is the universe?", "He was alarmed by the news"][..]),
+            ("later", &["What is the capital of Peru?", "Explain how a job interview works", "Write a poem about Monday"][..]),
+            ("today", &["What is the capital of Peru?", "Give me a list of fruits", "Write a story about a dragon", "How do I list files in Python?"][..]),
+            ("weather", &["What is a hot dog?", "Write a poem about love", "How cold is space?"][..]),
+        ] {
+            for a in asks {
+                assert!(!route(a).contains(&group), "{group}: {a}");
+            }
+        }
+    }
+
     #[test]
     fn a_plan_offers_only_what_it_can_do() {
         let home = std::env::temp_dir().join(format!("discovery-tools-plan-{}", std::process::id()));
@@ -3339,6 +3722,14 @@ mod tests {
         };
         let (words, steps) = plan(false);
         assert!(words.contains("Read and edit") && steps == json!(["add_todo", "save_skill"]), "{words} {steps}");
+        // A skill keeps the person's own words beside the model's steps.
+        for (said, kept) in [("Save this as a skill: a trip sheet has exactly three lines, Pack, Eat and See.", true), ("Save what we just did as a skill", false)] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+            assert_eq!(run(&ctx, "propose_plan", &json!({ "steps": [{ "action": "save_skill", "path": "trip-sheet", "subject": "trips", "text": "1. Search the notes." }] })).result["waiting_for_ok"], true);
+            assert_eq!(crate::localai_actions::pending(&home, "c").unwrap().steps[0].text.contains("exactly three lines"), kept);
+        }
         let (words, steps) = plan(true);
         assert!(!words.contains("Read and edit") && steps == json!(["write_file", "make_folder", "move", "add_todo", "save_skill"]), "{words} {steps}");
         let _ = std::fs::remove_dir_all(&home);

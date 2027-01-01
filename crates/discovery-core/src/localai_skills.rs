@@ -154,6 +154,13 @@ pub fn find(home: &Path, name: &str) -> Option<Skill> {
     all(home).into_iter().find(|s| s.name == n)
 }
 
+/// The person's own skill of this name. Its folder may be called otherwise:
+/// one put there by hand, or whose name was changed in its file.
+pub fn own(home: &Path, name: &str) -> Option<Skill> {
+    let n = tidy_name(name);
+    read_dir(&own_dir(home), false).into_iter().find(|s| s.name == n)
+}
+
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
@@ -244,6 +251,12 @@ pub fn file_text(name: &str, description: &str, body: &str) -> String {
 /// Save one of the person's own skills (new, or a change to one). A
 /// built-in skill saved under its own name becomes their copy, which wins.
 pub fn save(home: &Path, name: &str, description: &str, body: &str) -> Result<Skill, String> {
+    save_as(home, "", name, description, body)
+}
+
+/// The same for a skill that was called `was`: it stays in its folder, with
+/// the files that came with it.
+pub fn save_as(home: &Path, was: &str, name: &str, description: &str, body: &str) -> Result<Skill, String> {
     let n = tidy_name(name);
     if n.is_empty() {
         return Err("Give the skill a short name.".into());
@@ -254,10 +267,22 @@ pub fn save(home: &Path, name: &str, description: &str, body: &str) -> Result<Sk
     if body.trim().is_empty() {
         return Err("Write the skill's steps.".into());
     }
-    let d = own_dir(home).join(&n);
+    let (old, there) = (own(home, was), own(home, &n));
+    if old.is_some() && there.as_ref().is_some_and(|k| k.name != tidy_name(was)) {
+        return Err(format!("You already have a skill called {}.", title(&n)));
+    }
+    let to = own_dir(home).join(&n);
+    let d = old.or(there).map(|k| k.dir).unwrap_or_else(|| {
+        // Another skill may live in a folder of this name.
+        (2..100).map(|i| own_dir(home).join(format!("{n}-{i}"))).fold(to.clone(), |d, next| if d.join("SKILL.md").exists() { next } else { d })
+    });
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     util::write_atomic(&d.join("SKILL.md"), file_text(&n, description, body).as_bytes(), 0o600).map_err(|e| e.to_string())?;
-    find(home, &n).filter(|k| !k.builtin).ok_or_else(|| "The skill was saved but couldn't be read back.".to_string())
+    // The folder takes the new name too; when it can't, the file's name counts.
+    if d != to && !to.exists() {
+        let _ = fs::rename(&d, &to);
+    }
+    own(home, &n).ok_or_else(|| "The skill was saved but couldn't be read back.".to_string())
 }
 
 /// Add a skill folder from elsewhere (with a SKILL.md), copied in whole.
@@ -306,12 +331,10 @@ fn copy_tree(from: &Path, to: &Path, depth: u8) -> Result<(), String> {
 /// Remove one of the person's own skills. A built-in one can only be
 /// switched off; removing their copy of one brings the original back.
 pub fn remove(home: &Path, name: &str) -> Result<(), String> {
-    let n = tidy_name(name);
-    let d = own_dir(home).join(&n);
-    if n.is_empty() || !d.join("SKILL.md").is_file() {
+    let Some(k) = own(home, name) else {
         return Err("Only your own skills can be removed; switch this one off instead.".into());
-    }
-    fs::remove_dir_all(&d).map_err(|e| e.to_string())
+    };
+    fs::remove_dir_all(&k.dir).map_err(|e| e.to_string())
 }
 
 /// Is there a built-in skill under this name (so removing the person's copy brings it back)?
@@ -432,6 +455,21 @@ pub fn read_draft(text: &str) -> Option<Draft> {
     (!tidy_name(&d.name).is_empty() && !d.when.is_empty() && !d.steps.is_empty()).then_some(d)
 }
 
+/// The file dropped this time is another one next time: small models write
+/// its name into the steps all the same.
+fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
+    let mut names: Vec<&str> = job_of(chat).iter().filter(|m| m.user).flat_map(|m| m.attachments.iter().map(|a| a.name.as_str())).filter(|n| n.contains('.')).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in names {
+        for t in [&mut d.name, &mut d.when, &mut d.steps] {
+            for (open, close) in [("`", "`"), ("\"", "\""), ("\u{201c}", "\u{201d}"), ("[", "]"), ("", "")] {
+                *t = t.replace(&format!("{open}{n}{close}"), "the file");
+            }
+        }
+    }
+    d
+}
+
 /// Write down how the chat's last job was done. Asked for by the person;
 /// takes one answer from the model.
 pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &std::sync::atomic::AtomicBool) -> Result<Draft, String> {
@@ -443,7 +481,7 @@ pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &s
         match localai::one_answer(home, model, &ask, stop) {
             Ok(t) => {
                 if let Some(d) = read_draft(&t) {
-                    return Ok(d);
+                    return Ok(for_any_file(d, chat));
                 }
                 why = "It couldn't be put into steps. Try again, or write it yourself in Settings \u{203a} Skills.".into();
             }
@@ -489,6 +527,23 @@ mod tests {
         assert!(read_file(&k, "../weekly-review/SKILL.md").is_err());
         assert!(read_file(&k, "/etc/hostname").is_err());
         assert!(add_folder(&h, &src).unwrap_err().contains("already have"));
+        // A new name keeps its files (they were deleted with the old folder),
+        // and never takes another skill's place.
+        assert!(save_as(&h, "plain-letter", "Weekly review", "x", "y").unwrap_err().contains("already have"));
+        let k = save_as(&h, "plain-letter", "Hard letters", "Explain a letter.", "See reference/words.md").unwrap();
+        assert_eq!(read_file(&k, "reference/words.md").unwrap(), "arrears = money owed");
+        assert!(find(&h, "plain-letter").is_none() && own_dir(&h).join("hard-letters").is_dir());
+        let k = save_as(&h, "hard-letters", "Plain letter", &k.description, &k.body).unwrap();
+        assert_eq!(extra_files(&k).len(), 1);
+        // One put there by hand, in a folder with another name: changed where
+        // it is, and removed like any other.
+        let by_hand = own_dir(&h).join("My Things");
+        fs::create_dir_all(&by_hand).unwrap();
+        fs::write(by_hand.join("SKILL.md"), "---\nname: tea\ndescription: When I ask for tea.\n---\nBoil it.").unwrap();
+        save(&h, "tea", "When I ask for tea.", "Warm the pot.").unwrap();
+        assert_eq!(all(&h).iter().filter(|k| k.name == "tea").map(|k| k.body.as_str()).collect::<Vec<_>>(), ["Warm the pot."]);
+        remove(&h, "tea").unwrap();
+        assert!(find(&h, "tea").is_none() && !by_hand.exists());
         // Switched off, it isn't offered.
         let mut p = localai::Prefs::default();
         p.skills_off.push("plain-letter".into());
@@ -544,6 +599,9 @@ mod tests {
         assert_eq!(d.steps, "1. Find both bills.\n2. Note: the total is on page 2.\n   - Skip the ads.");
         let d = read_draft("```\n**Name:** \"Compare bills\"\n**When:** When bills differ\n**Steps:**\n1. Read them\n```").unwrap();
         assert_eq!((d.name.as_str(), d.when.as_str(), d.steps.as_str()), ("Compare bills", "When bills differ", "1. Read them"));
+        let chat = localai::Chat { msgs: vec![localai::Msg { user: true, attachments: vec![localai::Attachment { name: "october.csv".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        let any = for_any_file(Draft { name: "Sum".into(), when: "When a file comes".into(), steps: "1. Read `october.csv`.\n2. Say the total of october.csv.".into() }, &chat);
+        assert_eq!(any.steps, "1. Read the file.\n2. Say the total of the file.");
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);

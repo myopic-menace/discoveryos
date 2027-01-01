@@ -189,12 +189,15 @@ fn convert_with(apps: &[App], src: &Path, to: &str, limit: Duration) -> Result<M
     let input = work.join(format!("in.{ext}"));
     let out_ext = to.split(':').next().unwrap_or(to);
     let want = work.join("out").join(format!("in.{out_ext}"));
+    // With every sheet asked for, each becomes "in-NAME.csv".
+    let first = |want: &Path| if want.exists() || out_ext != "csv" { want.to_path_buf() } else { sheet_files(&work.join("out")).into_iter().next().unwrap_or_else(|| want.to_path_buf()) };
     let mut made = None;
     if fs::copy(src, &input).is_ok() {
         for app in apps {
             let done = finished(command(app, &work, to, &input), limit);
-            if done && fs::metadata(&want).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
-                made = Some(want.clone());
+            let want = first(&want);
+            if done && fs::metadata(&want).map(|m| m.is_file() && (m.len() > 0 || out_ext == "csv")).unwrap_or(false) {
+                made = Some(want);
                 break;
             }
             let _ = fs::remove_file(&want);
@@ -231,7 +234,7 @@ pub fn text(src: &Path) -> Option<String> {
     // Without the mark LibreOffice puts at the start of UTF-8 text.
     let read = |m: Made| fs::read(&m.file).ok().map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string());
     match ext.as_str() {
-        "xlsx" | "xls" | "ods" => convert(src, &format!("csv:{CSV}:44,34,76")).ok().and_then(read),
+        "xlsx" | "xls" | "ods" => convert(src, &format!("csv:{CSV}:44,34,76,1,,0,false,true,false,false,false,-1")).ok().and_then(|m| sheets(&m)),
         // Slides have no text export: by way of a PDF.
         "pptx" | "ppt" | "odp" => {
             if !util::have("pdftotext") {
@@ -241,14 +244,187 @@ pub fn text(src: &Path) -> Option<String> {
             let o = Command::new("pdftotext").args(["-layout", "-q"]).arg(&m.file).arg("-").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
             o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
         }
-        _ => convert(src, "txt:Text (encoded):UTF8").ok().and_then(read),
+        // By way of a page, which still has its tables and headings: as plain
+        // text every cell comes on a line of its own, and an empty one leaves
+        // nothing behind, so what stood under "Paid out" can't be told.
+        _ => convert(src, "html:HTML (StarWriter)").ok().and_then(read).map(|h| page_text(&h)).filter(|t| !t.trim().is_empty()).or_else(|| convert(src, "txt:Text (encoded):UTF8").ok().and_then(read)),
     }
     .filter(|t| !t.trim().is_empty())
+}
+
+/// The sheets of a converted workbook, in the order they were written.
+fn sheet_files(out: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(out).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "csv")).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    v.sort();
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// The line over each sheet of a workbook that has several.
+pub const SHEET: &str = "Sheet: ";
+
+/// A workbook as text: its one sheet with something on it, or all of them
+/// under their names.
+fn sheets(m: &Made) -> Option<String> {
+    let all: Vec<(String, String)> = sheet_files(m.file.parent()?).iter().filter_map(|f| {
+        let t = String::from_utf8_lossy(&fs::read(f).ok()?).trim_start_matches('\u{feff}').to_string();
+        let name = f.file_stem()?.to_string_lossy().trim_start_matches("in-").to_string();
+        t.chars().any(|c| c.is_alphanumeric()).then_some((name, t))
+    }).collect();
+    Some(match &all[..] {
+        [] => return None,
+        [one] => one.1.clone(),
+        more => more.iter().map(|(n, t)| format!("{SHEET}{n}\n{}\n", t.trim_end())).collect::<Vec<_>>().join("\n"),
+    })
+}
+
+/// A cell with more than this in it is there for the looks of the page, not
+/// for a table: what is in it is read as it stands.
+const CELL: usize = 400;
+
+/// The words of a page the office app wrote: headings with #, lists with -,
+/// and each row of a table on a line of its own, "| a | b |".
+fn page_text(html: &str) -> String {
+    let at = html.to_ascii_lowercase().find("<body").unwrap_or(0);
+    let mut rest = &html[at..];
+    let mut out: Vec<String> = vec![String::new()];
+    // For each table that is open: its rows so far.
+    let mut tables: Vec<Vec<Vec<String>>> = Vec::new();
+    // Where the text goes: the page, or the cell of the innermost table.
+    fn put<'a>(out: &'a mut Vec<String>, tables: &'a mut [Vec<Vec<String>>]) -> &'a mut String {
+        match tables.last_mut().and_then(|t| t.last_mut()).and_then(|r| r.last_mut()) {
+            Some(c) => c,
+            None => out.last_mut().expect("never empty"),
+        }
+    }
+    // Numbered lists that are open: how far each has come (None: dots).
+    let mut lists: Vec<Option<usize>> = Vec::new();
+    let mut owed = 0;
+    while !rest.is_empty() {
+        let lt = rest.find('<').unwrap_or(rest.len());
+        let words = crate::library::decode(&rest[..lt]);
+        let to = put(&mut out, &mut tables);
+        for (n, w) in words.split(|c: char| c.is_ascii_whitespace()).enumerate() {
+            if n > 0 && !to.is_empty() && !to.ends_with([' ', '\n']) {
+                to.push(' ');
+            }
+            to.push_str(w);
+        }
+        rest = &rest[lt..];
+        let Some(gt) = rest.find('>') else { break };
+        let tag = rest[1..gt].to_ascii_lowercase();
+        rest = &rest[gt + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        match (name.as_str(), closing) {
+            ("style" | "script", false) => {
+                let end = rest.to_ascii_lowercase().find(&format!("</{name}")).unwrap_or(rest.len());
+                rest = &rest[end..];
+            }
+            ("table", false) => tables.push(Vec::new()),
+            ("tr", false) => {
+                owed = 0;
+                if let Some(t) = tables.last_mut() {
+                    t.push(Vec::new());
+                }
+            }
+            ("td" | "th", false) => {
+                if let Some(r) = tables.last_mut().and_then(|t| t.last_mut()) {
+                    // One that goes over several columns leaves the next ones in their places.
+                    r.extend(std::iter::repeat_n(String::new(), owed + 1));
+                    owed = tag.split("colspan=\"").nth(1).and_then(|n| n.split('"').next()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 50) - 1;
+                }
+            }
+            ("table", true) => {
+                if let Some(t) = tables.pop() {
+                    let text = rows_text(t);
+                    let to = put(&mut out, &mut tables);
+                    to.push('\n');
+                    to.push_str(&text);
+                    to.push('\n');
+                }
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
+                let n = name[1..].parse().unwrap_or(2);
+                let to = put(&mut out, &mut tables);
+                to.push_str(&format!("\n\n{} ", "#".repeat(n)));
+            }
+            ("ol", false) => {
+                // A list that goes on after something in between keeps counting.
+                let from = tag.split("start=\"").nth(1).and_then(|n| n.split('"').next()?.parse::<usize>().ok()).unwrap_or(1);
+                lists.push(Some(from.clamp(1, 1_000_000) - 1));
+            }
+            ("ul", false) => lists.push(None),
+            ("ol" | "ul", true) => {
+                lists.pop();
+            }
+            ("li", false) => {
+                let deep = lists.len().saturating_sub(1);
+                let mark = match lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{n}. ")
+                    }
+                    _ => "- ".into(),
+                };
+                let to = put(&mut out, &mut tables);
+                let gone = to.trim_end_matches([' ', '\n']).len();
+                to.truncate(gone);
+                to.push_str(&format!("\n{}{mark}", "  ".repeat(deep)));
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div", true) | ("br" | "hr", _) => put(&mut out, &mut tables).push('\n'),
+            _ => {}
+        }
+    }
+    // A table that never closed.
+    while let Some(t) = tables.pop() {
+        let text = rows_text(t);
+        put(&mut out, &mut tables).push_str(&format!("\n{text}\n"));
+    }
+    let mut text = String::new();
+    let mut empty = 1;
+    for l in out.concat().lines() {
+        let l = l.trim_end();
+        let bare = l.trim();
+        if bare.is_empty() || bare.chars().all(|c| c == '#') || bare == "-" {
+            empty += 1;
+            if empty == 1 {
+                text.push('\n');
+            }
+            continue;
+        }
+        empty = 0;
+        text.push_str(l);
+        text.push('\n');
+    }
+    text.trim().to_string()
+}
+
+fn rows_text(rows: Vec<Vec<String>>) -> String {
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let lay = wide < 2 || rows.iter().flatten().any(|c| c.len() > CELL);
+    rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).map(|r| {
+        if lay {
+            r.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\n")
+        } else {
+            format!("| {} |", r.iter().map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/")).collect::<Vec<_>>().join(" | "))
+        }
+    }).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_keeps_its_tables_and_lists() {
+        let t = page_text("<html><head><style>p { x }</style></head><body lang=\"en\"><h1 class=\"w\" align=\"left\">\nYear   report</h1>\n<p>Costs of\n<b>all</b> kinds, a<br/>\nbreak &amp; more.</p><p><br/></p><p><br/></p><ol>\n\t<li><p>First</p></li>\n\t<li><p>Second</p>\n\t<ul><li><p>inner</p></li></ul></ol>\n<table><col/><tr><th><p>\n Item</p></th><th><p>In</p></th><th><p>Out</p></th></tr><tr><td><p>Water | tap</p></td><td><p><br/></p></td><td><p>$612</p>\n<p>paid</p></td></tr><tr><td colspan=\"2\"><p>Both</p></td><td><p>9</p></td></tr></table>\n<h2>Notes</h2><p>end</p></body></html>");
+        assert_eq!(t, "# Year report\nCosts of all kinds, a\nbreak & more.\n1. First\n2. Second\n  - inner\n\n| Item | In | Out |\n| Water / tap |  | $612 paid |\n| Both |  | 9 |\n\n## Notes\nend");
+        // A letter laid out with a table is read as a letter.
+        let long = "word ".repeat(100);
+        assert_eq!(page_text(&format!("<body><table><tr><td><p>Ana</p><p>12 Elm St</p></td><td><p>{long}</p></td></tr></table></body>")), format!("Ana\n12 Elm St\n{}", long.trim()));
+        assert_eq!(page_text("<body><table><tr><td>a<table><tr><td>1</td><td>2</td></tr></table></td><td>b"), "| a / 1 / 2 / | b |");
+        assert_eq!(page_text("plain < words"), "plain");
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("discovery-office-{tag}-{}", std::process::id()));
@@ -377,7 +553,7 @@ printf 'made from %s' "$(cat "$last")" > "$out/in.$to""#;
         // The whole way, as Local AI reads a dropped file (needs HOME, as in a session).
         if home().is_some() {
             assert!(text(&sheet).is_some_and(|t| t.starts_with("item,price")));
-            assert!(text(&d.join("Letter.docx")).is_some_and(|t| t.starts_with("Dear Zoë")));
+            assert!(text(&d.join("Letter.docx")).is_some_and(|t| t.trim_start_matches("# ").starts_with("Dear Zoë")));
         }
         let _ = fs::remove_dir_all(&d);
     }

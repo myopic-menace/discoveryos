@@ -454,6 +454,8 @@ pub fn remove_picture_model(home: &Path, key: &str) {
     for (_, p) in &m.files {
         if !keep.contains(&keep_name(p)) {
             let _ = fs::remove_file(dir(home, "pictures").join(keep_name(p)));
+            // And what came of it, if it was paused.
+            let _ = fs::remove_file(root(home).join(".parts").join(piece(p)));
         }
     }
     let mut prefs = crate::localai::load_prefs(home);
@@ -674,6 +676,15 @@ fn part_name(p: &Part) -> String {
     p.url.rsplit('/').next().unwrap_or("part").to_string()
 }
 
+/// What it is called while it comes. Many picture models call their file
+/// "model.safetensors": one that was paused must not be gone on with as another.
+fn piece(p: &Part) -> String {
+    match p.unpack {
+        Unpack::Keep(n) if n.starts_with("own-") => n.to_string(),
+        _ => part_name(p),
+    }
+}
+
 /// The same file from another official place. Maven Central turns people away
 /// for some minutes after many files; Google keeps a copy of all of it.
 fn mirror(url: &str) -> Option<String> {
@@ -703,7 +714,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     // What is here already needs none: a 46 MB piece was turned away for
     // want of room for all the gigabytes that were there.
     let need = a.parts.iter().map(|p| {
-        let left = p.bytes - fs::metadata(parts_dir.join(part_name(p))).map(|m| m.len().min(p.bytes)).unwrap_or(0);
+        let left = p.bytes - fs::metadata(parts_dir.join(piece(p))).map(|m| m.len().min(p.bytes)).unwrap_or(0);
         match &p.unpack {
             Unpack::Keep(n) if fs::metadata(d.join(n)).is_ok_and(|m| m.len() == p.bytes) => 0,
             Unpack::Keep(_) => left,
@@ -722,7 +733,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     }
     let mut before = 0u64;
     for p in &a.parts {
-        let file = parts_dir.join(part_name(p));
+        let file = parts_dir.join(piece(p));
         let done_already = match &p.unpack {
             Unpack::Keep(n) => {
                 let kept = d.join(n);
@@ -965,19 +976,19 @@ pub fn remove(home: &Path, key: &str) {
         let _ = fs::remove_dir_all(&d);
     }
     for p in &a.parts {
-        let _ = fs::remove_file(root(home).join(".parts").join(part_name(p)));
+        let _ = fs::remove_file(root(home).join(".parts").join(piece(p)));
     }
     let _ = fs::remove_dir_all(gone);
 }
 
 /// How much of a paused download waits to be gone on with.
 pub fn waiting(home: &Path, a: &Addon) -> u64 {
-    a.parts.iter().filter_map(|p| fs::metadata(root(home).join(".parts").join(part_name(p))).ok()).map(|m| m.len()).sum()
+    a.parts.iter().filter_map(|p| fs::metadata(root(home).join(".parts").join(piece(p))).ok()).map(|m| m.len()).sum()
 }
 
 /// Is any of a kit here: unpacked, or a download that was stopped?
 pub fn begun(home: &Path, a: &Addon) -> bool {
-    left(home, a) < a.bytes() || a.parts.iter().any(|p| root(home).join(".parts").join(part_name(p)).exists())
+    left(home, a) < a.bytes() || a.parts.iter().any(|p| root(home).join(".parts").join(piece(p)).exists())
 }
 
 #[cfg(test)]
@@ -1192,6 +1203,39 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&src);
+    }
+
+    /// Two models whose files have one name: the first was paused, and its
+    /// piece was gone on with as the second.
+    #[test]
+    fn a_paused_model_is_not_taken_for_another_of_that_file_name() {
+        let (home, src) = (tmp("same"), tmp("samesrc"));
+        let mut made = Vec::new();
+        for (n, t) in [("one", vec![b'1'; 9000]), ("two", vec![b'2'; 5000])] {
+            fs::create_dir_all(src.join(n)).unwrap();
+            let f = src.join(n).join("model.safetensors");
+            fs::write(&f, &t).unwrap();
+            let sha = sha256(&f).unwrap();
+            made.push(OwnPicture { key: n.into(), name: n.into(), url: format!("file://{}", f.display()), file: format!("own-{}-model.safetensors", &sha[..8]), sha256: sha, bytes: t.len() as u64 });
+        }
+        let mut prefs = crate::localai::load_prefs(&home);
+        prefs.own_pictures = made.clone();
+        crate::localai::save_prefs(&home, &prefs).unwrap();
+        let of = |i: usize| { let m = own_model(&made[i]); Addon { key: "pictures", name: "x", parts: m.files.into_iter().map(|f| f.1).collect(), ..Default::default() } };
+        let (one, two) = (of(0), of(1));
+        let parts = root(&home).join(".parts");
+        fs::create_dir_all(&parts).unwrap();
+        fs::write(parts.join(piece(&one.parts[0])), vec![b'1'; 7000]).unwrap();
+        assert_eq!((waiting(&home, &one), waiting(&home, &two)), (7000, 0));
+        install(&home, &two, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(waiting(&home, &one), 7000);
+        // Not wanted any more: what had come of it goes along.
+        remove_picture_model(&home, "one");
+        assert_eq!(waiting(&home, &one), 0);
+        assert!(dir(&home, "pictures").join(&made[1].file).is_file());
+        for d in [&home, &src] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 
 
