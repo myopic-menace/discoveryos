@@ -450,6 +450,78 @@ fn a_statement_as_a_pdf_adds_up() {
     assert!(by_place("Some words here.\nAnd more, 12.50 in all.\n\n").is_none());
 }
 
+/// The days and the money of a column, written one way, when every cell in it
+/// plainly is one: a bank's list has "03/14/2026" and "-$43.15", or "14.03.2026"
+/// and "-1.043,15".
+fn one_way(rows: &mut [Vec<String>], c: usize) {
+    let full: Vec<String> = rows.iter().filter_map(|r| r.get(c)).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if full.is_empty() {
+        return;
+    }
+    let mut set = |f: &dyn Fn(&str) -> Option<String>| {
+        if full.iter().all(|x| f(x).is_some()) {
+            for x in rows.iter_mut().filter_map(|r| r.get_mut(c)).filter(|x| !x.trim().is_empty()) {
+                *x = f(x.trim()).unwrap_or_default();
+            }
+        }
+    };
+    // "03/14/2026": which comes first shows in a day past the twelfth.
+    let parts = |x: &str| -> Option<(u32, u32, u32)> {
+        let day = x.split(' ').next()?;
+        let p: Vec<&str> = day.split(['/', '.', '-']).collect();
+        let n: Vec<u32> = p.iter().filter_map(|p| p.parse().ok()).collect();
+        (p.len() == 3 && n.len() == 3 && p[2].len() == 4 && p[0].len() <= 2 && p[1].len() <= 2 && (1..=31).contains(&n[0]) && (1..=31).contains(&n[1])).then(|| (n[0], n[1], n[2]))
+    };
+    if let Some(all) = full.iter().map(|x| parts(x)).collect::<Option<Vec<_>>>() {
+        let (day_first, month_first) = (all.iter().any(|d| d.0 > 12), all.iter().any(|d| d.1 > 12));
+        if day_first != month_first {
+            set(&|x| parts(x).map(|(a, b, y)| if day_first { format!("{y}-{b:02}-{a:02}") } else { format!("{y}-{a:02}-{b:02}") }));
+        }
+        return;
+    }
+    if full.iter().all(|x| number(x).is_some()) {
+        return;
+    }
+    let bare = |x: &str| -> Option<(bool, String)> {
+        let x = x.replace(['\u{a0}', '\u{202f}'], " ").replace('\u{2212}', "-");
+        let (x, owed) = match x.strip_prefix('(').and_then(|x| x.strip_suffix(')')) { Some(x) => (x.to_string(), true), None => (x, false) };
+        let low = |c: char| matches!(c, '$' | '\u{20ac}' | '\u{a3}' | ' ');
+        let x = x.trim_matches(low);
+        let (x, minus) = match x.strip_prefix('-').or_else(|| x.strip_suffix('-')) { Some(x) => (x, true), None => (x.strip_prefix('+').unwrap_or(x), false) };
+        let x = x.trim_matches(low);
+        (x.starts_with(|c: char| c.is_ascii_digit()) && x.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))).then(|| (owed || minus, x.to_string()))
+    };
+    let signed = |minus: bool, x: f64| format!("{}{x}", if minus { "-" } else { "" });
+    set(&|x| bare(x).and_then(|(m, x)| Some(signed(m, number(&x)?))));
+    // A comma for the cents, in every cell.
+    set(&|x| {
+        let (m, x) = bare(x)?;
+        let (whole, cents) = x.rsplit_once(',')?;
+        let plain = cents.len() == 2 && !whole.contains(',') && whole.split('.').skip(1).all(|p| p.len() == 3);
+        plain.then(|| format!("{}.{cents}", whole.replace('.', "")).parse().ok()).flatten().map(|x| signed(m, x))
+    });
+}
+
+#[test]
+fn a_banks_own_list_adds_up() {
+    let us = "Date,Description,Amount\n03/14/2026,Grocer,-$43.15\n03/20/2026,Salary,\"$2,315.50\"\n04/02/2026,Grocer,-$10.00\n04/03/2026,Books,-$5.25\n";
+    let s = sums(us, "How much did I spend in March?").unwrap();
+    for w in ["Date in month 03): 2 rows, sum of Amount 2272.35", "Amount below zero: 3 rows, sum -58.4; above zero: 1 rows, sum 2315.5", "2026-04"] {
+        assert!(s.contains(w), "{w} in {s}");
+    }
+    let eu = "Datum;Text;Betrag\n14.03.2026;Markt;-1.043,15\n02.04.2026;Lohn;2.315,50\n03.04.2026;Markt;-10,00\n05.04.2026;Buch;-5,25\n";
+    let s = sums(eu, "").unwrap();
+    assert!(s.contains("Betrag: sum 1257.1") && s.contains("2026-03 -1043.15"), "{s}");
+    // No day past the twelfth: nobody knows which is the month.
+    assert!(!sums("Date,Amount\n03/04/2026,1\n03/05/2026,2\n03/06/2026,3\n03/07/2026,4\n", "").unwrap().contains("month"));
+    let mut odd = vec![vec!["(5.00)".to_string()], vec!["7".into()], vec!["".into()]];
+    one_way(&mut odd, 0);
+    assert_eq!(odd, [["-5"], ["7"], [""]]);
+    let mut words = vec![vec!["3,50".to_string()], vec!["n/a".into()]];
+    one_way(&mut words, 0);
+    assert_eq!(words, [["3,50"], ["n/a"]]);
+}
+
 /// How the sums of just the rows a question is about begin.
 pub const NAMED: &str = "Rows this question names";
 
@@ -465,7 +537,10 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     }
     let is_total = |r: &Vec<String>| r.iter().find(|c| !c.trim().is_empty()).is_some_and(|c| ["total", "sum", "grand total", "subtotal"].contains(&c.trim().trim_end_matches(':').to_lowercase().as_str()));
     let own_total = rows[1..].iter().any(is_total);
-    let rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    let mut rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    for c in 0..names.len() {
+        one_way(&mut rows, c);
+    }
     let n = rows.len();
     if n < 4 || rows.iter().filter(|r| r.len() == names.len()).count() * 10 < n * 9 {
         return None;
@@ -619,8 +694,8 @@ mod tests {
         // Its own total isn't counted twice, and labels aren't added up.
         let s = sums("id;name;price\n1;a;2\n2;b;3\n3;c;4\n4;d;5\nTotal;;14\n", "").unwrap();
         assert!(s.contains("4 rows (without the total") && s.contains("price: sum 14") && !s.contains("id: sum"), "{s}");
-        // Decimal commas, loose text and tiny tables are left alone.
-        assert!(sums("a;b\nx;3,50\ny;4,20\nz;1,00\nw;2,00", "").is_none());
+        // Loose text and tiny tables are left alone.
+        assert!(sums("a;b\nx;3,50\ny;4,2\nz;1,000\nw;2,00", "").is_none());
         assert!(sums("Dear Ana, hello,\nhow are you, and how\nis the cat", "").is_none() && sums("a,b\n1,2", "").is_none() && sums("", "").is_none());
         assert_eq!((number("$1,250.00"), number("12 %"), number("1.234,5"), number("12-3")), (Some(1250.0), Some(12.0), None, None));
         assert!(is_table("Sales.CSV") && !is_table("sales.txt"));

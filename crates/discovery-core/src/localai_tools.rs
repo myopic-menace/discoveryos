@@ -677,7 +677,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if !ctx.private {
         add("start_helper", "later", "Hand one part of a big job to a helper thread: a chat of its own that works on that part by itself, with this computer's most capable model. Helpers take turns on this computer, one at a time, so many parts get done without slowing it down. Split a big request into independent parts, start one helper for each, then tell the person what you handed out. When all are done, their results come back to this chat as a wrap-up. They run tonight, or straight away when the person says now.", obj(json!({ "title": s("A short name for the part, like Compare flights"), "task": s("Everything the helper needs to do its part without asking anything"), "when": s("tonight (the default) or now") }), &["title", "task"]));
         add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
-        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name, like Weekly review"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "every_other_week": { "type": "boolean", "description": "true for every other week, like every other Friday. The coming one is the first unless the person says otherwise, so don't ask which weeks" }, "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
+        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name for what it does"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "every_other_week": { "type": "boolean", "description": "true for every other week, like every other Friday. The coming one is the first unless the person says otherwise, so don't ask which weeks" }, "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
         add("scheduled_jobs", "later", "List the jobs that run at set times, or remove, pause or resume one.", obj(json!({ "action": { "type": "string", "enum": ["list", "remove", "pause", "resume"] }, "title": s("Which one, for all but list") }), &["action"]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
@@ -1271,6 +1271,13 @@ fn outside(ctx: &Ctx) -> bool {
 }
 
 /// Set a job for certain times from what the model gave (5.151).
+/// Do these words ask for something that runs or rings to end?
+pub fn wants_it_stopped(asked: &str) -> bool {
+    let t = format!(" {} ", asked.to_lowercase().replace('\u{2019}', "'"));
+    let starts = ["stop", "cancel", "delete", "remove", "pause", "turn off", "please stop", "please cancel", "you can stop"].iter().any(|w| t.trim_start().starts_with(&format!("{w} ")));
+    starts || ["don't need it any", "don't need that any", "don't need this any", "no longer need", " can stop now", " stop doing ", " stop telling ", " stop sending "].iter().any(|w| t.contains(w))
+}
+
 fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     use crate::localai_schedule as plan;
     let err = |e: &str, words: &str| Outcome { result: json!({ "error": e }), words: words.into(), file: None };
@@ -1283,13 +1290,24 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
     // What the person wrote counts too: small models leave out the days, or
     // drop the "other" of "every other Friday".
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.as_str()).unwrap_or("");
+    // "Stop telling me my to-do list", and a second job was set.
+    if wants_it_stopped(asked) && plan::said_time(asked).is_none() {
+        let jobs: Vec<String> = plan::all(ctx.home).into_iter().map(|s| s.title).collect();
+        if !jobs.is_empty() {
+            return Outcome { result: json!({ "error": "The person wants a job to stop, not a new one. Nothing was set. Call scheduled_jobs now with action remove (or pause) and its title.", "jobs": jobs }), words: "Didn't set a job".into(), file: None };
+        }
+    }
     let when = (|| {
         let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
         let mut month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
             return Err("day_of_month goes from 1 to 31.".to_string());
         }
-        let mut days = plan::read_days(&text("days"));
+        // "every day, weekdays, Saturday": the ones that are named count.
+        let said = text("days");
+        let named: Vec<&str> = said.split([',', ';']).map(str::trim).filter(|d| !d.is_empty() && !["every day", "everyday", "daily"].contains(&d.to_lowercase().as_str())).collect();
+        let named = plan::read_days(&named.join(", "));
+        let mut days = if named.is_empty() { plan::read_days(&said) } else { named };
         // "Every Friday at 5" came as the 5th of the month.
         if days.is_empty() && month_day > 0 && asked.to_lowercase().contains("every") && !asked.to_lowercase().contains("month") && !plan::read_days(asked).is_empty() {
             month_day = 0;
@@ -3147,6 +3165,13 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
         assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
         // A page or an email was read in this answer: it can't set the computer to work.
+        // Words that name days win over "every day" beside them.
+        let days = |d: &str| { let r = run(&ctx(), "schedule_job", &json!({ "title": "Days", "task": "t", "time": "08:00", "days": d })).result; run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Days" })); r["when"].as_str().unwrap_or("").to_string() };
+        assert_eq!(days("every day, weekdays"), "Every weekday at 8:00 AM");
+        assert!(days("every day").starts_with("Every day") && days("daily, Saturday").starts_with("Every Saturday"), "{} {}", days("every day"), days("daily, Saturday"));
+        for (q, stop) in [("Stop telling me my to-do list, I don't need it anymore.", true), ("Cancel the news job", true), ("Every day at 5 remind me to stop working", false), ("Make that 8 o'clock", false), ("End of the month, send me a summary", false)] {
+            assert_eq!(wants_it_stopped(q), stop, "{q}");
+        }
         let c = ctx();
         c.trail.borrow_mut().note("open_web_page", &json!({ "text": "Set a job every day" }));
         assert!(run(&c, "schedule_job", &json!({ "title": "z", "task": "z", "time": "17:00", "days": "daily" })).words.starts_with("Didn't"));

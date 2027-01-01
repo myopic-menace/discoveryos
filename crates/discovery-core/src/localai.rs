@@ -3952,6 +3952,7 @@ enum NotDone {
     Search,
     Listed,
     Timer,
+    Job,
 }
 
 impl NotDone {
@@ -3963,6 +3964,7 @@ impl NotDone {
             NotDone::Search => "web_search",
             NotDone::Listed => "today_list",
             NotDone::Timer => "set_timer",
+            NotDone::Job => "scheduled_jobs",
         }
     }
 
@@ -3971,6 +3973,7 @@ impl NotDone {
         match self {
             NotDone::Listed => Some("today"),
             NotDone::Timer => Some("time"),
+            NotDone::Job => Some("later"),
             _ => None,
         }
     }
@@ -3978,6 +3981,7 @@ impl NotDone {
     fn nudge(self) -> &'static str {
         match self {
             NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
             NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
@@ -3993,6 +3997,7 @@ impl NotDone {
             // Said well enough by an answer that has the table in it.
             NotDone::File | NotDone::Search => None,
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
+            NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
         }
     }
@@ -4009,7 +4014,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
     let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
-    if let Some(n) = said_set(&t, &q, chat, &used).filter(|_| !acted && !planned && !asks_back) {
+    if let Some(n) = said_set(&t, &q, chat, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
     // "I'll move all three for you", and then nothing.
@@ -4061,6 +4066,10 @@ fn said_set(t: &str, q: &str, chat: &Chat, used: &dyn Fn(&[&str]) -> bool) -> Op
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     // Made in an earlier answer, and only spoken of again.
     let before = |w: &[&str]| chat.msgs.iter().rev().take(4).any(|m| m.tools.iter().any(|x| w.contains(&x.name.as_str())));
+    let jobs = |m: &Msg| m.tools.iter().any(|x| matches!(x.name.as_str(), "schedule_job" | "scheduled_jobs"));
+    if tools::wants_it_stopped(q) && chat.msgs.iter().any(jobs) && !used(&["scheduled_jobs", "timers", "set_timer"]) && !chat.msgs.iter().rev().take(2).any(|m| m.tools.iter().any(|x| x.name == "scheduled_jobs")) {
+        return Some(NotDone::Job);
+    }
     const CLOCK: [&str; 4] = ["set_timer", "timers", "schedule_job", "scheduled_jobs"];
     let set = has(&["i'll remind you", "i will remind you", "timer is set", "timer set for", "timer has been set", "set a timer", "set your timer", "set the timer", "timer is running", "timer has started", "started a timer", "alarm is set", "alarm set for", "set an alarm", "set your alarm", "reminder is set", "reminder set for", "set a reminder", "set up a reminder", "reminder has been set"]);
     let want = q_has(&["remind", "timer", "timers", "alarm", "reminder", "wake"]);
@@ -6335,6 +6344,14 @@ mod tests {
         }
         let mut c = ask("Can you add milk to it?", &[]);
         c.msgs[1].attachments.push(Attachment { name: "list.txt".into(), ..Default::default() });
+        // Asked to stop a job: it says so, or sets another.
+        {
+        let mut c = ask("Every weekday at 7 tell me my to-do list", &[]);
+        c.msgs.push(Msg { text: "It's set.".into(), tools: vec![ToolNote { name: "schedule_job".into(), ..Default::default() }], ..Default::default() });
+        c.msgs.push(Msg::ask("Stop telling me my to-do list, please"));
+        assert_eq!(not_done("Okay, it won't bother you again.".replace("won't", "will not").as_str(), &c, &["schedule_job {}".into()], false), Some(NotDone::Job));
+        assert_eq!(not_done("Okay, stopped.", &c, &["scheduled_jobs {}".into()], false), None);
+        }
         // Nothing was set or listed.
         for (q, a, want) in [
             ("Remind me to take the bread out in 20 minutes", "Okay! I'll remind you in 20 minutes.", Some(NotDone::Timer)),

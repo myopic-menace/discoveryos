@@ -270,7 +270,12 @@ pub fn read_days(s: &str) -> Vec<u8> {
         }
     }
     let has = |w: &[&str]| w.iter().any(|x| t.contains(x));
-    if has(&["every day", "everyday", "daily", "all days", "each day", "every morning", "every evening", "every night"]) {
+    if has(&["every day", "everyday", "daily", "all days", "each day"]) {
+        return (0..7).collect();
+    }
+    // "Every morning on weekdays", "every evening, Mondays and Fridays".
+    let some = has(&["weekday", "week day", "workday", "work day", "working day", "weekend"]) || DAYS.iter().any(|d| t.contains(&format!("{}s", d.to_lowercase())));
+    if !some && has(&["every morning", "every evening", "every night"]) {
         return (0..7).collect();
     }
     let mut out: Vec<u8> = Vec::new();
@@ -743,11 +748,11 @@ pub fn finished(home: &Path, j: &extras::Job, answer: Option<&Msg>, error: Optio
 /// The note under the question, so the answer knows which time it is for.
 pub fn note(j: &extras::Job, now: i64) -> String {
     if j.slot == 0 {
-        return "(A scheduled job, started by hand. Do it fully without asking anything.)".into();
+        return "(A scheduled job, started by hand. Do it once now, fully, without asking anything. When it runs is taken care of.)".into();
     }
     let at = util::fmt_time(j.slot, "%A %-d %B, %-I:%M %p", true);
     let late = if now - j.slot > 3600 { " It is done later because the computer was off or busy then." } else { "" };
-    format!("(A scheduled job, for {at}.{late} Do it fully without asking anything.)")
+    format!("(A scheduled job, for {at}.{late} Do it once now, fully, without asking anything. When it runs is taken care of.)")
 }
 
 /// What stands in the chat as asked.
@@ -818,6 +823,7 @@ mod tests {
         assert_eq!(read_days("weekdays"), [0, 1, 2, 3, 4]);
         assert_eq!(read_days("weekends"), [5, 6]);
         assert_eq!(read_days("daily").len(), 7);
+        assert_eq!((read_days("every morning").len(), read_days("Every morning on weekdays"), read_days("every evening, Mondays and Fridays")), (7, vec![0, 1, 2, 3, 4], vec![0, 4]));
         assert!(read_days("every month").is_empty() && read_days("every two hours").is_empty() && read_days("s").is_empty());
     }
 
