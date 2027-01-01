@@ -470,6 +470,20 @@ fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
     d
 }
 
+/// The same words next time are for this skill, whatever the model made of
+/// them: "when asked to summarize spending from a CSV file" wasn't known
+/// again in "Sum up my spending from this file".
+fn with_their_words(mut d: Draft, chat: &localai::Chat) -> Draft {
+    let first = job_of(chat).iter().find(|m| m.user).map(|m| m.text.trim()).unwrap_or("");
+    let line = format!(" For example: \u{201c}{first}\u{201d}");
+    // Names, numbers and long stories are of that day.
+    let plain = (8..=90).contains(&first.chars().count()) && !first.contains(|c: char| c.is_ascii_digit() || matches!(c, '\n' | '/' | '@' | '"')) && !first.split_whitespace().skip(1).any(|w| w != "I" && !w.starts_with("I'") && !w.starts_with("I\u{2019}") && w.starts_with(char::is_uppercase));
+    if plain && !d.when.contains(first) && d.when.chars().count() + line.chars().count() <= LINE {
+        d.when.push_str(&line);
+    }
+    d
+}
+
 /// Write down how the chat's last job was done. Asked for by the person;
 /// takes one answer from the model.
 pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &std::sync::atomic::AtomicBool) -> Result<Draft, String> {
@@ -481,7 +495,7 @@ pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &s
         match localai::one_answer(home, model, &ask, stop) {
             Ok(t) => {
                 if let Some(d) = read_draft(&t) {
-                    return Ok(for_any_file(d, chat));
+                    return Ok(with_their_words(for_any_file(d, chat), chat));
                 }
                 why = "It couldn't be put into steps. Try again, or write it yourself in Settings \u{203a} Skills.".into();
             }
@@ -602,6 +616,11 @@ mod tests {
         let chat = localai::Chat { msgs: vec![localai::Msg { user: true, attachments: vec![localai::Attachment { name: "october.csv".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
         let any = for_any_file(Draft { name: "Sum".into(), when: "When a file comes".into(), steps: "1. Read `october.csv`.\n2. Say the total of october.csv.".into() }, &chat);
         assert_eq!(any.steps, "1. Read the file.\n2. Say the total of the file.");
+        for (said, kept) in [("Sum up my spending from this file.", true), ("Write to Sam Miller about the rent", false), ("Sum up the 312 dollars", false)] {
+            let chat = localai::Chat { msgs: vec![localai::Msg { user: true, text: said.into(), ..Default::default() }], ..Default::default() };
+            let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
+            assert_eq!(d.when.contains(said), kept, "{said}");
+        }
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);
