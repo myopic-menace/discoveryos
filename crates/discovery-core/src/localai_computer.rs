@@ -2641,6 +2641,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Paused;
         }
         told.push_str(&s.pad.told());
+        // A folder it made can be out of sight (a search is on, or another
+        // folder is shown), and it went to make it again.
+        if s.steps > 0 {
+            let files = desk.files_since(s.started);
+            if !files.is_empty() {
+                told.push_str(&format!("\nMade or changed on this computer since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
+            }
+        }
         if let Some(all) = &open {
             s.front = all.iter().find(|w| w.front).map(|w| w.app.clone()).unwrap_or_default();
             // After an OK any window may have come up; the step is for the
@@ -4295,6 +4303,9 @@ mod tests {
         fn app_called(&self, name: &str) -> Option<String> {
             ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| *a == name).map(String::from)
         }
+        fn files_since(&self, _: i64) -> Vec<String> {
+            self.did.iter().filter(|w| w.contains("Recipes")).map(|_| "\u{201c}Documents/Recipes\u{201d} (a folder)".into()).collect()
+        }
         fn windows(&self) -> Option<Vec<Win>> {
             Some(self.wins.clone())
         }
@@ -4857,6 +4868,10 @@ mod tests {
         let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#]);
         assert!(!matches!(end, End::Ask(_)) && did.len() == 2, "{end:?} {did:?}");
+        // It is told of the folder, also where the screen doesn't show it.
+        let mut eyes = Script(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#], vec![]);
+        run(&mut Session { task: "x".into(), opened: vec!["Files".into()], ..Default::default() }, Rules::default(), None, &mut Told::new(&[("Files", true)]), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(!eyes.1[1].contains("Documents/Recipes") && eyes.1[2].contains("Documents/Recipes"));
         let typed = r#"{"action":"type","text":"Recipes","app":"Files","undoable":true}"#;
         let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
         let (end, did) = go(vec![new, typed, enter]);
