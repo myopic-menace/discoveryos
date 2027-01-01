@@ -2643,7 +2643,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         let prefs = load_prefs(&req.home);
         let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
         if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
-            t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. Call use_skill with that name first, and follow its steps.)", k.name));
+            t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }
     }
     // Asked for a second change right after a plan was carried out, models big
@@ -2694,6 +2694,17 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
 fn file_share(m: &Msg, room: usize) -> usize {
     let files = m.attachments.iter().filter(|a| !a.image).count();
     (room * 2 / files.max(1)).clamp(2_000, 60_000)
+}
+
+/// How a skill that is called for goes with the question. Told to load it,
+/// Qwen 4 35B answered its own way; short steps are simply there.
+fn skill_now(home: &Path, k: &crate::localai_skills::Skill, online: bool) -> String {
+    let short = !online && k.body.chars().count() <= 3_000 && crate::localai_skills::extra_files(k).is_empty() && !crate::localai_show::is_shown(home, k);
+    if short {
+        format!("Do it by its steps, which win over your usual way. Ask nothing that they already say. Its steps:\n{}", k.body.trim())
+    } else {
+        "Call use_skill with that name first, and follow its steps.".into()
+    }
 }
 
 /// The text a user turn carries, with dropped text files added in.

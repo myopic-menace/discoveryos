@@ -459,7 +459,7 @@ pub fn draft_ask(chat: &localai::Chat, room: usize) -> String {
     format!(
         "Below is a job an assistant did for a person. Write down how to do this kind of job, so that next time it goes right the first time. Write for the assistant.\n\n\
          - Give the steps in the order that worked, each a short order. Leave out detours that led nowhere.\n\
-         - Put in what the person corrected or asked for: the form, the order, the length, what to leave out.\n\
+         - What the person corrected or asked for later (the form, the order, the length, what to leave out) is how they want it every time: put it in as a fixed step, like \"Leave out the rent\". Never write that the assistant should ask about it.\n\
          - It will be used for other cases of the same kind: leave out what was only true this time (names, numbers, dates, private details), and say where to find such things instead.\n\
          - Only what the job below shows. Between 3 and 10 steps.\n\n\
          Answer in exactly this form and nothing else:\n\
