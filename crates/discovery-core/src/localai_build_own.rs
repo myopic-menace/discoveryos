@@ -443,6 +443,17 @@ impl Code {
             if self.text(f, file).is_some() {
                 let n: Vec<usize> = rest.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
                 let from = n.first().copied().unwrap_or(1);
+                // Asked for though they stand there: that is said, or they're asked for again.
+                let to = n.get(1).copied().unwrap_or(from);
+                if spots.iter().any(|o| o.file == file && o.from <= from && to <= o.to) {
+                    s.push_str(&format!("{file} {from}-{to} was open already and still is: read it above.\n"));
+                    if let Some(i) = spots.iter().position(|o| o.file == file && o.from <= from && to <= o.to) {
+                        // Last to be closed.
+                        let o = spots.remove(i);
+                        spots.push(o);
+                    }
+                    continue;
+                }
                 match add(spots, self, f, Spot { file: file.into(), from, to: n.get(1).copied().unwrap_or(from + 80) }) {
                     Ok(()) => s.push_str(&format!("{file} is open at line {from} now.\n")),
                     Err(e) => s.push_str(&format!("{e}\n")),
