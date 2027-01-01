@@ -634,7 +634,10 @@ fn pressing_everything_in_local_ai() {
         for (n, start) in starts.iter().enumerate() {
             let mut cat = looks::Cat::new(seed * 1000 + n as u64);
             let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][cat.dice.roll(3)];
-            let mut c = looks::in_window(talked("pressing"), size);
+            // Forge with apps in it, and a paused download under Models.
+            let mut of = if matches!(start, Some(Msg::OpenSettingsAt(Tab::Forge))) { forge("pressing", seed % 2 == 1) } else { talked("pressing") };
+            of.halves = vec![ai::Half { id: "gemma4:12b".into(), done: 3_100_000_000, total: 9_000_000_000, files: Vec::new() }];
+            let mut c = looks::in_window(of, size);
             let tell = |c: &mut cosmic::app::cosmic::Cosmic<App>, m: Msg| {
                 let _ = c.update(cosmic::Action::App(m));
             };

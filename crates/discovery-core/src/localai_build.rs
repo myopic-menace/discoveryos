@@ -1893,19 +1893,23 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     if p.kind != Kind::Own && f.keys().all(|n| is_test(n)) {
         return Err("There's nothing to open yet.".into());
     }
-    let (html, _) = page_of(home, p, &f, false);
     let to = match p.kind {
         Kind::Desktop => {
             if p.made.is_empty() {
                 // Another app of that name keeps it.
                 let name = p.name.clone();
                 let mut n = 2;
-                while crate::localai_extras::app_there(home, &p.name) {
+                while crate::localai_extras::app_place(home, &p.name).exists() {
                     p.name = format!("{name} {n}");
                     n += 1;
                 }
+                // Its place from here on: cut off halfway, the next try
+                // would take its own half for another app.
+                p.made = crate::localai_extras::app_place(home, &p.name).display().to_string();
+                p.owed = true;
+                keep(home, p, None)?;
             }
-            let (html, _) = if p.made.is_empty() { page_of(home, p, &f, false) } else { (html, Lines::new()) };
+            let (html, _) = page_of(home, p, &f, false);
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
         Kind::Cosmic | Kind::Native | Kind::Own => {
@@ -1921,6 +1925,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
         Kind::Android => {
             let to = if p.made.is_empty() { folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).replace('_', "-"))) } else { PathBuf::from(&p.made) };
             fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+            let (html, _) = page_of(home, p, &f, false);
             util::write_atomic(&to, &crate::localai_apk::make(home, &to, &html)?, 0o644).map_err(|e| e.0)?;
             to
         }
