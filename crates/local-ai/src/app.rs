@@ -1972,6 +1972,13 @@ impl App {
         chat.msgs.push(Turn { attachments: self.pending.clone(), ..Turn::ask(typed) });
         self.keep_offline(&mut chat);
         let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        // Forge reads something else, and may load the model with more room.
+        if !spoken && discovery_core::localai_build::expects(&self.home, &chat) {
+            if let Some(r) = self.ready.take() {
+                r.2.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
         let key = ai::warm_key(&self.home, &chat, &model);
         if let Some((k, at, stop)) = &self.ready {
             if *k == key && at.elapsed().as_secs() < 240 {

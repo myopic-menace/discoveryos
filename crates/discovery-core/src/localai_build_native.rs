@@ -665,6 +665,14 @@ fn counted(steps: &[Step], why: &str) -> String {
     format!(".\n  Counted: before that the test pressed {}, not more{}", l.join(" and "), if was.is_empty() { "." } else { &was })
 }
 
+/// Is this there as words of its own? "Water" is gone when only "Watered
+/// today" is left.
+pub(super) fn whole(words: &str, w: &str) -> bool {
+    let (t, w) = (words.to_lowercase(), w.to_lowercase());
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !w.is_empty() && t.match_indices(&w).any(|(i, _)| !(letter(t[..i].chars().next_back()) && letter(w.chars().next())) && !(letter(t[i + w.len()..].chars().next()) && letter(w.chars().next_back())))
+}
+
 /// Do a test: each time something should be seen, the app is opened as it was
 /// at the start of its session and everything up to there is done.
 fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool) -> Result<Result<String, String>, String>) -> Result<Result<(), String>, String> {
@@ -696,7 +704,7 @@ fn do_test(steps: &[Step], runs: &mut usize, run: &mut dyn FnMut(&[String], bool
                         // words: what nothing says and can be pressed is there.
                         Step::See(w) if !has(&words, w) && run(&[done.clone(), vec![format!("press {w}")]].concat(), false)?.is_ok() => {}
                         Step::See(w) if !has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be in the window and isn't. The window says: {}", shown()))),
-                        Step::Gone(w) if has(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be gone and is still in the window: {}", shown()))),
+                        Step::Gone(w) if whole(&words, w) => return Ok(Err(format!("\u{201c}{w}\u{201d} should be gone and is still in the window: {}", shown()))),
                         _ => {}
                     }
                 }

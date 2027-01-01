@@ -343,8 +343,8 @@ pub fn worth_saving(chat: &localai::Chat, prefs: &localai::Prefs) -> bool {
         return false;
     }
     let steps: Vec<&localai::ToolNote> = job.iter().flat_map(|m| &m.tools).filter(|t| !SMALL_STEPS.contains(&t.name.as_str())).collect();
-    // It followed a skill: there is one already.
-    if steps.iter().any(|t| t.name == "use_skill") || last.tools.is_empty() && last.files.is_empty() {
+    // It followed a skill: there is one already. Forge knows its own way.
+    if steps.iter().any(|t| ["use_skill", "build_app"].contains(&t.name.as_str())) || last.tools.is_empty() && last.files.is_empty() {
         return false;
     }
     let mut kinds: Vec<&str> = steps.iter().map(|t| t.name.as_str()).collect();
@@ -515,6 +515,9 @@ mod tests {
             spoil(&mut x.msgs[1]);
             assert!(!worth_saving(&x, &p));
         }
+        let mut forge = c.clone();
+        forge.msgs.last_mut().unwrap().tools.push(ToolNote { name: "build_app".into(), ..Default::default() });
+        assert!(!worth_saving(&forge, &p), "an app was built");
         assert!(!worth_saving(&Chat { temporary: true, ..c.clone() }, &p));
         assert!(!worth_saving(&c, &Prefs { skill_offers_off: true, ..Default::default() }));
         // Looking the same thing up five times is one kind of step.

@@ -2594,7 +2594,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
-    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && !crate::localai_build::wants(home, chat_id, &m.text) && load_prefs(home).tool_on("fix") {
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && crate::localai_build::nudge(home, chat_id, &m.text).is_none() && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);
@@ -3531,8 +3531,13 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     // Plainly for Forge: no model has to find that out first.
-    if !req.carry_on && m.tools && !no_screen(&req.chat) {
-        if let Some(args) = crate::localai_build::at_once(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+    if m.tools && !no_screen(&req.chat) {
+        let plain = if req.carry_on { crate::localai_build::pressed_on } else { crate::localai_build::at_once };
+        if let Some(args) = plain(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+            // "Stopped. 1 of 3 pieces are done" doesn't stand over "It is ready".
+            if let Some((i, old)) = req.chat.msgs.last().filter(|_| req.carry_on).and_then(|t| Some((t.text.rfind("**Stopped.**")?, &t.text))) {
+                emit(Event::TakeBack(old[i..].to_string()));
+            }
             let r = run_tool(ctx, "build_app", &args, wanted, emit);
             if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
                 emit(Event::Text(w));
