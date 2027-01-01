@@ -526,17 +526,24 @@ impl Work<'_> {
     /// and does it open here at all?
     pub(super) fn before_own(&mut self, p: &mut Project, f: &Files) -> Result<(), String> {
         self.say(format!("Running {}'s own tests as it is now\u{2026}", p.name));
-        let (app, out) = lay_out(self.home, p, f)?;
-        let r = native::android(self.home, &app, &out, &["check", "/app", "--out", "/out"], 600, self.stop)?;
-        if !r.ok {
-            return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", p.name, clean(&r.words(), 300)));
-        }
-        p.failing = failing(&native::android(self.home, &app, &out, &["test", "/app", "--out", "/out"], 1500, self.stop)?.printed).into_iter().map(|x| x.0).collect();
-        if !p.web {
-            let mut t = Tried::default();
-            native::run_steps(self.home, &app, &out, &Files::new(), self.stop, &mut t)?;
-            p.opens = t.broken.is_empty();
-        }
+        // A big app has minutes of these.
+        let was = p.clone();
+        let (failing, opens) = self.beat(|home, stop| -> Result<_, String> {
+            let (app, out) = lay_out(home, &was, f)?;
+            let r = native::android(home, &app, &out, &["check", "/app", "--out", "/out"], 600, stop)?;
+            if !r.ok {
+                return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", was.name, clean(&r.words(), 300)));
+            }
+            let failing = failing(&native::android(home, &app, &out, &["test", "/app", "--out", "/out"], 1500, stop)?.printed).into_iter().map(|x| x.0).collect();
+            let mut opens = was.opens;
+            if !was.web {
+                let mut t = Tried::default();
+                native::run_steps(home, &app, &out, &Files::new(), stop, &mut t)?;
+                opens = t.broken.is_empty();
+            }
+            Ok((failing, opens))
+        })?;
+        (p.failing, p.opens) = (failing, opens);
         Ok(())
     }
 }
