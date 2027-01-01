@@ -1058,8 +1058,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read the note {}", v["note"].as_str().unwrap_or("")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that note"),
         },
-        "use_skill" => match crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().find(|k| k.name == crate::localai_skills::tidy_name(&a("name"))) {
-            None => err(&format!("There is no skill called {} that's switched on.", a("name")), "Looked for a skill that isn't there"),
+        "use_skill" => match crate::localai_skills::meant(crate::localai_skills::on(ctx.home, ctx.prefs), &a("name")) {
+            None => {
+                let names: Vec<String> = crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().map(|k| k.name).take(40).collect();
+                err(&format!("There is no skill called {} that's switched on. {}", a("name"), if names.is_empty() { "None are.".to_string() } else { format!("These are: {}.", names.join(", ")) }), "Looked for a skill that isn't there")
+            }
             Some(k) if !a("file").is_empty() => match crate::localai_skills::read_file(&k, &a("file")) {
                 Ok(t) => Outcome { result: json!({ "skill": k.name, "file": a("file"), "text": t }), words: format!("Read {} from the skill {}", a("file"), crate::localai_skills::title(&k.name)), file: None },
                 Err(e) => err(&e, "Couldn't read the skill's file"),
@@ -1315,6 +1318,12 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         let words = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
         if one.action == "save_skill" && words(&one.path) > 6 && (1..=6).contains(&words(&one.subject)) {
             std::mem::swap(&mut one.path, &mut one.subject);
+        }
+        // "Skills" for a name: not found again, and the next one of that
+        // name would take its place.
+        let says_nothing = one.path.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| ["skill", "skills", "new", "my", "the", "a", "saved", "save", "custom", "md"].contains(&w));
+        if one.action == "save_skill" && says_nothing && !crate::localai_skills::tidy_name(&one.subject).is_empty() {
+            one.path = one.subject.split_whitespace().skip_while(|w| ["when", "the", "a", "person", "user", "asks", "for", "ask", "i"].contains(&w.to_lowercase().as_str())).take(6).collect::<Vec<_>>().join(" ").if_empty(&one.subject);
         }
     }
     if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
@@ -3719,6 +3728,17 @@ mod tests {
         assert_eq!(about("Hallway: Oat 11\n", "zebra"), "Hallway: Oat 11");
         assert!(about(&long, "zebra").starts_with("Our house"));
         assert!(about(&"é".repeat(5000), "été").chars().count() <= 640);
+    }
+
+    #[test]
+    fn a_skill_has_a_name_that_says_something() {
+        let (chat, stop, prefs, cache) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default(), localai::ExtractionCache::default());
+        let ctx = Ctx { home: Path::new("/nonexistent"), chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        for (path, subject, name) in [("skills", "trip sheet for a place", "trip sheet for a place"), ("New skill", "When the person asks for a trip sheet", "trip sheet"), ("trip-sheet", "trips", "trip-sheet"), ("skills", "", "skills")] {
+            let step = crate::localai_actions::Step { action: "save_skill".into(), path: path.into(), subject: subject.into(), text: "1. x".into(), ..Default::default() };
+            let p = keep_their_words(&ctx, crate::localai_actions::Plan { steps: vec![step], ..Default::default() });
+            assert_eq!(p.steps[0].path, name);
+        }
     }
 
     #[test]

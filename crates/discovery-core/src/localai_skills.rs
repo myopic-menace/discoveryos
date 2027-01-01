@@ -161,6 +161,27 @@ pub fn own(home: &Path, name: &str) -> Option<Skill> {
     read_dir(&own_dir(home), false).into_iter().find(|s| s.name == n)
 }
 
+/// The skill a model means by a name: that one, or the only one whose name
+/// has the same words, or that is described by them.
+pub fn meant(skills: Vec<Skill>, name: &str) -> Option<Skill> {
+    let want = tidy_name(name);
+    if let Some(k) = skills.iter().find(|k| k.name == want) {
+        return Some(k.clone());
+    }
+    let words: Vec<String> = want.split('-').filter(|w| w.len() > 2 && !["the", "for", "and", "skill"].contains(w)).map(str::to_string).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let all_in = |t: &str| { let t = tidy_name_long(t); words.iter().all(|w| t.contains(&format!("-{w}-"))) };
+    let one = |v: Vec<&Skill>| if let [k] = v.as_slice() { Some((*k).clone()) } else { None };
+    one(skills.iter().filter(|k| all_in(&k.name)).collect()).or_else(|| one(skills.iter().filter(|k| all_in(&format!("{} {}", k.name, k.description))).collect()))
+}
+
+/// A text's words between hyphens, also before the first and after the last.
+fn tidy_name_long(s: &str) -> String {
+    format!("-{}-", s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-"))
+}
+
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
@@ -621,6 +642,11 @@ mod tests {
             let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
             assert_eq!(d.when.contains(said), kept, "{said}");
         }
+        let k = |name: &str, description: &str| Skill { name: name.into(), description: description.into(), ..Default::default() };
+        let all = vec![k("skills", "trip sheet for a place"), k("weekly-review", "When the week is summed up"), k("weekly-menu", "When planning food")];
+        let is = |n: &str| meant(all.clone(), n).map(|k| k.name).unwrap_or_default();
+        assert_eq!((is("Weekly review").as_str(), is("trip sheet for a place").as_str(), is("menu").as_str()), ("weekly-review", "skills", "weekly-menu"));
+        assert_eq!((is("weekly").as_str(), is("zebra").as_str(), is("the").as_str(), is("").as_str()), ("", "", "", ""));
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);
