@@ -21,7 +21,7 @@ impl App {
         for (t, name, i) in TABS {
             c = c.push(ui::nav_item(side_row(i, name), self.tab == t, Msg::SettingsTab(t)));
         }
-        // Eleven parts are more than a low window holds: the list scrolls.
+        // That many parts are more than a low window holds: the list scrolls.
         column![ui::nav_item(side_row("go-previous-symbolic", "Back to chats"), false, Msg::Sheet(Sheet::None)), ui::rule(), scrollable(c).spacing(4).height(Length::Fill)].spacing(8).into()
     }
 
@@ -107,7 +107,7 @@ impl App {
                 m = m.push(ui::menu_item(row![side_row("folder-symbolic", "Move to project"), fill(), symbol("go-next-symbolic", 16, Tone::Plain)].align_y(Alignment::Center), Some(Msg::MenuPart(MenuPart::Move))));
                 m = m.push(item("document-save-symbolic", "Export as Markdown", Msg::ExportChatId(id.clone())));
                 m = m.push(ui::rule());
-                m = m.push(ui::menu_item(ui::said("edit-delete-symbolic", Tone::Bad, body("Delete")), Some(Msg::MenuPart(MenuPart::Delete))));
+                m = m.push(ui::menu_item(row![symbol("edit-delete-symbolic", 16, Tone::Bad), body("Delete").tone(Tone::Bad)].spacing(12).align_y(Alignment::Center), Some(Msg::MenuPart(MenuPart::Delete))));
             }
             MenuPart::Move => {
                 m = m.push(item("go-previous-symbolic", "Move to project", Msg::MenuPart(MenuPart::Main)));
@@ -213,7 +213,7 @@ impl App {
         if open {
             // Never higher or wider than the window has room for.
             let room = (self.window_height - 120.0).clamp(200.0, 620.0);
-            let menu = container(id_container(scrollable(self.menu(p)), Id::new(keys::MENU))).max_height(room);
+            let menu = container(id_container(scrollable(self.menu(p)).spacing(4), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(width.min(self.width - 16.0)));
         }
         pop.into()
@@ -242,7 +242,7 @@ impl App {
         match p {
             Popup::Model => {
                 if self.can_think() {
-                    const WHAT: [&str; 3] = ["Answers straight away, without thinking first", "Thinks briefly when it helps. Right for most things", "Works it through before answering. Slower, more careful"];
+                    const WHAT: [&str; 3] = ["Answers straight away", "Thinks briefly when it helps", "Slower, more careful"];
                     let now = self.chat.effort.min(2) as usize;
                     c = c.push(head("How hard it thinks"));
                     c = c.push(container(ui::buttons(EFFORTS.iter().enumerate().map(|(i, e)| pick(*e, i == now, Some(Msg::PickEffort(e)))).collect())).padding(ui::sides(4.0, 12.0, 2.0, 12.0)));
@@ -251,7 +251,7 @@ impl App {
                 let locals: Vec<&Model> = self.models.iter().filter(|m| !m.online).collect();
                 if locals.len() >= 2 {
                     c = c.push(head("Let Local AI choose"));
-                    c = c.push(line(self.auto(), body("Auto").into(), "Quick questions go to the quick model, hard ones to the most capable".into(), Msg::PickModel(Pick { id: "auto".into(), label: "Auto".into() })));
+                    c = c.push(line(self.auto(), body("Auto").into(), "Quick or capable, by the question".into(), Msg::PickModel(Pick { id: "auto".into(), label: "Auto".into() })));
                 }
                 let cur = if self.auto() { String::new() } else { self.model().map(|m| m.id.clone()).unwrap_or_default() };
                 let named = |m: &Model| -> Element<'static, Msg> {
@@ -286,7 +286,7 @@ impl App {
                 c = c.push(way("mail-attachment-symbolic", "Add files", "Documents, pictures, sound", false, Some(Msg::Attach)));
                 c = c.push(way("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see", false, Some(Msg::Snap)));
                 c = c.push(way("video-x-generic-symbolic", "Tidy movies", "Clear names, and subtitles", false, Some(Msg::Sheet(Sheet::Movies))));
-                c = c.push(way("camera-video-symbolic", "Show it once", "Do a job while it watches, and it can repeat it", false, Some(Msg::ShowOnce)));
+                c = c.push(way("camera-video-symbolic", "Show it once", "Do a job once, and it can repeat it", false, Some(Msg::ShowOnce)));
                 if self.can_research() {
                     c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }
@@ -403,9 +403,12 @@ impl App {
             c = c.push(line(w.clone()));
             c = c.push(go("Open Models", Some(Msg::Sheet(Sheet::Models))));
         } else if self.loaded && self.models.is_empty() {
-            c = c.push(title("No models yet"));
-            c = c.push(line(if ai::ollama_up() { "Download one to start chatting. It stays on this computer." } else { "Local AI is still starting up. If this stays, restart the computer." }.into()));
-            c = c.push(go("Get a model", Some(Msg::Sheet(Sheet::Models))));
+            let up = ai::ollama_up();
+            c = c.push(title(if up { "No models yet" } else { "Starting up\u{2026}" }));
+            c = c.push(line(if up { "Download one to start chatting. It stays on this computer." } else { "If this stays, restart the computer." }.into()));
+            if up {
+                c = c.push(go("Get a model", Some(Msg::Sheet(Sheet::Models))));
+            }
         } else {
             if !self.chat.temporary {
                 if let Some(b) = self.brief_card() {
@@ -514,7 +517,7 @@ impl App {
         for a in &m.attachments {
             if sound::is_sound(Path::new(&a.path)) {
                 // To listen back to it.
-                b = b.push(with_icon("audio-volume-high-symbolic", a.name.clone(), false, Some(Msg::OpenFile(a.path.clone()))));
+                b = b.push(ui::link("audio-volume-high-symbolic", a.name.clone(), Msg::OpenFile(a.path.clone())));
                 continue;
             }
             b = b.push(ui::said(if a.image { "image-x-generic-symbolic" } else { "text-x-generic-symbolic" }, Tone::Plain, body(a.name.clone())));
@@ -536,7 +539,7 @@ impl App {
         if !m.thinking.is_empty() {
             let open = self.think_open.contains(&i);
             let words = if busy_here && m.text.is_empty() { "Thinking\u{2026}" } else if open { "Hide thinking" } else { "Show thinking" };
-            c = c.push(with_icon(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, words, false, Some(Msg::ThinkToggle(i))));
+            c = c.push(ui::link(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, words, Msg::ThinkToggle(i)));
             if open {
                 c = c.push(ui::inset(small(m.thinking.trim().to_string())));
             }
@@ -617,7 +620,7 @@ impl App {
         }
         let writing = self.skill_writing.as_deref() == Some(self.chat.id.as_str());
         let ready = self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id);
-        let what = if ready { "The steps are written down. Look them over; they're kept only when you press Save." } else { "Local AI writes the steps down as a skill, so next time goes quicker. You see them first, and nothing is saved without your OK." };
+        let what = if ready { "The steps are written down. They're kept when you press Save." } else { "Local AI writes the steps down as a skill. You see them before they're saved." };
         let yes = if ready { go("Look it over", Some(Msg::SkillLook)) } else { go(if writing { "Writing it down\u{2026}" } else { "Write it down" }, self.skill_writing.is_none().then_some(Msg::SkillWrite)) };
         let col = column![bold("Remember how this was done?"), small(what), ui::ending(vec![quiet("Not now", (!writing).then_some(Msg::SkillNotNow)), yes])].spacing(8);
         Some(card(col).max_width(620).into())
@@ -661,7 +664,7 @@ impl App {
         if s.paused && !s.needs.is_empty() {
             col = col.push(body(s.needs.clone()));
         } else if s.paused {
-            col = col.push(small("Paused, because you took the mouse, pressed Pause or called this window up. Go ahead carries on from where things are now."));
+            col = col.push(small("Paused. Go ahead carries on from where things are now."));
         } else if s.to_start {
             col = col.push(small("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it."));
         } else if let Some(st) = &s.waiting {
@@ -685,7 +688,7 @@ impl App {
         let col = column![
             bold("Let Local AI use the computer?"),
             small("It looks at your screen and clicks and types in your apps when you ask. It checks with you before anything that can't be undone."),
-            ui::ending(vec![go("Turn it on", Some(Msg::ComputerOn))]),
+            ui::ending(vec![quiet("Not now", Some(Msg::ComputerNotNow)), go("Turn it on", Some(Msg::ComputerOn))]),
         ].spacing(8);
         Some(card(col).max_width(620).into())
     }
@@ -773,7 +776,7 @@ impl App {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             col = col.push(ui::buttons(vec![ui::said("object-select-symbolic", Tone::Good, body(format!("In {place}"))), quiet("Show in folder", Some(Msg::ShowFile(to.clone())))]));
         }
-        card(col).max_width(640).into()
+        card(col).max_width(620).into()
     }
 
     /// The morning brief: the day, the weather, what finished overnight.
@@ -787,10 +790,10 @@ impl App {
                 c = c.push(small(d.clone()));
             }
         } else if self.prefs.place.is_none() {
-            c = c.push(small("Set your town in Settings \u{203a} General to see the weather here."));
+            c = c.push(small("Set your town in Settings \u{203a} Tools \u{203a} Weather to see the weather here."));
         }
         for (what, title, chat) in b.done.iter().map(|x| ("Done overnight", x)).chain(b.ready.iter().map(|x| ("Ready", x))).map(|(w, x)| (w, &x.0, &x.1)) {
-            c = c.push(with_icon("object-select-symbolic", format!("{what}: {title}"), false, Some(Msg::OpenChat(chat.clone()))));
+            c = c.push(ui::link("object-select-symbolic", format!("{what}: {title}"), Msg::OpenChat(chat.clone())));
         }
         for t in &b.timers {
             c = c.push(small(format!("Timer running: {t}")));
@@ -799,7 +802,7 @@ impl App {
             c = c.push(body(e.clone()));
         }
         if b.today > 0 {
-            c = c.push(with_icon("task-due-symbolic", format!("{} thing{} on your Today list", b.today, if b.today == 1 { "" } else { "s" }), false, Some(Msg::Sheet(Sheet::Today))));
+            c = c.push(ui::link("task-due-symbolic", format!("{} thing{} on your Today list", b.today, if b.today == 1 { "" } else { "s" }), Msg::Sheet(Sheet::Today)));
         }
         Some(card(c).into())
     }
@@ -889,7 +892,7 @@ impl App {
         let mut pop = popover(button).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
         if self.popup == p && self.sheet == Sheet::None {
             let room = (self.window_height - 120.0).clamp(160.0, 620.0);
-            let menu = container(id_container(scrollable(self.menu(p)), Id::new(keys::MENU))).max_height(room);
+            let menu = container(id_container(scrollable(self.menu(p)).spacing(4), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));
         }
         pop.into()

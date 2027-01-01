@@ -580,6 +580,7 @@ pub fn speakable(md: &str) -> String {
     let mut out = String::new();
     let mut in_code = false;
     let mut said_code = false;
+    let mut in_table = false;
     for line in md.lines() {
         let t = line.trim();
         if t.starts_with("```") {
@@ -590,7 +591,14 @@ pub fn speakable(md: &str) -> String {
             }
             continue;
         }
-        if in_code || t.starts_with('|') || t.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')) && !t.is_empty() {
+        // A table read aloud is a jumble, and passing it over in silence
+        // leaves an answer that is one without a word.
+        let table = !in_code && t.starts_with('|');
+        if table && !in_table {
+            out.push_str("There's a table in the chat. ");
+        }
+        in_table = table;
+        if in_code || table || t.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')) && !t.is_empty() {
             continue;
         }
         let t = t.trim_start_matches(['#', '>', ' ']);
@@ -615,7 +623,8 @@ pub fn speakable(md: &str) -> String {
             }
         }
         s.push_str(rest);
-        let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#')).collect();
+        let s = s.split_whitespace().map(site_only).filter(|w| !w.chars().all(picture_sign)).collect::<Vec<_>>().join(" ");
+        let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#') && !picture_sign(*c)).collect();
         let s = s.trim();
         if s.is_empty() {
             continue;
@@ -629,14 +638,65 @@ pub fn speakable(md: &str) -> String {
     out.trim().to_string()
 }
 
+/// A web address as people say it, "example.com", not letter by letter to
+/// its end.
+fn site_only(word: &str) -> String {
+    let Some(i) = word.find("https://").or_else(|| word.find("http://")) else { return word.to_string() };
+    let rest = word[i..].split_once("://").map_or("", |x| x.1);
+    let site = rest.split(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace() || ")>,;!\"'".contains(c)).next().unwrap_or("");
+    let end: String = word.trim_end().chars().rev().take_while(|c| ").,;:!?>\"'".contains(*c)).collect::<Vec<_>>().into_iter().rev().filter(|c| *c != '>').collect();
+    format!("{}{}{}", word[..i].trim_end_matches('<'), site.trim_start_matches("www.").trim_end_matches(['.', ':']), end)
+}
+
+/// Emoji and the like: the voice would say their long names.
+fn picture_sign(c: char) -> bool {
+    matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
+}
+
 /// Cut text into whole sentences to say, keeping what isn't finished yet.
 /// Returns (sentences ready, the unfinished rest).
 pub fn sentences(text: &str) -> (Vec<String>, String) {
     let mut done = Vec::new();
     let mut cur = String::new();
     let chars: Vec<char> = text.chars().collect();
+    // Code and tables stay whole, so that none of their insides are read out
+    // as if they were words (a comment's full stop cut a program in two).
+    let (mut in_code, mut in_table, mut skip) = (false, false, 0);
     for (i, c) in chars.iter().enumerate() {
+        if i == 0 || chars[i - 1] == '\n' {
+            let line: String = chars[i..].iter().take_while(|c| **c != '\n').collect();
+            let whole = chars.len() > i + line.chars().count();
+            let (fence, row) = (line.trim_start().starts_with("```"), !in_code && line.trim_start().starts_with('|'));
+            if (fence && !in_code || row && !in_table || in_table && !row) && !cur.trim().is_empty() {
+                done.push(cur.trim().to_string());
+                cur.clear();
+            }
+            in_table = row;
+            if fence && in_code {
+                // Its last line: known to be one once the next has begun.
+                if whole {
+                    done.push(std::mem::take(&mut cur).trim().to_string() + "\n```");
+                    in_code = false;
+                    skip = line.chars().count();
+                }
+            } else if fence {
+                in_code = true;
+            }
+        }
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         cur.push(*c);
+        if in_code || in_table {
+            continue;
+        }
+        // A heading or a line of a list is said once the next line begins.
+        if *c == '\n' && cur.trim().len() > 1 && chars.get(i + 1).is_some_and(|n| matches!(n, '\n' | '-' | '*' | '+' | '#' | '>') || n.is_ascii_digit()) {
+            done.push(cur.trim().to_string());
+            cur.clear();
+            continue;
+        }
         let end = matches!(c, '.' | '!' | '?') && chars.get(i + 1).map(|n| n.is_whitespace()).unwrap_or(false);
         // Not after a lone capital or a number ("Dr. ", "e.g. ", "3. ").
         let before = cur.trim_end_matches(['.', '!', '?']).rsplit(' ').next().unwrap_or("");
@@ -647,7 +707,7 @@ pub fn sentences(text: &str) -> (Vec<String>, String) {
         }
     }
     // Long pieces without a full stop are said at a comma, so speech starts soon.
-    if done.is_empty() && cur.len() > 220 {
+    if done.is_empty() && cur.len() > 220 && !in_code && !in_table {
         if let Some(i) = cur[..cur.floor_char_boundary(200)].rfind(", ") {
             let rest = cur[i + 2..].to_string();
             done.push(cur[..=i].trim().to_string());
@@ -883,7 +943,24 @@ mod tests {
         let md = "## Planting\nStart **tomatoes** in [late March](https://x.org).\n\n- Keep them warm\n- Light\n\n```python\nprint(1)\n```\n| a | b |\n|---|---|";
         assert_eq!(speakable("That is $340 \\times 3 = 1{,}020$, or $x^2$."), "That is 340 times 3 = 1,020, or x squared.");
         assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
-        assert_eq!(speakable(md), "Planting. Start tomatoes in late March. Keep them warm. Light. I've put the code in the chat.");
+        assert_eq!(speakable("Two:\n| a | b |\n|---|---|\n| 1 | 2 |\nDone."), "Two: There's a table in the chat. Done.");
+        assert_eq!(speakable("See https://www.example.com/a/b?c=1, or (http://plums.org/x). \u{1f600} Nice \u{2705}"), "See example.com, or (plums.org). Nice.");
+        assert_eq!(speakable(md), "Planting. Start tomatoes in late March. Keep them warm. Light. I've put the code in the chat. There's a table in the chat.");
+    }
+
+    #[test]
+    fn code_and_tables_are_never_read_out_as_they_come_in() {
+        let md = "Here it is:\n\n```python\n# Say hello. Then stop.\nprint(1)\n```\n\nPrices:\n\n| Fruit | Note |\n|---|---|\n| Plum | Ripe. Sweet. |\n\n- Warm\n- Light\nThat is all. Bye";
+        // A letter at a time, the way an answer comes in.
+        let (mut said, mut upto) = (Vec::new(), 0);
+        for (i, c) in md.char_indices() {
+            let (done, tail) = sentences(&md[upto..i + c.len_utf8()]);
+            said.extend(done.iter().map(|d| speakable(d)));
+            upto = i + c.len_utf8() - tail.len();
+        }
+        said.push(speakable(&md[upto..]));
+        said.retain(|s| !s.is_empty());
+        assert_eq!(said, ["Here it is:", "I've put the code in the chat.", "Prices:", "There's a table in the chat.", "Warm.", "Light. That is all.", "Bye."]);
     }
 
     #[test]

@@ -279,6 +279,8 @@ fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
     a.chat.msgs = vec![Turn::ask("Click the Save button on my screen"), Turn { user: false, text: "It is off.".into(), ..Default::default() }];
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     let _ = a.step(Msg::Engine(Event::Done(None)));
+    let _ = a.step(Msg::ComputerNotNow);
+    assert!(a.offer_card().is_none() && !a.prefs.computer);
     let _ = a.step(Msg::ComputerOn);
     assert!(a.prefs.computer && a.offer_card().is_none());
     let _ = std::fs::remove_dir_all(&a.home);
@@ -334,6 +336,22 @@ fn a_hung_engine_keeps_nothing_awake_and_nothing_running() {
     let _ = a.step(Msg::Tick);
     assert!(a.awake.is_none() && a.busy.is_none() && stop.load(Ordering::Relaxed));
     let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_forge_can_fetch_waits_its_turn() {
+    let mut a = app("line");
+    for k in ["guide-web", "rust", "android", "rust", "guide-cosmic"] {
+        let _ = a.update(Msg::AddonGet(k));
+    }
+    assert!(a.addon.as_ref().unwrap().0 == "guide-web" && a.addon_next == ["rust", "android", "guide-cosmic"]);
+    let _ = a.update(Msg::AddonNotNext("android"));
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(Some("No internet.".into()))));
+    assert!(a.addon.as_ref().unwrap().0 == "rust" && a.addon_next == ["guide-cosmic"] && a.notice.as_deref() == Some("No internet."));
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(None)));
+    assert!(a.addon.as_ref().unwrap().0 == "guide-cosmic" && a.addon_next.is_empty());
+    let _ = a.update(Msg::AddonEvent(AddonEvent::Done(None)));
+    assert!(a.addon.is_none());
 }
 
 #[test]
@@ -1810,11 +1828,48 @@ fn a_paused_download_waits_with_its_resume_button() {
     assert!(a.halves.is_empty());
     // Removed: only once its pieces are gone. Got elsewhere: it isn't listed.
     a.halves = vec![ai::Half { id: "x:1b".into(), done: 1, total: 2, files: Vec::new() }, ai::Half { id: "y".into(), done: 1, total: 2, files: Vec::new() }];
+    // A removal can't run at the same time as a download or another removal.
+    let _ = a.update(Msg::PullNow("y".into()));
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
+    assert!(a.pull_dropping.is_none());
+    let _ = a.update(Msg::PullPause);
+    let _ = a.update(Msg::Pulled(PullEvent::Done(Some(ai::STOPPED.into()))));
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
+    assert_eq!(a.pull_dropping.as_deref(), Some("x:1b"));
+    let _ = a.update(Msg::PullNow("y".into()));
+    assert!(a.pulling.is_none());
     let _ = a.update(Msg::PullDropped("x:1b".into(), false));
     assert_eq!(a.halves.len(), 2);
+    let _ = a.update(Msg::PullDrop("x:1b".into()));
     let _ = a.update(Msg::PullDropped("x:1b".into(), true));
     a.scan_again = false;
     let _ = a.update(Msg::Loaded(vec![Model { id: "y:latest".into(), ..Default::default() }]));
     assert!(a.halves.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+/// With the side put away its "Back to chats" is out of sight too.
+#[test]
+fn settings_has_a_way_back_in_a_slim_window() {
+    let mut a = app("way-back");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::General));
+    a.core.nav_bar_set_toggled(true);
+    assert!(cosmic::Application::header_start(&a).is_empty());
+    a.core.nav_bar_set_toggled(false);
+    assert_eq!(cosmic::Application::header_start(&a).len(), 1);
+}
+
+#[test]
+fn a_tool_taken_out_while_it_is_asked_stays_out() {
+    let mut a = app("mcp-out");
+    let x = |n: &str| ai::ExtraTool { name: n.into(), kind: "mcp".into(), url: format!("http://127.0.0.1:1/{n}"), token: String::new() };
+    a.prefs.extra_tools = vec![x("one"), x("two")];
+    a.mcp.name = "half typed".into();
+    let _ = a.update(Msg::McpRefresh(0));
+    let _ = a.update(Msg::RemoveTool(0));
+    let _ = a.update(Msg::McpRefreshed("one".into(), Ok(3)));
+    assert!(a.prefs.extra_tools.len() == 1 && !a.mcp.busy && a.notice.is_none());
+    let _ = a.update(Msg::McpRefreshed("two".into(), Ok(1)));
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("1 tool.")) && a.mcp.name == "half typed");
     let _ = std::fs::remove_dir_all(&a.home);
 }

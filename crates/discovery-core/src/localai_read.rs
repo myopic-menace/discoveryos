@@ -277,6 +277,52 @@ pub fn is_table(name: &str) -> bool {
     [".csv", ".tsv", ".xlsx", ".xls", ".ods"].iter().any(|e| n.ends_with(e))
 }
 
+/// A small, unambiguous table, with every column repeated beside its value.
+/// Smaller models sometimes swap neighboring columns or misread identifiers
+/// as quantities. This is a bounded representation of the same data; the
+/// original stays on disk. No row selection or calculation.
+pub fn labelled_rows(name: &str, text: &str) -> Option<String> {
+    if text.len() > 2_000 { return None; }
+    let low = name.to_lowercase();
+    let mut heading = String::new();
+    let rows: Vec<Vec<String>> = if is_table(&low) {
+        // Use the same CSV/TSV reader as the existing table calculations.
+        if text.matches('"').count() % 2 != 0 { return None; }
+        let head = text.lines().find(|l| !l.trim().is_empty())?;
+        let sep = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
+        crate::localai_slides::read_cells(text.trim_start(), sep)
+    } else if low.ends_with(".md") || low.ends_with(".markdown") {
+        // Only a single ordinary Markdown table with explicit pipe edges.
+        // Leave escaped pipes, other text and complicated layouts alone.
+        if text.contains("\\|") || text.contains('\u{60}') { return None; }
+        let mut tab = Vec::new();
+        for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if line.len() >= 2 && line.starts_with('|') && line.ends_with('|') {
+                tab.push(line[1..line.len()-1].split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>());
+            } else if !line.starts_with('#') || !tab.is_empty() { return None; } else { heading.push_str(line); heading.push('\n'); }
+        }
+        if tab.len() < 3 || tab[1].len() != tab[0].len() || !tab[1].iter().all(|c| {
+            let d = c.trim_matches(':');
+            d.len() >= 3 && d.chars().all(|x| x == '-')
+        }) { return None; }
+        tab.remove(1);
+        tab
+    } else { return None; };
+    let rows: Vec<_> = rows.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    let head = rows.first()?;
+    if !(2..=6).contains(&head.len()) || !(2..=13).contains(&rows.len()) ||
+        rows.iter().any(|r| r.len() != head.len() || r.iter().any(|c| c.len() > 100)) { return None; }
+    let names: Vec<_> = head.iter().map(|c| c.trim().to_lowercase()).collect();
+    if names.iter().any(|n| n.is_empty()) || names.iter().collect::<BTreeSet<_>>().len() != names.len() { return None; }
+    let mut out = heading + "Rows, with each column named (all values copied from the table):";
+    for row in &rows[1..] {
+        let line = head.iter().zip(row).map(|(k,v)| format!("{}: {}", serde_json::json!(k), serde_json::json!(v))).collect::<Vec<_>>().join(", ");
+        out.push_str(&format!("\n- {line}"));
+        if out.len() > 1_200 { return None; }
+    }
+    Some(out)
+}
+
 /// A number as tables have it: "1,250.00", "$12.50", "-3", "12 %".
 pub fn number(cell: &str) -> Option<f64> {
     let c = cell.trim().trim_start_matches(['$', '\u{20ac}', '\u{a3}']).trim_end_matches(['$', '\u{20ac}', '\u{a3}', '%']).trim();
@@ -427,6 +473,22 @@ mod tests {
         assert!(taste(&t, "zebras", 1_500).len() <= 1_510 && taste("Short.", "x", 1_500) == "Short.");
         // The same each time: a model keeps what it has read.
         assert_eq!(f, fitting(&t, "Where does the boiler key hang?", 6_000, Some("rules.pdf")));
+    }
+
+    #[test]
+    fn short_table_rows_keep_exact_column_value_pairs() {
+        let md = "# Rota\n| Day | Morning | Evening |\n|---|---|---|\n| Thursday | Dev | Imani |\n";
+        let csv = "name,phone,role\nDev,555-0135,desk\nImani,555-0177,\"desk, evening\"\n";
+        let a = labelled_rows("rota.md", md).unwrap();
+        let b = labelled_rows("people.csv", csv).unwrap();
+        assert!(a.contains(r#""Day": "Thursday", "Morning": "Dev", "Evening": "Imani""#));
+        assert!(b.contains(r#""name": "Imani", "phone": "555-0177", "role": "desk, evening""#));
+        assert!(labelled_rows("x.csv", "a,a\n1,2").is_none());
+        assert!(labelled_rows("x.csv", "a,b\n1").is_none());
+        assert!(labelled_rows("x.md", "| a | b |\n|---|---|\n| x \\| y | z |").is_none());
+        assert!(labelled_rows("x.md", "| a | b |\n|---|---|\n| x | y |\nOther text").is_none());
+        assert!(labelled_rows("x.txt", csv).is_none());
+        assert!(labelled_rows("x.md", "|").is_none());
     }
 
     #[test]

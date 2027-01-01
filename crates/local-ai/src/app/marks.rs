@@ -155,9 +155,11 @@ fn md_item<'a>(it: &'a markdown::Item, st: markdown::Style, msg: usize, key: usi
         markdown::Item::Image { alt, .. } => md_text(alt, st).into(),
         markdown::Item::Table { columns, rows } => {
             // Every column as wide as the others: the words wrap inside.
+            // Numbers stand at the right when the table says so.
+            let sides: Vec<Alignment> = columns.iter().map(|c| match c.alignment as u8 { 2 => Alignment::Center, 3 => Alignment::End, _ => Alignment::Start }).collect();
             let line = |cells: Vec<&'a [markdown::Item]>| {
-                let cells = cells.into_iter().map(|c| container(many(c, 0)).width(Length::FillPortion(1)).into());
-                row(cells).spacing(12).padding([6, 12])
+                let cells = cells.into_iter().enumerate().map(|(n, c)| container(many(c, 0)).width(Length::FillPortion(1)).align_x(sides.get(n).copied().unwrap_or(Alignment::Start)).into());
+                row(cells).spacing(20).padding([6, 12])
             };
             let mut t = column![line(columns.iter().map(|c| c.header.as_slice()).collect())];
             for r in rows {
@@ -168,7 +170,7 @@ fn md_item<'a>(it: &'a markdown::Item, st: markdown::Style, msg: usize, key: usi
     }
 }
 
-/// "Tuesday 22 December".
+/// "Tuesday, December 22".
 pub(super) fn util_day(now: i64) -> String {
-    discovery_core::util::fmt_time(now, "%A %-d %B", true)
+    discovery_core::util::fmt_time(now, "%A, %B %-d", true)
 }

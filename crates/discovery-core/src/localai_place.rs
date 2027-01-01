@@ -1153,6 +1153,30 @@ mod tests {
     }
 
     #[test]
+    fn removing_one_paused_model_preserves_shared_layer_pieces() {
+        let d = scratch("shared-halves");
+        let b = d.join("blobs");
+        fs::create_dir_all(&b).unwrap();
+        let (shared, only_x, only_y) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        for h in [&shared, &only_x, &only_y] {
+            fs::write(b.join(format!("sha256-{h}-partial")), "keep bytes").unwrap();
+        }
+        use crate::localai::{Half, unshared_half_files};
+        let all = vec![
+            Half { id:"x".into(), files:vec![format!("sha256:{shared}"), format!("sha256:{only_x}")], ..Default::default() },
+            Half { id:"y".into(), files:vec![format!("sha256:{shared}"), format!("sha256:{only_y}")], ..Default::default() },
+        ];
+        assert!(unshared_half_files(&all, "absent").is_empty());
+        let drop = unshared_half_files(&all, "x");
+        assert_eq!(drop, [format!("sha256:{only_x}")]);
+        drop_pieces(&d, &drop);
+        assert!(b.join(format!("sha256-{shared}-partial")).exists());
+        assert!(b.join(format!("sha256-{only_y}-partial")).exists());
+        assert!(!b.join(format!("sha256-{only_x}-partial")).exists());
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn a_half_download_goes_on_after_a_pulled_drive() {
         let t = scratch("half");
         let b = t.join("blobs");
