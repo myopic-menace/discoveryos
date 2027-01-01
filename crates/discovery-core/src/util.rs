@@ -345,6 +345,24 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
+/// Have a program end when the thread that starts it ends, also when this
+/// program is killed: for one that only works for it, out of sight.
+pub fn die_with_us(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let us = std::process::id() as i32;
+    // SAFETY: only system calls that may be made between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            // Gone already, before that was set.
+            if libc::getppid() != us {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
+
 /// A lock, whatever happened to whoever held it last: work that tripped with
 /// it in hand must not keep everyone after it out.
 pub fn held<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1565,5 +1583,29 @@ pub(crate) mod tests {
         assert_eq!(human_size(500_107_862_016), "500 GB");
         assert_eq!(human_size(31_914_983_424), "32 GB");
         assert_eq!(human_size(2_000_398_934_016), "2 TB");
+    }
+
+    #[test]
+    fn a_helper_out_of_sight_ends_with_who_started_it() {
+        let run = |with: bool| {
+            std::thread::spawn(move || {
+                let mut c = Command::new("sleep");
+                c.arg("20");
+                if with {
+                    die_with_us(&mut c);
+                }
+                c.spawn().unwrap()
+            })
+            .join()
+            .unwrap()
+        };
+        let (mut a, mut b) = (run(true), run(false));
+        let t = std::time::Instant::now();
+        while matches!(a.try_wait(), Ok(None)) && t.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (gone, stays) = (a.try_wait().unwrap().is_some(), b.try_wait().unwrap().is_none());
+        let _ = (a.kill(), b.kill(), a.wait(), b.wait());
+        assert!(gone && stays);
     }
 }

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -106,14 +106,14 @@ pub fn version_of(v: &str) -> Option<(u32, u32)> {
 }
 
 fn ollama_version() -> Option<String> {
-    let o = Command::new("curl").args(["-sS", "--max-time", "4", &format!("{}/api/version", crate::localai::OLLAMA)]).stderr(Stdio::null()).output().ok()?;
+    let o = crate::localai::ollama_curl().args(["-sS", "--max-time", "4", &format!("{}/api/version", crate::localai::OLLAMA)]).stderr(Stdio::null()).output().ok()?;
     let v: Value = serde_json::from_slice(&o.stdout).ok()?;
     v["version"].as_str().map(str::to_string)
 }
 
 /// Does Ollama hold this file already (from an earlier Get that stopped later on)?
 fn ollama_has(sha256: &str) -> bool {
-    Command::new("curl")
+    crate::localai::ollama_curl()
         .args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", "-I", &format!("{}/api/blobs/sha256:{sha256}", crate::localai::OLLAMA)])
         .stderr(Stdio::null())
         .output()
@@ -137,7 +137,7 @@ fn staging() -> PathBuf {
 
 /// Hand a checked file to Ollama. Ollama checks it again against the name.
 fn upload(file: &Path, sha256: &str, stop: &AtomicBool) -> std::result::Result<(), String> {
-    let mut child = Command::new("curl")
+    let mut child = crate::localai::ollama_curl()
         .args(["-sS", "-f", "-X", "POST", "-H", "Expect:", "--connect-timeout", "5", "-T"])
         .arg(file)
         .arg(format!("{}/api/blobs/sha256:{sha256}", crate::localai::OLLAMA))

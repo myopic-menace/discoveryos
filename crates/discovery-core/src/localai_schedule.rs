@@ -165,7 +165,7 @@ impl When {
     pub fn words(&self) -> String {
         let at = clock(self.time);
         if !self.date.is_empty() {
-            let day = day_of(&self.date).map(|d| util::fmt_time(self.at(d), "%A, %-d %B %Y", true)).unwrap_or_else(|| self.date.clone());
+            let day = day_of(&self.date).map(|d| util::fmt_time(self.at(d), "%A, %B %-d, %Y", true)).unwrap_or_else(|| self.date.clone());
             return format!("Once, on {day} at {at}");
         }
         if self.month_day > 0 {
@@ -483,7 +483,7 @@ pub fn find(home: &Path, name: &str) -> Option<Schedule> {
     }
 }
 
-/// How a job stands, for the list, beside its `words`: "Next: Friday, 1 January".
+/// How a job stands, for the list, beside its `words`: "Next: Friday, January 1".
 pub fn state(s: &Schedule, now: i64) -> String {
     let next = s.when.next(now).filter(|_| s.on);
     match next {
@@ -495,16 +495,16 @@ pub fn state(s: &Schedule, now: i64) -> String {
     }
 }
 
-/// "today", "Friday, 1 January".
+/// "today", "Friday, January 1".
 fn day_words(t: i64, now: i64) -> String {
     match local_days(t) - local_days(now) {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),
-        _ => util::fmt_time(t, "%A, %-d %B", true),
+        _ => util::fmt_time(t, "%A, %B %-d", true),
     }
 }
 
-/// "today at 5:00 PM", "Friday, 1 January at 5:00 PM".
+/// "today at 5:00 PM", "Friday, January 1 at 5:00 PM".
 pub fn moment(t: i64, now: i64) -> String {
     format!("{} at {}", day_words(t, now), util::fmt_time(t, "%-I:%M %p", true))
 }
@@ -575,11 +575,19 @@ pub fn queue_due(home: &Path, now: i64) -> usize {
 
 /// The same, and whether that went well: a full drive leaves jobs whose
 /// time has come where they are, to be tried again (5.161: they counted as
-/// done, and one for a single day never came).
+/// done, and one for a single day never came). Each is noted as come only
+/// once it is on the jobs list: noted before, a power cut in between lost it
+/// without a word.
 fn put_due(home: &Path, now: i64) -> (usize, bool) {
-    let waiting: Vec<String> = extras::jobs(home).into_iter().filter(|j| !j.done).map(|j| j.schedule).collect();
+    let jobs = extras::jobs(home);
     // Or is it the clock of now that is wrong (an empty clock battery)?
     let right = cfg!(test) || Path::new("/run/systemd/timesync/synchronized").exists();
+    let came = |s: &mut Schedule, slot: i64| {
+        s.ran_for = slot;
+        if !s.when.date.is_empty() {
+            s.on = false;
+        }
+    };
     let due = change(home, |list| {
         // One that ran once stays a week, so its answer can be found from the list.
         list.retain(|s| s.when.date.is_empty() || s.on || s.ran == 0 || s.ran > now - 7 * 86400);
@@ -592,14 +600,12 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
                 }
             }
             let Some(slot) = s.when.last(now).filter(|t| *t > s.since && *t > s.ran_for) else { continue };
-            let before = s.ran_for;
-            s.ran_for = slot;
-            if !s.when.date.is_empty() {
-                s.on = false;
-            }
-            // Last time's is still waiting for its turn: that one will do.
-            if !waiting.contains(&s.id) {
-                due.push((s.clone(), slot, before));
+            // Last time's is still waiting for its turn: that one will do. Or
+            // this one is on the list, and only its note didn't come about.
+            if jobs.iter().any(|j| j.schedule == s.id && (!j.done || j.slot == slot)) {
+                came(s, slot);
+            } else {
+                due.push((s.clone(), slot));
             }
         }
         Ok(due)
@@ -607,19 +613,17 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
     let Ok(due) = due else { return (0, false) };
     let mut n = 0;
     let mut well = true;
-    for (s, slot, before) in due {
-        if queue(home, &s, slot).is_ok() {
-            n += 1;
+    for (s, slot) in due {
+        if queue(home, &s, slot).is_err() {
+            well = false;
             continue;
         }
-        well = false;
-        let _ = change(home, |list| {
-            for x in list.iter_mut().filter(|x| x.id == s.id && x.ran_for == slot) {
-                x.ran_for = before;
-                x.on = true;
-            }
+        n += 1;
+        well &= change(home, |list| {
+            list.iter_mut().filter(|x| x.id == s.id).for_each(|x| came(x, slot));
             Ok(())
-        });
+        })
+        .is_ok();
     }
     (n, well)
 }
@@ -750,7 +754,7 @@ pub fn note(j: &extras::Job, now: i64) -> String {
     if j.slot == 0 {
         return "(A scheduled job, started by hand. Do it once now, fully, without asking anything. When it runs is taken care of.)".into();
     }
-    let at = util::fmt_time(j.slot, "%A %-d %B, %-I:%M %p", true);
+    let at = util::fmt_time(j.slot, "%A, %B %-d, %-I:%M %p", true);
     let late = if now - j.slot > 3600 { " It is done later because the computer was off or busy then." } else { "" };
     format!("(A scheduled job, for {at}.{late} Do it once now, fully, without asking anything. When it runs is taken care of.)")
 }
@@ -794,6 +798,38 @@ mod tests {
 
     fn at(y: i64, m: u32, d: u32, h: i64, min: i64) -> i64 {
         local_unix(days_from_civil(y, m, d) * 86400 + h * 3600 + min * 60)
+    }
+
+    /// Ended as the jobs list is written (here by a limit on how big a file
+    /// the program this test starts may write): the job still comes.
+    #[test]
+    fn a_job_cut_off_as_its_time_comes_is_not_lost() {
+        let at = |h: &Path| all(h)[0].when.next(util::now_unix()).unwrap() + 5;
+        if let Some(h) = std::env::var_os("DISCOVERY_TEST_CUT_JOB").map(PathBuf::from) {
+            let most = libc::rlimit { rlim_cur: 50_000, rlim_max: 50_000 };
+            // SAFETY: a limit of this program alone.
+            unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &most) };
+            queue_due(&h, at(&h));
+            return;
+        }
+        let h = std::env::temp_dir().join(format!("discovery-cut-job-{}", std::process::id()));
+        fs::create_dir_all(&h).unwrap();
+        extras::add_job(&h, "c", &"long ".repeat(20_000)).unwrap();
+        save(&h, "", "Weekly", "look", When { time: 600, days: vec![0], ..Default::default() }, "").unwrap();
+        let s = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "localai_schedule::tests::a_job_cut_off_as_its_time_comes_is_not_lost"]).env("DISCOVERY_TEST_CUT_JOB", &h).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(!s.success() && extras::jobs(&h).len() == 1, "it was cut off");
+        let t = at(&h);
+        assert_eq!((queue_due(&h, t), queue_due(&h, t + 60)), (1, 0));
+        assert_eq!(extras::jobs(&h).iter().filter(|j| !j.schedule.is_empty()).count(), 1);
+        // On the list and done, but the note of it never came about: not twice.
+        extras::change_jobs(&h, |js| js.iter_mut().for_each(|j| j.done = true)).unwrap();
+        change(&h, |l| {
+            l[0].ran_for = 0;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((queue_due(&h, t + 60), all(&h)[0].ran_for > 0), (0, true));
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
@@ -846,7 +882,7 @@ mod tests {
         let once = When { time: 720, date: "2027-01-02".into(), ..Default::default() };
         assert_eq!((once.next(noon), once.last(noon)), (Some(at(2027, 1, 2, 12, 0)), None));
         assert_eq!(once.last(at(2027, 5, 1, 0, 0)), Some(at(2027, 1, 2, 12, 0)));
-        assert_eq!(once.words(), "Once, on Saturday, 2 January 2027 at 12:00 PM");
+        assert_eq!(once.words(), "Once, on Saturday, January 2, 2027 at 12:00 PM");
         // Every other week, the next of its days first, over the new year too.
         let pay = fri.clone().every_other_week(noon);
         assert_eq!(pay.next(noon), Some(at(2027, 1, 1, 17, 0)));

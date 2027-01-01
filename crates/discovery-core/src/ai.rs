@@ -538,12 +538,12 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 let rel = p.strip_prefix("/").unwrap_or(&p);
                 let copy = home.join(".local/share/discovery/ai-changes").join(stamp).join(rel);
                 // A second change in the same second keeps the first copy:
-                // that one holds the contents from before both.
+                // that one holds the contents from before both. It is there
+                // whole or not at all, and settled before the file changes:
+                // cut off, half a copy passed for the earlier contents.
                 if !copy.exists() {
-                    let made = copy.parent().is_some_and(|parent| fs::create_dir_all(parent).is_ok()) && fs::copy(&p, &copy).is_ok();
+                    let made = copy.parent().is_some_and(|parent| fs::create_dir_all(parent).is_ok()) && util::copy_whole(&p, &copy).is_ok();
                     if !made {
-                        // Half a copy must never pass for the earlier contents.
-                        let _ = fs::remove_file(&copy);
                         return fail(500, "The file's earlier contents could not be kept safe first, so nothing was changed.".into());
                     }
                 }
@@ -1082,6 +1082,31 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(home.join(".ssh/id_ed25519")).unwrap(), "PRIVATE KEY");
         assert!(!home.join("Downloads/x.txt").exists() && !home.join(".bashrc").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Cut off while the earlier contents are copied: a copy may only move so
+    /// many bytes in the program this test starts, then the system ends it.
+    #[test]
+    fn half_an_earlier_copy_never_passes_for_all_of_it() {
+        if let Some(home) = std::env::var_os("DISCOVERY_TEST_CUT_COPY").map(PathBuf::from) {
+            let most = libc::rlimit { rlim_cur: 100_000, rlim_max: 100_000 };
+            // SAFETY: a limit of this program alone.
+            unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &most) };
+            handle(&Guard::new(&settings(true), &home), &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "new" }));
+            return;
+        }
+        let home = scratch("cut-copy");
+        let old = "Juniper\n".repeat(50_000);
+        fs::write(home.join("Documents/notes.txt"), &old).unwrap();
+        let s = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "ai::tests::half_an_earlier_copy_never_passes_for_all_of_it"]).env("DISCOVERY_TEST_CUT_COPY", &home).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(!s.success(), "it was cut off");
+        assert_eq!(fs::read_to_string(home.join("Documents/notes.txt")).unwrap(), old);
+        let kept = home.join(".local/share/discovery/ai-changes");
+        fn all(d: &Path) -> Vec<PathBuf> {
+            fs::read_dir(d).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { all(&e.path()) } else { vec![e.path()] }).collect()
+        }
+        assert!(!all(&kept).iter().any(|f| f.ends_with("notes.txt")), "{:?}", all(&kept));
         let _ = fs::remove_dir_all(&home);
     }
 

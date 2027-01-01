@@ -5,7 +5,7 @@
 # so setup downloads them and this, started at sign-in, waits for Android.
 # It never starts Android itself, looks once a minute, and quits when done.
 set -u
-PENDING=/var/lib/discovery/android-apps
+PENDING="${DISCOVERY_ANDROID_PENDING:-/var/lib/discovery/android-apps}"
 DONE="$HOME/.local/state/discovery/android-apps-installed"
 mkdir -p "$(dirname "$DONE")" && touch "$DONE" || exit 0
 
@@ -18,6 +18,9 @@ left() {
 
 [ -n "$(left)" ] || exit 0
 command -v waydroid >/dev/null || exit 0
+# Autostart and the setup kick can overlap. Lock only the install attempt
+# (not the wait for Android), and re-read the completion file while locked.
+exec 9>"$DONE.lock" || exit 1
 
 while :; do
     # Asking Waydroid starts its Python client: only when Android's container
@@ -25,6 +28,8 @@ while :; do
     # opened had Python start once a minute for as long as you were signed in.
     if pgrep -x lxc-start >/dev/null 2>&1 && waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
         sleep 20   # let Android finish starting
+        flock -x 9 || exit 1
+        [ -n "$(left)" ] || exit 0
         while IFS= read -r f; do
             # Waydroid can print an error and still end as if all went well:
             # then it is tried again a minute later.
@@ -36,6 +41,7 @@ while :; do
             notify-send -a "DiscoveryOS" "Android app stores are ready" "The app stores you picked are in Android. Add them to your own app list in Ground Control › Android." 2>/dev/null || true
             exit 0
         fi
+        flock -u 9 || exit 1
     fi
     sleep 60
 done

@@ -37,12 +37,29 @@ ITEMS=(
   "$HOME/.cache/huggingface|$DEST/Hugging Face"
 )
 
-# Same files on both sides (names, sizes and times), and really on the drive?
+# Same file contents on both sides, and really on the drive?
 # What was there first is deleted after this. "same [sudo] FROM TO"
 same() {
-  local pre=(); [ "$1" = sudo ] && { pre=(sudo); shift; }
+  local pre=() changes line
+  say "Checking the copy, which takes about as long as making it..."
+  [ "$1" = sudo ] && { pre=(sudo); shift; }
   "${pre[@]}" sync -f "$2" || return 1
-  [ -z "$("${pre[@]}" rsync -n -i "${RS[@]}" "$1/" "$2/" | grep -v '^\.d' || true)" ]
+  # A read failure with no stdout is not proof of a match. Check rsync's
+  # status before interpreting its output, and compare contents before deletion.
+  changes=$("${pre[@]}" rsync -n -i --checksum "${RS[@]}" "$1/" "$2/") || return 1
+  [ -z "$changes" ] && return 0
+  while IFS= read -r line; do
+    [[ "$line" == .d* ]] || return 1  # ignore directory metadata only
+  done <<< "$changes"
+}
+
+# A file that came over wrong at the right size and time is passed over by a
+# plain copy, however often this is run: what differs is copied once more.
+again() {
+  local pre=(); [ "$1" = sudo ] && { pre=(sudo); shift; }
+  say "Something didn't come over right. Copying that again..."
+  "${pre[@]}" rsync "${RS[@]}" --checksum "$1/" "$2/" || return 1
+  same "${pre[@]}" "$1" "$2"
 }
 
 # ---- Stop what uses the models --------------------------------------------
@@ -85,7 +102,7 @@ move_ollama() {  # from to
   sudo mkdir -p "$to"
   parts=$(ollama_parts "$from")
   for d in $parts; do sudo rsync "${RS[@]}" --info=progress2 "$from/$d" "$to/"; done
-  for d in $parts; do same sudo "$from/$d" "$to/$d" || die "The copy of $d doesn't match. Nothing was deleted; Ollama still uses $from. Start it again with: sudo systemctl start ollama"; done
+  for d in $parts; do same sudo "$from/$d" "$to/$d" || again sudo "$from/$d" "$to/$d" || die "The copy of $d doesn't match. Nothing was deleted; Ollama still uses $from. Start it again with: sudo systemctl start ollama"; done
   sudo chown -R ollama:ollama "$to"
   sudo discovery ai models "$to"
   wait_ollama || die "Ollama didn't start from the new folder. The old copy is still in $from. Undo with: sudo discovery ai models '$from'"
@@ -115,7 +132,7 @@ move_link() {  # src dst
   mkdir -p "$dst"
   if [ -d "$src" ]; then
     rsync "${RS[@]}" --info=progress2 "$src/" "$dst/"
-    same "$src" "$dst" || die "The copy of $src doesn't match, so nothing was changed there."
+    same "$src" "$dst" || again "$src" "$dst" || die "The copy of $src doesn't match, so nothing was changed there."
     mv "$src" "$src.old-before-move"
     ln -s "$dst" "$src"
   else

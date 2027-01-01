@@ -25,6 +25,26 @@ is "$(run seven.7z)" "OPEN $d/in/seven"
 head -c 60 one.zip >cut.zip
 is "$(run cut.zip)" "NOTE cut.zip could not be unpacked It may be damaged, or not downloaded to the end."
 is "$(run gone.zip)" "NOTE The file could not be opened It is no longer there."
+# A second extraction (or another app) can create the chosen folder between
+# the name check and the final move. Reproduce that exact ordering.
+export REAL_MV
+REAL_MV=$(command -v mv)
+cat > "$d/bin/mv" <<'STUB'
+#!/bin/bash
+to="${@: -1}"
+if [[ "${to##*/}" == race && ! -e "$to" ]]; then
+    mkdir "$to"
+    stat -c %i "$to" > "$to.inode"
+fi
+exec "$REAL_MV" "$@"
+STUB
+chmod +x "$d/bin/mv"
+bsdtar -a -cf race.zip loose.txt
+is "$(run race.zip)" "OPEN $d/in/race 2"
+is "$(stat -c %i race)" "$(cat race.inode)"
+[ ! -e race/loose.txt ] || { echo "FAIL: replaced existing directory"; exit 1; }
+is "$(cat "race 2/loose.txt")" two
+
 # A file that tries to land outside its folder.
 python3 -I - <<'P'
 import zipfile

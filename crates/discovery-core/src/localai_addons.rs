@@ -916,7 +916,11 @@ pub(crate) const DRIVE_FULL: &str = "The drive is full, so the download stopped.
 
 /// One curl run, carrying on from what `to` already holds.
 pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> std::result::Result<i32, String> {
-    let mut child = Command::new("curl")
+    let mut c = Command::new("curl");
+    // Left running when Local AI is gone, it would write into the same file
+    // as the one that carries on.
+    util::die_with_us(&mut c);
+    let mut child = c
         .args(["-fsSL", "-C", "-", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "-o"])
         .arg(to)
         .arg(url)
@@ -1190,4 +1194,30 @@ mod tests {
         let _ = fs::remove_dir_all(&src);
     }
 
+
+    /// Killed in the middle of a download: one left running would write into
+    /// the file while the next try carries on with it.
+    #[test]
+    fn a_download_ends_with_who_asked_for_it() {
+        use std::io::{Read, Write};
+        if let Ok(url) = std::env::var("DISCOVERY_TEST_FETCH") {
+            let to = std::env::temp_dir().join(format!("discovery-fetch-{}", std::process::id()));
+            let _ = fetch(&url, &to, &AtomicBool::new(false), &mut |_| {});
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        let mut us = Command::new(std::env::current_exe().unwrap()).args(["--exact", "localai_addons::tests::a_download_ends_with_who_asked_for_it"]).env("DISCOVERY_TEST_FETCH", url).env("no_proxy", "127.0.0.1").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let (mut c, _) = l.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut b = [0u8; 4096];
+        assert!(c.read(&mut b).unwrap() > 0);
+        c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nsome").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        us.kill().unwrap();
+        us.wait().unwrap();
+        let end = c.read(&mut b);
+        let _ = fs::remove_file(std::env::temp_dir().join(format!("discovery-fetch-{}", us.id())));
+        assert!(matches!(&end, Ok(0)) || end.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset), "still fetching: {end:?}");
+    }
 }
