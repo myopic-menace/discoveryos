@@ -5,7 +5,7 @@
       "version": "5.174",
       "date": "2027-01-01",
       "changes": [
-        "At your computer, Local AI opens apps by their name instead of looking for their picture, waits for their window, moves sliders, and knows which files and folders it made, also when the screen doesn't show them",
+        "At your computer, Local AI opens apps by their name instead of looking for their picture, waits for their window, moves sliders, and knows which files and folders it made, also when the screen doesn't show them. A file saved in another app is no longer saved a second time",
         "Changing a list, a reminder or a repeating job does what you said: \"make that 8 o'clock, and Saturdays too\" keeps the weekdays, \"done\" is only said when it is done, and \"stop telling me that\" stops it",
         "Asked about your papers, it reads what is in the files it finds, not only their names. A skill you saved is followed when you ask for it, with what you corrected",
         "Small models get shorter instructions, so more of a long chat fits, and no model is told to use a tool you switched off",

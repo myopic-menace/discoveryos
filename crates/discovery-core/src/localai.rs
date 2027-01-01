@@ -4238,6 +4238,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 file_failed = !ok;
             }
             made_file |= name == "make_book" && result["error"].is_null();
+            // Saved in an app on the screen, or by a command: that is a file
+            // too. It was told "no save_file call was made", and made another.
+            made_file |= by_an_app(&name, &result);
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
             }
@@ -4510,6 +4513,12 @@ pub fn repeating(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Did this step do a job on the screen, or run a command? What was saved by
+/// it is saved, whatever the model's own tools for files were used for.
+fn by_an_app(name: &str, result: &Value) -> bool {
+    name == "use_computer" && result["finished"] == true || name == "run_command" && result["error"].is_null() && result["waiting_for_ok"].is_null()
 }
 
 /// Does this answer say a file was saved or made? ("I've saved it as
@@ -7443,6 +7452,9 @@ mod tests {
         assert!(claims_saved("You can find the file, page.html, ready to open."));
         assert!(!claims_saved("Here is the code. Want me to save it as a file?"));
         assert!(!claims_saved("I couldn't save the file, sorry."));
+        // Saved in the text editor by using the computer: no second file.
+        assert!(by_an_app("use_computer", &json!({ "finished": true, "result": "Saved as market.txt in Documents" })));
+        assert!(!by_an_app("use_computer", &json!({ "waiting_for_ok": "start" })) && !by_an_app("use_computer", &json!({ "error": "no" })) && !by_an_app("web_search", &json!({})));
         let mut c = Chat::new("", "m", 1);
         c.msgs = vec![Msg { files: vec!["/made/weekly-budget.xlsx".into()], ..Default::default() }, Msg::ask("Write notes.md as a Word document")];
         assert!(claims_file("I've created the Word document `weekly-budget-summary.docx`. You can open it.", &c));
