@@ -2926,10 +2926,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // missed that the first one worked, and a second would add or send
         // something twice. It is told so once; a click it still wants then
         // ("Next", a plus) goes through, and so do more of the same.
-        if matches!(step.action.as_str(), "click" | "double_click") && approved.is_none() && idle == 0 {
+        if matches!(step.action.as_str(), "click" | "double_click") && approved.is_none() && (idle == 0 || contains_word(&step.target.to_lowercase(), "slider")) {
             let same = |last: &Step| same_step(last, &step) && matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
             if seen.is_some() && before.as_ref().is_some_and(|(_, last)| same(last)) && !meant.as_ref().is_some_and(same) {
                 before = None;
+                if contains_word(&step.target.to_lowercase(), "slider") {
+                    s.done.push("(not done: that slider is chosen already, another click does nothing. Your next step has action key, with keys down for less or up for more, and times 10)".into());
+                    continue;
+                }
                 s.done.push(format!("(not done: \u{201c}{}\u{201d} was just done and the screen changed after it, so it worked. Look at what came of it and go on with the next part. Only if the job needs it more than once, do it again)", words(&step)));
                 meant = Some(step);
                 continue;
@@ -4730,6 +4734,10 @@ mod tests {
         };
         // It worked, and the model gives it again: told so, and it goes on.
         assert_eq!(go(true, vec![click("Get it", 329), click("Get it", 333), click("Save", 700), done]), (2, 1));
+        // A slider's handle, again: told the keys.
+        let mut eyes = Script(vec![click("Speed slider", 329), click("Speed slider", 333), done], vec![]);
+        long(&mut Page(Named1::new(), true), &mut eyes, "x");
+        assert!(eyes.1.last().unwrap().contains("that slider is chosen already") && eyes.1.last().unwrap().contains("the slider is chosen now"));
         // It means it ("Next", a plus): one word about it, no more.
         assert_eq!(go(true, vec![click("Next", 329); 5].into_iter().chain([done]).collect()), (4, 1));
         // Another button that goes by the same words, further down.
