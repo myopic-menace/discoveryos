@@ -641,6 +641,12 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
     if s.action == "key" && s.keys.is_empty() {
         s.keys = std::mem::take(&mut s.text).trim().to_string();
     }
+    // "down 20": the key, and how many times.
+    if let Some((k, n)) = s.keys.rsplit_once([' ', '*']).filter(|_| s.action == "key") {
+        if let (Some(_), Ok(n @ 1..=30)) = (key_codes(k.trim()), n.trim().trim_start_matches('x').parse::<u32>()) {
+            (s.keys, s.times) = (k.trim().to_string(), Some(n));
+        }
+    }
     if s.action == "key" && contains_word(&s.target.to_lowercase(), "slider") {
         slider_keys(&mut s);
     }
@@ -3151,6 +3157,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         }
         let leaves = matches!(step.action.as_str(), "open" | "other_screen" | "scroll" | "click" | "double_click") || step.action == "key" && s.front.is_empty();
         let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
+        // The keys alone don't say what they moved, and it moved it back.
+        let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
@@ -5018,6 +5026,7 @@ mod tests {
         assert_eq!(held(&Step { keys: "super".into(), ..s.clone() }), None);
         let slide = |keys: &str, why: &str| read_step(&format!(r#"{{"action":"key","keys":"{keys}","why":"{why}","target":"Repeat delay slider","undoable":true}}"#)).map(|s| (s.keys, s.times));
         assert_eq!(slide("", "Move repeat delay slider to the right for slower repeat"), Ok(("up".into(), Some(10))));
+        assert_eq!(slide("down 20", ""), Ok(("down".into(), Some(20))));
         assert_eq!(slide("left", ""), Ok(("down".into(), None)));
         assert_eq!(slide("down", "to the right"), Ok(("down".into(), None)));
         assert!(slide("", "move it").unwrap_err().contains("No key was named"));
