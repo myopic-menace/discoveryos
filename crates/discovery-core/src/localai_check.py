@@ -12,10 +12,21 @@ class Kept:
 
     def __init__(self):
         self.text = ""
+        self.cut = False
 
     def write(self, s):
-        if len(self.text) < 20000:
-            self.text += bytes(s).decode("utf-8", "replace") if isinstance(s, (bytes, bytearray, memoryview)) else str(s)
+        # Leave room in the parent's 200,000-byte JSON envelope for results,
+        # even with non-BMP Unicode (up to 12 ASCII bytes per character).
+        room = 12000 - len(self.text)
+        if isinstance(s, (bytes, bytearray, memoryview)):
+            self.text += bytes(s[:room])[:room].decode("utf-8", "replace")
+            size = s.nbytes if isinstance(s, memoryview) else len(s)
+        else:
+            text = str(s)
+            self.text += text[:room]
+            size = len(text)
+        if size > room:
+            self.cut = True
         return len(s)
 
     def writelines(self, lines):
@@ -69,6 +80,10 @@ sys.stdin, sys.stdout, sys.stderr = Nobody(), kept, Kept()
 
 
 def end(state, why="", **more):
+    # A truncated prefix is not evidence of the last printed answer.
+    # In particular, the independent math check reads the last line.
+    if state == "fine" and kept.cut:
+        state, why = "cannot", "it printed too much output to check the whole result"
     say.write("\n" + json.dumps({"state": state, "why": why[:400], "printed": kept.text, **more}))
     say.flush()
     os._exit(0)
@@ -208,8 +223,14 @@ g = sys.modules["__main__"].__dict__
 g.update(__file__="answer.py", __saw__=saw)
 try:
     exec(program, g)
-except SystemExit:
-    pass
+except SystemExit as e:
+    # A clean exit is normal. A nonzero status may be an intentional error
+    # path (for example argparse without its required arguments), so we
+    # cannot verify this run, but must not report it as a successful check.
+    if e.code is not None and not (isinstance(e.code, int) and e.code == 0):
+        if isinstance(e.code, int):
+            end("cannot", f"it exited with status {e.code}")
+        end("cannot", f"it exited with a nonzero status: {str(e.code)[:200]}")
 except BaseException as e:
     end(*judge(e))
 

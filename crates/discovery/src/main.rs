@@ -3911,6 +3911,11 @@ fn notify(l: &Layout) -> Result<u8> {
             discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-duskfall-2");
         }
+        // The light theme in the dark one's font (5.172), once per account.
+        if !marker_exists("look-light-font") {
+            discovery_core::look::light_font_once(&home);
+            set_marker("look-light-font");
+        }
         // The USB stick's Firefox is gone: so is its place in the panel (5.164).
         if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(&home, Path::new("/")) {
             set_marker("firefox-unpinned");

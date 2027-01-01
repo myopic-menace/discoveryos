@@ -589,7 +589,7 @@ pub fn export_chats(home: &Path, to: &Path) -> std::io::Result<()> {
 /// A chat as Markdown, for Export.
 pub fn chat_markdown(c: &Chat) -> String {
     let mut s = format!("# {}\n\n", if c.title.is_empty() { "Chat" } else { &c.title });
-    s.push_str(&format!("_{}_\n\n", util::fmt_time(c.created, "%-d %B %Y, %H:%M", true)));
+    s.push_str(&format!("_{}_\n\n", util::fmt_time(c.created, "%B %-d, %Y, %-I:%M %p", true)));
     for m in &c.msgs {
         if m.user {
             s.push_str("## You\n\n");
@@ -1616,14 +1616,155 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
     (name, size)
 }
 
+/// The engine is on loopback. Do not let a user's proxy or curlrc send
+/// a Local AI prompt, file or embedding to another machine.
+pub(crate) fn ollama_curl() -> Command {
+    let mut c = Command::new("curl");
+    // -q has to be the first argument to skip the default curlrc.
+    c.args(["-q", "--noproxy", "*"]);
+    c
+}
+
+fn stream_curl(url: &str) -> Command {
+    if url.strip_prefix("http://127.0.0.1:").and_then(|s| s.split('/').next())
+        .is_some_and(|port| port.parse::<u16>().is_ok()) {
+        ollama_curl()
+    } else {
+        Command::new("curl")
+    }
+}
+
+#[test]
+fn local_engine_requests_do_not_follow_proxy_settings() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    // Two local listeners: no actual network service or personal data.
+    let direct = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/chat", direct.local_addr().unwrap());
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let server = |listener: TcpListener, reply: &'static str| {
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                        let mut bytes = [0; 4096];
+                        let _ = stream.read(&mut bytes);
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply).unwrap();
+                        return true;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            false
+        })
+    };
+    let direct_thread = server(direct, "direct");
+    let proxy_thread = server(proxy, "proxy");
+    let home = std::env::temp_dir().join(new_id("curl-proxy-test"));
+    fs::create_dir_all(&home).unwrap();
+    // A user's curlrc and proxy settings must not reroute a private prompt.
+    fs::write(home.join(".curlrc"), format!("proxy = \"{proxy_url}\"\n")).unwrap();
+    let out = stream_curl(&url).args(["--silent", "--show-error", "--max-time", "2", "--data-binary", "synthetic prompt", &url])
+        .env("HOME", &home).env("CURL_HOME", &home).env("http_proxy", &proxy_url)
+        .env("all_proxy", &proxy_url).env("NO_PROXY", "").env("no_proxy", "")
+        .output().unwrap();
+    let reached_engine = direct_thread.join().unwrap();
+    let reached_proxy = proxy_thread.join().unwrap();
+    fs::remove_dir_all(home).unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "direct");
+    assert!(reached_engine && !reached_proxy);
+    assert_eq!(ollama_curl().get_args().collect::<Vec<_>>(), ["-q", "--noproxy", "*"]);
+    assert_eq!(stream_curl("https://example.invalid/api/chat").get_args().len(), 0);
+    assert_eq!(stream_curl("http://127.0.0.1:1234@example.invalid/api/chat").get_args().len(), 0);
+}
+
+/// Ollama can list an upstream/cloud model under an ordinary local alias.
+/// Its own list response carries remote_model and remote_host fields.
+pub(crate) fn remote_ollama_entry(m: &Value) -> bool {
+    ["remote_model", "remote_host"].iter().any(|k| m[*k].as_str().is_some_and(|v| !v.trim().is_empty()))
+        || ["name", "model"].iter().filter_map(|k| m[*k].as_str()).any(remote_ollama_name)
+}
+
+fn remote_ollama_name(id: &str) -> bool {
+    let leaf = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    let (name, tag) = leaf.rsplit_once(':').unwrap_or((&leaf, ""));
+    name.ends_with("-cloud") || tag == "cloud" || tag.ends_with("-cloud")
+}
+
+fn remote_in_tags(tags: &Value, id: &str) -> bool {
+    if remote_ollama_name(id) { return true; }
+    tags["models"].as_array().into_iter().flatten().any(|m| {
+        let matches = ["name", "model"].iter().filter_map(|k| m[*k].as_str())
+            .any(|name| name == id || !id.contains(':') && name.strip_suffix(":latest") == Some(id));
+        matches && remote_ollama_entry(m)
+    })
+}
+
+#[test]
+fn a_remote_alias_does_not_count_as_a_downloaded_model() {
+    let tags = json!({"models":[
+        {"name":"ordinary:latest","model":"ordinary:latest","size":3_000_000_000u64},
+        {"name":"secret-alias:latest","remote_model":"upstream"},
+        {"name":"another:latest","remote_host":"https://example.invalid"},
+        {"name":"large:cloud"},
+        {"name":"large-cloud:latest"}
+    ]});
+    assert!(!remote_in_tags(&tags,"ordinary:latest"));
+    assert!(remote_in_tags(&tags,"secret-alias"));
+    assert!(remote_in_tags(&tags,"another:latest"));
+    assert!(remote_in_tags(&tags,"large:cloud"));
+    assert!(remote_in_tags(&tags,"large-cloud:latest"));
+    assert!(!remote_in_tags(&tags,"ordinary-cloudy:latest"));
+}
+
+/// Refuse known upstream aliases even if a previously saved selection still
+/// says it was a local model. Unknown metadata isn't proof of local execution.
+pub(crate) fn known_remote_ollama(id: &str) -> bool {
+    remote_ollama_name(id) || ollama_get("/api/tags").is_some_and(|tags| remote_in_tags(&tags, id))
+}
+
+const REMOTE_OLLAMA: &str = "That model runs on somebody else's computer, though Ollama lists it with the ones here, so nothing was sent to it. Choose another model.";
+
+#[test]
+#[ignore = "requires a loopback-only synthetic Ollama fixture"]
+fn a_cloud_alias_never_receives_the_local_chat() {
+    let home = std::env::temp_dir().join(new_id("cloud-alias-fixture"));
+    let prefs = Prefs { offline: true, ..Default::default() };
+    save_prefs(&home, &prefs).unwrap();
+    let list = models(&home, &prefs);
+    assert!(list.iter().any(|m| m.id == "ordinary:latest"), "{list:?}");
+    assert!(!list.iter().any(|m| m.id == "secret-alias:latest"), "{list:?}");
+    let mut chat = Chat::new("", "secret-alias:latest", 0);
+    chat.msgs.push(Msg::ask("Synthetic fixture prompt, never send this to the remote alias."));
+    let req = Request { home: home.clone(), chat, model: Model { id: "secret-alias:latest".into(), ..Default::default() }, carry_on: false };
+    let stop = Arc::new(AtomicBool::new(false));
+    warm(&home, &req.chat, &req.model, &stop);
+    let mut events = Vec::new();
+    run(&req, &stop, &mut |e| events.push(e));
+    assert!(events.iter().any(|e| matches!(e, Event::Done(Some(t)) if t == REMOTE_OLLAMA)), "{events:?}");
+    assert_eq!(one_answer(&home, &req.model, "synthetic summary", &stop).unwrap_err(), REMOTE_OLLAMA);
+    assert_eq!(exact_answer(&home, &req.model, "synthetic summary", &json!({"type":"object"}), &stop).unwrap_err(), REMOTE_OLLAMA);
+    assert!(matches!(timed_answer(&req.model.id, json!({})), Err(e) if e == REMOTE_OLLAMA));
+    assert!(!crate::localai_index::model_ready());
+    assert!(crate::localai_index::embed(&["synthetic passage".into()], &stop).unwrap_err().contains("remote service"));
+    let _ = fs::remove_dir_all(home);
+}
+
 fn ollama_get(path: &str) -> Option<Value> {
-    let o = Command::new("curl").args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
+    let o = ollama_curl().args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| serde_json::from_slice(&o.stdout).ok()).flatten()
 }
 
 fn ollama_show(id: &str) -> Value {
     let body = json!({ "model": id }).to_string();
-    Command::new("curl")
+    ollama_curl()
         .args(["-sS", "--max-time", "5", "-H", "content-type: application/json", "-d", &body, &format!("{OLLAMA}/api/show")])
         .stderr(Stdio::null())
         .output()
@@ -1698,6 +1839,7 @@ pub struct Timed {
 }
 
 pub fn timed_answer(model: &str, options: Value) -> std::result::Result<Timed, String> {
+    if known_remote_ollama(model) { return Err(REMOTE_OLLAMA.into()); }
     let story: String = (1..=60).map(|n| format!("Day {n}: the lighthouse keeper logged the weather, trimmed the lamp, and noted {} ships passing the point. ", n * 7 % 13)).collect();
     let mut opts = options;
     opts["temperature"] = json!(0);
@@ -1744,6 +1886,7 @@ struct Traits {
     size: String,
     /// Made of many small experts, few of them at work on each word.
     experts: bool,
+    remote: bool,
 }
 
 // Cache only successful capability lists for content-addressed models. Never
@@ -1764,6 +1907,7 @@ impl ModelCache {
             caps,
             size: info["general.size_label"].as_str().and_then(named_size).unwrap_or_default(),
             experts: info.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with(".expert_count") && v.as_u64().unwrap_or(0) > 1)),
+            remote: remote_ollama_entry(&show),
         };
         if !digest.is_empty() && !t.caps.is_empty() {
             let mut map = util::held(&self.0);
@@ -1799,11 +1943,11 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
         let offered = offers();
         for m in v["models"].as_array().cloned().unwrap_or_default() {
             let id = m["name"].as_str().unwrap_or("").to_string();
-            if id.is_empty() || id.contains("embed") {
+            if id.is_empty() || id.contains("embed") || remote_ollama_entry(&m) {
                 continue;
             }
-            let Traits { caps, size: given, experts } = cache.traits(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
-            if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
+            let Traits { caps, size: given, experts, remote } = cache.traits(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
+            if remote || !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
                 continue; // embedding-only and the like
             }
             let counted = m["details"]["parameter_size"].as_str().unwrap_or("");
@@ -2043,6 +2187,20 @@ pub struct Half {
     pub files: Vec<String>,
 }
 
+/// Registry layers can be shared by more than one download. Remove only
+/// pieces that no other paused model names.
+pub fn unshared_half_files(all: &[Half], id: &str) -> Vec<String> {
+    let Some(half) = all.iter().find(|h| h.id == id) else { return Vec::new(); };
+    let mut files = Vec::new();
+    for f in &half.files {
+        if !f.is_empty() && !files.iter().any(|s: &String| s.eq_ignore_ascii_case(f))
+            && !all.iter().filter(|h| h.id != id).any(|h| h.files.iter().any(|s| s.eq_ignore_ascii_case(f))) {
+            files.push(f.clone());
+        }
+    }
+    files
+}
+
 pub fn halves(home: &Path) -> Vec<Half> {
     load_json(&data_dir(home).join("downloads.json")).unwrap_or_default()
 }
@@ -2070,6 +2228,8 @@ fn pull_words(e: &str, id: &str) -> String {
         "The drive is full, so the download stopped. Remove a model you don't use, or make room, then try again: it carries on where it stopped.".into()
     } else if low.contains("digest mismatch") {
         "The model arrived damaged, so it was thrown away. Try again.".into()
+    } else if low.contains("broke off before confirmation") {
+        "The download stopped before it was ready. Resume it to finish; what came so far is kept.".into()
     } else if lost_connection(&low) {
         "The download couldn't reach ollama.com. When the computer is online again, try once more: it carries on where it stopped.".into()
     } else {
@@ -2112,11 +2272,12 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
     // Each file of it: how much came, and its size. Told together, so that a
     // small one at the end doesn't make it look as if it began anew.
     let mut files: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    // A reconnect may send the same earlier progress again. Only bytes beyond
+    // the most we saw for a digest are evidence that retries are moving.
+    let mut high_water: std::collections::BTreeMap<String, u64> = Default::default();
     loop {
         let (mut err, mut whole) = (None, false);
         let mut moved = false;
-        // The part being fetched, and how much of it was there at first.
-        let mut part = (String::new(), 0u64);
         let r = stream_lines(&format!("{base}/api/pull"), &[], &body, stop, &mut |line| {
             let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
             if let Some(e) = v["error"].as_str() {
@@ -2128,24 +2289,25 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
                 if files.insert(digest.to_string(), (c, t)).is_none() {
                     file(digest);
                 }
-                if part.0 != digest {
-                    part = (digest.to_string(), c);
-                }
-                moved |= c > part.1;
+                let high = high_water.entry(digest.to_string()).or_default();
+                moved |= c > *high;
+                *high = (*high).max(c);
                 progress(files.values().map(|f| f.0).sum(), files.values().map(|f| f.1).sum());
             }
         });
         let e = match (err, r) {
             (Some(e), _) | (None, Err(e)) => e,
-            // Paused: curl was stopped, which is no error.
-            (None, Ok(_)) if !whole && stop.load(Ordering::Relaxed) => return Err(STOPPED.into()),
-            (None, Ok(_)) => return Ok(()),
+            (None, Ok(_)) if whole => return Ok(()),
+            // Paused: curl was stopped, which is no error. A clean end to the
+            // HTTP stream without Ollama's final success is not completion.
+            (None, Ok(_)) if stop.load(Ordering::Relaxed) => return Err(STOPPED.into()),
+            (None, Ok(_)) => "The download broke off before confirmation.".into(),
         };
         idle = if moved { 0 } else { idle + 1 };
         under_way |= moved;
         let low = e.to_lowercase();
         if stop.load(Ordering::Relaxed) {
-            return Err(pull_words(&e, id));
+            return Err(STOPPED.into());
         }
         // The drive it was going to was pulled out: what came is on it, and
         // the rest follows once it is back. It never goes anywhere else.
@@ -2262,7 +2424,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         }
     }
     if model.tools && !chat.spoken {
-        if let Some(g) = crate::localai_make::guide(chat) {
+        // An app for Forge isn't written out as one page.
+        let forge = !no_screen(chat) && crate::localai_build::nudge(home, &chat.id, chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| &m.text)).is_some();
+        if let Some(g) = crate::localai_make::guide(chat).filter(|_| !forge) {
             s.push_str(&g);
         }
     }
@@ -2279,6 +2443,8 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
             // Small files go in whole; the rest are named, for read_project_file.
             let mut budget = 24_000usize;
             s.push_str("\n\nProject files:");
+            let heading_end = s.len();
+            let mut labelled_one = false;
             for f in files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if stop.load(Ordering::Relaxed) { break; }
@@ -2289,8 +2455,20 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                 } else {
                     match cache.managed(home, &project_files_dir(home, &p.id), &f, stop) {
                         Ok(t) if t.len() <= budget => {
-                            budget -= t.len();
-                            s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                            // Every cell in a small plain table is kept, paired
+                            // with its column rather than making a weak model
+                            // infer the layout twice. The original file remains
+                            // available through read_project_file.
+                            let labelled = (model.tools && !model.online && !model.id.contains(":cloud") && !model.id.ends_with("-cloud") && room_for(model) <= 8_192)
+                                .then(|| crate::localai_read::labelled_rows(&name, &t)).flatten().filter(|r| r.len() <= budget);
+                            if let Some(rows) = labelled {
+                                labelled_one = true;
+                                budget -= rows.len();
+                                s.push_str(&format!("\n\n--- {name} (column-labelled view; read_project_file for original text) ---\n{rows}"));
+                            } else {
+                                budget -= t.len();
+                                s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                            }
                             if let Some(x) = crate::localai_read::is_table(&name).then(|| crate::localai_read::sums(&t, "")).flatten() {
                                 s.push_str(&format!("\n{x}"));
                             }
@@ -2299,6 +2477,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                         Err(e) => s.push_str(&format!("\n- {name} ({})", e.words())),
                     }
                 }
+            }
+            if labelled_one {
+                s.insert_str(heading_end, "\nRead the specific column the person asked for; match names or IDs across files before giving the answer. Check before stating a fact, not after.");
             }
         }
     }
@@ -2413,7 +2594,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
-    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && load_prefs(home).tool_on("fix") {
+    if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && !crate::localai_build::wants(home, chat_id, &m.text) && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);
@@ -2540,6 +2721,10 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let prefs = load_prefs(&req.home);
     if req.model.online && (prefs.offline || !prefs_readable(&req.home)) {
         emit(Event::Done(Some("Online answers are paused. Check Offline only in Settings and choose a local model.".into())));
+        return;
+    }
+    if !req.model.online && !stop.load(Ordering::Relaxed) && known_remote_ollama(&req.model.id) {
+        emit(Event::Done(Some(REMOTE_OLLAMA.into())));
         return;
     }
     // A recording in the chat is written down before anything is answered.
@@ -2991,6 +3176,9 @@ fn count_claude(req: &Request, used_in: u64, used_out: u64) {
 
 /// One answer, not streamed and without tools (for the summary).
 fn quick_answer(req: &Request, ask: &str, shape: Option<&Value>, stop: &AtomicBool) -> std::result::Result<String, String> {
+    if !req.model.online && known_remote_ollama(&req.model.id) {
+        return Err(REMOTE_OLLAMA.into());
+    }
     let mut out = String::new();
     if req.model.id.starts_with(crate::localai_online::PREFIX) {
         // ChatGPT, DeepSeek and the rest: their own address and key, never Claude's.
@@ -3213,6 +3401,7 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     if model.online || !chat.msgs.last().is_some_and(|m| m.user) || stop.load(Ordering::Relaxed) {
         return;
     }
+    if known_remote_ollama(&model.id) { return; }
     let url = format!("{OLLAMA}/api/chat");
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
@@ -3340,6 +3529,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     // says so too): a few words instead of a bare "…".
     if !ollama_loaded(&m.id) {
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
+    }
+    // Plainly for Forge: no model has to find that out first.
+    if !req.carry_on && m.tools && !no_screen(&req.chat) {
+        if let Some(args) = crate::localai_build::at_once(&req.home, &req.chat).filter(|_| tools::available(ctx, library_ready, wanted).iter().any(|t| t.name == "build_app")) {
+            let r = run_tool(ctx, "build_app", &args, wanted, emit);
+            if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
+                emit(Event::Text(w));
+                return Ok(());
+            }
+            msgs.push(json!({ "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": "build_app", "arguments": args } }] }));
+            msgs.push(json!({ "role": "tool", "tool_name": "build_app", "content": r.to_string() }));
+        }
     }
     let mut pad = LongJob::new(req);
     for round in 0..LONG_ROUNDS {
@@ -3607,6 +3808,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {
                 emit(Event::CutShort);
+            } else if !stop.load(Ordering::Relaxed) {
+                if let Some(footer) = ctx.trail.borrow().source_footer(&req.chat, &text) {
+                    emit(Event::Text(footer));
+                }
             }
             return Ok(());
         }
@@ -3662,6 +3867,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
 /// A question to a model on this computer whose answer has a given form.
 /// None: it didn't answer, or was stopped.
 fn ask_in_form(m: &Model, question: &str, form: &Value, stop: &AtomicBool) -> Option<Value> {
+    if stop.load(Ordering::Relaxed) || m.online || known_remote_ollama(&m.id) { return None; }
     let mut options = run_options(&m.id);
     careful(&mut options);
     options["num_predict"] = json!(1500);
@@ -3831,23 +4037,44 @@ const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering
 /// oldest messages when there is too much, and those hold the question
 /// itself; so long results are shortened instead, the earliest first.
 fn fit_results(msgs: &mut [Value], room: usize) {
-    let limit = room * 3;
+    let limit = room.saturating_mul(3);
     let len = |m: &Value| m["content"].as_str().map_or(0, str::len);
     let mut total: usize = msgs.iter().map(len).sum();
+    if total <= limit { return; }
     let tools: Vec<usize> = (0..msgs.len()).filter(|i| msgs[*i]["role"] == "tool").collect();
-    for (n, i) in tools.iter().enumerate() {
-        if total <= limit {
-            return;
-        }
-        let was = len(&msgs[*i]);
-        // The newest result keeps as much as fits; earlier ones a taste.
-        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(2_000) } else { 600.max(was.saturating_sub(total - limit)) };
-        if was <= keep {
-            continue;
-        }
-        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(msgs[*i]["content"].as_str().unwrap_or(""), keep).0);
+    let Some(&latest) = tools.last() else { return; };
+    let fixed = total - tools.iter().map(|i| len(&msgs[*i])).sum::<usize>();
+    let available = limit.saturating_sub(fixed);
+    // Keep a taste of earlier results where there is room, but a fixed
+    // 600-byte minimum times many rounds can itself exceed the context.
+    // First reserve up to 2 KB for the latest evidence.
+    let reserve = len(&msgs[latest]).min(2_000).min(available);
+    let floor = available.saturating_sub(reserve).checked_div(tools.len() - 1).unwrap_or(0).min(600);
+    const CUT: &str = " (cut short to fit the model's memory)";
+    for i in tools {
+        if total <= limit { break; }
+        let was = len(&msgs[i]);
+        let keep = if i == latest {
+            limit.saturating_sub(total - was)
+        } else {
+            was.saturating_sub(total - limit).max(floor.min(was))
+        };
+        if was <= keep { continue; }
+        let t = msgs[i]["content"].as_str().unwrap_or("");
+        let short = if keep >= CUT.len() {
+            // library::clip counts characters, whereas this budget counts
+            // bytes. Include the marker within the cap, and never split UTF-8.
+            let t = t.strip_suffix(CUT).unwrap_or(t);
+            let mut end = t.len().min(keep - CUT.len());
+            while !t.is_char_boundary(end) { end -= 1; }
+            format!("{}{CUT}", t[..end].trim_end())
+        } else if keep >= 5 {
+            "[cut]".into()
+        } else {
+            String::new()
+        };
         total = total - was + short.len();
-        msgs[*i]["content"] = json!(short);
+        msgs[i]["content"] = json!(short);
     }
 }
 
@@ -4098,6 +4325,31 @@ fn tool_results_are_kept_within_the_models_memory() {
     let mut small = vec![json!({ "role": "tool", "content": "short" })];
     fit_results(&mut small, 4_096);
     assert_eq!(small[0]["content"], "short");
+}
+
+#[test]
+fn many_tool_results_cannot_push_the_latest_question_out_of_the_byte_budget() {
+    let question = "a fictional request ".repeat(200);
+    let mut msgs = vec![json!({"role":"user","content":question})];
+    for i in 0..36 {
+        msgs.push(json!({"role":"tool","content":format!("old {i}: {}", "x".repeat(1_200))}));
+    }
+    msgs.push(json!({"role":"tool","content":format!("latest: {}", "y".repeat(4_000))}));
+    fit_results(&mut msgs, 4_096);
+    let total: usize = msgs.iter().map(|m| m["content"].as_str().unwrap().len()).sum();
+    assert!(total <= 4_096 * 3, "tool text still uses {total} bytes");
+    assert_eq!(msgs[0]["content"], question);
+    assert!(msgs.last().unwrap()["content"].as_str().unwrap().starts_with("latest:"));
+    assert!(msgs.last().unwrap()["content"].as_str().unwrap().len() >= 2_000);
+}
+
+#[test]
+fn tool_result_budget_counts_utf8_bytes_not_characters() {
+    let mut msgs = vec![json!({"role":"user","content":"original question"}), json!({"role":"tool","content":"界".repeat(9_000)})];
+    fit_results(&mut msgs, 4_096);
+    let total: usize = msgs.iter().map(|m| m["content"].as_str().unwrap().len()).sum();
+    assert!(total <= 4_096 * 3, "Unicode result uses {total} bytes");
+    assert_eq!(msgs[0]["content"], "original question");
 }
 
 fn ollama_words(e: &str, m: &Model) -> String {
@@ -4536,7 +4788,7 @@ fn stream_once(url: &str, headers: &[String], body: &impl Serialize, stop: &Atom
     for h in headers {
         cfg.push_str(&format!("header = \"{}\"\n", h.replace('\\', "\\\\").replace('"', "\\\"")));
     }
-    let child = Command::new("curl").args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let child = stream_curl(url).args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let result = (|| {
         let mut child = child.map_err(|e| format!("could not start curl: {e}"))?;
         if let Some(mut i) = child.stdin.take() {
@@ -5333,6 +5585,29 @@ mod tests {
     }
 
     #[test]
+    fn only_small_labelled_projects_get_the_table_instructions() {
+        let h = tmp_home("label-project");
+        let p = new_project(&h, "Files").unwrap();
+        let dir = project_files_dir(&h, &p.id);
+        fs::create_dir_all(&dir).unwrap();
+        let model = Model { id:"qwen3.5:2b".into(), tools:true, ..Default::default() };
+        if room_for(&model) > 8192 { let _ = fs::remove_dir_all(h); return; }
+        let c = Chat::new(&p.id, "m", 0);
+        let prefs = Prefs::default();
+        fs::write(dir.join("plain.md"), "A plain document, no tables.").unwrap();
+        let plain = system_prompt(&h, &c, &model, &prefs, Some(&p));
+        assert!(!plain.contains("Read the specific column"));
+        fs::write(dir.join("rota.md"), "# Rota\n| Day | Morning | Evening |\n|---|---|---|\n| Thursday | Dev | Imani |\n").unwrap();
+        fs::write(dir.join("people.csv"), "name,phone\nDev,555-0135\nImani,555-0177\n").unwrap();
+        let with = system_prompt(&h, &c, &model, &prefs, Some(&p));
+        assert!(with.contains("Read the specific column") && with.contains(r#""Evening": "Imani""#) && with.contains(r#""phone": "555-0177""#));
+        assert!(!with.contains("| Thursday | Dev | Imani |") && with.contains("read_project_file for original text") && with.contains("A plain document"));
+        let without = system_prompt(&h, &c, &Model { tools:false, ..model }, &prefs, Some(&p));
+        assert!(!without.contains("Read the specific column") && without.contains("| Thursday | Dev | Imani |"));
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
     fn project_budget_skips_remaining_conversions() {
         let h = tmp_home("doc-project-budget");
         let p = new_project(&h, "Files").unwrap();
@@ -5626,6 +5901,24 @@ mod tests {
         pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c), &mut |_| ()).unwrap();
         srv.join().unwrap();
         assert_eq!(seen, [1, 5, 9]);
+        // A clean HTTP end is not the final success message. Even with
+        // bytes on disk, the app must not tell the person the model is ready.
+        let closed = "{\"digest\":\"a\",\"completed\":1,\"total\":9}\n{\"digest\":\"a\",\"completed\":5,\"total\":9}\n";
+        let (base, srv) = serve(vec![closed]);
+        let r = pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ());
+        srv.join().unwrap();
+        assert!(r.is_err(), "EOF without an explicit success was reported as finished");
+        // A later reply can finish the same download.
+        let (base, srv) = serve(vec![closed, "{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"status\":\"success\"}\n"]);
+        let mut seen = Vec::new();
+        pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c), &mut |_| ()).unwrap();
+        assert_eq!(seen, [1, 5, 9]);
+        srv.join().unwrap();
+        // Replaying the same old progress isn't new data. Retries stop.
+        let (base, srv) = serve(vec![closed; 31]);
+        let r = pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ());
+        assert!(r.unwrap_err().contains("before it was ready"));
+        srv.join().unwrap();
         // Two files count together, and each is named once.
         let (base, srv) = serve(vec!["{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"digest\":\"b\",\"completed\":1,\"total\":2}\n{\"digest\":\"b\",\"completed\":2,\"total\":2}\n{\"status\":\"success\"}\n"]);
         let (mut seen, mut named) = (Vec::new(), Vec::new());

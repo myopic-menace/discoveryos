@@ -239,16 +239,35 @@ pub fn at(list: &[Named], x: i32, y: i32) -> Vec<&Named> {
 /// Do the model's words fit the thing it gave the number of? A small model
 /// can be a line off, and then says "Reply" with the number of Delete.
 pub fn fits(target: &str, n: &Named) -> bool {
-    let words = |t: &str| -> Vec<String> { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect() };
-    const PLAIN: [&str; 24] = ["the", "a", "an", "button", "link", "box", "text", "tab", "menu", "row", "field", "in", "of", "at", "on", "to", "for", "switch", "tick", "checkbox", "icon", "item", "search", "option"];
     let (said, is) = (words(target), words(&n.name));
-    let weighty: Vec<&String> = said.iter().filter(|w| !PLAIN.contains(&w.as_str())).collect();
+    let weighty = weighty(&said);
     if weighty.is_empty() || is.is_empty() {
         // "the search box", "the box": right when it is one, or has no name to
         // go by.
         return said.iter().any(|w| is.contains(w) || n.kind.split(' ').any(|k| k == w)) || is.is_empty() || said.is_empty();
     }
     weighty.iter().any(|w| is.contains(w))
+}
+
+fn words(t: &str) -> Vec<String> {
+    t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// The words that tell one thing from another.
+fn weighty(said: &[String]) -> Vec<&String> {
+    const PLAIN: [&str; 24] = ["the", "a", "an", "button", "link", "box", "text", "tab", "menu", "row", "field", "in", "of", "at", "on", "to", "for", "switch", "tick", "checkbox", "icon", "item", "search", "option"];
+    said.iter().filter(|w| !PLAIN.contains(&w.as_str())).collect()
+}
+
+/// The number counts although the words don't name it: they say what it is or
+/// looks like ("the first video", "the gear icon"), and nothing else in the
+/// list goes by them. With another that does, it was a line off.
+pub fn only_described(target: &str, n: &Named, list: &[Named]) -> bool {
+    let said = words(target);
+    let (kinds, weighty) = (["button", "link", "switch", "tab", "box"], weighty(&said));
+    // "The gear button" is no link.
+    let other_kind = kinds.iter().any(|k| said.iter().any(|w| w == k)) && !said.iter().any(|w| n.kind.split(' ').any(|k| k == w));
+    !weighty.is_empty() && !other_kind && !list.iter().any(|o| o.n != n.n && weighty.iter().any(|w| words(&o.name).contains(w)))
 }
 
 /// Keys that do things in the app in front, for the model: surer than any
@@ -309,6 +328,10 @@ mod tests {
         assert!(fits("the box for the name", &n(1, "text box", "", (0, 0, 9, 9))));
         assert!(fits("the box", &n(1, "text box", "Test words", (0, 0, 9, 9))));
         assert!(fits("the button", &del) && !fits("the link", &del));
+        // What it looks like, when nothing else goes by those words.
+        let l = [n(1, "button", "Settings", (0, 0, 9, 9)), n(2, "link", "3:00 lofi hip hop radio", (0, 0, 9, 9)), n(3, "button", "Reply", (0, 0, 9, 9))];
+        assert!(only_described("the gear icon", &l[0], &l) && only_described("the first video", &l[1], &l));
+        assert!(!only_described("the Reply button", &l[0], &l) && !only_described("the first button", &l[1], &l));
     }
 
     #[test]

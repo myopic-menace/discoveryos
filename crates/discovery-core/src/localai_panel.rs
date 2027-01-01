@@ -86,7 +86,12 @@ pub fn now() -> Now {
 /// An answer in plain words, line by line: the popup is small and shows no
 /// Markdown.
 pub fn plainly(md: &str) -> String {
-    let lines = md.lines().map(str::trim).filter(|l| !l.starts_with("```")).map(|l| {
+    let md = &crate::localai_math::plain(md);
+    let lines = md.lines().map(str::trim).filter(|l| !l.starts_with("```") && !(l.starts_with('|') && l.chars().all(|c| "|-: ".contains(c)))).map(|l| {
+        if let Some(row) = l.strip_prefix('|') {
+            // No room for a table: each row is a line.
+            return row.split('|').map(|c| c.replace("**", "").trim().to_string()).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        }
         let l = if l.contains("](") { crate::localai_voice::speakable(l).trim().to_string() } else { l.trim_start_matches('#').replace("**", "").replace('`', "").trim().to_string() };
         match l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
             Some(x) if x.starts_with('\u{2713}') => x.to_string(),
@@ -186,6 +191,7 @@ mod tests {
     #[test]
     fn an_answer_is_plain_in_the_popup() {
         assert_eq!(plainly("## Done\n\n**Dark mode** is `on`.\n- \u{2713} Open Settings\n- one"), "Done\n\nDark mode is on.\n\u{2713} Open Settings\n\u{2022} one");
+        assert_eq!(plainly("| Fruit | Price |\n|---|--:|\n| **Plum** | $2 |\n\n$2^2$"), "Fruit \u{b7} Price\nPlum \u{b7} $2\n\n2\u{b2}");
         assert!(plainly("See [the guide](https://example.com).").starts_with("See the guide"));
     }
 

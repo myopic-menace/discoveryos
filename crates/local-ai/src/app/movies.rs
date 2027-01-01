@@ -446,7 +446,7 @@ impl App {
             s.push(ui::switch(if m.online { "Write the others from the sound" } else { "Write them from the sound" }, about, m.by_ear && hear, (free && hear).then_some(|v| Msg::Movies(MoviesMsg::ByEar(v)))));
             c = c.push(section(&format!("{} without subtitles", n(without, "movie")), s));
             if has_key && m.online {
-                c = c.push(quiet("Remove the OpenSubtitles key", say(MoviesMsg::KeyForget)));
+                c = c.push(quiet("Remove the OpenSubtitles key", Some(sure("Remove the key?", "To find subtitles online again you paste a key again.", "Remove", Msg::Movies(MoviesMsg::KeyForget)))));
             }
         }
         c.into()
