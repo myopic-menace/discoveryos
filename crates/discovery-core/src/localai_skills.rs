@@ -459,7 +459,7 @@ pub fn draft_ask(chat: &localai::Chat, room: usize) -> String {
     format!(
         "Below is a job an assistant did for a person. Write down how to do this kind of job, so that next time it goes right the first time. Write for the assistant.\n\n\
          - Give the steps in the order that worked, each a short order. Leave out detours that led nowhere.\n\
-         - Put in what the person corrected or asked for: the form, the order, the length, what to leave out.\n\
+         - What the person corrected or asked for later (the form, the order, the length, what to leave out) is how they want it every time: put it in as a fixed step, like \"Leave out the rent\". Never write that the assistant should ask about it.\n\
          - It will be used for other cases of the same kind: leave out what was only true this time (names, numbers, dates, private details), and say where to find such things instead.\n\
          - Only what the job below shows. Between 3 and 10 steps.\n\n\
          Answer in exactly this form and nothing else:\n\
@@ -516,12 +516,28 @@ fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
 fn with_their_words(mut d: Draft, chat: &localai::Chat) -> Draft {
     let first = job_of(chat).iter().find(|m| m.user).map(|m| m.text.trim()).unwrap_or("");
     let line = format!(" For example: \u{201c}{first}\u{201d}");
-    // Names, numbers and long stories are of that day.
-    let plain = (8..=90).contains(&first.chars().count()) && !first.contains(|c: char| c.is_ascii_digit() || matches!(c, '\n' | '/' | '@' | '"')) && !first.split_whitespace().skip(1).any(|w| w != "I" && !w.starts_with("I'") && !w.starts_with("I\u{2019}") && w.starts_with(char::is_uppercase));
+    let plain = (8..=90).contains(&first.chars().count()) && any_day(first);
     if plain && !d.when.contains(first) && d.when.chars().count() + line.chars().count() <= LINE {
         d.when.push_str(&line);
     }
+    // What they corrected, as they said it: a model made "ask which ones to
+    // leave out" of "without the rent".
+    let later: Vec<String> = job_of(chat).iter().filter(|m| m.user).skip(1).map(|m| m.text.trim()).filter(|s| (4..=40).contains(&s.split_whitespace().count()) && !s.ends_with('?') && any_day(s) && !d.steps.contains(s)).map(|s| format!("\u{201c}{s}\u{201d}")).take(3).collect();
+    if !later.is_empty() {
+        d.steps.push_str(&format!("\n\nThe person's own words, which count over the steps above: {}", later.join(" ")));
+    }
     d
+}
+
+/// Words that fit another day as well: names, numbers and long stories are
+/// of that day.
+fn any_day(s: &str) -> bool {
+    let mut starts = true;
+    !s.contains(|c: char| c.is_ascii_digit() || matches!(c, '\n' | '/' | '@' | '"')) && s.split_whitespace().all(|w| {
+        let fine = starts || w == "I" || w.starts_with("I'") || w.starts_with("I\u{2019}") || !w.starts_with(char::is_uppercase);
+        starts = w.ends_with(['.', '!', '?', ':']);
+        fine
+    })
 }
 
 /// Write down how the chat's last job was done. Asked for by the person;
@@ -661,6 +677,10 @@ mod tests {
             let d = with_their_words(Draft { when: "When asked about spending.".into(), ..Default::default() }, &chat);
             assert_eq!(d.when.contains(said), kept, "{said}");
         }
+        let ask = |s: &str| localai::Msg { user: true, text: s.into(), ..Default::default() };
+        let chat = localai::Chat { msgs: vec![ask("Sum up my spending from this file."), ask("Biggest first please, and without the rent. Put the total in the first line."), ask("Thanks!"), ask("And what did Anna pay in March?"), ask("Send it to Anna Miller at once")], ..Default::default() };
+        let d = with_their_words(Draft { steps: "1. Ask what to leave out.".into(), ..Default::default() }, &chat);
+        assert!(d.steps.ends_with("over the steps above: \u{201c}Biggest first please, and without the rent. Put the total in the first line.\u{201d}"), "{}", d.steps);
         let all = [Skill { name: "expense-report".into(), description: "When asked to sum up. For example: \u{201c}Sum up my spending from this file.\u{201d}".into(), ..Default::default() }, Skill { name: "trip-sheet".into(), description: "For trips".into(), ..Default::default() }, Skill { name: "recipe".into(), ..Default::default() }, Skill { name: "packing-list-skill".into(), ..Default::default() }];
         for (said, name) in [("Sum up my spending from this file", "expense-report"), ("sum up the spending from this file please", "expense-report"), ("Give me a trip sheet for Lisbon.", "trip-sheet"), ("Is there a packing list for Rome?", "packing-list-skill"), ("Give me a recipe for soup", ""), ("Sum up this page", ""), ("Delete my trip sheet skill", ""), ("", "")] {
             assert_eq!(called_for(&all, said).map(|k| k.name.as_str()).unwrap_or(""), name, "{said}");

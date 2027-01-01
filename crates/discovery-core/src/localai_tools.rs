@@ -1513,7 +1513,7 @@ pub fn wants_it_stopped(asked: &str) -> bool {
 
 /// "Make that 8 o'clock", "twelve minutes instead": about the one that was
 /// just set, not another. "Remind me to change the filter" is another.
-fn changes_the_last(asked: &str) -> bool {
+pub fn changes_the_last(asked: &str) -> bool {
     let t: String = asked.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
     let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
@@ -1565,6 +1565,45 @@ fn changed_when(was: &crate::localai_schedule::When, asked: &str, time: Option<u
         (w.days, w.month_day) = (days, 0);
     }
     Some(w)
+}
+
+/// The one time in "make that 8 o'clock". A bare 8 is the one nearer to when
+/// it was. None when there are two, or none.
+fn time_near(asked: &str, was: u32) -> Option<u32> {
+    use crate::localai_schedule as plan;
+    let t = asked.to_lowercase().replace('\u{2019}', "'").replace(" o'clock", "").replace("a.m.", "am").replace("p.m.", "pm");
+    let words: Vec<&str> = t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let mut all = words.iter().enumerate().filter(|(_, w)| w.starts_with(|c: char| c.is_ascii_digit())).map(|(i, w)| {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        if matches!(next, "am" | "pm") {
+            return plan::read_time(&format!("{w} {next}")).ok();
+        }
+        let (h, m) = w.split_once(':').unwrap_or((w, "0"));
+        let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) else { return plan::read_time(w).ok() };
+        if h > 23 || m > 59 || next.starts_with("min") || next.starts_with("hour") || next.starts_with("day") {
+            return None;
+        }
+        let one = h * 60 + m;
+        let day_half = t.contains("morning") || w.starts_with('0') || h > 12;
+        let evening = t.contains("evening") || t.contains("afternoon") || t.contains("night");
+        let other = (h % 12 + 12) * 60 + m;
+        Some(if day_half { one } else if evening || other.abs_diff(was) < (h % 12 * 60 + m).abs_diff(was) { other } else { h % 12 * 60 + m })
+    });
+    all.next().flatten().filter(|_| all.next().is_none())
+}
+
+/// The call that "make that 8 o'clock" stands for, when a model says it is
+/// done and calls nothing, even asked again: the job this chat set last, with
+/// the time and days that are plainly in the person's words.
+pub fn said_change(ctx: &Ctx) -> Option<Value> {
+    use crate::localai_schedule as plan;
+    if ctx.private {
+        return None;
+    }
+    let asked = own_words(ctx.chat).next_back()?;
+    let s = plan::find(ctx.home, &changed_job(ctx, asked, "")?)?;
+    let w = changed_when(&s.when, asked, time_near(asked, s.when.time)).filter(|w| *w != s.when)?;
+    Some(json!({ "title": s.title, "task": s.task, "time": format!("{:02}:{:02}", w.time / 60, w.time % 60) }))
 }
 
 /// The same for a timer: the one of that name, or the only one there is.
@@ -3644,6 +3683,19 @@ mod tests {
             let rent = crate::localai_schedule::When { time: 420, month_day: 1, ..Default::default() };
             assert_eq!(changed_when(&rent, "make it 9", Some(540)).map(|w| (w.time, w.month_day)), Some((540, 1)));
         }
+        for (said, was, time) in [
+            ("Make that 8 o\u{2019}clock, and Saturdays too.", 420, Some(480)),
+            ("make it 8", 19 * 60, Some(20 * 60)),
+            ("Make it 9:30 pm instead", 420, Some(21 * 60 + 30)),
+            ("make it 12", 11 * 60, Some(720)),
+            ("make it 14:15", 420, Some(855)),
+            ("Make it 8am", 19 * 60, Some(480)),
+            ("make it 8 or 9", 420, None),
+            ("make it 20 minutes", 420, None),
+            ("make it Fridays", 420, None),
+        ] {
+            assert_eq!(time_near(said, was), time, "{said}");
+        }
         // "Stop telling me that", ordered by the wrong name.
         {
             let home = home.join("stop");
@@ -3671,7 +3723,13 @@ mod tests {
             for (said, title, n) in [("Make that 8 o'clock, and Saturdays too.", "List updates", 1), ("Set another one at 9", "Nine", 2)] {
                 chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
                 let c = Ctx { chat: &chat, ..ctx() };
+                if n == 1 {
+                    assert_eq!(said_change(&c), Some(json!({ "title": "To-do check", "task": "read the list", "time": "08:00" })));
+                }
                 run(&c, "schedule_job", &json!({ "title": title, "task": "read the list", "time": "08:00", "days": "weekdays, Saturday" }));
+                if n == 1 {
+                    assert_eq!(said_change(&c), None, "changed already");
+                }
                 let mine = crate::localai_schedule::all(&home).into_iter().filter(|s| ["To-do check", "List updates", "Nine"].contains(&s.title.as_str())).count();
                 assert_eq!(mine, n, "{said}");
             }
