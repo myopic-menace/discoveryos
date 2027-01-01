@@ -4346,23 +4346,28 @@ impl App {
                 if let Some(f) = self.skill_form.as_mut() {
                     let new_name = sk::tidy_name(&f.name);
                     // A new skill must not quietly replace one that's there.
-                    let clash = f.was.as_deref() != Some(new_name.as_str()) && sk::own_dir(&self.home).join(&new_name).exists();
+                    let clash = f.was.as_deref() != Some(new_name.as_str()) && sk::own(&self.home, &new_name).is_some();
                     if clash {
                         f.error = Some(format!("You already have a skill called {}.", sk::title(&new_name)));
                         return Task::none();
                     }
-                    match sk::save(&self.home, &f.name, &f.when, &f.steps.text()) {
+                    match sk::save_as(&self.home, f.was.as_deref().unwrap_or_default(), &f.name, &f.when, &f.steps.text()) {
                         Ok(k) => {
+                            // Renamed: one that was switched off stays off.
+                            if let Some(old) = f.was.replace(k.name.clone()).filter(|o| *o != k.name && !sk::has_original(o)) {
+                                if let Some(off) = self.prefs.skills_off.iter_mut().find(|x| **x == old) {
+                                    *off = k.name.clone();
+                                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                                }
+                            }
                             // What the person looked over is their own word from now on.
+                            // When that fails, Save can be pressed again: `was` says
+                            // that the skill that is there now is this one.
                             if f.shown {
                                 if let Err(e) = show::looked_over(&self.home, &k) {
                                     f.error = Some(e);
                                     return Task::none();
                                 }
-                            }
-                            // Renamed: the old folder goes (their copy only; a built-in one stays).
-                            if let Some(old) = f.was.clone().filter(|o| *o != k.name) {
-                                let _ = sk::remove(&self.home, &old);
                             }
                             let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press Do it here, or ask for it in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
                             let from = f.from.clone();
@@ -5221,8 +5226,11 @@ impl App {
         // A second start of Local AI only leaves this file and quits; this window answers it.
         let timer_file = ai::data_dir(&self.home).join("timers.json");
         let jobs_file = ai::data_dir(&self.home).join("jobs.json");
-        let raise = Subscription::run_with((timer_file, jobs_file), |(timer_file, jobs_file)| {
-            let (timer_file, jobs_file) = (timer_file.clone(), jobs_file.clone());
+        // Written at each answer to a phone: a chat from there wasn't in the
+        // list until the next start, nor its answers in the chat open here.
+        let phone_file = phone::dir(&self.home).join("state.json");
+        let raise = Subscription::run_with((timer_file, jobs_file, phone_file), |(timer_file, jobs_file, phone_file)| {
+            let (timer_file, jobs_file, phone_file) = (timer_file.clone(), jobs_file.clone(), phone_file.clone());
             iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
                 use iced::futures::{SinkExt, StreamExt};
                 let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(8);
@@ -5231,6 +5239,7 @@ impl App {
                 if !cfg!(test) { desk::follow(move |down| { let _ = moved.try_send(Msg::Moved(down)); }); }
                 let timer_file = timer_file.clone();
                 let jobs_file = jobs_file.clone();
+                let phone_file = phone_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
                     let (mut seen, mut jobs_seen) = (None, None);
@@ -5240,7 +5249,7 @@ impl App {
                         if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
                         if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
-                        let jobs_now = stamp_of(&jobs_file);
+                        let jobs_now = (stamp_of(&jobs_file), stamp_of(&phone_file));
                         if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
                             jobs_seen = Some(jobs_now);
                         }

@@ -1240,6 +1240,24 @@ fn a_shown_job_is_looked_over_saved_and_done_again() {
     let _ = a.update(Msg::SkillName("Month end".into()));
     let _ = a.update(Msg::SkillSave);
     assert_eq!(show::shown(&a.home, &a.prefs).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["month-end"]);
+    // Switched off, it stays off under another name. And when the note that
+    // it was looked over can't be written, Save works the next time.
+    let _ = a.update(Msg::SkillOn("month-end".into(), false));
+    let _ = a.update(Msg::SkillEdit("month-end".into()));
+    let _ = a.update(Msg::SkillName("Month over".into()));
+    // What came with it, or was put beside it, comes along.
+    std::fs::write(sk::find(&a.home, "month-end").unwrap().dir.join("words.md"), "mine").unwrap();
+    let note = ai::data_dir(&a.home).join("shown.json");
+    std::fs::rename(&note, a.home.join("aside")).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.as_ref().is_some_and(|f| f.error.is_some()));
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::rename(a.home.join("aside"), &note).unwrap();
+    let _ = a.update(Msg::SkillSave);
+    assert!(a.skill_form.is_none() && a.prefs.skills_off == ["month-over"] && ai::load_prefs(&a.home).skills_off == ["month-over"]);
+    assert_eq!(sk::extra_files(&sk::find(&a.home, "month-over").unwrap()), ["words.md"]);
+    assert!(sk::find(&a.home, "month-end").is_none() && show::is_shown(&a.home, &sk::find(&a.home, "month-over").unwrap()));
     let _ = a.update(Msg::NewChat);
     assert!(a.sheet == Sheet::None, "Ctrl + N leaves the settings");
     // Stopped, or the window closed: nothing comes of it later.
