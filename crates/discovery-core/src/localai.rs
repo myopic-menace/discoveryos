@@ -4042,6 +4042,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
+                        (NotDone::Plan | NotDone::PlanAgain | NotDone::Listed | NotDone::Timer | NotDone::Job, _) => msgs.push(json!({ "role": "user", "content": n.nudge() })),
                         _ => {
                             msgs.push(json!({ "role": "assistant", "content": text }));
                             msgs.push(json!({ "role": "user", "content": n.nudge() }));
@@ -4505,7 +4506,8 @@ impl NotDone {
             NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
-            NotDone::File | NotDone::Search | NotDone::Tools | NotDone::PlanAgain => None,
+            NotDone::File | NotDone::Search | NotDone::Tools => None,
+            NotDone::PlanAgain => Some("Nothing was laid out, so nothing has changed. Ask again, or pick a bigger model."),
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Source => Some("The model named a file it didn't read. Don't count on this answer: ask again, or pick a bigger model."),

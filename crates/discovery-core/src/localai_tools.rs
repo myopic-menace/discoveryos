@@ -973,6 +973,8 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             };
             Outcome { result: v, words, file: None }
         }
+        // The plan waits, and then a copy beside it, called done.
+        "save_file" if waits_for(ctx, &a("name")) => err(&format!("Nothing was saved: the plan that waits for the person's OK changes {} itself, so it needs no copy. Say in one sentence that the plan is there, and stop.", a("name")), "Made no second copy"),
         "save_file" => made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made"),
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
@@ -1361,6 +1363,13 @@ fn spelled(path: &str, asked: &str) -> String {
         }
     }
     path.to_string()
+}
+
+/// Is there a plan waiting that writes this file, and no wish for a copy?
+fn waits_for(ctx: &Ctx, name: &str) -> bool {
+    let asked = own_words(ctx.chat).next_back().unwrap_or("").to_lowercase();
+    let file = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    !name.is_empty() && !["copy", "download", "attach"].iter().any(|w| asked.contains(w)) && crate::localai_actions::pending(ctx.home, ctx.chat_id).is_some_and(|p| p.steps.iter().any(|s| s.action == "write_file" && file(&s.path) == file(name)))
 }
 
 /// "Take the stove off my packing list", "add it to my notes": about
@@ -3829,6 +3838,25 @@ mod tests {
         ] {
             assert_eq!(spelled(path, said), out);
         }
+    }
+
+    #[test]
+    fn no_copy_is_made_of_a_file_a_plan_waits_for() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-no-copy-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": true }).to_string()).unwrap();
+        let (stop, prefs, cache) = (std::sync::atomic::AtomicBool::new(false), Prefs::default(), localai::ExtractionCache::default());
+        for (said, refused) in [("Take the stove off my packing list", true), ("Change it, and give me a copy to download", false)] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            let plan = run(&ctx, "propose_plan", &json!({ "steps": [{ "action": "write_file", "path": "Documents/packing.txt", "text": "Tent" }] }));
+            assert_eq!(plan.result["waiting_for_ok"], true, "{}", plan.result);
+            assert_eq!(waits_for(&ctx, "packing.txt"), refused, "{said}");
+            assert!(!waits_for(&ctx, "other.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
