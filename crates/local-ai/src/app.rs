@@ -131,6 +131,12 @@ pub enum Popup {
     Add,
     /// The ways to talk, beside the microphone.
     Voice,
+    /// The three dots beside a made file, an app Forge made, a job at a set
+    /// time and the button for a new skill: `App::row_menu` says which one.
+    File,
+    Built,
+    Plan,
+    Skill,
 }
 
 /// What to begin a new chat with.
@@ -592,6 +598,8 @@ pub enum Msg {
     TodaySend(String),
     TodaySent(Result<(), String>),
     TodayEdit(String),
+    /// Unfolds one mail on the Today list, or folds it again.
+    TodayOpen(String),
     TodayEditAct(text_editor::Action),
     TodayEditSave,
     TodayEditCancel,
@@ -664,6 +672,8 @@ pub enum Msg {
     PlaceFind,
     PlaceFound(Option<extras::Place>),
     BriefLoaded(extras::Brief),
+    BriefMore,
+    KeysOpen,
     BriefClose,
     SettingsTab(Tab),
     CancelTimer(String),
@@ -710,6 +720,7 @@ pub enum Msg {
     DownloadFile(String),
     /// Small apps (5.126): add a made page to the app menu, or take one away.
     AddApp(String),
+    RowMenu(Popup, usize, String),
     /// A page into an Android app (5.137), then the app's file for that chat.
     MakeAndroid(String),
     AndroidMade(String, String, Result<String, String>),
@@ -958,6 +969,10 @@ pub struct App {
     /// Forge's kits and guides asked for while another was on its way.
     addon_next: Vec<&'static str>,
     brief: Option<extras::Brief>,
+    /// The whole brief is shown, not only its three lines.
+    brief_open: bool,
+    /// The keyboard shortcuts in Settings are unfolded.
+    keys_open: bool,
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
     today: td::Today,
@@ -1001,6 +1016,8 @@ pub struct App {
     heard_at: std::time::Instant,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
+    /// The mail that is unfolded there.
+    today_open: Option<String>,
     today_sending: Option<String>,
     checking: bool,
     account: td::Account,
@@ -1032,6 +1049,9 @@ pub struct App {
     chat_menu: Option<(String, MenuPart)>,
     renaming: Option<(String, String)>,
     popup: Popup,
+    /// Whose menu is open: for a made file which message and its path, for the
+    /// others the id.
+    row_menu: (usize, String),
     tool_page: Option<&'static str>,
     books: Vec<discovery_core::library::Book>,
     model_filter: &'static str,
@@ -1167,6 +1187,8 @@ impl App {
             addon: None,
             addon_next: Vec::new(),
             brief: None,
+            brief_open: false,
+            keys_open: false,
             today: td::Today::default(),
             plan: None,
             plan_running: false,
@@ -1190,6 +1212,7 @@ impl App {
             heard_at: std::time::Instant::now(),
             today_new: String::new(),
             today_edit: None,
+            today_open: None,
             today_sending: None,
             checking: false,
             account: td::Account::default(),
@@ -1212,6 +1235,7 @@ impl App {
             chat_menu: None,
             renaming: None,
             popup: Popup::None,
+            row_menu: Default::default(),
             tool_page: None,
             books: Vec::new(),
             model_filter: "",
@@ -2377,7 +2401,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -4191,6 +4215,7 @@ impl App {
                     Err(e) => e,
                 });
             }
+            Msg::TodayOpen(id) => self.today_open = (self.today_open.as_ref() != Some(&id)).then_some(id),
             Msg::TodayEdit(id) => {
                 if !self.can_edit_reply(&id) {
                     return Task::none();
@@ -4690,6 +4715,8 @@ impl App {
                     self.brief = Some(b);
                 }
             }
+            Msg::BriefMore => self.brief_open = !self.brief_open,
+            Msg::KeysOpen => self.keys_open = !self.keys_open,
             Msg::BriefClose => {
                 self.brief = None;
                 extras::brief_seen(&self.home, &mut self.prefs);
@@ -5068,6 +5095,12 @@ impl App {
                 return self.update(Msg::OpenSettingsAt(Tab::Models));
             }
             // ------------------------------------------------ made files
+            Msg::RowMenu(p, i, f) => {
+                let again = self.popup == p && self.row_menu == (i, f.clone());
+                self.chat_menu = None;
+                self.row_menu = (i, f);
+                self.popup = if again { Popup::None } else { p };
+            }
             Msg::AddApp(f) => {
                 match extras::add_app(&self.home, Path::new(&f)) {
                     Ok(name) => self.notice = Some(format!("{name} is in your app menu now. Settings \u{203a} General lists your apps.")),

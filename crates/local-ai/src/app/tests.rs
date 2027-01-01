@@ -1873,3 +1873,60 @@ fn a_tool_taken_out_while_it_is_asked_stays_out() {
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("1 tool.")) && a.mcp.name == "half typed");
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn a_made_files_menu_opens_on_one_card_and_closes_once_used() {
+    let mut a = app("file-menu");
+    let f = a.home.join("Tip calculator.html").display().to_string();
+    let _ = a.update(Msg::RowMenu(Popup::File, 1, f.clone()));
+    assert!(a.popup == Popup::File && a.row_menu == (1, f.clone()));
+    // The same file under another answer: its menu moves there.
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    assert!(a.popup == Popup::File && a.row_menu.0 == 3);
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    assert!(a.popup == Popup::None);
+    let _ = a.update(Msg::RowMenu(Popup::File, 3, f.clone()));
+    let _ = a.update(Msg::AddApp(f));
+    assert!(a.popup == Popup::None);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_mail_unfolds_and_folds_again() {
+    let mut a = app("today-open");
+    let _ = a.update(Msg::TodayOpen("m1".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m1"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert_eq!(a.today_open.as_deref(), Some("m2"));
+    let _ = a.update(Msg::TodayOpen("m2".into()));
+    assert!(a.today_open.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
+    let mut a = app("row-menus");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    let w = jobs::When { time: 485, days: vec![0], ..Default::default() };
+    jobs::save(&a.home, "", "Weekly review", "Do it", w, "").unwrap();
+    let id = jobs::all(&a.home)[0].id.clone();
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    assert!(a.popup == Popup::Plan);
+    // Esc closes the menu first, and Settings stays.
+    let _ = a.update(Msg::Sheet(Sheet::None));
+    assert!(a.popup == Popup::None && a.sheet == Sheet::Settings);
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(Msg::PlanEdit(id.clone()));
+    assert!(a.popup == Popup::None && a.plan_form.is_some());
+    let _ = a.update(Msg::PlanCancel);
+    // Another page of Settings takes the menu away, and Remove asks first.
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(Msg::SettingsTab(Tab::Skills));
+    assert!(a.popup == Popup::None);
+    let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id.clone()));
+    let _ = a.update(sure("Remove it?", "", "Remove", Msg::PlanRemove(id)));
+    assert!(a.popup == Popup::Sure && jobs::all(&a.home).len() == 1);
+    let _ = a.update(Msg::SureYes);
+    assert!(a.popup == Popup::None && jobs::all(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
