@@ -2646,10 +2646,16 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. Call use_skill with that name first, and follow its steps.)", k.name));
         }
     }
-    if req.model.tools && !req.model.online && !c.msgs[i].not_theirs && tools::asks_for_change(&c.msgs[i].text) && load_prefs(&req.home).tool_on("files") && !c.tools_off.iter().any(|t| t == "files") {
-        if let Some((file, now)) = c.msgs[..i].last().filter(|m| !m.user).and_then(|m| crate::localai_actions::just_changed(&req.home, &m.text)) {
-            t.push_str(&format!("\n\n(From the app, not the person: {file} was changed by the plan they said yes to. If this is about that file again, nothing is done yet: call propose_plan now with a write_file step for it and its whole new text, every line that stays included. It now reads:\n{now})"));
+    // Asked for a second change right after a plan was carried out, models big
+    // and small wrote "the plan is waiting" again, and laid out none.
+    let last = c.msgs[..i].last().filter(|m| !m.user && ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| m.text.contains(w)));
+    if let Some(m) = last.filter(|_| req.model.tools && !c.msgs[i].not_theirs && tools::asks_for_change(&c.msgs[i].text)) {
+        t.push_str("\n\n(From the app, not the person: the plan before this is carried out. If they ask for another change now, nothing is laid out for it yet: call propose_plan again with the new steps.");
+        let files = !req.model.online && load_prefs(&req.home).tool_on("files") && !c.tools_off.iter().any(|t| t == "files");
+        if let Some((file, now)) = crate::localai_actions::just_changed(&req.home, &m.text).filter(|_| files) {
+            t.push_str(&format!(" For {file} that is a write_file step with its whole new text, every line that stays included. It now reads:\n{now}"));
         }
+        t.push(')');
     }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
@@ -6303,7 +6309,7 @@ mod tests {
         let mut req = Request { home: h.clone(), chat: c, model: Model { id: "m".into(), tools: true, ..Default::default() }, carry_on: false };
         let (cache, stop) = (ExtractionCache::default(), AtomicBool::new(false));
         let t = question_text(&req, 2, 0, &cache, &stop);
-        assert!(t.contains("packing.txt was changed") && t.contains("It now reads:\nTent\nRaincoat"), "{t}");
+        assert!(t.contains("propose_plan again") && t.contains("It now reads:\nTent\nRaincoat"), "{t}");
         // Not for a question, for an online model, or for a file no longer shared.
         req.chat.msgs[2].text = "How heavy is a tent?".into();
         assert!(!question_text(&req, 2, 0, &cache, &stop).contains("It now reads"));
