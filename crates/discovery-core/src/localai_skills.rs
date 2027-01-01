@@ -432,6 +432,21 @@ pub fn read_draft(text: &str) -> Option<Draft> {
     (!tidy_name(&d.name).is_empty() && !d.when.is_empty() && !d.steps.is_empty()).then_some(d)
 }
 
+/// The file dropped this time is another one next time: small models write
+/// its name into the steps all the same.
+fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
+    let mut names: Vec<&str> = job_of(chat).iter().filter(|m| m.user).flat_map(|m| m.attachments.iter().map(|a| a.name.as_str())).filter(|n| n.contains('.')).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in names {
+        for t in [&mut d.name, &mut d.when, &mut d.steps] {
+            for (open, close) in [("`", "`"), ("\"", "\""), ("\u{201c}", "\u{201d}"), ("[", "]"), ("", "")] {
+                *t = t.replace(&format!("{open}{n}{close}"), "the file");
+            }
+        }
+    }
+    d
+}
+
 /// Write down how the chat's last job was done. Asked for by the person;
 /// takes one answer from the model.
 pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &std::sync::atomic::AtomicBool) -> Result<Draft, String> {
@@ -443,7 +458,7 @@ pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &s
         match localai::one_answer(home, model, &ask, stop) {
             Ok(t) => {
                 if let Some(d) = read_draft(&t) {
-                    return Ok(d);
+                    return Ok(for_any_file(d, chat));
                 }
                 why = "It couldn't be put into steps. Try again, or write it yourself in Settings \u{203a} Skills.".into();
             }
@@ -541,6 +556,9 @@ mod tests {
         assert_eq!(d.steps, "1. Find both bills.\n2. Note: the total is on page 2.\n   - Skip the ads.");
         let d = read_draft("```\n**Name:** \"Compare bills\"\n**When:** When bills differ\n**Steps:**\n1. Read them\n```").unwrap();
         assert_eq!((d.name.as_str(), d.when.as_str(), d.steps.as_str()), ("Compare bills", "When bills differ", "1. Read them"));
+        let chat = localai::Chat { msgs: vec![localai::Msg { user: true, attachments: vec![localai::Attachment { name: "october.csv".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        let any = for_any_file(Draft { name: "Sum".into(), when: "When a file comes".into(), steps: "1. Read `october.csv`.\n2. Say the total of october.csv.".into() }, &chat);
+        assert_eq!(any.steps, "1. Read the file.\n2. Say the total of the file.");
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);
