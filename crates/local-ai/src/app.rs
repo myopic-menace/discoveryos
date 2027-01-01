@@ -31,6 +31,7 @@ use cosmic::widget::{markdown, popover, text_input, toggler, Id};
 use cosmic::{theme, Core, Element, Theme};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
+use discovery_core::localai_benchmark as bench;
 use discovery_core::localai_extras as extras;
 use discovery_core::localai_lesson::Learn;
 use discovery_core::localai_online as online;
@@ -312,6 +313,12 @@ pub enum AddonEvent {
     Done(Option<String>),
 }
 
+#[derive(Debug, Clone)]
+pub enum ModelCheckEvent {
+    Progress(usize, usize),
+    Done(Result<bench::Report, String>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sheet {
     None,
@@ -470,6 +477,10 @@ pub enum Msg {
     ProjDelete,
     ProjExport,
     // Models
+    ModelCheck(String),
+    ModelChecked(ModelCheckEvent),
+    ModelCheckSaved(String, Option<bench::Report>),
+    ModelCheckStop,
     PullName(String),
     Pull(String),
     Pulled(PullEvent),
@@ -951,6 +962,8 @@ pub struct App {
     /// Downloads that aren't finished, as kept on the drive: the paused ones,
     /// and the one that is going (so that nothing is lost with the power).
     halves: Vec<ai::Half>,
+    model_check: Option<(String, usize, usize, Arc<AtomicBool>)>,
+    model_check_result: Option<bench::Report>,
     place: place::Place,
     forge: forge::Forge,
     movies: movies::Movies,
@@ -1178,6 +1191,8 @@ impl App {
             pulling: None,
             pull_dropping: None,
             halves: Vec::new(),
+            model_check: None,
+            model_check_result: None,
             place: Default::default(),
             forge: Default::default(),
             movies: Default::default(),
@@ -1836,6 +1851,10 @@ impl App {
 
     // Check before consuming a draft, removing a reply or shortening history.
     fn can_ask(&mut self) -> bool {
+        if self.model_check.is_some() {
+            self.notice = Some("A model check is running. Stop it in Settings › Models, or send your question when it finishes.".into());
+            return false;
+        }
         if let Some(e) = &self.elsewhere {
             self.notice = Some(format!("Still answering in \u{201c}{}\u{201d}. Send this when that is done, or open that chat and press Stop.", e.chat.title));
             return false;
@@ -1975,7 +1994,7 @@ impl App {
     /// answer starts at once (5.143). Again only when the words so far call
     /// for another model or other tools, or after a few quiet minutes.
     fn get_ready(&mut self, typed: &str, spoken: bool) {
-        if self.answering() || self.computer_running || self.chat.research || self.chat.learning || self.chat.lesson.is_some() {
+        if self.answering() || self.computer_running || self.chat.research || self.chat.learning || self.chat.lesson.is_some() || self.model_check.is_some() {
             return;
         }
         // Auto can't tell a quick question from a hard one by its first words,
@@ -2163,7 +2182,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.pull_dropping.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
+        let now = ((self.answering() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running || self.showing.is_some(), self.pulling.is_some() || self.pull_dropping.is_some() || self.model_check.is_some() || self.addon.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -2182,7 +2201,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.model_check.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -2231,6 +2250,7 @@ impl App {
     /// voice mode gives the microphone and speakers back, and a private
     /// chat's files go.
     fn wind_down(&mut self) {
+        if let Some(c) = &self.model_check { c.3.store(true, Ordering::Relaxed); }
         // What was heard so far stays on the drive, and is offered at the next opening.
         self.recording = None;
         if let Some(r) = self.ready.take() {
@@ -2751,6 +2771,9 @@ impl App {
                 return Task::batch([kept, self.go_away()]);
             }
             Msg::CloseRequested => {
+                if let Some(c) = &self.model_check {
+                    c.3.store(true, Ordering::Relaxed);
+                }
                 if self.at_work() {
                     return self.go_away();
                 }
@@ -3363,6 +3386,56 @@ impl App {
                     }
                 }
             }
+            Msg::ModelCheck(id) => {
+                if self.answering() || self.model_check.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.voice.is_some()
+                    || self.forge.busy() || self.addon.is_some() || self.computer_running || self.plan_running || self.helpers.iter().any(|j| !j.done)
+                    || !self.models.iter().any(|m| !m.online && m.id == id && (self.run_room == 0 || m.bytes <= self.run_room.max(self.room.saturating_mul(2)))) {
+                    return Task::none();
+                }
+                if let Some(r) = self.ready.take() {
+                    r.2.store(true, Ordering::Relaxed);
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                self.model_check = Some((id.clone(), 0, 10, stop.clone()));
+                self.model_check_result = None;
+                let home = self.home.clone();
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                std::thread::spawn(move || {
+                    let result = bench::run(&id, &stop, &mut |done, total| {
+                        let _ = tx.unbounded_send(ModelCheckEvent::Progress(done, total));
+                    }).and_then(|report| {
+                        if stop.load(Ordering::Relaxed) { return Err("Check stopped.".into()); }
+                        bench::save(&home, &report).map_err(|e| e.0)?;
+                        Ok(report)
+                    });
+                    let _ = tx.unbounded_send(ModelCheckEvent::Done(result));
+                });
+                return Task::run(rx, Msg::ModelChecked);
+            }
+            Msg::ModelChecked(ModelCheckEvent::Progress(done, total)) => {
+                if let Some(c) = &mut self.model_check {
+                    (c.1, c.2) = (done, total);
+                }
+            }
+            Msg::ModelChecked(ModelCheckEvent::Done(result)) => {
+                let stopped = self.model_check.take().is_some_and(|c| c.3.load(Ordering::Relaxed));
+                match result {
+                    Ok(r) => self.model_check_result = Some(r),
+                    Err(e) if !stopped => self.notice = Some(e),
+                    Err(_) => {}
+                }
+            }
+            Msg::ModelCheckSaved(id, report) => {
+                if self.model_check.is_none() && self.model_open.as_ref() == Some(&id) && self.model_check_result.is_none() {
+                    self.model_check_result = report;
+                }
+            }
+            Msg::ModelCheckStop => {
+                if let Some(c) = &self.model_check { c.3.store(true, Ordering::Relaxed); }
+            }
+            Msg::Pull(_) | Msg::PullNow(_) | Msg::RemoveModel(_) | Msg::PullDrop(_) if self.model_check.is_some() => {
+                self.notice = Some("Stop the model check before getting or removing a model.".into());
+            }
             Msg::PullName(t) => self.pull_name = t,
             Msg::PullAnswer(go) => {
                 if let Some((id, _)) = self.pull_ask.take() {
@@ -3724,6 +3797,7 @@ impl App {
                 self.end_voice();
                 return self.listen(false);
             }
+            Msg::VoiceMode if self.model_check.is_some() => self.notice = Some("Stop the model check before starting a voice conversation.".into()),
             Msg::VoiceMode if self.recording.is_some() => self.notice = Some("Finish the recording first, or its answers would be recorded too.".into()),
             Msg::VoiceMode => {
                 if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
@@ -5188,7 +5262,28 @@ impl App {
             Msg::Tabbed => return Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(30)) }, |_| Msg::InSight),
             Msg::InSight => return keys::show(),
             Msg::Walk(down) => return keys::walk(down),
-            Msg::ModelOpen(id) => self.model_open = (self.model_open.as_ref() != Some(&id)).then_some(id),
+            Msg::ModelOpen(id) => {
+                self.model_open = (self.model_open.as_ref() != Some(&id)).then_some(id.clone());
+                if self.model_check.is_none() {
+                    self.model_check_result = None;
+                    // Only fetch a saved score on expansion, not on every
+                    // draw or when the app opens. Resolving the current
+                    // digest also prevents showing stale, replaced weights.
+                    if self.model_open.is_some() && self.models.iter().any(|m| !m.online && m.id == id) && !cfg!(test) {
+                        let home = self.home.clone();
+                        let (tx, rx) = iced::futures::channel::oneshot::channel();
+                        std::thread::spawn(move || {
+                            let r = bench::saved(&home, &id, &AtomicBool::new(false));
+                            let _ = tx.send((id, r));
+                        });
+                        return Task::perform(rx, |r| {
+                            let (id, report) = r.unwrap_or_default();
+                            Msg::ModelCheckSaved(id, report)
+                        });
+                    }
+                }
+            }
+
             Msg::OnlineOpen(on) => {
                 self.online_open = on;
                 if !on {
