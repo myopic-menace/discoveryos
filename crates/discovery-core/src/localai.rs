@@ -2070,6 +2070,8 @@ fn pull_words(e: &str, id: &str) -> String {
         "The drive is full, so the download stopped. Remove a model you don't use, or make room, then try again: it carries on where it stopped.".into()
     } else if low.contains("digest mismatch") {
         "The model arrived damaged, so it was thrown away. Try again.".into()
+    } else if low.contains("broke off before confirmation") {
+        "The download stopped before it was ready. Resume it to finish; what came so far is kept.".into()
     } else if lost_connection(&low) {
         "The download couldn't reach ollama.com. When the computer is online again, try once more: it carries on where it stopped.".into()
     } else {
@@ -2112,11 +2114,12 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
     // Each file of it: how much came, and its size. Told together, so that a
     // small one at the end doesn't make it look as if it began anew.
     let mut files: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    // A reconnect may send the same earlier progress again. Only bytes beyond
+    // the most we saw for a digest are evidence that retries are moving.
+    let mut high_water: std::collections::BTreeMap<String, u64> = Default::default();
     loop {
         let (mut err, mut whole) = (None, false);
         let mut moved = false;
-        // The part being fetched, and how much of it was there at first.
-        let mut part = (String::new(), 0u64);
         let r = stream_lines(&format!("{base}/api/pull"), &[], &body, stop, &mut |line| {
             let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
             if let Some(e) = v["error"].as_str() {
@@ -2128,24 +2131,25 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
                 if files.insert(digest.to_string(), (c, t)).is_none() {
                     file(digest);
                 }
-                if part.0 != digest {
-                    part = (digest.to_string(), c);
-                }
-                moved |= c > part.1;
+                let high = high_water.entry(digest.to_string()).or_default();
+                moved |= c > *high;
+                *high = (*high).max(c);
                 progress(files.values().map(|f| f.0).sum(), files.values().map(|f| f.1).sum());
             }
         });
         let e = match (err, r) {
             (Some(e), _) | (None, Err(e)) => e,
-            // Paused: curl was stopped, which is no error.
-            (None, Ok(_)) if !whole && stop.load(Ordering::Relaxed) => return Err(STOPPED.into()),
-            (None, Ok(_)) => return Ok(()),
+            (None, Ok(_)) if whole => return Ok(()),
+            // Paused: curl was stopped, which is no error. A clean end to the
+            // HTTP stream without Ollama's final success is not completion.
+            (None, Ok(_)) if stop.load(Ordering::Relaxed) => return Err(STOPPED.into()),
+            (None, Ok(_)) => "The download broke off before confirmation.".into(),
         };
         idle = if moved { 0 } else { idle + 1 };
         under_way |= moved;
         let low = e.to_lowercase();
         if stop.load(Ordering::Relaxed) {
-            return Err(pull_words(&e, id));
+            return Err(STOPPED.into());
         }
         // The drive it was going to was pulled out: what came is on it, and
         // the rest follows once it is back. It never goes anywhere else.
@@ -5626,6 +5630,24 @@ mod tests {
         pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c), &mut |_| ()).unwrap();
         srv.join().unwrap();
         assert_eq!(seen, [1, 5, 9]);
+        // A clean HTTP end is not the final success message. Even with
+        // bytes on disk, the app must not tell the person the model is ready.
+        let closed = "{\"digest\":\"a\",\"completed\":1,\"total\":9}\n{\"digest\":\"a\",\"completed\":5,\"total\":9}\n";
+        let (base, srv) = serve(vec![closed]);
+        let r = pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ());
+        srv.join().unwrap();
+        assert!(r.is_err(), "EOF without an explicit success was reported as finished");
+        // A later reply can finish the same download.
+        let (base, srv) = serve(vec![closed, "{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"status\":\"success\"}\n"]);
+        let mut seen = Vec::new();
+        pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c), &mut |_| ()).unwrap();
+        assert_eq!(seen, [1, 5, 9]);
+        srv.join().unwrap();
+        // Replaying the same old progress isn't new data. Retries stop.
+        let (base, srv) = serve(vec![closed; 31]);
+        let r = pull_from(&base, "m", 0, &stop, &mut |_, _| (), &mut |_| ());
+        assert!(r.unwrap_err().contains("before it was ready"));
+        srv.join().unwrap();
         // Two files count together, and each is named once.
         let (base, srv) = serve(vec!["{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"digest\":\"b\",\"completed\":1,\"total\":2}\n{\"digest\":\"b\",\"completed\":2,\"total\":2}\n{\"status\":\"success\"}\n"]);
         let (mut seen, mut named) = (Vec::new(), Vec::new());
