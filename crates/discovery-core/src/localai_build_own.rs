@@ -758,6 +758,113 @@ fn changes(was: &str, now: &str) -> String {
     format!("{}{}", if gone.is_empty() { String::new() } else { format!("Taken out:\n{gone}") }, if put.is_empty() { String::new() } else { format!("Put in:\n{put}") })
 }
 
+/// The start every name has that a line takes, whatever follows: "lz" of
+/// `if (/^lz[a-z]+$/.test(a)) ... return`.
+/// Whether only letters may follow comes with it.
+fn takes(l: &str) -> Vec<(&str, bool)> {
+    let mut v = Vec::new();
+    for (i, _) in l.match_indices("/^") {
+        let Some((re, _)) = l[i + 2..].split_once("/.test(") else { continue };
+        let n = re.find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).unwrap_or(re.len());
+        if n > 0 && ["", "[a-z]+", "[a-z]+$", "[a-z]*$", "\\w+", "\\w+$", "\\w*$", ".+", ".+$", ".*", ".*$", "[a-z-]+$", "[a-z]"].contains(&&re[n..]) {
+            v.push((&re[..n], re[n..].starts_with("[a-z") && re.ends_with('$')));
+        }
+    }
+    for k in ["startsWith('", "startsWith(\"", "indexOf('", "indexOf(\""] {
+        for (i, _) in l.match_indices(k) {
+            let Some((w, rest)) = l[i + k.len()..].split_once(['\'', '"']) else { continue };
+            let rest = rest.trim_start_matches(')').trim_start();
+            if !w.is_empty() && (k.starts_with('s') && !rest.starts_with('=') || rest.starts_with("=== 0") || rest.starts_with("== 0")) {
+                v.push((w, false));
+            }
+        }
+    }
+    v
+}
+
+/// The function a line is in.
+fn inside<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    lines[..=at].iter().rev().filter(|l| deep(l) < deep(lines[at])).find_map(|l| makes(l))
+}
+
+/// Every function of a file, with those it hands what it was given first to:
+/// `function press(a) { return flowAct(a, id) || logAct(a); }`.
+fn who_calls<'a>(lines: &[&'a str]) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    let mut all: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(n) = makes(l) else { continue };
+        let given = l.split_once('(').map_or("", |(_, r)| r.split([',', ')']).next().unwrap_or("").trim());
+        let of = all.entry(n).or_default();
+        if given.is_empty() {
+            continue;
+        }
+        let on = |x: &'a str| calls(x).into_iter().filter(|c| *c != n && ["(", "( "].iter().any(|b| [",", ")"].iter().any(|e| x.contains(&format!("{c}{b}{given}{e}"))))).collect::<Vec<_>>();
+        of.extend(on(l));
+        of.extend(lines[i + 1..].iter().take_while(|x| x.trim().is_empty() || deep(x) > deep(l)).flat_map(|x| on(x)));
+    }
+    all
+}
+
+/// Does one function get to another, itself or through those it calls?
+fn leads<'a>(all: &BTreeMap<&'a str, Vec<&'a str>>, from: &str, to: &str) -> bool {
+    let (mut seen, mut next) = (std::collections::BTreeSet::new(), vec![from]);
+    while let Some(n) = next.pop() {
+        if n == to {
+            return true;
+        }
+        if let Some((k, v)) = all.get_key_value(n).filter(|(k, _)| !seen.contains(*k)) {
+            seen.insert(*k);
+            next.extend(v.iter().copied());
+        }
+    }
+    false
+}
+
+/// The names followed by a bracket in a line.
+fn calls(l: &str) -> Vec<&str> {
+    l.match_indices('(').filter_map(|(i, _)| l[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next()).filter(|n| !n.is_empty() && !["if", "for", "while", "switch", "function", "return", "catch", "test", "indexOf", "startsWith"].contains(n)).collect()
+}
+
+/// A press that never gets to what the change does for it: a line that was
+/// there before takes every name that starts like it, and sends it elsewhere.
+/// Reading the change alone doesn't show that, and tests that look for words do neither.
+fn caught(was: &str, now: &str) -> Vec<String> {
+    let lines: Vec<&str> = now.lines().collect();
+    let old: std::collections::BTreeSet<&str> = was.lines().collect();
+    // Each new name a button sends, and the functions that do something for it.
+    let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (i, l) in lines.iter().enumerate().filter(|(_, l)| !old.contains(*l)) {
+        for (k, _) in l.match_indices("=== '") {
+            let Some((name, _)) = l[k + 5..].split_once('\'') else { continue };
+            if name.len() > 2 && !was.contains(&format!("'{name}'")) && now.contains(&format!("=\"{name}\"")) {
+                names.entry(name).or_default().extend(inside(&lines, i));
+            }
+        }
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let all = who_calls(&lines);
+    let mut out = Vec::new();
+    for (name, done) in names.iter().filter(|(_, d)| !d.is_empty()) {
+        for (j, x) in lines.iter().enumerate().filter(|(_, x)| x.contains("return")) {
+            let takes = takes(x).iter().any(|(t, letters)| name.strip_prefix(t).is_some_and(|r| !letters || !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c == '-')));
+            // Where it sends them has to be plain, and not where the change is.
+            if !takes || !calls(x).iter().any(|c| all.contains_key(c)) || inside(&lines, j).is_none_or(|g| done.contains(&g)) {
+                continue;
+            }
+            if !done.iter().any(|f| calls(x).iter().any(|c| leads(&all, c, f))) {
+                out.push(format!("Nothing happens when \"{name}\" is pressed: line {} takes every name that starts like it before {} is asked, and sends it elsewhere: `{}`. Do its work where that line sends it, or give it a name no such line takes.", j + 1, done[0], x.trim().chars().take(200).collect::<String>()));
+                break;
+            }
+        }
+    }
+    out.truncate(2);
+    out
+}
+
 impl Work<'_> {
     /// The model reads its own change once more before it counts as done:
     /// tests say that a thing is there, not that it's there twice.
@@ -767,8 +874,9 @@ impl Work<'_> {
         for (n, t) in now.iter().filter(|(n, t)| base.get(*n) != Some(*t) && !is_test(n) && !n.starts_with("test/")) {
             all.push_str(&format!("### {n}\n{}\n", changes(&code.text(base, n).unwrap_or_default(), t)));
         }
-        if all.is_empty() || localai::tokens_of(&all) > 6000 {
-            return Ok(Vec::new());
+        let dead: Vec<String> = now.iter().filter(|(n, t)| n.ends_with(".js") && base.get(*n) != Some(*t) && !is_test(n) && !n.starts_with("test/")).flat_map(|(n, t)| caught(&code.text(base, n).unwrap_or_default(), t)).collect();
+        if !dead.is_empty() || all.is_empty() || localai::tokens_of(&all) > 6000 {
+            return Ok(dead);
         }
         let ask = p.asks.last().map(String::as_str).unwrap_or("");
         let q = format!("A change was made to the app \u{201c}{}\u{201d}. The person asked:\n\u{201c}{ask}\u{201d}\nThe piece: {}\n\n{all}\nFollow what the person sees now, line by line. \"sees\": where on which screen it shows, once for each place in the code that puts it there. \"wrong\": only plain mistakes, such as the same thing shown twice on one screen, something they asked for that is missing, a name that is used but made nowhere, something taken out that nobody asked to lose. Not a matter of taste. If nothing is wrong, the list is empty. Answer with JSON only.", p.name, it.title);
@@ -977,6 +1085,17 @@ pub(super) fn begin(home: &Path, name: &str) -> Option<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_another_line_takes_is_found() {
+        let was = "function press(a, id) {\n  if (/^lz[a-z]+$/.test(a)) { shut(); return fdAct(a, id); }\n  if (/^f/.test(a)) return flowAct(a, id);\n}\nfunction fdAct(a, id) {\n  if (a === 'lzhad') had(id);\n}\nfunction flowAct(a, id) {\n  if (a === 'fopen') open(id);\n}\n";
+        let with = |f: &str, name: &str| format!("{}h = '<button data-act=\"{name}\">Copy</button>';\n", was.replace(f, &format!("{f}\n  if (a === '{name}') copy();")));
+        let (fd, flow) = ("function fdAct(a, id) {", "function flowAct(a, id) {");
+        let said = caught(was, &with(flow, "lzcopy"));
+        assert!(said.len() == 1 && said[0].contains("line 2 takes") && said[0].contains("before flowAct"), "{said:?}");
+        assert!(caught(was, &with(fd, "lzcopy")).is_empty() && caught(was, &with(flow, "fcopy")).is_empty() && caught(was, &with(flow, "lz2")).is_empty());
+        assert!(caught(was, was).is_empty());
+    }
 
     fn rig(tag: &str) -> (PathBuf, Project) {
         let h = std::env::temp_dir().join(format!("forge-own-{tag}-{}", std::process::id()));
