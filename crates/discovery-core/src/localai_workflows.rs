@@ -100,12 +100,23 @@ fn pair<'a>(files: &'a [Input], before: &str, after: &str) -> Result<(&'a Input,
         return Ok((a, b));
     }
     let (a, b) = (pick(files, before), pick(files, after));
-    // With only two here, one right name says which the other is.
+    // With only two here, one right name and an explicit relative
+    // description can identify the other. Never substitute an unrelated
+    // attachment for a named document that's missing, or for a blank argument.
+    let relative = |name: &str, older: bool| {
+        let name = name.trim().to_lowercase();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = name.strip_prefix("the ").unwrap_or(&name);
+        let neutral = ["other", "other one", "other document", "other file", "other version"];
+        let old = ["old one", "older one", "old document", "older document", "old file", "older file", "old version", "older version", "previous version", "previous one"];
+        let new = ["new one", "newer one", "new document", "newer document", "new file", "newer file", "new version", "newer version", "latest version", "latest one"];
+        neutral.contains(&name) || if older { old.contains(&name) } else { new.contains(&name) }
+    };
     if let [x, y] = files {
         let other = |p: &Input| if p.path == x.path { y } else { x };
         match (&a, &b) {
-            (Ok(p), Err(_)) => return Ok((p, other(p))),
-            (Err(_), Ok(p)) => return Ok((other(p), p)),
+            (Ok(p), Err(_)) if relative(after, false) => return Ok((p, other(p))),
+            (Err(_), Ok(p)) if relative(before, true) => return Ok((other(p), p)),
             _ => {}
         }
     }
@@ -491,6 +502,9 @@ mod tests {
         assert_eq!(out.result["added_lines"], 1);
         assert_eq!(out.result["removed_lines"], 1);
         assert_eq!(out.result["_sources"].as_array().unwrap().len(), 2);
+        let wrong = tools::run(&ctx, COMPARE, &json!({"before": "old.txt", "after": "unattached.txt"}));
+        assert!(wrong.result["error"].is_string());
+        assert!(wrong.result.get("_sources").is_none());
         ctx.trail.borrow_mut().note(COMPARE, &out.result);
         assert!(ctx.trail.borrow().read_private());
         assert!(ctx.trail.borrow().links_in(COMPARE, &out.result).is_empty());
@@ -639,6 +653,11 @@ mod tests {
             assert_eq!((a.path.as_path(), b.path.as_path()), (Path::new("/a"), Path::new("/b")), "{x} {y}");
         }
         assert!(pair(&two, "old", "new").err().unwrap().contains("Lease 2026.pdf"));
+        // A missing named document isn't another version of the file that
+        // happens to be attached. A small model must correct the name first.
+        for (x, y) in [("Lease 2026.pdf", "Lease 2028.pdf"), ("Other project.docx", "lease_2027.docx"), ("", "lease_2027.docx"), ("Lease 2026.pdf", "")] {
+            assert!(pair(&two, x, y).is_err(), "guessed a different document for {x} / {y}");
+        }
         assert!(pair(&two, "Lease 2026.pdf", "lease 2026").is_err());
         let twins = [f("Lease.pdf", "/a"), f("Lease.pdf", "/b")];
         assert_eq!(pair(&twins, "Lease.pdf", "Lease.pdf").map(|p| p.1.path.clone()).ok(), Some("/b".into()));
