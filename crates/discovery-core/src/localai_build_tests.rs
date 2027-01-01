@@ -190,6 +190,47 @@ test('a copy that does not fit changes nothing', async t => { save('a', 'mine');
     assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 3, "{t:?}");
 }
 
+/// A day asked for from a date moved that date itself, so the next one was
+/// counted from there; and a number the box can't read was kept as nothing.
+#[test]
+fn days_are_counted_from_the_date_given_and_odd_numbers_are_told() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'home', draw(el) { el.append(button('Log', () => form('Write', [{ name: 'kg', label: 'Kilograms', type: 'number' }], {}, v => { save('got', v); }))); } });".into());
+    f.insert("tests-01.js".into(), "\
+test('a date stays', async t => { const d = new Date(2027, 0, 30, 12); t.same([addDays(d, 1), addDays(d, 2), addDays(d, -1)], ['2027-01-31', '2027-02-01', '2027-01-29']); });
+test('an odd number is told', async t => { await t.tap('Log', 0); const b = document.querySelector('dialog input'); b.focus(); document.execCommand('insertText', false, '12 kg'); t.check(b.validity.badInput, 'the box took it'); await t.tap('Save', 0); await t.see('must be a number'); t.same(load('got', null), null); });
+".into());
+    let p = Project { id: "app-days".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 2, "{t:?}");
+}
+
+/// "A copy was saved" came before the phone had even asked where to, and a
+/// picture saved on a phone was called "file".
+#[test]
+fn a_copy_is_saved_when_it_is() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'home', draw(el) { el.append(h('p', null, 'Hello')); } });".into());
+    f.insert("tests-01.js".into(), "\
+const copy = async (t, save) => { window.Phone = { saveFile: save }; await t.tap('More', 0); await t.tap('Save a copy of my entries'); };
+test('thought better of it', async t => { await copy(t, async () => false); await t.wait(200); t.check(!t.sees('was saved'), 'it says saved'); });
+test('no room', async t => { await copy(t, async () => { throw new Error('full'); }); await t.see('could not be saved'); });
+test('a photo beside it', async t => { await keepFile(new File(['x'], 'a.txt')); await copy(t, async () => true); await t.see('files you added are not in it'); });
+test('a picture keeps its name', async t => { let n; window.Phone = { saveFile: async (name, b) => { n = [name, b instanceof Blob]; } }; saveAs('cat.png', new Blob(['x'])); t.same(n, ['cat.png', true]); });
+".into());
+    let p = Project { id: "app-copy".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 4, "{t:?}");
+}
+
 /// Pages opened from a folder share what a browser keeps: two apps with the
 /// same words for things must not read each other's.
 #[test]

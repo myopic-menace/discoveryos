@@ -60,7 +60,7 @@
   const forgetFile = async i => { if (urls.has(i)) { URL.revokeObjectURL(urls.get(i)); urls.delete(i); } await inDb('readwrite', s => s.delete(i)); };
   const pickFiles = (accept, many) => new Promise(yes => { const i = h('input', { type: 'file', accept: accept || null, multiple: !!many, style: { display: 'none' } }); i.onchange = () => { yes([...i.files]); i.remove(); }; i.oncancel = () => { yes([]); i.remove(); }; D.body.append(i); i.click(); });
   const saveAs = (name, content) => {
-    if (typeof content === 'string' && K.Phone && K.Phone.saveFile) return K.Phone.saveFile(name, content);
+    if (K.Phone && K.Phone.saveFile) return K.Phone.saveFile(name, content);
     const u = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type: 'text/plain' })), a = h('a', { href: u, download: name }); D.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 9000);
   };
 
@@ -105,7 +105,7 @@
   };
 
   // ---- days, as 'YYYY-MM-DD'
-  const two = n => String(n).padStart(2, '0'), ymd = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()), asDate = d => d instanceof Date ? d : typeof d === 'number' ? new Date(d) : /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00:00') : new Date(d);
+  const two = n => String(n).padStart(2, '0'), ymd = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()), asDate = d => d instanceof Date ? new Date(d) : typeof d === 'number' ? new Date(d) : /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00:00') : new Date(d);
   const today = () => ymd(new Date()), addDays = (d, n) => { const x = asDate(d); x.setDate(x.getDate() + n); return ymd(x); }, daysBetween = (a, b) => Math.round((asDate(ymd(asDate(b))) - asDate(ymd(asDate(a)))) / 864e5);
   const niceDate = d => { const x = asDate(d); if (isNaN(x)) return ''; const n = daysBetween(today(), ymd(x)); return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(x.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
   const niceTime = d => asDate(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -138,6 +138,8 @@
       for (const [n, [f, b]] of Object.entries(boxes)) {
         if (whole[n].hidden) { out[n] = null; continue; }
         const raw = f.type === 'checkbox' ? b.checked : typeof b.value === 'string' ? b.value.trim() : b.value;
+        // Typed, but not one the box can read: it would be kept as nothing.
+        if (b.validity && b.validity.badInput) { wrong.textContent = f.label + (f.type === 'number' ? ' must be a number.' : ' is not complete.'); b.focus(); return; }
         if (f.required && raw === '') { wrong.textContent = f.label + ' is missing.'; b.focus(); return; }
         if (f.type === 'number' && raw !== '') { const x = +raw; if (!Number.isFinite(x) || (f.min !== undefined && x < f.min) || (f.max !== undefined && x > f.max)) { wrong.textContent = f.label + (Number.isFinite(x) ? (f.min !== undefined && x < f.min ? ' must be at least ' + f.min + '.' : ' must be at most ' + f.max + '.') : ' must be a number.'); b.focus(); return; } out[n] = x; }
         else out[n] = f.type === 'number' ? null : raw;
@@ -187,7 +189,9 @@
   };
   const kept = () => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(PRE)) o[k.slice(PRE.length)] = localStorage.getItem(k); } return o; };
   const keepAll = o => { for (const k of Object.keys(kept())) localStorage.removeItem(PRE + k); for (const [k, x] of Object.entries(o)) localStorage.setItem(PRE + k, x); };
-  const backup = () => { const o = kept(); saveAs(D.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-backup-' + today() + '.json', JSON.stringify({ app: D.title, kept: o })); toast('A copy of what you entered was saved.'); };
+  const backup = () => { const o = kept(); const went = saveAs(D.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-backup-' + today() + '.json', JSON.stringify({ app: D.title, kept: o })); const said = n => toast('A copy of what you entered was saved.' + (n ? ' Photos and other files you added are not in it.' : '')); 
+    // On a phone they pick where it goes first, and can think better of it.
+    Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
   const menu = () => { const d = dialog(h('div', { class: 'in' }, h('h2', null, D.title), h('p', { class: 'soft' }, 'What you enter stays on this device.'), button('Save a copy of my entries', () => { d.close(); backup(); }, '', 'download'), button('Bring back a copy', () => { d.close(); restore(); }, '', 'upload'), buttons(button('Close', () => d.close(), 'quiet')))); };
   Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
