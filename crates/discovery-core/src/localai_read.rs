@@ -338,7 +338,116 @@ pub fn sums_inside(t: &str, ask: &str) -> Option<String> {
 
 /// The sums of a file by its name: a table, or the tables in a document.
 pub fn worked_out(name: &str, t: &str, ask: &str) -> Option<String> {
-    if is_table(name) { sums(t, ask) } else { sums_inside(t, ask) }
+    if is_table(name) {
+        return sums(t, ask);
+    }
+    sums_inside(t, ask).or_else(|| if name.to_lowercase().ends_with(".pdf") { sums_inside(&by_place(t)?, ask) } else { None })
+}
+
+/// The tables of a PDF, where only the place on the line says which column
+/// a number is in (a bank statement: paid out, paid in, balance), as rows
+/// with bars. A table that isn't plain in every row is left out whole: sums
+/// that miss a row are worse than none.
+fn by_place(t: &str) -> Option<String> {
+    type Cell = (usize, usize, String);
+    let cells = |l: &str| -> Vec<Cell> {
+        let c: Vec<char> = l.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        let (mut out, mut i): (Vec<Cell>, usize) = (Vec::new(), 0);
+        while i < c.len() {
+            if c[i] == ' ' {
+                i += 1;
+                continue;
+            }
+            let from = i;
+            while i < c.len() && !(c[i] == ' ' && c.get(i + 1).is_none_or(|n| *n == ' ')) {
+                i += 1;
+            }
+            out.push((from, i, c[from..i].iter().collect()));
+        }
+        out
+    };
+    // "Rent 840.00" in one cell: two columns ran into each other.
+    let ran_in = |x: &str| x.split_once(' ').is_some() && x.rsplit(' ').next().is_some_and(|w| number(w).is_some() && w.len() > 3 && matches!(w.as_bytes()[w.len() - 3], b'.' | b','));
+    let aside = |x: &str| ["total", "subtotal", "sum", "opening", "closing", "balance", "brought", "carried", "start", "end"].contains(&x.to_lowercase().split(|c: char| !c.is_alphanumeric()).next().unwrap_or(""));
+    let mut tables: Vec<String> = Vec::new();
+    let mut head: Vec<Cell> = Vec::new();
+    let (mut rows, mut ends, mut sound): (Vec<Vec<String>>, Vec<Vec<(usize, usize)>>, bool) = (Vec::new(), Vec::new(), true);
+    let close = |head: &[Cell], rows: &mut Vec<Vec<String>>, ends: &mut Vec<Vec<(usize, usize)>>, sound: bool, tables: &mut Vec<String>| {
+        // Numbers of one column stand under each other, by their end or start.
+        let even = |v: &mut dyn Iterator<Item = usize>| { let v: Vec<usize> = v.collect(); v.iter().max().zip(v.iter().min()).is_none_or(|(a, b)| a - b <= 2) };
+        let straight = ends.iter().all(|e| even(&mut e.iter().map(|x| x.1)) || even(&mut e.iter().map(|x| x.0)));
+        if sound && straight && rows.len() > 3 {
+            let bar = |r: &[String]| format!("|{}|\n", r.iter().map(|c| c.replace('|', "/")).collect::<Vec<_>>().join("|"));
+            tables.push(bar(&head.iter().map(|c| c.2.clone()).collect::<Vec<_>>()) + &rows.iter().map(|r| bar(r)).collect::<String>());
+        }
+        rows.clear();
+        ends.clear();
+    };
+    for l in t.lines().take(20_000) {
+        let c = cells(l);
+        let any = c.iter().any(|x| number(&x.2).is_some());
+        if c.len() < 2 && !any {
+            sound &= head.is_empty() || !c.iter().any(|x| ran_in(&x.2));
+            continue;
+        }
+        if !any {
+            // The same head again at the top of the next page.
+            if c.len() == head.len() && c.iter().zip(&head).all(|(a, b)| a.2 == b.2) {
+                head = c;
+                continue;
+            }
+            if c.len() > 2 && c.iter().all(|x| x.2.chars().any(char::is_alphabetic) && !x.2.chars().any(|c| c.is_ascii_digit())) {
+                close(&head, &mut rows, &mut ends, sound, &mut tables);
+                (ends, head, sound) = (vec![Vec::new(); c.len()], c, true);
+                continue;
+            }
+        }
+        if head.is_empty() || c.iter().any(|x| ran_in(&x.2)) {
+            sound = false;
+            continue;
+        }
+        if aside(&c[0].2) && c.len() < head.len() {
+            continue;
+        }
+        let mut row = vec![String::new(); head.len()];
+        let mut last = None;
+        for (from, to, text) in c {
+            let shared = |h: &Cell| to.min(h.1) as i64 - from.max(h.0) as i64;
+            let Some(at) = (0..head.len()).max_by_key(|&i| shared(&head[i])) else { break };
+            // Beside every head, or under two of them: not plain which.
+            let two = (0..head.len()).filter(|&i| shared(&head[i]) > 0).count() > 1;
+            if last.is_some_and(|l| at <= l) || two || shared(&head[at]) < -3 {
+                sound = false;
+                break;
+            }
+            if number(&text).is_some() {
+                if ends.len() != head.len() {
+                    ends = vec![Vec::new(); head.len()];
+                }
+                ends[at].push((from, to));
+            }
+            (row[at], last) = (text, Some(at));
+        }
+        rows.push(row);
+    }
+    close(&head, &mut rows, &mut ends, sound, &mut tables);
+    (!tables.is_empty()).then(|| tables.join("\n"))
+}
+
+#[test]
+fn a_statement_as_a_pdf_adds_up() {
+    let page = "Account statement, December 2026\nOpening balance 1200.00\n\nDate         Description            Paid out   Paid in   Balance\n1 Dec        Rent Hillside Homes     840.00               360.00\n2 Dec        Green Grocer              43.15              316.85\n4 Dec        Salary Northwind Ltd              2315.50   2632.35\n5 Dec        Bakery Lindt               8.75             2623.60\n             card 1234\n9 Dec        Refund Shoe Barn                    49.99   2673.59\n\u{c}Date         Description            Paid out   Paid in   Balance\n10 Dec       Green Grocer              29.90             2643.69\nClosing balance                                         2643.69\nPage 1 of 1\n";
+    let s = worked_out("s.pdf", page, "how much went to Green Grocer?").unwrap();
+    for w in ["6 rows", "Paid out: sum 921.8,", "Paid in: sum 2365.49", "Green Grocer): 2 rows, sum of Paid out 73.05"] {
+        assert!(s.contains(w), "{w} in {s}");
+    }
+    assert!(worked_out("s.txt", page, "").is_none());
+    // A row that isn't plain: nothing is said at all.
+    for (a, b) in [("Bakery Lindt               8.75 ", "Bakery Lindt and its cafe 8.75 "), ("2 Dec        Green Grocer              43.15              316.85", "2 Dec        Green Grocer                     43.15       316.85")] {
+        let odd = page.replace(a, b);
+        assert!(odd != page && worked_out("s.pdf", &odd, "").is_none(), "{b}");
+    }
+    assert!(by_place("Some words here.\nAnd more, 12.50 in all.\n\n").is_none());
 }
 
 fn sums_of(t: &str, ask: &str) -> Option<String> {
@@ -391,6 +500,12 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
         let sum: f64 = all.iter().sum();
         parts.push(format!("{}: sum {}, average {}, smallest {}, largest {}", names[c], show(sum), show((sum / all.len() as f64 * 100.0).round() / 100.0), show(all.iter().copied().fold(f64::INFINITY, f64::min)), show(all.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
+        // A bank's list: what went out and what came in are in one column.
+        let out: Vec<f64> = all.iter().copied().filter(|x| *x < 0.0).collect();
+        if !out.is_empty() && out.len() < all.len() {
+            let gone: f64 = out.iter().sum();
+            parts.push(format!("{} below zero: {} rows, sum {}; above zero: {} rows, sum {}", names[c], out.len(), show(gone), all.iter().filter(|x| **x > 0.0).count(), show(sum - gone)));
+        }
     }
     // The rows the question is about.
     let said = format!(" {} ", ask.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));

@@ -834,6 +834,10 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
             }
+            // A guessed name: the ones it may stand for, before "it isn't there".
+            if name == "read_file" && v["error"].as_str().is_some_and(|e| e.starts_with("There is nothing at")) {
+                v["error"] = json!(not_there(ctx, &g, &a("path"), v["error"].as_str().unwrap_or("")));
+            }
             // Small models read the file they are to change, and then say
             // they have no tool for it.
             if name == "read_file" && v["text"].is_string() && g.writable(&a("path"), ctx.home).is_ok() && asks_for_change(own_words(ctx.chat).next_back().unwrap_or("")) {
@@ -1165,6 +1169,15 @@ fn asks_for_change(t: &str) -> bool {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
 }
 
+/// "Take the stove off my packing list", "add it to my notes": about
+/// something that is there already.
+fn changes_what_is_there(asked: &str) -> bool {
+    let w: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let changes = ["add", "remove", "take", "delete", "cross", "change", "update", "put", "replace", "correct", "fix", "append", "edit", "strike"].iter().any(|x| w.contains(x));
+    let makes = ["make", "create", "write", "start", "new"].iter().any(|x| w.contains(x));
+    changes && !makes
+}
+
 /// Look a plan over before the person sees it. A file it would write over
 /// unread comes back with what is in it: small models hand in the new line
 /// alone, and the rest of the file would be gone.
@@ -1209,6 +1222,22 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     for s in p.steps.iter().filter(|s| s.action == "write_file") {
         let f = crate::ai::meant(ctx.home, &s.path);
+        // "Take the stove off my packing list", and a name that was guessed:
+        // a new file with two lines was made, and the list stayed as it was.
+        if !f.exists() && changes_what_is_there(&asked) && !asked.contains(&name(&f).to_lowercase()) {
+            let there = crate::localai_actions::meant_by(ctx.home, &g, &f, true);
+            if !there.is_empty() && there.len() < 9 && first(format!("guessed {}", f.display())) {
+                let list = there.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ");
+                return Err(match there.as_slice() {
+                    [one] => {
+                        first(format!("read_file {}", one.display()));
+                        let now = text_of(one).filter(|t| t.len() <= 8_000).map(|t| { ctx.trail.borrow_mut().note("read_file", &json!({ "text": t })); format!(" This is in it now:\n{t}\n") }).unwrap_or_else(|| " Read it with read_file first. ".into());
+                        format!("There is no {} yet, but {list} is there, and the person wants something changed that they have. Nothing was laid out yet.{now}If that is the one, call propose_plan again with that path and its whole new contents in text, changed only where the person asked. If they do want a new file, send this plan again as it is.", name(&f))
+                    }
+                    _ => format!("There is no {} yet, and the person wants something changed that they have. Nothing was laid out yet. These are there: {list}. Read the one that fits with read_file, then call propose_plan again with that path and its whole new contents. If they do want a new file, send this plan again as it is.", name(&f)),
+                });
+            }
+        }
         let lost = text_of(&f).map_or(0, |t| crate::localai_actions::lines_lost(&t, &s.text, &asked));
         if lost > 0 && first(format!("lines lost {}", f.display())) {
             return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
@@ -1415,8 +1444,17 @@ fn read_document_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Valu
             }
             Err(e) => Outcome { result: json!({ "error": e.words() }), words: format!("Couldn't read {}", p.file_name().unwrap_or_default().to_string_lossy()), file: None },
         },
-        Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
+        Err(e) => Outcome { result: json!({ "error": not_there(ctx, g, asked, &e) }), words: "Couldn't read the file".into(), file: None },
     }
+}
+
+/// What to say about a file that isn't where the model looked.
+fn not_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, why: &str) -> String {
+    let like = crate::localai_actions::meant_by(ctx.home, g, Path::new(asked), false);
+    if !why.starts_with("There is nothing at") || like.is_empty() {
+        return why.to_string();
+    }
+    format!("{why} These files have a name like it: {}. Read the one that fits, or look for it with search_my_files.", like.iter().take(8).map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "))
 }
 
 /// The meaning search over the shared folders (5.122). Until the files
@@ -3157,6 +3195,40 @@ mod tests {
         let r = run(&ctx, "read_file", &json!({ "path": f.display().to_string() })).result;
         let t = r["text"].as_str().unwrap_or_else(|| panic!("{r}"));
         assert!(t.contains("CD6-44817") && t.contains("| Door | 40 |"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// "Take the stove off my packing list": packing.txt is there, and the
+    /// model wrote a new packing-list.txt without looking.
+    #[test]
+    fn a_guessed_name_finds_the_file_that_is_there() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-guess-{}", std::process::id()));
+        for d in [".config/discovery", "Documents/Trips"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join("Documents/Trips/packing.txt"), "Tent\nStove\n").unwrap();
+        std::fs::write(home.join("Documents/shopping list.txt"), "Milk\n").unwrap();
+        std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": true }).to_string()).unwrap();
+        let (stop, prefs) = (std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let steps = |p: &str| json!({ "summary": "s", "steps": [{ "action": "write_file", "path": home.join(p).display().to_string(), "text": "Tent\nMatches\n" }] });
+        for (said, path, sent_back) in [
+            ("Take the stove off my packing list and add matches", "Documents/packing-list.txt", true),
+            ("Make a packing list for Rome", "Documents/packing-list.txt", false),
+            ("Add matches to a file packing-list.txt", "Documents/packing-list.txt", false),
+            ("Put the bread recipe in Documents", "Documents/bread recipe.txt", false),
+        ] {
+            let mut chat = localai::Chat::default();
+            chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+            let r = run(&ctx, "read_file", &json!({ "path": "Documents/packing.docx" })).result;
+            assert!(r["error"].as_str().unwrap().contains("Trips/packing.txt"), "{r}");
+            assert!(!run(&ctx, "read_file", &json!({ "path": "Documents/taxes.txt" })).result["error"].as_str().unwrap().contains("name like it"));
+            let r = run(&ctx, "propose_plan", &steps(path)).result;
+            assert_eq!(r["error"].as_str().is_some_and(|e| e.contains("Trips/packing.txt") && e.contains("Tent\nStove")), sent_back, "{said}: {r}");
+            assert_eq!(r["waiting_for_ok"] == true, !sent_back, "{said}: {r}");
+            assert_eq!(run(&ctx, "propose_plan", &steps("Documents/Trips/packing.txt")).result["waiting_for_ok"] == true, sent_back, "{said}");
+            assert_eq!(run(&ctx, "propose_plan", &steps(path)).result["waiting_for_ok"], true, "{said}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

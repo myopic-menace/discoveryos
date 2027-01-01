@@ -346,6 +346,36 @@ fn where_is(home: &Path, folders: &[String], g: &crate::ai::Guard, name: &str) -
     found
 }
 
+/// The files in the shared folders that a guessed name may stand for (only
+/// the text files it may change, for a change):
+/// "packing-list.txt", when what is there is packing.txt.
+pub fn meant_by(home: &Path, g: &crate::ai::Guard, guess: &Path, to_change: bool) -> Vec<PathBuf> {
+    let words = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3 && !["list", "file", "notes", "note", "document", "text", "final", "new"].contains(w)).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let want = words(guess);
+    let mut look: Vec<(PathBuf, u8)> = g.roots().iter().map(|r| (r.clone(), 0)).collect();
+    let (mut found, mut left) = (Vec::new(), 5_000);
+    while let Some((d, deep)) = look.pop() {
+        for p in fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()) {
+            left -= 1;
+            if left == 0 {
+                return found;
+            }
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) || p.is_symlink() {
+                continue;
+            }
+            if p.is_dir() {
+                if deep < 5 {
+                    look.push((p, deep + 1));
+                }
+            } else if words(&p).iter().any(|w| want.contains(w)) && if to_change { p.extension().is_some_and(|e| ["txt", "md", "csv"].iter().any(|x| e.eq_ignore_ascii_case(x))) && g.writable(&p.to_string_lossy(), home).is_ok() } else { g.existing(&p.to_string_lossy(), home).is_ok() } {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// How many lines a new text would take out of a file, when that can't be
 /// what was asked: any at all when something is only to be added, or more
 /// than half of them.
@@ -354,7 +384,7 @@ pub fn lines_lost(now: &str, new: &str, asked: &str) -> usize {
     let (old, new) = (lines(now), lines(new));
     let lost = old.iter().filter(|l| !new.contains(l)).count();
     let says = |ws: &[&str]| asked.split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w));
-    let only_adds = says(&["add", "append"]) && !says(&["change", "replace", "remove", "delete", "rewrite", "fix", "correct"]);
+    let only_adds = says(&["add", "append"]) && !says(&["change", "replace", "remove", "delete", "rewrite", "fix", "correct", "take", "cross", "strike", "drop", "instead", "swap", "off", "without"]);
     if (only_adds && lost > 0) || lost * 2 > old.len() { lost } else { 0 }
 }
 
