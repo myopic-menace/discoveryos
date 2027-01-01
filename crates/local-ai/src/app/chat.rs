@@ -167,16 +167,43 @@ impl App {
     /// How wide the model's name may be, so that what stands beside it keeps
     /// its place: a long name is cut off, the rest never is.
     fn name_room(&self) -> f32 {
+        let words = |n: usize| 16.0 + ui::px(8.0) * n as f32;
+        let narrow = self.narrow();
+        let beside = [
+            self.odd().filter(|_| !narrow).map_or(0, |(w, _)| w.len()),
+            if self.chat.temporary { "Private".len() } else { 0 },
+            match self.tools_out() {
+                0 => 0,
+                _ if narrow => "3 off".len(),
+                _ => "3 tools off".len(),
+            },
+        ];
+        let beside: f32 = beside.into_iter().filter(|n| *n > 0).map(words).sum();
         // The bar goes over the list of chats too.
-        (if self.narrow() { self.beside_chats() - 150.0 - ui::px(90.0) } else { self.width - 420.0 - ui::px(160.0) }).clamp(60.0, 320.0)
+        (if narrow { self.beside_chats() - 120.0 - ui::px(50.0) } else { self.width - 250.0 - ui::px(50.0) } - beside).clamp(60.0, 320.0)
+    }
+
+    /// Where answers come from, when that isn't as usual.
+    fn odd(&self) -> Option<(&'static str, Tone)> {
+        if self.online() {
+            Some((if self.share_about || self.share_project { "Online, sharing once" } else { "Online" }, Tone::Warn))
+        } else if self.prefs.offline {
+            Some(("Offline only", Tone::Plain))
+        } else {
+            None
+        }
+    }
+
+    /// Only what was switched off for this chat: what isn't set up is as usual.
+    fn tools_out(&self) -> usize {
+        discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k) == (false, None)).count()
     }
 
     /// The tools of this chat, and what is out of the ordinary. No words means
     /// all is as usual: answers come from this computer, every tool is on.
     pub(super) fn tools_bar(&self) -> Vec<Element<'_, Msg>> {
         let mut out: Vec<Element<Msg>> = Vec::new();
-        let odd = if self.online() { Some((if self.share_about || self.share_project { "Online, sharing once" } else { "Online" }, Tone::Warn)) } else if self.prefs.offline { Some(("Offline only", Tone::Plain)) } else { None };
-        if let Some((words, tone)) = odd {
+        if let Some((words, tone)) = self.odd() {
             let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
             if self.narrow() {
                 out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
@@ -187,8 +214,7 @@ impl App {
         if self.chat.temporary {
             out.push(body("Private").tone(Tone::Warn).into());
         }
-        // Only what was switched off for this chat: what isn't set up is as usual.
-        let off = discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k) == (false, None)).count();
+        let off = self.tools_out();
         let mut face = Row::new().spacing(8).align_y(Alignment::Center).push(symbol("preferences-other-symbolic", 16, Tone::Plain));
         if off > 0 {
             let words = if self.narrow() { format!("{off} off") } else { format!("{off} tool{} off", if off == 1 { "" } else { "s" }) };

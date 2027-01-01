@@ -293,11 +293,10 @@ fn the_tools_menu_online_looks_right() {
     a.chat.model = "online:test/big".into();
     a.chat.project = "p1".into();
     a.share_about = true;
-    a.chat.temporary = false;
     let mut out = Vec::new();
-    // Everything the bar can say at once, beside a long name.
+    // Everything the bar can say at once: none of it is pushed out.
     let mut full = talked("look-share-full");
-    full.models = a.models.clone();
+    full.models = vec![ai::Model { id: "online:test/big".into(), name: "GPT-5.5 \u{b7} ChatGPT".into(), online: true, ..Default::default() }];
     (full.chat.model, full.chat.temporary, full.share_about) = (a.chat.model.clone(), true, true);
     full.chat.tools_off = vec!["memory".into(), "search".into(), "weather".into()];
     look_after("everything in the bar", full, Msg::Popup(Popup::None), &mut out);
