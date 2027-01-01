@@ -19,6 +19,8 @@ pub struct Forge {
     pub signed_in: bool,
     /// Saving now: what it's at, and what stops it.
     pub saving: Option<(String, Arc<AtomicBool>)>,
+    /// An app is being put back to an undo point, which builds it anew.
+    pub going_back: bool,
     /// What came of it the last time.
     pub went: Vec<(String, code::Went)>,
     pub error: Option<String>,
@@ -37,6 +39,7 @@ pub enum ForgeMsg {
     Back(String, u32),
     WentBack(Result<String, String>),
     Delete(String),
+    Deleted(String, Result<(), String>),
     Name(String),
     Folder,
     FolderPicked(Option<PathBuf>),
@@ -91,11 +94,18 @@ fn sign_in(tx: &iced::futures::channel::mpsc::UnboundedSender<ForgeMsg>) -> bool
         for l in std::io::BufReader::new(e).lines().map_while(Result::ok) {
             if let Some(w) = l.split_whitespace().find(|w| w.len() == 9 && w.as_bytes()[4] == b'-' && w.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')) {
                 let _ = tx.unbounded_send(ForgeMsg::SignCode(w.to_string()));
-                let _ = Command::new("xdg-open").arg("https://github.com/login/device").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                discovery_core::util::let_go(Command::new("xdg-open").arg("https://github.com/login/device").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
             }
         }
     }
     c.wait().is_ok_and(|s| s.success())
+}
+
+impl Forge {
+    /// Work that is finished without the window too.
+    pub fn busy(&self) -> bool {
+        self.saving.is_some() || self.going_back
+    }
 }
 
 impl App {
@@ -131,18 +141,33 @@ impl App {
                     self.forge.open = Some(id);
                 }
             }
-            ForgeMsg::Back(id, n) => return aside(move || build::back_to(&h, &id, n), |r| ForgeMsg::WentBack(r.unwrap_or_else(|| Err("That didn't work.".into())))),
+            ForgeMsg::Back(..) if self.forge.going_back => {}
+            ForgeMsg::Back(id, n) => {
+                self.forge.going_back = true;
+                return aside(move || build::back_to(&h, &id, n), |r| ForgeMsg::WentBack(r.unwrap_or_else(|| Err("That didn't work.".into()))));
+            }
             ForgeMsg::WentBack(r) => {
+                self.forge.going_back = false;
                 self.notice = Some(r.unwrap_or_else(|e| e));
                 if let Some(id) = &self.forge.open {
                     self.forge.points = build::points(&h, id);
                 }
                 return self.read_forge();
             }
+            // Away from the window: what was compiled for it can be gigabytes.
             ForgeMsg::Delete(id) => {
-                build::delete(&h, &id);
-                self.forge.open = None;
-                self.forge.apps.retain(|p| p.id != id);
+                let of = id.clone();
+                return aside(move || build::delete(&h, &id), move |r| ForgeMsg::Deleted(of.clone(), r.unwrap_or_else(|| Err("That didn't work.".into()))));
+            }
+            ForgeMsg::Deleted(id, r) => {
+                match r {
+                    Ok(()) => {
+                        self.forge.open = None;
+                        self.forge.apps.retain(|p| p.id != id);
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+                return self.read_forge();
             }
             ForgeMsg::Name(n) => self.forge.settings.github = n,
             ForgeMsg::Folder => {
@@ -248,7 +273,7 @@ impl App {
             }
             ForgeMsg::SignIn => {
                 if !discovery_core::util::have("gh") {
-                    let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", "gh"]).spawn();
+                    discovery_core::util::let_go(std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", "gh"]));
                     self.notice = Some("GitHub's sign-in program is being added. Press Sign in again in a minute.".into());
                     return Task::none();
                 }
@@ -285,7 +310,7 @@ impl App {
         }
         for p in &f.apps {
             let made = p.pieces.iter().filter(|x| !matches!(x.state, build::State::Todo | build::State::LeftOut)).count();
-            let about = format!("{} \u{00b7} {}", if p.unfinished() { format!("{made} of {} pieces done; say \u{201c}carry on building\u{201d} in its chat", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { "In your app menu".into() }, discovery_core::util::fmt_time(p.updated, "%-d %B", true));
+            let about = format!("{} \u{00b7} {}", if p.goes_on() { format!("{made} of {} pieces done; say \u{201c}carry on building\u{201d} in its chat", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { "In your app menu".into() }, discovery_core::util::fmt_time(p.updated, "%-d %B", true));
             let mut b = Row::new().spacing(6).align_y(Alignment::Center);
             if !p.made.is_empty() && !p.kind.phone() {
                 b = b.push(btn("Open", say(ForgeMsg::Open(p.id.clone()))));
@@ -295,9 +320,9 @@ impl App {
             rows.push(self.item(&p.name, about, Some(b.into())));
             if f.open.as_ref() == Some(&p.id) {
                 let mut l = Column::new().spacing(8);
-                l = l.push(small(if f.points.is_empty() { "None yet: there's one after every piece that works." } else { "The app as it was after each step, the newest first. What you entered in it stays." }));
+                l = l.push(small(if f.going_back { "Going back. A phone app takes a few minutes." } else if f.points.is_empty() { "None yet: there's one after every piece that works." } else { "The app as it was after each step, the newest first. What you entered in it stays." }));
                 for x in f.points.iter().rev().take(20) {
-                    l = l.push(ui::beside(self.narrow(), label(&x.words, &discovery_core::util::fmt_time(x.at, "%-d %B, %H:%M", true)), Some(btn("Go back to this", say(ForgeMsg::Back(p.id.clone(), x.n))))));
+                    l = l.push(ui::beside(self.narrow(), label(&x.words, &discovery_core::util::fmt_time(x.at, "%-d %B, %H:%M", true)), Some(btn("Go back to this", say(ForgeMsg::Back(p.id.clone(), x.n)).filter(|_| !f.going_back)))));
                 }
                 rows.push(l.into());
             }
