@@ -798,7 +798,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
-        "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
+        "propose_plan" => match crate::localai_actions::from_args(args).map(|p| crate::localai_actions::whole(ctx.home, &p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
