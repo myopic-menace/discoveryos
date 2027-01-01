@@ -114,7 +114,7 @@ pub struct Msg {
     pub text: String,
     /// When a question was asked (0 in chats from before 5.143), or a job's
     /// or the phone's answer was begun (0 for other answers, and for the
-    /// phone's before 5.172), which tells two with the same words apart.
+    /// phone's before 5.173), which tells two with the same words apart.
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
