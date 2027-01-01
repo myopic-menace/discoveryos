@@ -168,6 +168,69 @@ fn a_box_with_a_when_comes_and_goes() {
     assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 1, "{t:?}");
 }
 
+/// What was typed in a form went when the mouse was let go beside it, or its
+/// edge was pressed, and a copy that didn't fit was half brought back.
+#[test]
+fn a_form_stays_and_a_copy_comes_back_whole() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'help', draw(el) { el.append(button('Log', () => form('Write', [{ name: 'kind', label: 'Kind' }], {}, () => {}))); } });".into());
+    f.insert("tests-01.js".into(), "\
+const press = (from, x, y, tx, ty) => { const d = document.querySelector('dialog'), at = (x, y) => ({ bubbles: true, clientX: x, clientY: y }); (from || d).dispatchEvent(new PointerEvent('pointerdown', at(x, y))); d.dispatchEvent(new MouseEvent('click', at(tx ?? x, ty ?? y))); return wait(60); };
+const wait = ms => new Promise(r => setTimeout(r, ms)), open = () => !!document.querySelector('dialog[open]');
+test('a form stays', async t => { await t.tap('Log', 0); const b = document.querySelector('dialog').getBoundingClientRect(); await press(null, b.left + 4, b.top + 4); t.check(open(), 'its edge closed it'); await press(document.querySelector('dialog input'), b.left + 40, b.top + 40, 2, 2); t.check(open(), 'a mouse let go beside it closed it'); await press(null, 2, 2); t.check(!open(), 'a press beside it should close it'); });
+test('what was typed stays', async t => { await t.tap('Log', 0); await t.fill('Kind', 'long words'); await press(null, 2, 2); t.check(open(), 'what was typed is gone'); });
+test('a copy that does not fit changes nothing', async t => { save('a', 'mine'); save('b', 'too'); window.File = Blob; HTMLInputElement.prototype.click = function () { Object.defineProperty(this, 'files', { value: [new Blob([JSON.stringify({ app: document.title, kept: { a: '\"old\"', c: 'x'.repeat(6e6) } })])] }); this.onchange(); }; await t.tap('More', 0); await t.tap('Bring back a copy'); await t.tap('Replace', 0); await t.see('no room for that copy'); t.same([load('a', 0), load('b', 0), load('c', 0)], ['mine', 'too', 0]); });
+".into());
+    let p = Project { id: "app-form".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 3, "{t:?}");
+}
+
+/// A day asked for from a date moved that date itself, so the next one was
+/// counted from there; and a number the box can't read was kept as nothing.
+#[test]
+fn days_are_counted_from_the_date_given_and_odd_numbers_are_told() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'home', draw(el) { el.append(button('Log', () => form('Write', [{ name: 'kg', label: 'Kilograms', type: 'number' }], {}, v => { save('got', v); }))); } });".into());
+    f.insert("tests-01.js".into(), "\
+test('a date stays', async t => { const d = new Date(2027, 0, 30, 12); t.same([addDays(d, 1), addDays(d, 2), addDays(d, -1)], ['2027-01-31', '2027-02-01', '2027-01-29']); });
+test('an odd number is told', async t => { await t.tap('Log', 0); const b = document.querySelector('dialog input'); b.focus(); document.execCommand('insertText', false, '12 kg'); t.check(b.validity.badInput, 'the box took it'); await t.tap('Save', 0); await t.see('must be a number'); t.same(load('got', null), null); });
+".into());
+    let p = Project { id: "app-days".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 2, "{t:?}");
+}
+
+/// "A copy was saved" came before the phone had even asked where to, and a
+/// picture saved on a phone was called "file".
+#[test]
+fn a_copy_is_saved_when_it_is() {
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Log', icon: 'home', draw(el) { el.append(h('p', null, 'Hello')); } });".into());
+    f.insert("tests-01.js".into(), "\
+const copy = async (t, save) => { window.Phone = { saveFile: save }; await t.tap('More', 0); await t.tap('Save a copy of my entries'); };
+test('thought better of it', async t => { await copy(t, async () => false); await t.wait(200); t.check(!t.sees('was saved'), 'it says saved'); });
+test('no room', async t => { await copy(t, async () => { throw new Error('full'); }); await t.see('could not be saved'); });
+test('a photo beside it', async t => { await keepFile(new File(['x'], 'a.txt')); await copy(t, async () => true); await t.see('files you added are not in it'); });
+test('a picture keeps its name', async t => { let n; window.Phone = { saveFile: async (name, b) => { n = [name, b instanceof Blob]; } }; saveAs('cat.png', new Blob(['x'])); t.same(n, ['cat.png', true]); });
+".into());
+    let p = Project { id: "app-copy".into(), name: "Log".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.failed.is_empty() && t.passed == 4, "{t:?}");
+}
+
 /// Pages opened from a folder share what a browser keeps: two apps with the
 /// same words for things must not read each other's.
 #[test]
@@ -674,6 +737,120 @@ fn an_answer_that_only_talks_is_noticed() {
 }
 
 #[test]
+fn what_is_plain_goes_straight_to_forge() {
+    let home = std::env::temp_dir().join(format!("forge-plain-{}", std::process::id()));
+    let chat = |l: &[&str]| crate::localai::Chat { id: "c1".into(), msgs: l.iter().map(|t| crate::localai::Msg { user: true, text: t.to_string(), ..Default::default() }).collect(), ..Default::default() };
+    let act = |l: &[&str]| at_once(&home, &chat(l)).map(|v| v["action"].as_str().unwrap().to_string());
+    for t in ["make me an app that keeps track of my plants and tells me what to water", "Could you please build me an Android app that shows my knitting charts and counts the rows?", "Create a music player for my computer with playlists, albums, search and shuffle", "make me a recipe app", "I need an app for my plants", "can you build me a habit tracker?"] {
+        assert_eq!(act(&[t]).as_deref(), Some("new"), "{t}");
+    }
+    for t in ["make me a list of the best apps for keeping track of plants on my phone", "I need help with an app that keeps crashing whenever I open it on my phone", "write a letter to the maker of an app that took money from me twice", "make a small app that counts days", "how do I make an app that runs on my phone and keeps my recipes in it?", "I want to delete an app", "make me a tip calculator app", "I want to open an app"] {
+        assert_eq!(act(&[t]), None, "{t}");
+    }
+    // With a talk before it the model says what is meant.
+    assert_eq!(act(&["I have forty plants", "make me an app that keeps track of my plants and tells me what to water"]), None);
+    // Its questions, its plan, and a build that was stopped.
+    let mut p = Project { id: "app-1-1-1".into(), name: "Plants".into(), chat: "c1".into(), asks: vec!["x".into()], stage: Stage::Questions, questions: vec!["How many?".into()], ..Default::default() };
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "about forty, you choose the rest"]).as_deref(), Some("answer"));
+    assert_eq!(act(&["a", "what's the weather tomorrow?"]), None);
+    p.stage = Stage::Plan;
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "go"]).as_deref(), Some("answer"));
+    assert!(expects(&home, &chat(&["a", "g"])) && !expects(&home, &chat(&["How do I fold a hat?"])));
+    p.stage = Stage::Going;
+    p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
+    keep(&home, &mut p, None).unwrap();
+    assert_eq!(act(&["a", "carry on building"]).as_deref(), Some("carry_on"));
+    // Try again and Continue, after a build that broke off.
+    assert_eq!(act(&["a", "looks good to me, go ahead"]).as_deref(), Some("carry_on"));
+    let mut c = chat(&["a", ""]);
+    c.msgs[1].user = false;
+    assert!(pressed_on(&home, &c).is_none());
+    c.msgs[1].tools.push(ToolNote { name: "build_app".into(), ..Default::default() });
+    assert_eq!(pressed_on(&home, &c).unwrap()["action"], "carry_on");
+    // A change, right after it was handed over or by its name.
+    p.pieces[0].state = State::Done;
+    keep(&home, &mut p, None).unwrap();
+    let after = |t: &str| {
+        let mut c = chat(&["a", "", t]);
+        (c.msgs[1].user, c.msgs[1].text) = (false, "**Plants is ready.** Waters them.".into());
+        at_once(&home, &c).map(|v| v["action"].as_str().unwrap().to_string())
+    };
+    for t in ["can you also show when I last watered each one?", "make the text bigger", "Thanks! Now add a place for notes", "the list should start with the driest one", "I want to change the green to blue"] {
+        assert_eq!(after(t).as_deref(), Some("change"), "{t}");
+    }
+    assert_eq!(after("undo that").as_deref(), Some("undo"));
+    for t in ["thank you so much", "what should I give a fern?", "make me a poster about ferns", "how do I open it?", "show me the weather for tomorrow"] {
+        assert_eq!(after(t), None, "{t}");
+    }
+    assert_eq!(act(&["add a photo of each plant to Plants"]).as_deref(), Some("change"));
+    assert_eq!(act(&["add a photo of each one to my holiday page"]), None);
+    assert!(nudge(&home, "c1", "make the buttons bigger").is_some_and(|n| n == CHANGE) && nudge(&home, "c2", "make the buttons bigger").is_none());
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_question_is_never_cut_in_the_middle() {
+    let q = |s: &str| question(s, "a plant app");
+    assert_eq!(q("How do you add a plant? (pick it, photograph it, type a"), "How do you add a plant? (pick it, photograph it)");
+    assert_eq!(q("How do you add a plant? (pick it, phot"), "How do you add a plant?");
+    assert_eq!(q("How do you add a plant? (pick it, type it)"), "How do you add a plant? (pick it, type it)");
+    assert!(q(&"How do you add it, by hand? ".repeat(30)).ends_with(['.', '?']));
+}
+
+#[test]
+fn a_build_outlives_an_engine_that_starts_again() {
+    let stop = AtomicBool::new(false);
+    let mut n = 0;
+    let mut go = || {
+        n += 1;
+        match n { 1 => Err("Couldn't connect (7): refused".to_string()), 2 => Err("llama runner process has terminated: signal: killed".into()), _ => Ok(n) }
+    };
+    assert_eq!(again(&[0, 0, 0], &stop, &mut go), Ok(3));
+    // Something wrong with the question is said at once, and it ends at last.
+    let mut n = 0;
+    assert!(again(&[0, 0], &stop, &mut || -> Result<(), String> { n += 1; Err("model not found".into()) }).is_err() && n == 1);
+    n = 0;
+    assert!(again(&[0, 0], &stop, &mut || -> Result<(), String> { n += 1; Err("The connection broke off (x)".into()) }).is_err() && n == 3);
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(again(&[9], &stop, &mut || -> Result<(), String> { Err("Couldn't connect (7)".into()) }), Err("stopped".into()));
+}
+
+#[test]
+fn a_yes_and_a_no_are_told_from_a_wish() {
+    for t in ["go", "Go!", "yes please go ahead and build it", "looks good to me", "let\u{2019}s do it", "\u{1f44d}", "Alright, start", "do it", "sounds great, thank you"] {
+        assert!(yes(t) && !calls_off(t), "{t}");
+    }
+    for t in ["go, but with a dark background", "yes and add notes", "do I need the internet", "I want to see the plants", "no"] {
+        assert!(!yes(t), "{t}");
+    }
+    for t in ["never mind", "No, cancel it", "actually don't build it", "no thanks", "stop", "forget it, I changed my mind", "not now please"] {
+        assert!(calls_off(t), "{t}");
+    }
+    for t in ["a stop button please", "add a stopwatch", "I want to stop smoking", "a way to cancel a reminder", "no reminders, thanks", "ok", "no", "cancel button on the first page", "don't build reminders"] {
+        assert!(!calls_off(t), "{t}");
+    }
+}
+
+/// A word that is left only inside of another one is gone, and so is one that
+/// only the passing notice still says.
+#[test]
+fn gone_means_the_word_itself() {
+    assert!(!native::whole("Basil\nWatered today", "Water") && native::whole("Basil / Water", "water") && native::whole("Days (3)", "(3)"));
+    if !page::available() {
+        eprintln!("skipped: no browser here");
+        return;
+    }
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Plants', icon: 'home', draw(el) { const w = load('w', false), d = load('d', false); if (!d) el.append(h('p', null, 'Fern'), h('p', null, w ? 'Watered today' : 'Dry'), button('Delete', () => { save('d', true); toast('Fern deleted'); redraw(); })); if (!w) el.append(button('Water', () => { save('w', true); redraw(); })); } });".into());
+    f.insert("tests-01.js".into(), "test('water', async t => { await t.tap('Water'); await t.see('Watered today'); await t.gone('Water'); }); test('order', async t => { await t.see('Fern Dry Delete'); await t.before('Fern', 'Dry'); let no = ''; try { await t.before('Dry', 'Fern'); } catch (e) { no = e.message; } t.check(no.includes('should come before')); }); test('delete', async t => { await t.tap('Delete'); await t.gone('Fern'); }); test('still', async t => { await t.gone('Dry'); });".into());
+    let p = Project { id: "app-gone".into(), name: "Plants".into(), ..Default::default() };
+    let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.is_empty() && t.passed == 3 && t.failed.len() == 1 && t.failed[0].1.contains("is still there, in"), "{t:?}");
+}
+
+#[test]
 fn a_word_in_a_wish_calls_nothing_off_and_carries_nothing_on() {
     for t in ["stop", "No, cancel that please.", "never mind the app", "Actually, don\u{2019}t build it", "forget it, thanks"] {
         assert!(calls_off(t), "{t}");
@@ -819,30 +996,3 @@ fn an_app_half_put_in_the_menu_gets_no_double() {
     let _ = fs::remove_dir_all(&h);
 }
 
-#[test]
-fn what_is_plain_goes_straight_to_forge() {
-    let home = std::env::temp_dir().join(format!("forge-plain-{}", std::process::id()));
-    let chat = |l: &[&str]| crate::localai::Chat { id: "c1".into(), msgs: l.iter().map(|t| crate::localai::Msg { user: true, text: t.to_string(), ..Default::default() }).collect(), ..Default::default() };
-    let act = |l: &[&str]| at_once(&home, &chat(l)).map(|v| v["action"].as_str().unwrap().to_string());
-    for t in ["make me an app that keeps track of my plants and tells me what to water", "Could you please build me an Android app that shows my knitting charts and counts the rows?", "Create a music player for my computer with playlists, albums, search and shuffle"] {
-        assert_eq!(act(&[t]).as_deref(), Some("new"), "{t}");
-    }
-    for t in ["make me a list of the best apps for keeping track of plants on my phone", "I need help with an app that keeps crashing whenever I open it on my phone", "write a letter to the maker of an app that took money from me twice", "make a small app that counts days"] {
-        assert_eq!(act(&[t]), None, "{t}");
-    }
-    // With a talk before it the model says what is meant.
-    assert_eq!(act(&["I have forty plants", "make me an app that keeps track of my plants and tells me what to water"]), None);
-    // Its questions, its plan, and a build that was stopped.
-    let mut p = Project { id: "app-1-1-1".into(), name: "Plants".into(), chat: "c1".into(), asks: vec!["x".into()], stage: Stage::Questions, questions: vec!["How many?".into()], ..Default::default() };
-    keep(&home, &mut p, None).unwrap();
-    assert_eq!(act(&["a", "about forty, you choose the rest"]).as_deref(), Some("answer"));
-    assert_eq!(act(&["a", "what's the weather tomorrow?"]), None);
-    p.stage = Stage::Plan;
-    keep(&home, &mut p, None).unwrap();
-    assert_eq!(act(&["a", "go"]).as_deref(), Some("answer"));
-    p.stage = Stage::Going;
-    p.pieces = vec![Piece { title: "One".into(), ..Default::default() }];
-    keep(&home, &mut p, None).unwrap();
-    assert_eq!(act(&["a", "carry on building"]).as_deref(), Some("carry_on"));
-    let _ = fs::remove_dir_all(&home);
-}

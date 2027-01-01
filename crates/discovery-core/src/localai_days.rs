@@ -1,0 +1,149 @@
+//! The days a question names, with their weekdays. Models are sure of a
+//! weekday and wrong: a plan for "January 4 to 10" began on a Friday when it
+//! was a Monday.
+
+use crate::localai_today::{civil_from_days, days_from_civil};
+
+const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/// Most days told of.
+const MOST: usize = 14;
+
+fn month(w: &str) -> Option<u32> {
+    // "may" and "march" are words of their own: a number beside it decides.
+    let w = w.trim_end_matches('.');
+    (w.len() >= 3).then(|| MONTHS.iter().position(|m| *m == w || m[..3] == *w || w == "sept" && *m == "september")).flatten().map(|i| i as u32 + 1)
+}
+
+fn day(w: &str) -> Option<u32> {
+    let w = ["st", "nd", "rd", "th", "."].iter().find_map(|e| w.strip_suffix(e)).unwrap_or(w);
+    (w.len() <= 2).then(|| w.parse().ok()).flatten().filter(|d| (1..=31).contains(d))
+}
+
+fn year(w: &str) -> Option<i64> {
+    (w.len() == 4).then(|| w.parse().ok()).flatten().filter(|y| (1900..2200).contains(y))
+}
+
+/// A day that there is.
+fn count(y: i64, m: u32, d: u32) -> Option<i64> {
+    let n = days_from_civil(y, m, d);
+    (civil_from_days(n) == (y, m, d)).then_some(n)
+}
+
+/// "(Monday 4 January 2027, ...)" for the days in `text`; `today` is counted
+/// in days since 1970. A date without a year is the nearest one. None when
+/// it names no day, or so many that it is a list and not a question.
+pub fn named(text: &str, today: i64) -> Option<String> {
+    if text.len() > 2_000 {
+        return None;
+    }
+    let low = text.to_lowercase().replace(['\u{2013}', '\u{2014}'], "-").replace('-', " - ");
+    let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || ",;:()?!\"/".contains(c)).filter(|x| !x.is_empty()).collect();
+    let at = |i: usize| w.get(i).copied().unwrap_or("");
+    let to = |x: &str| matches!(x, "-" | "to" | "until" | "till" | "through");
+    // First and last day of each, with the year if it was said.
+    let mut found: Vec<(u32, u32, u32, u32, Option<i64>)> = Vec::new();
+    let mut i = 0;
+    while i < w.len() {
+        // 2027-01-04
+        if let (Some(y), "-", Some(m), "-", Some(d)) = (year(at(i)), at(i + 1), day(at(i + 2)).filter(|m| *m <= 12), at(i + 3), day(at(i + 4))) {
+            found.push((m, d, m, d, Some(y)));
+            i += 5;
+            continue;
+        }
+        // January 4, January 4 to 10, January 30 to February 2
+        if let (Some(m), Some(d)) = (month(at(i)), day(at(i + 1))) {
+            let (mut m2, mut d2, mut next) = (m, d, i + 2);
+            if to(at(next)) {
+                if let (Some(a), Some(b)) = (month(at(next + 1)), day(at(next + 2))) {
+                    (m2, d2, next) = (a, b, next + 3);
+                } else if let Some(b) = day(at(next + 1)).filter(|b| *b > d && month(at(next + 2)).is_none()) {
+                    (d2, next) = (b, next + 2);
+                }
+            }
+            found.push((m, d, m2, d2, year(at(next))));
+            i = next;
+            continue;
+        }
+        // 4 January, 4 to 10 January, 4th of January
+        if let Some(d) = day(at(i)) {
+            let (mut d2, mut next) = (d, i + 1);
+            if let Some(b) = day(at(next + 1)).filter(|b| to(at(next)) && *b > d) {
+                (d2, next) = (b, next + 2);
+            }
+            if at(next) == "of" {
+                next += 1;
+            }
+            if let Some(m) = month(at(next)) {
+                // "the 5 may be too few"
+                if at(next) != "may" || year(at(next + 1)).is_some() || at(i).len() > 2 || matches!(at(i.wrapping_sub(1)), "on" | "the" | "from" | "by" | "until" | "before" | "after" | "since") && !matches!(at(next + 1), "be" | "not" | "have") {
+                    found.push((m, d, m, d2, year(at(next + 1))));
+                    i = next + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut days: Vec<i64> = Vec::new();
+    for (m, d, m2, d2, y) in found {
+        let near = |y: i64| count(y, m, d);
+        let this = civil_from_days(today).0;
+        let Some(first) = (match y {
+            Some(y) => near(y),
+            None => [this - 1, this, this + 1].into_iter().filter_map(near).min_by_key(|n| (n - today).abs()),
+        }) else { continue };
+        let y = civil_from_days(first).0;
+        let last = count(if m2 < m { y + 1 } else { y }, m2, d2).unwrap_or(first);
+        // A week or a holiday day by day, something longer by its ends.
+        let all: Vec<i64> = if (0..MOST as i64).contains(&(last - first)) { (first..=last).collect() } else { vec![first, last] };
+        days.extend(all.into_iter().filter(|n| !days.contains(n)).collect::<Vec<_>>());
+    }
+    if days.is_empty() || days.len() > MOST {
+        return None;
+    }
+    let words: Vec<String> = days.iter().map(|n| {
+        let (y, m, d) = civil_from_days(*n);
+        let name = MONTHS[m as usize - 1];
+        format!("{} is {} {d}, {y}", DAYS[(n + 3).rem_euclid(7) as usize], name[..1].to_uppercase() + &name[1..])
+    }).collect();
+    Some(format!("(By the calendar: {}.)", words.join("; ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_days_a_question_names_get_their_weekdays() {
+        let now = days_from_civil(2027, 1, 1);
+        let n = |t: &str| named(t, now).unwrap_or_default();
+        assert_eq!(n("Is January 4, 2027 a holiday?"), "(By the calendar: Monday is January 4, 2027.)");
+        assert_eq!(n("Plan my week, January 4 to 10, 2027.").matches(" is ").count(), 7);
+        assert!(n("Plan my week, January 4\u{2013}10").ends_with("Sunday is January 10, 2027.)"));
+        // Without a year: the nearest.
+        assert!(n("We met on December 20").contains("Sunday is December 20, 2026"));
+        assert!(n("the 3rd of March").contains("Wednesday is March 3, 2027"));
+        assert!(n("from Jan. 30 to Feb. 2").contains("Saturday is January 30, 2027") && n("from Jan. 30 to Feb. 2").contains("Tuesday is February 2, 2027"));
+        assert!(n("30 December to 2 January").contains("December 30, 2026"));
+        assert!(n("born 2000-02-29").contains("Tuesday is February 29, 2000"));
+        assert!(n("by 5 May at the latest").contains("Wednesday is May 5, 2027"));
+        // From June to September: only its ends.
+        assert_eq!(n("closed June 1 to September 1").matches(" is ").count(), 2);
+        for no in ["5 may be too few", "the 5 may not fit", "I march 3 miles"[..7].as_ref(), "February 30, 2027", "version 4.10", "3 apples", "", "in January", "2027", "page 12 - 14"] {
+            assert_eq!(named(no, now), None, "{no}");
+        }
+        assert!(named(&"January 4, 2027. ".repeat(200), now).is_none());
+    }
+
+    #[test]
+    fn odd_text_is_no_trouble() {
+        let bits = ["January", "31", "-", "to", "2027", "may", "0", "99", "é", "Dec.", "of", "th", "1st", ",", "30", "9999", "until"];
+        let mut x = 7usize;
+        for _ in 0..20_000 {
+            let t: Vec<&str> = (0..8).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); bits[(x >> 33) % bits.len()] }).collect();
+            let _ = named(&t.join(" "), 20_000);
+        }
+    }
+}

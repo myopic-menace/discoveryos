@@ -359,6 +359,9 @@ fn keep(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
     } else {
         kept
     };
+    // On the drive for good before what it was made from goes: an hour of
+    // talking can't be had again.
+    fs::File::open(&kept).and_then(|f| f.sync_all()).map_err(bad)?;
     for (raw, side) in [&you, &others].into_iter().zip(sides_of(&kept)) {
         if raw.exists() {
             fs::rename(raw, side).map_err(bad)?;

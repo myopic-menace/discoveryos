@@ -90,17 +90,34 @@ fn apps_in(folders: &[PathBuf]) -> Vec<App> {
     out
 }
 
-/// Every app the person could open from the launcher. Read at most twice a
-/// minute: a chat asks for it with every message.
+type Kept = Option<(std::time::Instant, PathBuf, Vec<App>)>;
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+
+/// Every app the person could open from the launcher. Looked at anew at most
+/// twice a minute, beside what asks for it: a chat does so while somebody
+/// types, which stood still for a moment each time.
 pub fn apps(home: &Path) -> Vec<App> {
-    type Kept = Option<(std::time::Instant, PathBuf, Vec<App>)>;
-    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, h, all)) = kept.as_ref() {
-        if h == home && at.elapsed().as_secs() < 30 {
-            return all.clone();
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut kept = crate::util::held(&KEPT);
+    if let Some((at, _, all)) = kept.as_ref().filter(|k| k.1 == home) {
+        if at.elapsed().as_secs() >= 30 && !LOOKING.swap(true, SeqCst) {
+            let home = home.to_path_buf();
+            std::thread::spawn(move || {
+                if let Some(new) = crate::util::caught(|| read_apps(&home)) {
+                    *crate::util::held(&KEPT) = Some((std::time::Instant::now(), home, new));
+                }
+                LOOKING.store(false, SeqCst);
+            });
         }
+        return all.clone();
     }
+    let all = read_apps(home);
+    *kept = Some((std::time::Instant::now(), home.to_path_buf(), all.clone()));
+    all
+}
+
+fn read_apps(home: &Path) -> Vec<App> {
     let mut all = apps_in(&folders(home));
     for kind in ["x-scheme-handler/https", "text/plain"] {
         if let Some(id) = chosen_for(kind) {
@@ -109,7 +126,6 @@ pub fn apps(home: &Path) -> Vec<App> {
             }
         }
     }
-    *kept = Some((std::time::Instant::now(), home.to_path_buf(), all.clone()));
     all
 }
 
@@ -312,9 +328,12 @@ fn start(c: &mut Command, what: &str) -> Result<(), String> {
 // ------------------------------------------------------------ what was asked
 
 /// Said before what is really asked for.
-const POLITE: [&str; 24] = [
-    "please ", "hey ", "ok ", "okay ", "now ", "then ", "and ", "also ", "next ", "first ", "just ", "can you ", "could you ", "would you ", "will you ", "local ai ", "i want you to ", "i need you to ", "i'd like you to ", "id like you to ", "go ahead and ", "try to ", "use my computer to ", "use the computer to ",
+const POLITE: [&str; 25] = [
+    "help me ", "please ", "hey ", "ok ", "okay ", "now ", "then ", "and ", "also ", "next ", "first ", "just ", "can you ", "could you ", "would you ", "will you ", "local ai ", "i want you to ", "i need you to ", "i'd like you to ", "id like you to ", "go ahead and ", "try to ", "use my computer to ", "use the computer to ",
 ];
+
+/// What one does in an app that is named after it.
+const DOES: [&str; 39] = ["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set ", "put ", "install ", "uninstall ", "send ", "start ", "watch ", "search ", "google ", "listen "];
 
 /// Does this message ask for something to be done in the person's own apps
 /// ("Open the calculator and...", "click Save", "in Firefox, go to...")?
@@ -322,16 +341,20 @@ const POLITE: [&str; 24] = [
 /// a job wasn't done.
 pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
     let t = text.to_lowercase().replace('\u{2019}', "'");
+    // Asked to be told, not to have it done.
+    if [" how to ", " how do ", " how can i ", " how i can "].iter().any(|w| format!(" {t}").contains(w)) {
+        return false;
+    }
     if ["use my computer", "use the computer", "on my screen", "on the screen", "with the mouse", "with my mouse", "control my computer", "control the computer"].iter().any(|p| t.contains(p)) && !t.trim_start().starts_with("how ") {
         return true;
     }
     if asks_for_a_site(&t) {
         return true;
     }
-    if asks_for_a_known_site(&t) || asks_for_windows(&t, all) {
+    if asks_for_a_known_site(&t) || asks_for_windows(&t, all) || asks_for_whats_up(&t, all) || opens_a_name(text) {
         return true;
     }
-    let mut opens = false;
+    let (mut opens, mut did) = (false, false);
     // The dots and colons in an address or a file's name don't end a sentence.
     let whole: String = t.char_indices().map(|(i, c)| if matches!(c, '.' | ':' | ',' | '?') && t[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace() && !matches!(n, '"' | '\'' | '\u{201d}')) { '\u{b7}' } else { c }).collect();
     for part in whole.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
@@ -356,19 +379,24 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         }
         // "in Firefox go to...", "in the text editor type..."
         if let Some(what) = after(&["in ", "using ", "with "]) {
+            // "Make a folder called Trips, with the Files app"
+            if did && names_one_app(what, all) {
+                return true;
+            }
             opens |= names_app(what, all);
         }
+        did |= after(&DOES).is_some();
         if asks_for_a_setting(p, &t) {
             return true;
         }
         // "make a folder in the file manager", "pause the song in Spotify"
-        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set ", "put ", "install ", "uninstall ", "send ", "start ", "watch ", "search ", "google ", "listen "]).is_some()
+        if after(&DOES).is_some()
             && [" in ", " into ", " on ", " with ", " using ", " from ", " to "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
             || p.split_once(" on ").and_then(|(_, w)| w.split_once(" to ")).is_some_and(|(w, _)| p.starts_with("send ") && names_one_app(w, all))
         {
             return true;
         }
-        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll ", "fill in this ", "fill out this ", "fill in the form", "fill out the form"]).is_some()
+        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll up", "scroll down", "scroll to ", "scroll a ", "scroll back", "scroll the ", "fill in this ", "fill out this ", "fill in the form", "fill out the form"]).is_some()
             || after(&["press ", "push ", "hit "]).is_some_and(|w| w.ends_with(" button"))
         {
             return true;
@@ -385,21 +413,22 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
 /// the computer, whether or not the settings are named.
 fn asks_for_a_setting(part: &str, all: &str) -> bool {
     // Settings of something else: a page, a program being written, a picture.
-    if words_of(all).any(|w| matches!(w, "website" | "webpage" | "page" | "css" | "html" | "code" | "script" | "function" | "button" | "picture" | "image" | "photo" | "drawing" | "slide" | "slides" | "logo" | "essay" | "story" | "reminder" | "timer" | "alarm")) {
+    let wallpaper = ["my wallpaper", "the wallpaper", "my desktop background"].iter().any(|w| part.contains(w)) && !part.contains("make ");
+    if !wallpaper && words_of(all).any(|w| matches!(w, "website" | "webpage" | "page" | "css" | "html" | "code" | "script" | "function" | "button" | "picture" | "image" | "photo" | "drawing" | "slide" | "slides" | "logo" | "essay" | "story" | "reminder" | "timer" | "alarm")) {
         return false;
     }
     let Some(what) = ["turn on ", "turn off ", "turn up ", "turn down ", "turn ", "switch on ", "switch off ", "switch to ", "switch ", "enable ", "disable ", "change ", "set ", "make ", "increase ", "decrease ", "raise ", "lower ", "mute ", "unmute ", "put on ", "go to "].iter().find_map(|v| part.strip_prefix(v)) else {
         return matches!(part, "mute" | "unmute" | "mute it" | "unmute it");
     };
     let near = words_of(what).filter(|w| !matches!(*w, "the" | "my" | "to" | "on" | "off" | "up" | "down" | "computer's" | "computer" | "desktop" | "screen's" | "system" | "cosmic")).take(3).collect::<Vec<_>>().join(" ");
-    ["dark mode", "light mode", "dark theme", "light theme", "night light", "do not disturb", "wallpaper", "background", "volume", "sound", "sounds", "microphone", "brightness", "bluetooth", "wifi", "wi-fi", "airplane mode", "theme", "accent color", "accent colour", "resolution", "refresh rate", "scaling", "screen scale", "notifications", "keyboard", "keyboard layout", "keyboard shortcut", "mouse speed", "touchpad", "power mode", "default browser", "time zone", "settings"]
+    ["dark mode", "light mode", "dark theme", "light theme", "night light", "do not disturb", "wallpaper", "background", "volume", "sound", "sounds", "microphone", "brightness", "bluetooth", "wifi", "wi-fi", "airplane mode", "theme", "accent color", "accent colour", "resolution", "screen resolution", "screen brightness", "vpn", "refresh rate", "scaling", "screen scale", "notifications", "keyboard", "keyboard layout", "keyboard shortcut", "mouse speed", "touchpad", "power mode", "default browser", "time zone", "settings"]
         .iter()
         .any(|s| near == *s || *s != "settings" && near.starts_with(&format!("{s} ")))
 }
 
 /// Sites people call by their name alone, and whether one goes there to
 /// watch, listen or shop. What the others know, a web search finds as well.
-const SITES: [(&str, bool); 26] = [("youtube music", true), ("youtube", true), ("netflix", true), ("twitch", true), ("hulu", true), ("disney plus", true), ("disney+", true), ("prime video", true), ("spotify", true), ("soundcloud", true), ("bandcamp", true), ("tiktok", true), ("amazon", true), ("ebay", true), ("etsy", true), ("reddit", false), ("facebook", false), ("instagram", false), ("twitter", false), ("gmail", false), ("google maps", false), ("google", false), ("wikipedia", false), ("github", false), ("discord", false), ("pinterest", false)];
+const SITES: [(&str, bool); 30] = [("whatsapp", false), ("telegram", false), ("signal", false), ("messenger", false), ("youtube music", true), ("youtube", true), ("netflix", true), ("twitch", true), ("hulu", true), ("disney plus", true), ("disney+", true), ("prime video", true), ("spotify", true), ("soundcloud", true), ("bandcamp", true), ("tiktok", true), ("amazon", true), ("ebay", true), ("etsy", true), ("reddit", false), ("facebook", false), ("instagram", false), ("twitter", false), ("gmail", false), ("google maps", false), ("google", false), ("wikipedia", false), ("github", false), ("discord", false), ("pinterest", false)];
 
 /// "Go to YouTube", "play lofi beats on YouTube", "search YouTube for knots",
 /// "order dog food on Amazon": something to do on a site, on the screen.
@@ -454,6 +483,49 @@ fn asks_for_windows(t: &str, all: &[App]) -> bool {
     })
 }
 
+/// "Close this tab", "next song", "message Sam on Discord": what is on the
+/// screen or playing now, and words for someone in an app of theirs.
+fn asks_for_whats_up(t: &str, all: &[App]) -> bool {
+    let flat = words_of(t).collect::<Vec<_>>().join(" ");
+    flat.split(" and then ").flat_map(|p| p.split(" then ")).any(|part| {
+        let mut p = part.trim();
+        // ("Next" is also a word to begin with.)
+        if matches!(p.trim_end_matches(" please"), "next song" | "next track" | "next video") {
+            return true;
+        }
+        while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w.trim_end_matches([',', ' '])).and_then(|r| r.strip_prefix(' '))) {
+            p = rest.trim_start();
+        }
+        let p = p.trim_end_matches(" please");
+        let plays = |w: &str| w.split(' ').any(|x| matches!(x, "song" | "songs" | "music" | "track" | "playlist" | "album" | "video" | "movie" | "podcast" | "mix"));
+        let starts = |l: &[&str]| l.iter().any(|v| p.strip_prefix(v).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
+        if starts(&["close this tab", "close the tab", "close that tab", "close this window", "close the window", "open a new tab", "new tab", "open the last tab", "reopen the last tab", "go back a page", "go back to the last page", "go back one page", "reload the page", "reload this page", "refresh the page", "refresh this page", "print this page", "move this window", "move the window", "put this window", "put the window", "show my desktop", "show the desktop", "switch to workspace", "go to workspace", "make the text bigger on", "make the text smaller on", "fill in this", "fill out this", "fill in the form", "fill out the form", "log me in", "sign me in", "log me into", "sign me into", "log me out of", "sign me out of", "take a screenshot", "lock my screen", "lock the screen", "make the screen dimmer", "make the screen brighter", "make the screen darker", "zoom in on the map", "zoom out on the map", "zoom in on this page", "bookmark this page", "bookmark this site", "connect to my headphones", "connect to my headset", "connect to my speaker", "connect to my earbuds"]) {
+            return true;
+        }
+        if p.split(' ').count() <= 6 && (starts(&["previous song", "previous track", "play the next", "play the previous"]) || starts(&["skip this", "skip the", "pause the", "pause this", "pause my", "resume the", "resume my", "unpause the", "stop the", "stop this", "play my"]) && plays(p)) {
+            return true;
+        }
+        if p.starts_with("install ") && p.ends_with(" store") || p.starts_with("add ") && p.ends_with(" cart") {
+            return true;
+        }
+        // Words for someone, in an app they have or on a site.
+        ["message ", "dm ", "text ", "tell ", "ask ", "reply ", "answer ", "ping ", "call ", "invite "].iter().find_map(|v| p.strip_prefix(v)).is_some_and(|w| {
+            !w.starts_with("me ") && [" on ", " in "].iter().flat_map(|k| w.match_indices(k).map(|(i, k)| &w[i + k.len()..])).any(|x| {
+                let end = |r: &str| r.is_empty() || [" that ", " saying ", " about ", " to ", " if ", " and ", " whether "].iter().any(|k| r.starts_with(k));
+                SITES.iter().any(|(n, _)| x.strip_prefix(n).is_some_and(end)) || all.iter().map(|a| plain(&a.name)).any(|n| !n.is_empty() && kind(&n).is_none() && x.strip_prefix(n.as_str()).is_some_and(end))
+            })
+        })
+    })
+}
+
+/// "Open Proton Mail": a name that isn't among the apps here is still a name,
+/// as its capitals show. It may be a site, or an app under another name.
+fn opens_a_name(text: &str) -> bool {
+    let w: Vec<&str> = text.trim().trim_end_matches(['.', '!']).split_whitespace().collect();
+    let w = w.strip_prefix(&["Please"]).or_else(|| w.strip_prefix(&["please"])).unwrap_or(&w);
+    (2..=4).contains(&w.len()) && matches!(w[0].to_lowercase().as_str(), "open" | "launch") && w[1..].iter().all(|x| x.starts_with(|c: char| c.is_uppercase()) && x.chars().all(|c| c.is_alphanumeric() || "-+'".contains(c))) && !matches!(w[1], "Source" | "Question" | "Letter" | "Access" | "Season" | "House")
+}
+
 /// "Open youtube.com", "go to https://...": a site to put on the screen, not
 /// one to read and tell about, which needs no screen.
 fn asks_for_a_site(t: &str) -> bool {
@@ -483,7 +555,9 @@ fn words_of(t: &str) -> impl Iterator<Item = &str> {
 /// without the screen, so "find it in my files" is not about an app.
 fn names_one_app(what: &str, all: &[App]) -> bool {
     let w = plain(what);
-    if matches!(w.as_str(), "files" | "folder" | "folders" | "mail" | "email" | "e mail" | "music" | "web" | "internet" | "editor" | "text file" | "store") {
+    // "The Files app" and "the store" are not "my files" and "a store".
+    let an_app = what.split_whitespace().any(|x| matches!(x.trim_end_matches(['.', '!']), "app" | "program" | "application"));
+    if !an_app && matches!(w.as_str(), "files" | "folder" | "folders" | "mail" | "email" | "e mail" | "music" | "web" | "internet" | "editor" | "text file" | "store") {
         return false;
     }
     !w.is_empty() && (kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w || plain(&a.name).starts_with(&format!("{w} "))))
@@ -618,6 +692,7 @@ mod tests {
             "Open example.com/comics in Zen, search for Saga and tell me what volume 2 costs",
             "go to https://example.org/shop",
             "Make a new folder called Comics in the file manager",
+            "Make a new folder called Recipes in my Documents with the Files app",
             "Play the next song in Steam",
             "go to youtube",
             "Go to YouTube in Brave",
@@ -639,6 +714,27 @@ mod tests {
             "Open my Downloads folder",
             "Empty the trash",
             "Minimize everything",
+            "Take a screenshot",
+            "Lock the screen",
+            "Log me out of Netflix",
+            "Reply to Ana on WhatsApp saying yes",
+            "Bookmark this page",
+            "Now make a folder called Trips there too, with the Files app",
+            "Close this tab",
+            "Can you skip this song please",
+            "Pause the music",
+            "Next song",
+            "Open the last tab I closed",
+            "Go back a page",
+            "Message Sam on Discord",
+            "Tell Sam on Discord that I'm late",
+            "Reply to the newest message in Discord",
+            "Open Proton Mail",
+            "Help me fill in this form",
+            "Move this window to the left",
+            "Set my wallpaper to the mountain picture",
+            "Change my screen resolution to 1440p",
+            "Add milk to my Amazon cart",
             "Fill in this form for me",
             "Press the play button",
             "Switch the keyboard to Colemak",
@@ -683,6 +779,18 @@ mod tests {
             "Put the kettle on, he said. Go on from there",
             "Watch out for typos in this",
             "Make it shorter",
+            "Show me how to open a tab in Firefox",
+            "Scroll saw or jigsaw, which one?",
+            "What does the signal on my router mean?",
+            "Tell me about the time he lived in Discord, Maine",
+            "Ask me questions about steam",
+            "Pause the story here and describe the music",
+            "Next, write the conclusion",
+            "Open Source vs Closed Source",
+            "Tell Sam in a kind way that I'm late",
+            "Answer in two lines",
+            "Stop the story there",
+            "Move this paragraph up",
             "Order these from big to small",
             "Play a guessing game with me",
         ] {

@@ -1372,6 +1372,47 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
     Ok((out.trim().to_string(), cut || halt.load(Ordering::Relaxed)))
 }
 
+/// What `tick` hears while the model is away.
+const AWAY: usize = usize::MAX;
+
+/// Seconds between the tries when the model's engine is gone: it may be
+/// starting again after an update, or after it ran out of memory.
+const TRIES: [u64; 7] = [3, 10, 20, 30, 60, 60, 60];
+
+/// Is it the engine that fell away, and not the question that was wrong?
+fn fell_away(e: &str) -> bool {
+    let e = e.to_lowercase();
+    ["couldn't connect", "connection broke off", "unexpectedly stopped", "has terminated", "connection refused", "connection reset", "unexpected eof", "server busy"].iter().any(|w| e.contains(w))
+}
+
+/// `talk`, and again when the engine fell away in the middle of it: a build
+/// of an hour doesn't end over that.
+fn steady(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, notes: &mut String, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
+    again(&TRIES, stop, &mut || {
+        notes.clear();
+        let r = talk(model, msgs, think, format, stop, notes, tick);
+        if r.as_ref().err().is_some_and(|e| fell_away(e)) {
+            tick(AWAY, false);
+        }
+        r
+    })
+}
+
+fn again<T>(waits: &[u64], stop: &AtomicBool, go: &mut dyn FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut waits = waits.iter();
+    let mut r = go();
+    while let Some(s) = r.as_ref().err().filter(|e| fell_away(e)).and_then(|_| waits.next()) {
+        for _ in 0..s * 5 {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        r = go();
+    }
+    r
+}
+
 fn msg(role: &str, text: impl Into<String>) -> Value {
     json!({ "role": role, "content": text.into() })
 }
@@ -1434,8 +1475,19 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
     (!out.is_empty()).then_some((v, out))
 }
 
-/// One line, without anything that could end up as a line of its own in a
-/// menu entry.
+/// A question as the person reads it: one that ran into its limit in the
+/// middle of its likely answers keeps the whole ones.
+fn question(s: &str, ask: &str) -> String {
+    let s = tidy(s, 320, ask);
+    match s.rfind(['(', '\u{ff08}']) {
+        Some(i) if !s[i..].contains([')', '\u{ff09}']) => match s[i..].rfind(',') {
+            Some(c) if s[i..i + c].contains(',') => format!("{})", &s[..i + c]),
+            _ => s[..i].trim_end().into(),
+        },
+        _ => s,
+    }
+}
+
 /// A model's sentence for the person: a stray sign of another writing (small
 /// Qwens slip into Chinese) goes, and one cut off at its limit ends at its
 /// last whole part.
@@ -1453,6 +1505,8 @@ fn tidy(s: &str, most: usize, ask: &str) -> String {
     }
 }
 
+/// One line, without anything that could end up as a line of its own in a
+/// menu entry.
 fn clean(s: &str, most: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
 }
@@ -1514,31 +1568,33 @@ impl Work<'_> {
         let emit = &mut *self.emit;
         let mut last = std::time::Instant::now();
         let mut tick = |n: usize, thinking: bool| {
-            if last.elapsed().as_millis() > 1500 {
+            if n == AWAY {
+                emit(Event::Status(format!("{doing}: the model stopped answering, trying again\u{2026}")));
+            } else if last.elapsed().as_millis() > 1500 {
                 last = std::time::Instant::now();
-                emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
+                emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else if n < 64 || format.is_some() { format!("{doing}: writing it down\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
         };
         let mut notes = String::new();
-        let (text, cut) = talk(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
+        let (text, cut) = steady(&m, msgs, think, format, stop, &mut notes, &mut tick)?;
         // The same thought aloud, where a line for each mistake was asked for.
         if format.is_none() && cut && all_talk(&text) {
-            return talk(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
+            return steady(&m, &settled(msgs, &text), false, format, stop, &mut String::new(), &mut tick);
         }
         // All thought and nothing written: then straight to the answer.
         if think && cut && text.is_empty() {
-            return talk(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
+            return steady(&m, &settled(msgs, &notes), false, format, stop, &mut String::new(), &mut tick);
         }
         Ok((text, cut))
     }
 
     /// The few things worth asking before planning: only what changes the app.
     fn questions(&mut self, kind: Kind, ask: &str) -> Result<Vec<String>, String> {
-        let q = format!("Somebody who isn't a programmer wants this {}:\n\u{201c}{ask}\u{201d}\n\nBefore it is planned, what do you need to know from them? Ask 1 to {MOST_QUESTIONS} short questions, only where different answers lead to a clearly different app and they haven't said it: what exactly it keeps, how they'd use it on a normal day, units, limits. Not about colors, names, technology, accounts or the internet (it works offline, for one person). End each question with two or three likely answers in brackets, like: How do you want to log water? (glasses, milliliters, just a tap). If all is clear, the list is empty. In the language they wrote in. Answer with JSON only.", if kind.phone() { "app for their Android phone" } else { "app for their computer" });
-        let shape = json!({ "type": "object", "properties": { "questions": { "type": "array", "maxItems": MOST_QUESTIONS, "items": { "type": "string", "maxLength": 200 } } }, "required": ["questions"] });
+        let q = format!("Somebody who isn't a programmer wants this {}:\n\u{201c}{ask}\u{201d}\n\nBefore it is planned, what do you need to know from them? Ask 1 to {MOST_QUESTIONS} questions of one short sentence each, only where different answers lead to a clearly different app and they haven't said it: what exactly it keeps, how they'd use it on a normal day, units, limits. Not about colors, names, technology, accounts or the internet (it works offline, for one person). End each question with two or three likely answers in brackets, like: How do you want to log water? (glasses, milliliters, just a tap). If all is clear, the list is empty. In the language they wrote in. Answer with JSON only.", if kind.phone() { "app for their Android phone" } else { "app for their computer" });
+        let shape = json!({ "type": "object", "properties": { "questions": { "type": "array", "maxItems": MOST_QUESTIONS, "items": { "type": "string", "maxLength": 320 } } }, "required": ["questions"] });
         let (t, _) = self.ask(&[msg("user", q)], false, Some(&shape), "Reading what you want")?;
         let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
-        Ok(v["questions"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| clean(x, 200)).filter(|x| !x.is_empty()).take(MOST_QUESTIONS).collect())
+        Ok(v["questions"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| question(x, ask)).filter(|x| !x.is_empty()).take(MOST_QUESTIONS).collect())
     }
 
     fn plan(&mut self, kind: Kind, ask: &str) -> Result<Project, String> {
@@ -1961,15 +2017,24 @@ fn plan_words(p: &Project) -> String {
     format!("**The plan for {}{}.** {}\n\nI'd make it in {}, and try each one out before the next:\n\n{}\n\nSay \u{201c}go\u{201d} and I start, or tell me what should be different. You can stop at any time and carry on later.", p.name, if p.kind.phone() { ", for your phone" } else { "" }, p.summary, if l.len() == 1 { "one piece".into() } else { format!("{} pieces", l.len()) }, l.join("\n"))
 }
 
-/// A plain yes to the plan. Anything with a wish in it isn't one.
-fn yes(t: &str) -> bool {
-    let t: String = t.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
-    let w: Vec<&str> = t.split_whitespace().collect();
-    const YES: [&str; 32] = ["go", "yes", "yep", "yeah", "ok", "okay", "sure", "start", "build", "do", "it", "ahead", "for", "please", "looks", "good", "great", "perfect", "sounds", "fine", "that", "that's", "this", "the", "plan", "let's", "love", "like", "i", "now", "thanks", "building"];
-    !w.is_empty() && w.len() <= 9 && w.iter().all(|x| YES.contains(x)) && w.iter().any(|x| ["go", "yes", "yep", "yeah", "ok", "okay", "sure", "start", "build", "good", "great", "perfect", "fine", "love", "like"].contains(x))
+/// The words of a short reply, whatever keyboard it came from.
+fn plain_words(t: &str) -> Vec<String> {
+    let t: String = t.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    t.split_whitespace().map(str::to_string).collect()
 }
 
-/// Not after all.
+/// A plain yes to the plan. Anything with a wish in it isn't one.
+fn yes(t: &str) -> bool {
+    let w = plain_words(t);
+    if w.is_empty() {
+        return ['\u{1f44d}', '\u{1f44c}', '\u{2705}', '\u{2714}', '\u{1f680}'].iter().any(|c| t.contains(*c));
+    }
+    const YES: [&str; 25] = ["go", "yes", "yep", "yup", "yeah", "ok", "okay", "sure", "start", "begin", "build", "good", "great", "perfect", "fine", "love", "like", "alright", "right", "absolutely", "definitely", "proceed", "awesome", "excellent", "correct"];
+    const WITH: [&str; 31] = ["do", "it", "ahead", "for", "please", "looks", "look", "sounds", "that", "that's", "this", "the", "plan", "let's", "i", "now", "thanks", "thank", "you", "building", "and", "to", "me", "all", "is", "a", "can", "i'm", "with", "way", "making"];
+    w.len() <= 12 && w.iter().all(|x| YES.contains(&x.as_str()) || WITH.contains(&x.as_str())) && (w.iter().any(|x| YES.contains(&x.as_str())) || w.join(" ").contains("do it"))
+}
+
+/// Not after all: that and nothing else.
 fn calls_off(t: &str) -> bool {
     let t: String = t.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
     let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -2082,14 +2147,14 @@ pub fn wants(home: &Path, chat: &str, text: &str) -> bool {
     if just_on(text) && projects(home).iter().any(|p| p.chat == chat && p.goes_on()) {
         return true;
     }
-    if has(&[" add ", " change ", " fix ", " make ", " remove ", " update ", " put ", " show ", " move ", " rename ", " should ", " doesn't ", " isn't "]) && !own_name(home, text).is_empty() {
+    if has(&[" add ", " change ", " fix ", " make ", " remove ", " update ", " put ", " show ", " move ", " rename ", " should ", " doesn't ", " isn't "]) && (!own_name(home, text).is_empty() || !made_name(home, text).is_empty()) {
         return true;
     }
     let make = has(&[" make ", " build ", " create ", " write ", " design ", " want ", " need ", " code ", " develop "]);
     let app = has(&[" app ", " apps ", " application ", " program ", " launcher ", " player ", " reader ", " tracker ", " organizer ", " planner "]);
     let small = has(&[" small ", " simple ", " quick ", " tiny ", " little ", " calculator ", " web page ", " webpage ", " website ", " one page "]);
     let big = has(&[" bigger ", " big ", " full ", " proper ", " complete ", " whole ", " project ", " piece by piece "]);
-    make && app && (big || !small && text.split_whitespace().count() >= 12)
+    make && app && (big || !small && (text.split_whitespace().count() >= 12 || asks_outright(text)))
 }
 
 /// The app of their own, its code saved here, that a message names.
@@ -2099,16 +2164,66 @@ fn own_name(home: &Path, text: &str) -> String {
     crate::localai_code::phone_apps(home).into_iter().map(|a| a.name).find(|n| t.contains(&format!(" {} ", words(n)))).unwrap_or_default()
 }
 
+/// The app made here that a message names.
+fn made_name(home: &Path, text: &str) -> String {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let t = format!(" {} ", words(text));
+    projects(home).into_iter().filter(|p| !p.waiting() && p.name.chars().count() > 3).map(|p| p.name).find(|n| t.contains(&format!(" {} ", words(n)))).unwrap_or_default()
+}
+
+/// "Also show when I last watered it", "can you make the text bigger", "the
+/// list should start with today": something to be different. "Make me a ..."
+/// and "show me ..." ask for a thing of their own.
+fn says_change(text: &str) -> bool {
+    let t = text.to_lowercase().replace('\u{2019}', "'");
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let lead = ["can", "could", "would", "you", "please", "also", "now", "ok", "okay", "great", "nice", "thanks", "thank", "cool", "perfect", "love", "it", "and", "but", "just", "hey", "then", "next", "i", "want", "i'd", "like", "to"];
+    let at = w.iter().position(|x| !lead.contains(x)).unwrap_or(w.len());
+    let asked = w[..at].iter().any(|x| ["can", "could", "would"].contains(x));
+    if w.len() < 3 || t.trim_end().ends_with('?') && !asked {
+        return false;
+    }
+    let (verb, next) = (w.get(at).copied().unwrap_or(""), w.get(at + 1).copied().unwrap_or(""));
+    if ["add", "change", "fix", "make", "remove", "put", "show", "move", "rename", "replace", "hide", "sort", "let", "swap", "delete", "give", "turn"].contains(&verb) {
+        return !(["me", "a", "an"].contains(&next) && ["make", "show", "give"].contains(&verb));
+    }
+    w.iter().any(|x| ["should", "shouldn't", "instead", "doesn't", "isn't", "won't"].contains(x)) && !["what", "why", "how", "when", "where", "who", "which", "is", "does"].contains(&w[0])
+}
+
+/// "Undo that", "put it back how it was".
+fn takes_back(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    t.split_whitespace().count() <= 8 && ["undo", "take that back", "take it back", "put it back", "go back to how it was", "change it back"].iter().any(|w| t.starts_with(w) || t.starts_with(&format!("please {w}")))
+}
+
 /// What goes with the newest message when it's for the builder.
 pub fn nudge(home: &Path, chat: &str, text: &str) -> Option<&'static str> {
     if pending(home, chat).is_some() {
         return Some(ANSWER);
     }
-    wants(home, chat, text).then_some(NUDGE)
+    if wants(home, chat, text) {
+        return Some(NUDGE);
+    }
+    (says_change(text) && projects(home).iter().any(|p| !chat.is_empty() && p.chat == chat)).then_some(CHANGE)
+}
+
+/// "Make me an app that ...", "I need a plant tracker": and not "make a list
+/// of apps for ..." or "how do I make an app".
+fn asks_outright(t: &str) -> bool {
+    let low = t.to_lowercase();
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if w.first().is_some_and(|f| ["how", "what", "why", "should", "is", "are", "does", "did", "who", "where", "when", "which"].contains(f)) {
+        return false;
+    }
+    let Some(verb) = w.iter().take(6).position(|w| ["make", "build", "create", "need", "want"].contains(w)) else { return false };
+    let Some(thing) = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w)) else { return false };
+    let between = &w[verb + 1..verb + 1 + thing];
+    between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document", "to", "with", "in"].contains(w))
 }
 
 /// What is plain without a model: an app asked for outright, the answer to
-/// its questions, a yes to its plan, or "carry on building". Saves the minute
+/// its questions, a yes to its plan, "carry on building", or a change to the
+/// app that was just handed over or is named. Saves the minute
 /// a model needs to come to the same, and it can't come to anything else.
 pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     let last = chat.msgs.last().filter(|m| m.user && !m.not_theirs && m.attachments.is_empty())?;
@@ -2117,20 +2232,56 @@ pub fn at_once(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
     if let Some(p) = pending(home, &chat.id) {
         return (calls_off(t) || p.stage == Stage::Plan && yes(t) || !asks).then(|| json!({ "action": "answer" }));
     }
-    if just_on(t) && projects(home).iter().any(|p| p.chat == chat.id && p.goes_on()) {
-        return Some(json!({ "action": "carry_on" }));
+    // "Carry on", or what set off a build that was broken off, once more.
+    if let Some(p) = half(home, chat) {
+        if just_on(t) || yes(t) || p.asks.last().is_some_and(|a| a.contains(t)) {
+            return Some(json!({ "action": "carry_on", "app": p.name }));
+        }
+    }
+    // Right after an app was handed over, or by its name: a change to it.
+    let handed = handed(home, chat);
+    let first = chat.msgs.iter().filter(|m| m.user).count() == 1;
+    if let Some(p) = &handed {
+        if takes_back(t) {
+            return Some(json!({ "action": "undo", "app": p.name }));
+        }
+    }
+    if says_change(t) {
+        let named = Some(own_name(home, t)).filter(|n| !n.is_empty()).unwrap_or_else(|| made_name(home, t));
+        match &handed {
+            Some(p) if named.is_empty() || same_name(&named, &p.name) => return Some(json!({ "action": "change", "app": p.name })),
+            None if first && !named.is_empty() => return Some(json!({ "action": "change", "app": named })),
+            _ => {}
+        }
     }
     // With more said before it, the model puts together what is meant.
-    if chat.msgs.iter().filter(|m| m.user).count() > 1 || !own_name(home, t).is_empty() || projects(home).iter().any(|p| t.to_lowercase().contains(&p.name.to_lowercase())) || !wants(home, &chat.id, t) {
+    if !first || !own_name(home, t).is_empty() || !made_name(home, t).is_empty() || !wants(home, &chat.id, t) {
         return None;
     }
-    let low = t.to_lowercase();
-    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let verb = w.iter().take(6).position(|w| ["make", "build", "create"].contains(w))?;
-    // "Make me an app that ..." and not "make a list of apps for ...".
-    let thing = w[verb + 1..].iter().take(7).position(|w| ["app", "player", "launcher", "reader", "tracker", "organizer", "planner"].contains(w))?;
-    let between = &w[verb + 1..verb + 1 + thing];
-    (between.iter().any(|w| ["a", "an"].contains(w)) && !between.iter().any(|w| ["list", "of", "about", "for", "from", "plan", "page", "picture", "icon", "logo", "table", "document"].contains(w))).then(|| json!({ "action": "new" }))
+    asks_outright(t).then(|| json!({ "action": "new" }))
+}
+
+/// The app of this chat whose building was broken off.
+fn half(home: &Path, chat: &crate::localai::Chat) -> Option<Project> {
+    projects(home).into_iter().find(|p| !chat.id.is_empty() && p.chat == chat.id && !p.waiting() && p.goes_on())
+}
+
+/// Continue was pressed under an answer that was building: it builds on.
+pub fn pressed_on(home: &Path, chat: &crate::localai::Chat) -> Option<Value> {
+    chat.msgs.last().filter(|m| !m.user && m.tools.iter().any(|t| t.name == "build_app"))?;
+    half(home, chat).map(|p| json!({ "action": "carry_on", "app": p.name }))
+}
+
+/// The app the last answer of this chat handed over.
+fn handed(home: &Path, chat: &crate::localai::Chat) -> Option<Project> {
+    let m = chat.msgs.iter().rev().nth(1).filter(|m| !m.user && m.text.trim_start().starts_with("**"))?;
+    projects(home).into_iter().find(|p| p.chat == chat.id && !p.waiting() && m.text.trim_start().starts_with(&format!("**{} is ", p.name)))
+}
+
+/// Is what is being typed most likely for Forge? Then nothing else is read
+/// ahead for it.
+pub fn expects(home: &Path, chat: &crate::localai::Chat) -> bool {
+    at_once(home, chat).is_some() || handed(home, chat).is_some()
 }
 
 /// The app this chat is still talking over, if there is one.
@@ -2155,6 +2306,7 @@ pub fn offered(ctx: &Ctx) -> bool {
 /// Goes with a question the builder is for.
 const ANSWER: &str = "\n\n(From the app, not the person: they were asked about the app that is being planned. If this is their answer, call build_app with action \"answer\" now; it reads their message itself. Don't answer, plan or write anything yourself. Only if this is clearly about something else, just answer it.)";
 const NUDGE: &str = "\n\n(From the app, not the person: this is a job for build_app. Call it now with what they want, in full. Don't write any code or file yourself, and don't ask first.)";
+const CHANGE: &str = "\n\n(From the app, not the person: the app in this chat was made with build_app. If this is something to be different in it, call build_app with action \"change\" now; only that changes it, so don't write code or a file yourself. If it's clearly about something else, just answer it.)";
 
 pub fn describe(home: &Path) -> (String, Value) {
     let names: Vec<String> = projects(home).into_iter().filter(|p| !p.waiting()).take(12).map(|p| p.name).collect();
@@ -2270,6 +2422,9 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         }
         if p.stage == Stage::Plan && yes(&newest) {
             return begin(p, w);
+        }
+        if p.stage == Stage::Plan && ["no", "nope", "not really", "not quite", "no not really"].contains(&plain_words(&newest).join(" ").as_str()) {
+            return say("What should be different? Or say \u{201c}never mind\u{201d} and I won't build it.".into());
         }
         let more = if p.stage == Stage::Questions {
             format!("\n\nThey were asked:\n{}\nThey answered: {newest}", p.questions.join("\n"))

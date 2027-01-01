@@ -45,11 +45,13 @@ impl App {
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { pick(l, (self.prefs.text_scale - z).abs() < 0.05, Some(Msg::TextSize(z))) };
                 c = c.push(section("", vec![self.item("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 // What it does first, its keys at the right: a list to look things up in.
-                let mut keys = Column::new().spacing(8);
-                for (what, k) in SHORTCUTS {
+                let arrow = symbol(if self.keys_open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain);
+                let head = cosmic::widget::button::custom(row![body("Keyboard shortcuts").width(Length::Fill), arrow].align_y(Alignment::Center)).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::KeysOpen);
+                let mut keys = column![head].spacing(8);
+                for (what, k) in SHORTCUTS.into_iter().filter(|_| self.keys_open) {
                     keys = keys.push(if self.narrow() { Element::from(label(what, k)) } else { row![body(what).width(Length::Fill), small(k)].spacing(12).align_y(Alignment::Center).into() });
                 }
-                c = c.push(section("Keyboard shortcuts", vec![keys.into()]));
+                c = c.push(section("", vec![keys.into()]));
             }
             Tab::Voice => {
                 c = c.push(body("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
@@ -245,13 +247,11 @@ impl App {
         let mut rows: Vec<Item<Msg>> = Vec::new();
         for (k, name, _) in discovery_core::localai_tools::SWITCHES {
             // The switch and the way to the tool's page have separate hit targets.
-            let details = row![symbol(tool_icon(k), 16, Tone::Plain), label(name, self.tool_summary(k))].spacing(12).align_y(Alignment::Center);
+            let details = if self.narrow() { row![symbol(tool_icon(k), 16, Tone::Plain), label(name, self.tool_summary(k))] } else { row![symbol(tool_icon(k), 16, Tone::Plain), ui::one_line(body(name)).width(ui::px(190.0)), ui::one_line(small(self.tool_summary(k))).width(Length::Fill)] };
+            let details = details.spacing(12).align_y(Alignment::Center);
             let details = ui::menu_item(details, Some(Msg::ToolPage(Some(k))));
             let switch = ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v));
-            let arrow = icon_btn("go-next-symbolic", "Its own choices", false, Some(Msg::ToolPage(Some(k))));
-            // The words are pressed all the same where there is no room for it.
-            let line = if self.narrow() { row![details, switch] } else { row![details, switch, arrow] };
-            rows.push(Item::Row(line.spacing(12).align_y(Alignment::Center).into()));
+            rows.push(Item::Row(row![details, switch].spacing(12).align_y(Alignment::Center).into()));
         }
         c = c.push(section("", rows));
         let mut t: Vec<Item<Msg>> = Vec::new();
@@ -628,45 +628,61 @@ impl App {
         section("", vec![col.into()])
     }
 
-    /// One of Forge's kits (localai_addons::kit): what it is, its real size
-    /// before anything is fetched, how far it is, and Remove.
-    #[allow(dead_code)] // For Forge's page, which holds it.
-    pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
-        let Some(a) = addons::kit(key) else { return Space::new().into() };
+    /// One of Forge's extras on one line, like a model: what it's for, how big
+    /// and its button. Pressing it says more.
+    pub(super) fn kit_row(&self, key: &'static str, line: &'static str, about: &'static str) -> Option<Item<'_, Msg>> {
+        let a = addons::kit(key)?;
         // Small enough to be told in MB.
         let gb = |b: u64| if b < 1_000_000_000 { format!("{} MB", b.div_ceil(1_000_000)) } else { gb(b) };
         let (left, takes) = (addons::left(&self.home, &a), gb(a.takes.max(a.bytes())));
         let going = self.addon.as_ref().filter(|x| x.0 == key);
-        let gone = |ask: &str| sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key));
-        let mut col = Column::new().spacing(8);
-        let right: Element<Msg> = if going.is_some() {
-            btn(if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, (!self.pausing_addon()).then_some(Msg::AddonStop))
+        let (ready, begun) = (going.is_none() && addons::ready(&self.home, key), going.is_none() && addons::begun(&self.home, &a));
+        let gone = |ask: &str| Some(sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key)));
+        let share = |done: u64, total: u64| if total > 0 { done as f32 / total as f32 } else { 0.0 };
+        let mut ends = Row::new().spacing(4).align_y(Alignment::Center);
+        let (size, tone) = if going.is_some() {
+            ends = ends.push(icon_btn("media-playback-pause-symbolic", if self.pausing_addon() { "Pausing\u{2026}" } else { "Pause" }, false, (!self.pausing_addon()).then_some(Msg::AddonStop)));
+            (String::new(), Tone::Plain)
         } else if self.addon_next.contains(&key) {
-            row![small("Next in line"), btn("Cancel", Some(Msg::AddonNotNext(key)))].spacing(10).align_y(Alignment::Center).into()
-        } else if addons::ready(&self.home, key) {
-            row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
+            ends = ends.push(icon_btn("window-close-symbolic", "Cancel", false, Some(Msg::AddonNotNext(key))));
+            ("Next".to_string(), Tone::Accent)
+        } else if ready {
+            ends = ends.push(icon_btn("edit-delete-symbolic", "Remove", false, gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))));
+            ("Ready".to_string(), Tone::Good)
         } else {
             let get = match a.terms {
                 Some(t) if left > 0 => sure(&format!("Get the {}?", a.name), t, "Agree and get", Msg::AddonGet(key)),
                 _ => Msg::AddonGet(key),
             };
-            let begun = addons::begun(&self.home, &a);
-            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Resume \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
-            let mut r = Row::new().spacing(8).align_y(Alignment::Center);
+            let (mark, what) = if left == 0 { ("media-playback-start-symbolic", "Make it ready") } else if begun { ("media-playback-start-symbolic", "Resume") } else { ("folder-download-symbolic", "Get") };
+            ends = ends.push(icon_btn(mark, what, false, Some(get)));
             if begun {
-                r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));
+                ends = ends.push(icon_btn("edit-delete-symbolic", "Remove", false, gone("What has been downloaded so far is deleted.")));
             }
-            r.push(go(says, Some(get))).into()
+            (if begun { String::new() } else { gb(left) }, Tone::Plain)
         };
-        // The button says how much is downloaded.
-        let room = format!("Takes about {takes} on the drive");
-        col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
-        if let Some((_, done, total, _)) = going {
-            let last = a.finish.is_some() && done >= total;
-            let says = if last { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
-            col = col.push(column![meter(if *total > 0 { *done as f32 / *total as f32 } else { 0.0 }), small(says)].spacing(5));
+        let mut r = Row::new().spacing(16).align_y(Alignment::Center);
+        if self.narrow() {
+            r = r.push(ui::one_line(body(a.name)).width(Length::Fill));
+        } else {
+            r = r.push(ui::one_line(body(a.name)).width(ui::px(210.0))).push(ui::one_line(small(line)).width(Length::Fill));
         }
-        section("", vec![col.into()])
+        if !size.is_empty() {
+            r = r.push(small(size).tone(tone));
+        }
+        let press = cosmic::widget::button::custom(r).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::Forge(super::forge::ForgeMsg::Kit(key)));
+        let mut col = column![row![press, ends].spacing(12).align_y(Alignment::Center)].width(Length::Fill).spacing(4);
+        if let Some((_, done, total, _)) = going {
+            let says = if a.finish.is_some() && done >= total { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {}", gb(*done), gb(*total)) };
+            col = col.push(column![meter(share(*done, *total)), small(says)].spacing(6));
+        } else if begun {
+            let (all, here) = (a.bytes(), a.bytes().saturating_sub(left));
+            col = col.push(column![meter(share(here, all)), small(if left == 0 { "All here. It only has to be made ready.".to_string() } else { format!("{} of {}", gb(here), gb(all)) })].spacing(6));
+        }
+        if self.forge.kit == Some(key) {
+            col = col.push(container(small(format!("{about} Takes about {takes} on the drive."))).padding(ui::sides(2.0, 0.0, 8.0, 0.0)));
+        }
+        Some(col.into())
     }
 
     /// Settings › Skills (5.132).
@@ -708,7 +724,7 @@ impl App {
         let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if skills.is_empty() {
-            rows.push(self.item("No skills yet", "Make one below, or add a skill folder you got from somewhere else.", None));
+            rows.push(self.item("No skills yet", "Make one below. The dots have more ways.", None));
         }
         for k in &skills {
             let on = !self.prefs.skills_off.contains(&k.name);
@@ -727,13 +743,27 @@ impl App {
             rows.push(self.item(&sk::title(&k.name), format!("{who}{}", k.description), Some(btns.into())));
         }
         c = c.push(section("", rows));
-        c = c.push(row![go("Show it once", self.showing.is_none().then_some(Msg::ShowOnce)), btn("New skill", Some(Msg::SkillNew)), btn("Add a skill folder\u{2026}", Some(Msg::SkillAdd)), quiet("Open the skills folder", Some(Msg::SkillFolder))].spacing(8).align_y(Alignment::Center).wrap());
-        c = c.push(section("", vec![switch("Offer to save a skill", "After a job that took many steps", !self.prefs.skill_offers_off, Some(Msg::SkillOffers))]));
+        c = c.push(row![btn("New skill", Some(Msg::SkillNew)), self.dots(Popup::Skill, "", "Other ways to add one")].spacing(4).align_y(Alignment::Center));
         if !self.prefs.tool_on("skills") {
             c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));
         }
-        c = c.push(body("Skill folders from other assistants (with a SKILL.md) work too. Nothing in them is run."));
         c.into()
+    }
+
+    /// A name, a few words about it, and its buttons, on one line.
+    pub(super) fn slim_row<'a>(&self, name: &str, what: String, ends: Element<'a, Msg>) -> Element<'a, Msg> {
+        let words: Element<Msg> = if self.narrow() {
+            column![ui::one_line(body(name.to_string())), small(what)].spacing(2).width(Length::Fill).into()
+        } else {
+            row![ui::one_line(body(name.to_string())).width(ui::px(230.0)), ui::one_line(small(what)).width(Length::Fill)].spacing(16).align_y(Alignment::Center).width(Length::Fill).into()
+        };
+        row![words, ends].spacing(12).align_y(Alignment::Center).into()
+    }
+
+    /// The three dots at the end of a row, and the menu they open.
+    pub(super) fn dots(&self, p: Popup, id: &str, says: &'static str) -> Element<'_, Msg> {
+        let open = self.popup == p && self.row_menu.1 == id;
+        self.menu_over(open, p, icon_btn("view-more-horizontal-symbolic", says, open, Some(Msg::RowMenu(p, 0, id.to_string()))))
     }
 
     /// Settings › Schedules: the jobs that run at set times (5.151).
@@ -795,24 +825,21 @@ impl App {
                 Some(_) => "Waiting for its turn".into(),
                 None => jobs::state(s, now),
             };
-            let mut what = format!("{} \u{00b7} {state}", s.when.words());
-            if !s.error.is_empty() && waiting.is_none() {
-                what.push_str(&format!("\nLast time it didn't finish: {}", s.error));
-            }
+            // One line: when, or what it is at. Its dots say when it's next.
+            let what = if waiting.is_some() { state } else { s.when.words() };
             let id = s.id.clone();
-            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
-            btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::PlanEdit(s.id.clone()))));
-            btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
-            btns = btns.push(ui::flip(s.on, move |v| Msg::PlanOn(id.clone(), v)));
-            let mut acts = Row::new().spacing(18);
-            if waiting.is_none() {
-                acts = acts.push(ui::flush("Do it now", Msg::PlanRun(s.id.clone())));
+            let ends = row![
+                icon_btn("media-playback-start-symbolic", "Do it now", false, waiting.is_none().then(|| Msg::PlanRun(s.id.clone()))),
+                self.dots(Popup::Plan, &s.id, "More"),
+                ui::flip(s.on, move |v| Msg::PlanOn(id.clone(), v))
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            let mut row = column![self.slim_row(&s.title, what, ends.into())].spacing(4);
+            if !s.error.is_empty() && waiting.is_none() {
+                row = row.push(small(format!("Last time it didn't finish: {}", s.error)).tone(Tone::Warn));
             }
-            if !s.chat.is_empty() {
-                acts = acts.push(ui::flush("Open its chat", Msg::OpenChat(s.chat.clone())));
-            }
-            let row = ui::beside(self.narrow(), label(&s.title, what), Some(btns.into()));
-            rows.push(column![row, acts].spacing(4).into());
+            rows.push(row.into());
         }
         c = c.push(section("", rows));
         c = c.push(btn("New job", Some(Msg::PlanNew)));

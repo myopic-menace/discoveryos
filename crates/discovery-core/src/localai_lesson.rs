@@ -529,6 +529,9 @@ enum No {
     Other(String),
 }
 
+/// Letters a page has at least to make five or six parts of a lesson from.
+const THIN: usize = 1_300;
+
 fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(String)) -> Result<Lesson, No> {
     let hits = shelf.found(topic);
     // "Volcanoes" is on the page "Volcano".
@@ -566,8 +569,15 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
                 .filter(|p| fits(p))
                 .or_else(|| shelf.found(&page).into_iter().take(3).find_map(|(t, b, l)| same_page(&page, &t, topic, &question).then(|| shelf.read(&t, &b, &l)).flatten().filter(|p| fits(p))))
         };
-        let Some(p) = found.filter(|p| !twice(&p.title)) else { continue };
+        // A page of a few lines can't carry a lesson: it was offered, pressed,
+        // and then "doesn't say enough". The subject's own page does.
+        let found = found.map(|p| if p.text.len() < THIN && main.text.len() > 2 * THIN && !twice(&main.title) { main.clone() } else { p });
+        let Some(p) = found.filter(|p| !twice(&p.title) && (p.text.len() >= THIN || main.text.len() <= 2 * THIN)) else { continue };
         stops.push(Stop { title, question, page: p.title, book: p.book, link: p.link, done: false });
+    }
+    // Lessons on magma and lava, and none on the volcano itself.
+    if main.text.len() > 2 * THIN && stops.len() < MOST_LESSONS && !stops.iter().any(|s| s.page.eq_ignore_ascii_case(&main.title)) {
+        stops.insert(0, Stop { title: capital(topic), question: format!("{}?", capital(topic)), page: main.title.clone(), book: main.book.clone(), link: main.link.clone(), done: false });
     }
     if stops.is_empty() {
         return Err(No::NotThere);
@@ -938,6 +948,17 @@ fn write(stop: &Stop, before: &[Stop], page: &Page, most: usize, ask: &mut Ask, 
     Ok(Made { steps: kept.into_iter().flat_map(|(a, b)| [a, b]).collect(), parts, left_out: written.saturating_sub(parts) })
 }
 
+/// The page that says most of what a lesson asks, among those of the other
+/// lessons and what the library finds for it.
+fn better_page(shelf: &dyn Shelf, l: &Lesson, open: usize, tried: &Page) -> Option<Page> {
+    let s = l.stops.get(open)?;
+    let about = telling(&format!("{} {} {}", s.question, s.title, l.topic));
+    let others = l.stops.iter().filter_map(|x| shelf.read(&x.page, &x.book, &x.link));
+    let found = shelf.found(&s.question).into_iter().take(4).filter_map(|(t, b, k)| shelf.read(&t, &b, &k));
+    let score = |p: &Page| said(&about, p, 2) * 4 + 3 * usize::from(telling(&p.title).iter().any(|w| about.contains(w)));
+    others.chain(shelf.named(&l.topic)).chain(found).filter(|p| !p.title.eq_ignore_ascii_case(&tried.title) && p.text.len() >= THIN.min(tried.text.len())).map(|p| (score(&p), p)).filter(|x| x.0 > 0).fold(None, |best: Option<(usize, Page)>, x| if best.as_ref().is_some_and(|b| b.0 >= x.0) { best } else { Some(x) }).map(|x| x.1)
+}
+
 /// The start of a page, which says what a thing is, and the passages about
 /// the lesson's question.
 fn piece(text: &str, stop: &Stop, most: usize) -> String {
@@ -1053,9 +1074,25 @@ fn make_from(shelf: &dyn Shelf, ask: &mut Ask, most: usize, learn: Learn, words:
     };
     emit(tool(format!("Read {} in {}", page.title, page.book)));
     let done: Vec<Stop> = lesson.stops.iter().filter(|x| x.done && x.title != s.title).cloned().collect();
-    let r = write(&s, &done, &page, most, ask, &mut |w| emit(Event::Status(w.into())));
+    let (mut page, mut r) = (page.clone(), write(&s, &done, &page, most, ask, &mut |w| emit(Event::Status(w.into()))));
     if over() {
         return Came::Done;
+    }
+    // "What do acids give away?", planned for the page on hydrogen: another
+    // page of these lessons may well say it.
+    if matches!(r, Err(No::NotThere)) {
+        if let Some(p) = better_page(shelf, &lesson, open, &page) {
+            emit(tool(format!("That page didn't say enough, so read {} in {}", p.title, p.book)));
+            let s = Stop { page: p.title.clone(), book: p.book.clone(), link: p.link.clone(), ..s.clone() };
+            let again = write(&s, &done, &p, most, ask, &mut |w| emit(Event::Status(w.into())));
+            if over() {
+                return Came::Done;
+            }
+            if again.is_ok() {
+                (lesson.stops[open].page, lesson.stops[open].book) = (p.title.clone(), p.book.clone());
+                (page, r) = (p, again);
+            }
+        }
     }
     match r {
         Ok(m) => {
@@ -1221,6 +1258,27 @@ mod tests {
 
     fn library() -> Books {
         Books(vec![("Atom", ATOM), ("Volcano", "A volcano is a rupture in the crust. Volcanoes erupt.")])
+    }
+
+    #[test]
+    fn a_lesson_planned_for_the_wrong_page_finds_the_right_one() {
+        let shelf = Books(vec![("Hydrogen", "Hydrogen is the lightest gas. Hydrogen burns. Stars are made of hydrogen gas."), ("Atom", ATOM)]);
+        let l = Lesson { topic: "Atoms".into(), stops: [("What an atom is made of", "What is an atom made of?", "Hydrogen"), ("Atoms", "What is an atom?", "Atom")].iter().map(|(t, q, p)| Stop { title: t.to_string(), question: q.to_string(), page: p.to_string(), book: "w".into(), link: format!("/content/w/{p}"), done: false }).collect(), ..Default::default() };
+        let (_, l, text) = run(&shelf, &mut model(atoms(), good(), &[]), Learn::Open(0), "x", Some(&l));
+        let l = l.expect(&text);
+        assert!(l.steps.len() == 6 && l.stops[0].page == "Atom" && text.contains("/Atom"), "{text}");
+    }
+
+    #[test]
+    fn a_page_of_a_few_lines_gives_way_to_the_subjects_own() {
+        let long: &'static str = Box::leak("A volcano is a rupture in the crust. Volcanoes erupt with lava, and magma is under them. ".repeat(60).into_boxed_str());
+        let lava: &'static str = Box::leak("Lava is melted rock that has come out of a volcano. ".repeat(50).into_boxed_str());
+        let shelf = Books(vec![("Volcano", long), ("Magma", "Magma is melted rock under a volcano."), ("Lava", lava)]);
+        let plan_of = |pages: &[&str]| json!({ "lessons": pages.iter().map(|p| json!({ "title": p, "question": format!("What is {p}?"), "page": p })).collect::<Vec<_>>() });
+        for (pages, want) in [(&["Magma", "Lava"][..], &["Volcano", "Lava"][..]), (&["Lava"], &["Volcano", "Lava"]), (&["Volcano", "Magma", "Lava"], &["Volcano", "Lava"])] {
+            let (_, l, _) = run(&shelf, &mut model(plan_of(pages), good(), &[]), Learn::Topic, "how volcanoes work", None);
+            assert_eq!(l.unwrap().stops.iter().map(|s| s.page.clone()).collect::<Vec<_>>(), want, "{pages:?}");
+        }
     }
 
     #[test]

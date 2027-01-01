@@ -53,6 +53,12 @@ pub fn dir(home: &Path) -> PathBuf {
     if f.is_empty() { home.join("App code") } else { PathBuf::from(f) }
 }
 
+/// The folder for the code in one that was picked. That can be the one it is
+/// in already (the question opens there): no second one goes inside it.
+pub fn in_folder(picked: &Path) -> PathBuf {
+    if picked.join(".forge").is_dir() || picked.file_name().is_some_and(|n| n == "App code") { picked.into() } else { picked.join("App code") }
+}
+
 /// "myopic-menace" out of a name, or an address of theirs.
 pub fn github_name(t: &str) -> Option<String> {
     let t = t.trim().trim_start_matches("https://").trim_start_matches("www.").trim_start_matches("github.com/").trim_start_matches('@');
@@ -555,6 +561,16 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
         h
+    }
+
+    #[test]
+    fn the_folder_it_is_in_already_gets_none_inside_it() {
+        let d = std::env::temp_dir().join(format!("discovery-code-in-{}", std::process::id()));
+        fs::create_dir_all(d.join("mine/.forge")).unwrap();
+        assert_eq!(in_folder(&d), d.join("App code"));
+        assert_eq!(in_folder(&d.join("App code")), d.join("App code"));
+        assert_eq!(in_folder(&d.join("mine")), d.join("mine"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

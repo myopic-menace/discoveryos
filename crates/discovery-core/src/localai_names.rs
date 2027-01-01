@@ -277,7 +277,7 @@ pub fn shortcuts(app: &str, web: bool) -> &'static str {
     if web {
         "ctrl+l the address bar, ctrl+t new tab, ctrl+tab next tab, alt+left back, ctrl+r load again, ctrl+f find on the page, space a page down, ctrl+plus bigger"
     } else if a == "files" || a.contains("cosmic files") {
-        "ctrl+l type a folder's path, ctrl+f search, ctrl+shift+n new folder, f2 rename, ctrl+c copy, ctrl+x cut, ctrl+v paste, alt+up the folder above, ctrl+h hidden files, ctrl+a all"
+        "double_click opens a folder or a file (a click only chooses it), ctrl+l type a folder's path, ctrl+f search, ctrl+shift+n new folder, f2 rename, ctrl+c copy, ctrl+x cut, ctrl+v paste, alt+up the folder above, ctrl+h hidden files, ctrl+a all. The folder it shows now is in the window's title"
     } else if a.contains("text editor") {
         "ctrl+n new, ctrl+o open, ctrl+s save, ctrl+shift+s save as, ctrl+f find, ctrl+h replace, ctrl+a all, ctrl+z undo, ctrl+end the end"
     } else if ["writer", "word"].iter().any(|w| a.contains(w)) {

@@ -187,19 +187,54 @@ pub fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
     widget::container(content).padding(s.space_m).width(Length::Fill).class(theme::Container::List).into()
 }
 
-/// A row that opens and closes the rows after it.
-pub fn fold<'a>(title: &'a str, about: String, open: bool, msg: Msg, items: impl FnOnce() -> Vec<Item<'a>>) -> El<'a> {
+/// The arrow on what opens in place.
+pub fn arrow<'a>(open: bool) -> El<'a> {
+    symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain)
+}
+
+/// One line: a name, a few words on how it is, and what can be pressed. In a
+/// narrow window the few words go under the name.
+pub fn line<'a>(narrow: bool, name: impl Into<String>, say: impl Into<String>, tone: Tone, right: Vec<El<'a>>) -> El<'a> {
     let s = theme::spacing();
-    let head = row::with_capacity(2)
-        .spacing(s.space_s)
-        .align_y(Alignment::Center)
-        .push(column::with_capacity(2).spacing(2).push(widget::text::body(title)).push(widget::text::caption(about)).width(Length::Fill))
-        .push(symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain));
-    let mut rows = vec![Item::Press(list::button(head).on_press(msg))];
-    if open {
-        rows.extend(items());
+    let say: String = say.into();
+    let few = (!say.is_empty()).then(|| small(say).class(tone.class()));
+    let mut r = row::with_capacity(right.len() + 2).spacing(s.space_xs).align_y(Alignment::Center);
+    r = if narrow {
+        r.push(column::with_capacity(2).spacing(2).push(words(name)).push_maybe(few).width(Length::Fill))
+    } else {
+        // Shared out, so neither is squeezed by the other.
+        r.push(words(name).width(Length::FillPortion(2))).push_maybe(few.map(|f| f.width(Length::FillPortion(3)).align_x(Alignment::End)))
+    };
+    right.into_iter().fold(r, |r, e| r.push(e)).into()
+}
+
+/// A line that opens and closes what belongs to it: under it in the same row
+/// (`inside`), or the rows after it.
+pub fn opens<'a>(narrow: bool, name: impl Into<String>, say: impl Into<String>, tone: Tone, open: bool, msg: Msg, inside: Option<El<'a>>) -> Item<'a> {
+    let head = line(narrow, name, say, tone, vec![arrow(open)]);
+    let all = column::with_capacity(2).spacing(theme::spacing().space_xxs).push(head).push_maybe(inside).width(Length::Fill);
+    Item::Press(list::button(all).on_press(msg))
+}
+
+/// Lines that open. The closed ones share a card; an open one has its own,
+/// so it is plain where it ends.
+pub fn folds<'a>(parts: Vec<(Item<'a>, Option<Vec<Item<'a>>>)>) -> Vec<El<'a>> {
+    let mut cards = Vec::new();
+    let mut closed = Vec::new();
+    for (head, rows) in parts {
+        let Some(rows) = rows else {
+            closed.push(head);
+            continue;
+        };
+        if !closed.is_empty() {
+            cards.push(section("", std::mem::take(&mut closed)));
+        }
+        cards.push(section("", std::iter::once(head).chain(rows).collect()));
     }
-    section("", rows)
+    if !closed.is_empty() {
+        cards.push(section("", closed));
+    }
+    cards
 }
 
 /// A page: its name, a line about it, and what is on it.

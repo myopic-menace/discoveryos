@@ -131,6 +131,12 @@ pub enum Popup {
     Add,
     /// The ways to talk, beside the microphone.
     Voice,
+    /// The three dots beside a made file, an app Forge made, a job at a set
+    /// time and the button for a new skill: `App::row_menu` says which one.
+    File,
+    Built,
+    Plan,
+    Skill,
 }
 
 /// What to begin a new chat with.
@@ -399,6 +405,8 @@ pub enum Msg {
     Engine(Event),
     /// Show words that came in since the answer was last drawn (see `REDRAW_EVERY`).
     ShowNewText,
+    /// The person may still be reading: the model stays in memory (see `stay_ready`).
+    StayReady,
     ChatScrolled(f32, f32),
     JumpLatest,
     Retry,
@@ -592,6 +600,8 @@ pub enum Msg {
     TodaySend(String),
     TodaySent(Result<(), String>),
     TodayEdit(String),
+    /// Unfolds one mail on the Today list, or folds it again.
+    TodayOpen(String),
     TodayEditAct(text_editor::Action),
     TodayEditSave,
     TodayEditCancel,
@@ -664,6 +674,8 @@ pub enum Msg {
     PlaceFind,
     PlaceFound(Option<extras::Place>),
     BriefLoaded(extras::Brief),
+    BriefMore,
+    KeysOpen,
     BriefClose,
     SettingsTab(Tab),
     CancelTimer(String),
@@ -710,6 +722,7 @@ pub enum Msg {
     DownloadFile(String),
     /// Small apps (5.126): add a made page to the app menu, or take one away.
     AddApp(String),
+    RowMenu(Popup, usize, String),
     /// A page into an Android app (5.137), then the app's file for that chat.
     MakeAndroid(String),
     AndroidMade(String, String, Result<String, String>),
@@ -958,6 +971,10 @@ pub struct App {
     /// Forge's kits and guides asked for while another was on its way.
     addon_next: Vec<&'static str>,
     brief: Option<extras::Brief>,
+    /// The whole brief is shown, not only its three lines.
+    brief_open: bool,
+    /// The keyboard shortcuts in Settings are unfolded.
+    keys_open: bool,
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
     today: td::Today,
@@ -1001,6 +1018,8 @@ pub struct App {
     heard_at: std::time::Instant,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
+    /// The mail that is unfolded there.
+    today_open: Option<String>,
     today_sending: Option<String>,
     checking: bool,
     account: td::Account,
@@ -1018,7 +1037,7 @@ pub struct App {
     kept_at: Option<std::time::Instant>,
     checkpoint_dirty: bool,
     /// When this chat's file was last written by this window.
-    chat_stamp: Option<std::time::SystemTime>,
+    chat_stamp: Option<ai::Stamp>,
     /// When the answer coming in was last read for drawing, and whether
     /// words have come since (shown at most every `REDRAW_EVERY`).
     drawn_at: Option<std::time::Instant>,
@@ -1032,6 +1051,9 @@ pub struct App {
     chat_menu: Option<(String, MenuPart)>,
     renaming: Option<(String, String)>,
     popup: Popup,
+    /// Whose menu is open: for a made file which message and its path, for the
+    /// others the id.
+    row_menu: (usize, String),
     tool_page: Option<&'static str>,
     books: Vec<discovery_core::library::Book>,
     model_filter: &'static str,
@@ -1059,6 +1081,10 @@ pub struct App {
     on: OnlineForm,
     /// What was last read ahead for a question being typed, when, and its stop.
     ready: Option<(String, std::time::Instant, Arc<AtomicBool>)>,
+    /// The model of this computer that answered last, and when it was last needed.
+    in_use: Option<(String, std::time::Instant)>,
+    /// A reminder to keep it ready is on its way (`Msg::StayReady`).
+    stay_due: bool,
     /// The model for one question only ("Ask another model").
     once: Option<String>,
     index_looking: bool,
@@ -1167,6 +1193,8 @@ impl App {
             addon: None,
             addon_next: Vec::new(),
             brief: None,
+            brief_open: false,
+            keys_open: false,
             today: td::Today::default(),
             plan: None,
             plan_running: false,
@@ -1190,6 +1218,7 @@ impl App {
             heard_at: std::time::Instant::now(),
             today_new: String::new(),
             today_edit: None,
+            today_open: None,
             today_sending: None,
             checking: false,
             account: td::Account::default(),
@@ -1212,6 +1241,7 @@ impl App {
             chat_menu: None,
             renaming: None,
             popup: Popup::None,
+            row_menu: Default::default(),
             tool_page: None,
             books: Vec::new(),
             model_filter: "",
@@ -1232,6 +1262,8 @@ impl App {
             on: OnlineForm::default(),
             once: None,
             ready: None,
+            in_use: None,
+            stay_due: false,
         };
         if damaged {
             a.notice = Some(if ai::save_prefs(&a.home, &a.prefs).is_ok() {
@@ -1300,6 +1332,9 @@ impl App {
         if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             let h = a.home.clone();
             std::thread::spawn(move || addons::mend_kits(&h));
+            // So the first words typed don't wait for the list of apps.
+            let h = a.home.clone();
+            std::thread::spawn(move || discovery_core::localai_apps::apps(&h));
         }
         a.first_icon();
         a.today = td::load(&a.home);
@@ -1723,6 +1758,8 @@ impl App {
                 // It is about to work on the screen: its own chat has to be there.
                 if screen_taken {
                     there.stop.store(true, Ordering::Relaxed);
+                    let words = format!("\u{201c}{}\u{201d} needed the screen while a private chat, voice or a recording was on, so it stopped. Ask again there.", there.chat.title);
+                    self.notice = Some(words);
                     return Task::none();
                 }
                 let back = self.bring_back();
@@ -1741,7 +1778,8 @@ impl App {
                 self.with_elsewhere(|a| a.save());
                 self.elsewhere = None;
                 self.checkpoint_dirty = false;
-                if !gone {
+                // What the person stopped themselves needs no word.
+                if !gone && !stopped {
                     let words = if failed { "Your answer didn't finish" } else { "Your answer is ready" };
                     if self.away || !self.focused {
                         self.tell(words, &title);
@@ -1808,7 +1846,9 @@ impl App {
             self.model().is_some_and(|m| !m.online || !self.prefs.offline)
         };
         if !available {
-            self.notice = Some(if self.loaded && self.models.is_empty() && self.place.missing.is_none() {
+            self.notice = Some(if self.waiting_for_models() && self.place.missing.is_none() && !cfg!(test) && !ai::ollama_up() {
+                "Local AI is still starting. Send this again in a moment; what you typed stays here.".into()
+            } else if self.loaded && self.models.is_empty() && self.place.missing.is_none() {
                 "There's no model on this computer yet. Get one in Settings \u{203a} Models; what you typed stays here.".into()
             } else if self.prefs.offline || self.auto() {
                 "Choose a model on this computer in Settings › Models before sending.".into()
@@ -1869,6 +1909,9 @@ impl App {
         self.status.clear();
         self.follow_reply = true;
         self.asked_at = Some(std::time::Instant::now());
+        if !model.online {
+            self.in_use = Some((model.id.clone(), std::time::Instant::now()));
+        }
         // Editing can replace a question and discard its entire suffix.
         let unchanged = self.chat.msgs.len().saturating_sub(if carry_on { 1 } else { 2 });
         self.md.truncate(unchanged);
@@ -1937,14 +1980,23 @@ impl App {
         }
         // Auto can't tell a quick question from a hard one by its first words,
         // and loading the wrong model first would only slow things down.
-        if self.auto() && !spoken && typed.split_whitespace().count() < 5 && !ai::looks_hard(typed, self.chat.effort) {
-            return;
-        }
+        let unclear = self.auto() && !spoken && typed.split_whitespace().count() < 5 && !ai::looks_hard(typed, self.chat.effort);
         let mut chat = self.chat.clone();
         chat.spoken = spoken;
         chat.msgs.push(Turn { attachments: self.pending.clone(), ..Turn::ask(typed) });
         self.keep_offline(&mut chat);
         let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        // Forge reads something else, and may load the model with more room.
+        if !spoken && discovery_core::localai_build::expects(&self.home, &chat) {
+            if let Some(r) = self.ready.take() {
+                r.2.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        // In a chat that stays with its model either way, it can.
+        if unclear && !self.either_way(&chat, &model) {
+            return;
+        }
         let key = ai::warm_key(&self.home, &chat, &model);
         if let Some((k, at, stop)) = &self.ready {
             if *k == key && at.elapsed().as_secs() < 240 {
@@ -1958,6 +2010,56 @@ impl App {
             let home = self.home.clone();
             std::thread::spawn(move || ai::warm(&home, &chat, &model, &stop));
         }
+    }
+
+    /// A long chat is summed up while its answer is read, so the next
+    /// question doesn't wait for that. Only in the window in use: a game gets
+    /// the whole computer.
+    fn sum_up_ahead(&mut self) {
+        if !self.focused || self.computer_running || self.chat.learning || self.chat.lesson.is_some() {
+            return;
+        }
+        let mut chat = self.chat.clone();
+        self.keep_offline(&mut chat);
+        let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        if let Some((_, _, stop)) = &self.ready {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // Under no question's name: the first word typed gets ready as ever.
+        let stop = Arc::new(AtomicBool::new(false));
+        self.ready = Some((String::new(), std::time::Instant::now(), stop.clone()));
+        if !cfg!(test) {
+            let home = self.home.clone();
+            std::thread::spawn(move || ai::sum_up_ahead(&home, &chat, &model, &stop));
+        }
+    }
+
+    /// Would Auto pick this model too if the question turned out a hard one?
+    fn either_way(&self, chat: &Chat, model: &Model) -> bool {
+        let hard = Chat { effort: 2, ..chat.clone() };
+        self.model_for(&hard).is_some_and(|m| m.id == model.id)
+    }
+
+    /// While the person reads an answer or thinks about the next question, the
+    /// model stays in memory: Ollama takes it out after five minutes, and the
+    /// next question then waits for all of it again. Only while this window is
+    /// the one in use, so a game or another program gets the memory soon
+    /// after, and for half an hour at most.
+    fn stay_ready(&mut self) -> Task<Msg> {
+        let Some((id, at)) = &self.in_use else { return Task::none() };
+        if at.elapsed() >= STAY_READY {
+            return Task::none();
+        }
+        // Once another model is picked, the old one can go.
+        let same = self.model_for(&self.chat).is_none_or(|m| m.id == *id);
+        if same && at.elapsed().as_secs() >= 45 && !self.answering() && !cfg!(test) {
+            let id = id.clone();
+            std::thread::spawn(move || ai::keep_ready(&id));
+        }
+        if std::mem::replace(&mut self.stay_due, true) {
+            return Task::none();
+        }
+        later(STAY_EVERY, Msg::StayReady)
     }
 
     /// What started wasn't someone talking over it: go back to what it was doing.
@@ -2019,9 +2121,10 @@ impl App {
         if self.at_work() {
             return task;
         }
-        if let Some(e) = &self.elsewhere {
+        // Not when the person stopped it: they know.
+        if let Some(e) = self.elsewhere.as_ref().filter(|e| !e.stop.load(Ordering::Relaxed)) {
             self.tell("Your answer didn't finish", &e.chat.title);
-        } else if self.busy.is_some() && !self.chat.temporary {
+        } else if self.busy.as_ref().is_some_and(|b| !b.load(Ordering::Relaxed)) && !self.chat.temporary {
             self.tell("Your answer didn't finish", &self.chat.title);
         }
         self.wind_down();
@@ -2230,6 +2333,7 @@ impl App {
         if self.chat.temporary {
             return;
         }
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         self.chat.updated = updated;
         // Only the on-disk tail is stopped. Restore it before handling either result.
@@ -2259,7 +2363,7 @@ impl App {
             return;
         }
         if let Some(saved) = ai::load_chat(&self.home, &self.chat.id) {
-            if ai::take_in_jobs(&mut self.chat, &saved) {
+            if ai::take_in_jobs(&mut self.chat, &saved, self.busy.is_some()) {
                 self.reparse();
             }
         }
@@ -2287,6 +2391,7 @@ impl App {
     }
 
     fn save(&mut self) {
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         self.chat.updated = discovery_core::util::now_unix();
         let saved = ai::save_chat(&self.home, &self.chat);
@@ -2308,6 +2413,7 @@ impl App {
             self.write_unfinished(self.chat.updated);
             return !self.checkpoint_dirty;
         }
+        let _turn = ai::chat_turn(&self.home);
         self.take_in_jobs();
         let saved = ai::save_chat(&self.home, &self.chat);
         self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
@@ -2323,12 +2429,17 @@ impl App {
             f(&mut self.chat, self.busy.is_some());
             self.reparse();
             self.save();
-        } else if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
+            return;
+        }
+        if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == id) {
             self.with_elsewhere(|a| {
                 f(&mut a.chat, true);
                 a.keep_unfinished();
             });
-        } else if let Some(mut c) = ai::load_chat(&self.home, id) {
+            return;
+        }
+        let _turn = ai::chat_turn(&self.home);
+        if let Some(mut c) = ai::load_chat(&self.home, id) {
             f(&mut c, false);
             if let Err(e) = ai::save_chat(&self.home, &c) {
                 self.notice = Some(format!("What was done couldn't be written into \u{201c}{}\u{201d} ({e}).", c.title));
@@ -2373,7 +2484,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2487,6 +2598,10 @@ impl App {
                 self.chat.model = p.id;
                 if !self.chat.msgs.is_empty() {
                     self.save();
+                }
+                // The one just picked is loaded right away, not at the first words.
+                if !self.auto() {
+                    self.get_ready("", false);
                 }
             }
             Msg::ConfirmOnline(chat, id) => {
@@ -2789,7 +2904,13 @@ impl App {
                             return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
                         }
                         let look = self.models_gone(failed && !stopped);
-                        return Task::batch([back, look, self.follow_end()]);
+                        if let Some(u) = &mut self.in_use {
+                            u.1 = std::time::Instant::now();
+                        }
+                        if !failed && !stopped {
+                            self.sum_up_ahead();
+                        }
+                        return Task::batch([back, look, self.follow_end(), self.stay_ready()]);
                     }
                 }
             }
@@ -2823,6 +2944,12 @@ impl App {
             Msg::ShowNewText => {
                 if self.undrawn && self.busy.is_some() {
                     return self.draw_new_text();
+                }
+            }
+            Msg::StayReady => {
+                self.stay_due = false;
+                if self.focused && !self.away {
+                    return self.stay_ready();
                 }
             }
             Msg::Retry => {
@@ -3964,10 +4091,12 @@ impl App {
                 if f && self.busy.is_none() {
                     self.take_in_jobs();
                 }
+                let stay = if f { self.stay_ready() } else { Task::none() };
                 // Typed right away, also when the window comes back with a card.
                 if f && std::mem::take(&mut self.just_opened) && self.typing() {
-                    return keyboard_in(ASK);
+                    return Task::batch([stay, keyboard_in(ASK)]);
                 }
+                return stay;
             }
             // A job began or ended in the background (5.151): its chat turns
             // up in the list, and its answer in the chat when that is open.
@@ -4187,6 +4316,7 @@ impl App {
                     Err(e) => e,
                 });
             }
+            Msg::TodayOpen(id) => self.today_open = (self.today_open.as_ref() != Some(&id)).then_some(id),
             Msg::TodayEdit(id) => {
                 if !self.can_edit_reply(&id) {
                     return Task::none();
@@ -4346,23 +4476,28 @@ impl App {
                 if let Some(f) = self.skill_form.as_mut() {
                     let new_name = sk::tidy_name(&f.name);
                     // A new skill must not quietly replace one that's there.
-                    let clash = f.was.as_deref() != Some(new_name.as_str()) && sk::own_dir(&self.home).join(&new_name).exists();
+                    let clash = f.was.as_deref() != Some(new_name.as_str()) && sk::own(&self.home, &new_name).is_some();
                     if clash {
                         f.error = Some(format!("You already have a skill called {}.", sk::title(&new_name)));
                         return Task::none();
                     }
-                    match sk::save(&self.home, &f.name, &f.when, &f.steps.text()) {
+                    match sk::save_as(&self.home, f.was.as_deref().unwrap_or_default(), &f.name, &f.when, &f.steps.text()) {
                         Ok(k) => {
+                            // Renamed: one that was switched off stays off.
+                            if let Some(old) = f.was.replace(k.name.clone()).filter(|o| *o != k.name && !sk::has_original(o)) {
+                                if let Some(off) = self.prefs.skills_off.iter_mut().find(|x| **x == old) {
+                                    *off = k.name.clone();
+                                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                                }
+                            }
                             // What the person looked over is their own word from now on.
+                            // When that fails, Save can be pressed again: `was` says
+                            // that the skill that is there now is this one.
                             if f.shown {
                                 if let Err(e) = show::looked_over(&self.home, &k) {
                                     f.error = Some(e);
                                     return Task::none();
                                 }
-                            }
-                            // Renamed: the old folder goes (their copy only; a built-in one stays).
-                            if let Some(old) = f.was.clone().filter(|o| *o != k.name) {
-                                let _ = sk::remove(&self.home, &old);
                             }
                             let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press Do it here, or ask for it in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
                             let from = f.from.clone();
@@ -4686,6 +4821,8 @@ impl App {
                     self.brief = Some(b);
                 }
             }
+            Msg::BriefMore => self.brief_open = !self.brief_open,
+            Msg::KeysOpen => self.keys_open = !self.keys_open,
             Msg::BriefClose => {
                 self.brief = None;
                 extras::brief_seen(&self.home, &mut self.prefs);
@@ -5064,6 +5201,12 @@ impl App {
                 return self.update(Msg::OpenSettingsAt(Tab::Models));
             }
             // ------------------------------------------------ made files
+            Msg::RowMenu(p, i, f) => {
+                let again = self.popup == p && self.row_menu == (i, f.clone());
+                self.chat_menu = None;
+                self.row_menu = (i, f);
+                self.popup = if again { Popup::None } else { p };
+            }
             Msg::AddApp(f) => {
                 match extras::add_app(&self.home, Path::new(&f)) {
                     Ok(name) => self.notice = Some(format!("{name} is in your app menu now. Settings \u{203a} General lists your apps.")),
@@ -5221,8 +5364,11 @@ impl App {
         // A second start of Local AI only leaves this file and quits; this window answers it.
         let timer_file = ai::data_dir(&self.home).join("timers.json");
         let jobs_file = ai::data_dir(&self.home).join("jobs.json");
-        let raise = Subscription::run_with((timer_file, jobs_file), |(timer_file, jobs_file)| {
-            let (timer_file, jobs_file) = (timer_file.clone(), jobs_file.clone());
+        // Written at each answer to a phone: a chat from there wasn't in the
+        // list until the next start, nor its answers in the chat open here.
+        let phone_file = phone::dir(&self.home).join("state.json");
+        let raise = Subscription::run_with((timer_file, jobs_file, phone_file), |(timer_file, jobs_file, phone_file)| {
+            let (timer_file, jobs_file, phone_file) = (timer_file.clone(), jobs_file.clone(), phone_file.clone());
             iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
                 use iced::futures::{SinkExt, StreamExt};
                 let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(8);
@@ -5231,6 +5377,7 @@ impl App {
                 if !cfg!(test) { desk::follow(move |down| { let _ = moved.try_send(Msg::Moved(down)); }); }
                 let timer_file = timer_file.clone();
                 let jobs_file = jobs_file.clone();
+                let phone_file = phone_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
                     let (mut seen, mut jobs_seen) = (None, None);
@@ -5240,7 +5387,7 @@ impl App {
                         if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
                         if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
-                        let jobs_now = stamp_of(&jobs_file);
+                        let jobs_now = (stamp_of(&jobs_file), stamp_of(&phone_file));
                         if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
                             jobs_seen = Some(jobs_now);
                         }
@@ -5885,7 +6032,7 @@ const CODE_KEYS: usize = 1 << 32;
 /// A chat that is answered while another one is open.
 struct Elsewhere {
     chat: Chat,
-    stamp: Option<std::time::SystemTime>,
+    stamp: Option<ai::Stamp>,
     stop: Arc<AtomicBool>,
     status: String,
     /// Deleted meanwhile.
@@ -5902,6 +6049,11 @@ const KEEP_EVERY: u64 = 20;
 /// Loading a very big model from a slow drive and reading a long chat on a
 /// slow computer take minutes without a word. Nothing takes this long.
 const GONE_QUIET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How long after the last answer a model is kept in memory for the next
+/// question, and how often that is said (milliseconds; Ollama's own limit is
+/// five minutes).
+const STAY_READY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const STAY_EVERY: u64 = 4 * 60 * 1000;
 /// How often it is looked at again whether a download may keep the computer awake.
 const AWAKE_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 

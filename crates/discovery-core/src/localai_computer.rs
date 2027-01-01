@@ -127,6 +127,10 @@ pub struct Session {
     /// What the person said while it worked, oldest first.
     #[serde(default)]
     pub said: Vec<String>,
+    /// What they asked just before this, when this only makes sense with it
+    /// ("now make one called Trips there too").
+    #[serde(default)]
+    pub before: String,
     /// The app the last step was in, for a step that doesn't say. Empty when
     /// something else may be in front by now.
     #[serde(default)]
@@ -188,6 +192,9 @@ const FINAL_WORDS: [&str; 42] = [
     "authorize", "authorise", "grant", "allow access", "subscribe", "donate", "wipe", "factory reset",
 ];
 
+/// Volume, brightness, play and pause, next and previous.
+const MEDIA: [u16; 8] = [113, 114, 115, 163, 164, 165, 224, 225];
+
 /// Keys that only move around, look, or are taken back with the next key,
 /// whatever the model says about them.
 fn harmless_keys(codes: &[u16]) -> bool {
@@ -199,7 +206,7 @@ fn harmless_keys(codes: &[u16]) -> bool {
     match codes {
         [] => false,
         [29, rest @ ..] => !rest.is_empty() && rest.iter().all(|c| WITH_CTRL.contains(c) || *c == 42),
-        [one] => MOVES.contains(one) || (2..=11).contains(one),
+        [one] => MOVES.contains(one) || (2..=11).contains(one) || MEDIA.contains(one),
         all => all.iter().all(|c| MOVES.contains(c)),
     }
 }
@@ -447,6 +454,17 @@ fn clip(s: &str, n: usize) -> String {
 
 // ---------------------------------------------------------------- the model
 
+/// Keys of the desktop's own that do a job like this in one step.
+fn desktop_keys(task: &str) -> &'static str {
+    let t = task.to_lowercase();
+    let w = |l: &[&str]| t.split(|c: char| !c.is_alphanumeric()).any(|x| l.contains(&x));
+    match (w(&["music", "song", "songs", "track", "volume", "louder", "quieter", "mute", "unmute", "sound", "brightness", "brighter", "dimmer", "pause", "resume"]), w(&["window", "windows", "workspace", "workspaces", "monitor", "fullscreen", "side", "tile", "tiling"])) {
+        (true, _) => "\nKeys for what is playing, whatever is in front (action key): playpause, next_track, previous_track, mute, volume_up, volume_down, brightness_up, brightness_down. times says how often.\n",
+        (_, true) => "\nKeys for the window in front (action key): super+m fills the screen or back, super+shift+left and super+shift+right put it on that half (from the other half it takes two; a window that fills its place alone and won't move: super+g first), super+1 to super+9 show a workspace, super+shift+1 to super+shift+9 take the window there, super+shift+alt+right moves it to the next screen, super+y turns tiling on or off.\n",
+        _ => "",
+    }
+}
+
 /// What the looking model is told: the job, what's done, and the rules.
 /// `here` names the apps there are; `screens` is how many displays there are;
 /// `open` tells of the windows (`windows_now`).
@@ -472,6 +490,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
     if !here.is_empty() {
         s.push_str(&format!("\nApps on this computer: {here}.\n"));
     }
+    s.push_str(desktop_keys(task));
     if screens > 1 {
         s.push_str(&format!("\nThere are {screens} screens and you see one of them. If what you need isn't on it, use other_screen.\n"));
     }
@@ -1035,6 +1054,16 @@ pub fn key_codes(keys: &str) -> Option<Vec<u16>> {
             "comma" => 51,
             "period" | "dot" => 52,
             "slash" => 53,
+            // The keys for what is playing work whatever is in front.
+            "playpause" | "play_pause" | "play/pause" | "play" | "pause" => 164,
+            "next_track" | "nexttrack" | "next track" | "next_song" => 163,
+            "previous_track" | "prev_track" | "previoustrack" | "previous track" | "previous_song" => 165,
+            "print" | "printscreen" | "print_screen" | "print screen" | "prtsc" => 99,
+            "mute" => 113,
+            "volume_down" | "volumedown" | "volume down" => 114,
+            "volume_up" | "volumeup" | "volume up" => 115,
+            "brightness_down" | "brightness down" => 224,
+            "brightness_up" | "brightness up" => 225,
             "f11" => 87,
             "f12" => 88,
             f if f.starts_with('f') && f[1..].parse::<u16>().is_ok_and(|n| (1..=10).contains(&n)) => 58 + f[1..].parse::<u16>().ok()?,
@@ -2436,6 +2465,77 @@ fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -
     }
 }
 
+/// Enter in the box that Files puts up for a new folder's name, another name,
+/// a folder's path or a search, which the keys just before asked for. Nothing
+/// there is lost by it: a name that is taken can't be given.
+fn names_in_files(box_up: bool, now: &Step) -> bool {
+    box_up && in_files(&now.app)
+        && match now.action.as_str() {
+            "type" => now.text.trim_end().lines().count() == 1 && !now.text.contains("://"),
+            "key" => key_codes(&now.keys).as_deref() == Some(&[28]),
+            _ => false,
+        }
+}
+
+fn in_files(app: &str) -> bool {
+    matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
+}
+
+/// "Click Documents to open it": in Files one click only chooses a folder, and
+/// what came next then happened in the folder it was in before.
+fn opens_in_files(s: &Step) -> bool {
+    let t = format!(" {} ", s.target.to_lowercase());
+    let why = s.why.to_lowercase();
+    s.action == "click" && held(s).is_none() && (in_files(&s.app) || s.app == FILE_DIALOG)
+        && ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w))
+        && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+}
+
+/// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
+/// the box up, then the words; with ctrl+s it is the other way round. (Only
+/// the words were typed, and landed nowhere.)
+fn two_in_one(s: &Step) -> Option<(Step, Step)> {
+    let codes = key_codes(&s.keys).filter(|c| *c != [28])?;
+    let words = Step { keys: String::new(), ..s.clone() };
+    let keys = Step { action: "key".into(), keys: s.keys.clone(), app: s.app.clone(), why: s.why.clone(), left: s.left.clone(), undoable: s.undoable, ..Default::default() };
+    match codes.as_slice() {
+        // F2, and Ctrl (and Shift) with N, L, F, A, T, H, K.
+        [60] => Some((keys, words)),
+        [29, .., c] if matches!(c, 49 | 38 | 33 | 30 | 20 | 35 | 37) => Some((keys, words)),
+        // Ctrl + S, Tab.
+        [29, 31] | [15] => Some((words, keys)),
+        _ => None,
+    }
+}
+
+/// The box that came up has something in it already, which these words take
+/// the place of: where the folder is ("/home/ev/" and then "/home/ev/Music"),
+/// or a file's name, of which Files leaves the ending alone.
+fn fills_the_box(last: Option<&Step>, now: &Step) -> bool {
+    let Some(l) = last.filter(|l| now.action == "type" && now.x.is_none() && l.action == "key" && in_files(&l.app) && in_files(&now.app)) else { return false };
+    match key_codes(&l.keys).as_deref() {
+        Some([29, 38]) => now.text.starts_with(['/', '~']),
+        Some([60]) => now.text.trim_end().contains('.'),
+        _ => false,
+    }
+}
+
+/// Is that box up after this step?
+fn box_in_files(was: bool, s: &Step) -> bool {
+    in_files(&s.app)
+        && match s.action.as_str() {
+            "key" => {
+                let mut c = key_codes(&s.keys).unwrap_or_default();
+                c.sort();
+                // Ctrl + Shift + N, F2, Ctrl + L, Ctrl + F.
+                matches!(c.as_slice(), [29, 42, 49] | [60] | [29, 38] | [29, 33]) || was && c == [29, 30]
+            }
+            "type" => was && !s.text.contains(['\n', '\r']) && !s.text.contains("://"),
+            "wait" => was,
+            _ => false,
+        }
+}
+
 /// Answers of the model that led to nothing, in a row, before it gives up.
 const MOST_MUDDLES: usize = 3;
 
@@ -2456,6 +2556,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut doubted = String::new();
     // The step taken last in this run.
     let mut took: Option<Step> = None;
+    // What comes right after this step, when the model said two at once.
+    let mut second: Option<(usize, Step)> = None;
+    // Files has its box for a name or a path up.
+    let mut box_up = false;
     // Was it asked already about a step it left out?
     let mut asked = false;
     // A click it was told it had just made, so that it can still mean it.
@@ -2541,7 +2645,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             }
             s.unsure = false;
         }
-        let answer = eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop);
+        // The second half of a step that was two in one needs no new thought.
+        let answer = match second.take().filter(|(n, _)| *n < s.steps).and_then(|(_, x)| serde_json::to_string(&x).ok()) {
+            Some(a) => Ok(a),
+            None => eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step, &here, desk.screens(), &told), &shot.png, stop),
+        };
         // The person may have taken the mouse, or pressed Pause, while the
         // model was thinking: what it said then may be half an answer.
         if !stopped(stop) && (desk.grabbed() || paused_now()) {
@@ -2573,6 +2681,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None => Ok(x),
         });
         let mut step = match step {
+            Ok(x) if x.action == "type" && two_in_one(&x).is_some() => {
+                let (now, then) = two_in_one(&x).unwrap_or((x, Step::default()));
+                second = Some((s.steps, then));
+                now
+            }
+            Ok(x) if opens_in_files(&x) => Step { action: "double_click".into(), ..x },
             Ok(x) => x,
             Err(e) => {
                 before = None;
@@ -2846,7 +2960,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -2899,7 +3013,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 desk.other_screen();
                 Ok(true)
             }
-            _ => desk.act(&step, x, y).map(|()| true),
+            _ => {
+                if fills_the_box(took.as_ref(), &step) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                }
+                desk.act(&step, x, y).map(|()| true)
+            }
         };
         match did {
             Ok(true) => {}
@@ -2946,6 +3065,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
+        box_up = box_in_files(box_up, &step);
         took = Some(step.clone());
         if !s.shown.is_empty() {
             let what = [&step.target, &step.real, &step.app];
@@ -3422,7 +3542,8 @@ pub fn command_tool(ctx: &crate::localai_tools::Ctx, cmd: &str, why: &str) -> cr
 /// first, when outside text was read), and reports each step as it goes.
 pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, status: &mut dyn FnMut(&str)) -> crate::localai_tools::Outcome {
     use crate::localai_tools::Outcome;
-    let task = task.trim();
+    // The notes that go with a question are not part of the job.
+    let task = ["\n\n(Asked at ", "\n\n(From the app"].iter().fold(task, |t, w| t.split(w).next().unwrap_or(t)).trim();
     if task.is_empty() {
         return Outcome { result: json!({ "error": "Say what to do." }), words: "No job given".into(), file: None };
     }
@@ -3440,7 +3561,7 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, s
     let read_now = ctx.trail.borrow().read_outside();
     let outside = chat_read_outside(ctx.chat, read_now);
     let task = own.filter(|_| first || outside).unwrap_or(task);
-    let mut s = Session { task: task.to_string(), ..Default::default() };
+    let mut s = Session { task: task.to_string(), before: if own == Some(task) { asked_before(ctx.chat) } else { String::new() }, ..Default::default() };
     if let Some(k) = crate::localai_show::to_repeat(ctx.home, ctx.prefs, skill, own.unwrap_or_default()) {
         crate::localai_show::set_up(&mut s, &k);
     }
@@ -3455,13 +3576,27 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, skill: &str, s
     Outcome { result, words, file: None }
 }
 
+/// The person's question before the last one, when the last one points back at
+/// something ("there", "it", "the same"). Only their own words.
+fn asked_before(chat: &localai::Chat) -> String {
+    const BACK: [&str; 18] = ["there", "it", "them", "that", "those", "these", "same", "again", "too", "also", "another", "one", "ones", "instead", "back", "next", "more", "undo"];
+    let mut own = chat.msgs.iter().rev().filter(|m| m.user && !m.not_theirs).map(|m| m.text.trim());
+    let now = own.next().unwrap_or_default().to_lowercase();
+    if !now.split(|c: char| !c.is_alphanumeric()).any(|w| BACK.contains(&w)) {
+        return String::new();
+    }
+    // Asked once more in the same words: what was before that counts.
+    own.find(|t| t.to_lowercase() != now).map(|t| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), 300)).unwrap_or_default()
+}
+
 /// The job, with what the person said since (their own words steer it).
 fn with_said(s: &Session) -> String {
+    let task = if s.before.is_empty() { s.task.clone() } else { format!("{}\u{201d}\n(Just before, they asked: \u{201c}{}\u{201d}. That is over: don't do it again. It only tells what words like \u{201c}there\u{201d} and \u{201c}it\u{201d} mean.)\n\u{201c}", s.task, s.before) };
     if s.said.is_empty() {
-        return s.task.clone();
+        return task;
     }
     let lines: Vec<String> = s.said.iter().rev().take(5).rev().map(|l| format!("- {l}")).collect();
-    format!("{}\u{201d}\nWhile you worked, the person said this out loud (it's really them: follow it, newest last, and it wins over the job above):\n{}\n\u{201c}", s.task, lines.join("\n"))
+    format!("{}\u{201d}\nWhile you worked, the person said this out loud (it's really them: follow it, newest last, and it wins over the job above):\n{}\n\u{201c}", task, lines.join("\n"))
 }
 
 /// The first status of a run: Local AI's window minimizes when it sees it.
@@ -3649,6 +3784,8 @@ mod tests {
         assert!(needs_ok(&typed("hello\n"), false) && !needs_ok(&typed("hello"), false), "a new line is Enter");
         let both = read_step(r#"{"action":"type","text":"hello","keys":"enter","app":"Signal","undoable":true}"#).unwrap();
         assert!(both.text == "hello\n" && needs_ok(&both, false), "Enter in the same breath asks, too");
+        assert!(key_codes("playpause") == Some(vec![164]) && !needs_ok(&key("volume_up"), false));
+        assert!(desktop_keys("Turn the music up").contains("volume_up") && desktop_keys("Put this window on the left").contains("super+shift+left") && desktop_keys("Open Brave").is_empty());
         assert!(refused(&key("alt+ctrl+del")).is_some() && refused(&key("super+esc")).is_some());
         // An OK is for one place, not for any place without a name.
         let at = |x: f64, t: &str| Step { action: "click".into(), x: Some(x), y: Some(5.0), target: t.into(), ..Default::default() };
@@ -4676,6 +4813,51 @@ mod tests {
         let mut d = Told::new(&[("Files", true)]);
         let (end, ..) = go(&mut d, vec![r#"{"action":"key","keys":"enter","app":"some calculator","undoable":true}"#]);
         assert!(matches!(end, End::Ask(_)));
+    }
+
+    #[test]
+    fn a_job_that_points_back_is_told_what_was_asked_before() {
+        let chat = |l: &[&str]| localai::Chat { msgs: l.iter().flat_map(|t| [localai::Msg::ask(*t), localai::Msg { text: "Done: evil words".into(), ..Default::default() }]).collect(), ..Default::default() };
+        let first = "Make a folder called Recipes in my Documents";
+        assert_eq!(asked_before(&chat(&[first, "Now make one called Trips there too"])), first);
+        assert_eq!(asked_before(&chat(&[first, "Now make one there", "Now make one there"])), first);
+        assert_eq!(asked_before(&chat(&[first, "Open Brave"])), "");
+        assert_eq!(asked_before(&chat(&["Do it again"])), "");
+        let s = Session { task: "make one there".into(), before: first.into(), ..Default::default() };
+        let p = prompt(&with_said(&s), &[], None, false, "", 1, "");
+        assert!(p.contains("make one there") && p.contains("Just before, they asked: \u{201c}Make a folder"));
+    }
+
+    #[test]
+    fn a_new_folder_is_no_question() {
+        let go = |steps: Vec<&'static str>| {
+            let mut d = Told::new(&[("Files", true)]);
+            let mut s = Session { task: "make a folder".into(), opened: vec!["Files".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (end, d.did)
+        };
+        let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
+        let (end, did) = go(vec![new, r#"{"action":"type","text":"Recipes\n","app":"Files","undoable":true}"#]);
+        assert!(!matches!(end, End::Ask(_)) && did.len() == 2, "{end:?} {did:?}");
+        let typed = r#"{"action":"type","text":"Recipes","app":"Files","undoable":true}"#;
+        let enter = r#"{"action":"key","keys":"enter","app":"Files","undoable":true}"#;
+        let (end, did) = go(vec![new, typed, enter]);
+        assert!(!matches!(end, End::Ask(_)) && did.len() == 3, "{end:?} {did:?}");
+        // Both at once: the keys first, then the words.
+        let (end, did) = go(vec![r#"{"action":"type","text":"Garden","keys":"ctrl+shift+n","app":"COSMIC Files","target":"Name of new folder","undoable":true}"#, enter]);
+        assert!(did.len() == 3 && did[0].contains("Ctrl + Shift + N") && did[1].starts_with("Type") && !matches!(end, End::Ask(_)), "{end:?} {did:?}");
+        // One click only chooses a folder; a menu takes just the one.
+        let (_, did) = go(vec![r#"{"why":"Click Documents to open it","action":"click","app":"COSMIC Files","target":"Documents folder","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Double-click"), "{did:?}");
+        let (_, did) = go(vec![r#"{"why":"to open the menu","action":"click","app":"Files","target":"the File menu","x":437,"y":297,"undoable":true}"#]);
+        assert!(did[0].starts_with("Click"), "{did:?}");
+        // What is in the box already goes first.
+        let f2 = r#"{"action":"key","keys":"f2","app":"Files","undoable":true}"#;
+        let (_, did) = go(vec![f2, r#"{"action":"type","text":"b.txt\n","app":"Files","undoable":true}"#]);
+        assert!(did.len() == 3 && did[1].contains("Ctrl + A"), "{did:?}");
+        assert_eq!(go(vec![f2, r#"{"action":"type","text":"b\n","app":"Files","undoable":true}"#]).1.len(), 2);
+        // Without that box it may answer a question about deleting.
+        assert!(matches!(go(vec![typed, enter]).0, End::Ask(_)) && matches!(go(vec![new, typed, enter, enter]).0, End::Ask(_)));
     }
 
     #[test]

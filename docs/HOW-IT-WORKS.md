@@ -1,6 +1,6 @@
 # How DiscoveryOS works
 
-A short tour of what sits under the desktop. The owner's guide (Ground Control › Guide and what's new, or `data/guide.html`) covers everyday use.
+A short tour of what sits under the desktop. The owner's guide (Ground Control › Help and guide, or `data/guide.html`) covers everyday use.
 
 **One drive, several versions.** The system drive is one Btrfs filesystem:
 

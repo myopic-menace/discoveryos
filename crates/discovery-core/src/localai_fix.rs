@@ -36,13 +36,13 @@ pub const STEP: &str = "fix";
 /// Where a problem can be, and the words people use for it.
 const AREAS: [(&str, &[&str]); 15] = [
     ("sound", &["sound", "audio", "speaker", "headphone", "headset", "earbud", "volume", "hear", "music"]),
-    ("microphone", &["microphone", "mic", "hear me", "dictation"]),
-    ("internet", &["internet", "wifi", "wi-fi", "network", "online", "offline", "website", "web page", "ethernet", "vpn", "connection", "hotspot"]),
+    ("microphone", &["microphone", "mic", "hear me", "dictation", "on calls", "in calls", "on a call"]),
+    ("internet", &["internet", "wifi", "wi-fi", "network", "online", "offline", "website", "web page", "ethernet", "vpn", "connection", "hotspot", "download", "downloads", "downloading"]),
     ("bluetooth", &["bluetooth", "earbud", "airpods", "pair", "wireless headphone"]),
-    ("printer", &["printer", "print", "printing"]),
+    ("printer", &["printer", "print", "prints", "printing"]),
     ("screen", &["screen", "monitor", "display", "brightness", "flicker", "hdmi", "displayport"]),
     ("battery", &["battery", "charge", "charging", "charger", "sleep", "wake", "suspend", "power"]),
-    ("slow", &["slow", "slowly", "sluggish", "lag", "laggy", "freeze", "freezing", "frozen", "froze", "hang", "stutter", "memory", "hot", "fan", "overheating"]),
+    ("slow", &["slow", "slowly", "sluggish", "lag", "laggy", "freeze", "freezing", "frozen", "froze", "hang", "stutter", "choppy", "ages", "forever", "memory", "hot", "fan", "overheating"]),
     ("space", &["space", "storage", "drive", "disk", "full"]),
     ("apps", &["app", "program", "crash", "browser", "firefox", "brave", "chrome", "closes", "quits", "store", "flatpak"]),
     ("games", &["game", "steam", "proton"]),
@@ -85,17 +85,19 @@ pub fn troubled(text: &str) -> bool {
     let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     // Other things that break, and work on words or code.
-    if has(&[" code", "script", "python", "function", "sentence", "essay", "spelling", "grammar", " letter", "paragraph", " car ", " bike", "fridge", "washer", "dishwasher", "toilet", "faucet", "oven", "my phone", "iphone", "my tv", "recipe"]) {
+    if has(&[" code", "script", "python", "function", "sentence", "essay", "spelling", "grammar", " letter ", "cover letter", "my letter", "paragraph", " car ", " bike", "fridge", "washer", "dishwasher", "toilet", "faucet", "oven", "my phone", "iphone", "my tv", "recipe", " story", " poem", " a song ", " lyrics", "kitchen"]) {
         return false;
     }
     let computer = has(&["my computer", "this computer", "the computer", "my laptop", "this laptop", "the laptop", " my pc", " this pc", "my machine"]);
     let trouble = has(&[
         "not working", "n't work", "not work", "stopped working", "won't", "wont ", " no sound", " no audio", " no internet", " no wifi", " no wi-fi", "can't hear", "cannot hear", "can't connect", "cannot connect", "won't connect", "not connect", "can't print", "can't get online", "disconnect", "dropping", "keeps ", "broken", "crash", "freez", "frozen", "froze", " stuck", "slow", "lagg", " lag ", "sluggish", "problem with", "trouble with", "issue with", "wrong with", "something's wrong", "something is wrong", "acting up", "acting weird", "drain", "overheat", "too hot", "runs hot", "flicker", "black screen", "not charging", "n't charg", "out of space", "is full", "almost full", "too quiet", "is muted", "find my printer", "fan is loud", "fans are loud", "doesn't show", "not showing", "is wrong",
-    ]);
+        // As it is said without the word for it.
+        "no space", "space left", "taking up", "takes up", "wrong way", "wrong letters", " dies ", " by itself", " itself off", " offline", " anymore", "nothing prints", "too quiet", "really quiet", "so quiet", "very quiet", "far away", " hour off", " hours off", "minutes off", "so loud", "too loud", "really loud", "choppy", "failed", "n't detected", "not detected", "n't recogni", "not recogni", "sound awful", "sounds awful", "sound terrible", "sounds terrible", "crackl", "distort", "robotic", "gets hot", "so hot", "really hot", "very hot", "stutter", " is down", "can't get on", "can't log", "can't sign in", "takes forever", "takes ages", "takes so long", "weird noise", "strange noise", "stays black", "goes black", " virus", "doesn't find", "does not find", " error",
+    ]) || areas_in(text).contains(&"screen") && has(&[" dim"]);
     let mend = has(&["fix ", "repair ", "troubleshoot", "diagnose", "figure out why"]);
     let about = areas_in(text);
     // "How slow is a snail?" names nothing of the computer's.
-    let part = about.iter().any(|a| *a != "slow") || !about.is_empty() && has(&["everything", "it keeps"]);
+    let part = about.iter().any(|a| *a != "slow") || !about.is_empty() && has(&["everything", "it keeps", " my fan", "videos ", "video is "]);
     computer && (trouble || mend || has(&["check my computer", "check this computer", "what's wrong", "is anything wrong"])) || part && (trouble || mend)
 }
 
@@ -760,6 +762,77 @@ fn report() -> Option<Report> {
     Report::load(&l).or(old)
 }
 
+/// How full the drive with their files is, and what takes the most room
+/// there: "nothing is wrong with the space" was all there was to say before.
+fn space(home: &Path, f: &mut Found) {
+    let Some((free, total)) = util::avail_and_total(home) else { return };
+    let size = util::human_size;
+    let most = biggest(home, std::time::Duration::from_secs(6));
+    let list = most.iter().take(5).map(|(n, b)| format!("{n} {}", size(*b))).collect::<Vec<_>>().join(", ");
+    let list = if list.is_empty() { String::new() } else { format!(" What takes the most room in the home folder: {list}.") };
+    if f.causes.iter().any(|c| { let t = c.title.to_lowercase(); t.contains("drive") || t.contains("room") }) {
+        // The health check has said so already.
+        if !list.is_empty() {
+            f.fine(list.trim());
+        }
+    } else if free < 3 << 30 || free / (total / 100).max(1) < 3 {
+        f.causes.push(Cause { title: format!("The drive is nearly full: {} of {} left", size(free), size(total)), means: format!("Apps can't save, and everything gets slow.{list} Old files there, and the Trash, are the first place to look."), sure: true, fix: None });
+    } else {
+        f.fine(format!("The drive has room: {} of {} left.{list}", size(free), size(total)));
+    }
+}
+
+/// The folders of the home folder by size, the biggest first. Links and other
+/// drives aren't followed. Nothing when it takes too long to be sure.
+fn biggest(home: &Path, most: std::time::Duration) -> Vec<(String, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let end = std::time::Instant::now() + most;
+    let Ok(drive) = fs::symlink_metadata(home).map(|m| m.dev()) else { return Vec::new() };
+    let (mut out, mut seen): (Vec<(String, u64)>, std::collections::HashSet<u64>) = Default::default();
+    let (trash, mut thrown) = (home.join(".local/share/Trash"), 0u64);
+    let mut hidden = 0;
+    for top in fs::read_dir(home).into_iter().flatten().flatten() {
+        let name = top.file_name().to_string_lossy().into_owned();
+        let (mut bytes, mut look) = (0u64, vec![top.path()]);
+        while let Some(p) = look.pop() {
+            if std::time::Instant::now() > end {
+                return Vec::new();
+            }
+            let Ok(m) = fs::symlink_metadata(&p) else { continue };
+            if m.dev() != drive || m.nlink() > 1 && m.is_file() && !seen.insert(m.ino()) {
+                continue;
+            }
+            if p.starts_with(&trash) { thrown += m.blocks() * 512 } else { bytes += m.blocks() * 512 }
+            if m.is_dir() {
+                look.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+            }
+        }
+        match name.as_str() {
+            n if n.starts_with('.') => hidden += bytes,
+            _ => out.push((name, bytes)),
+        }
+    }
+    out.extend([("apps' own data".to_string(), hidden), ("the Trash".to_string(), thrown)]);
+    out.retain(|x| x.1 >= 50 << 20);
+    out.sort_by_key(|x| std::cmp::Reverse(x.1));
+    out
+}
+
+#[test]
+fn the_biggest_folders_are_named() {
+    let h = std::env::temp_dir().join(format!("discovery-biggest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    for (d, mb) in [("Videos/Trips", 90), ("Music", 60), (".cache/x", 70), ("Notes", 1), (".local/share/Trash/files", 65)] {
+        fs::create_dir_all(h.join(d)).unwrap();
+        fs::write(h.join(d).join("f"), vec![1u8; mb << 20]).unwrap();
+    }
+    let _ = std::os::unix::fs::symlink("/usr", h.join("link"));
+    let l = biggest(&h, std::time::Duration::from_secs(30));
+    assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Videos", "apps' own data", "the Trash", "Music"], "{l:?}");
+    assert!(biggest(&h, std::time::Duration::ZERO).is_empty());
+    let _ = fs::remove_dir_all(&h);
+}
+
 /// Look in these areas. `said`: the problem in the person's words.
 pub fn look(e: &Eyes, areas: &[&str], app: &str, said: &str, report: Option<&Report>, stop: &AtomicBool) -> (Found, Vec<String>) {
     let mut f = Found::default();
@@ -780,6 +853,7 @@ pub fn look(e: &Eyes, areas: &[&str], app: &str, said: &str, report: Option<&Rep
     if has("mouse") { mouse(e, &mut f) }
     if has("clock") || has("internet") { clock(e, &mut f) }
     let also = report.map(|r| from_report(r, areas, !app.is_empty(), &mut f)).unwrap_or_default();
+    if has("space") && go() { space(&e.home, &mut f) }
     // What is certain first, and of that what can be put right.
     f.causes.sort_by_key(|c| (!c.sure, c.fix.is_none()));
     (f, also)
@@ -1288,6 +1362,12 @@ mod tests {
     fn a_problem_is_heard_and_other_talk_is_not() {
         for t in ["My sound isn\u{2019}t working", "there's no sound", "the wifi keeps dropping", "my computer is so slow", "Fix my computer", "Brave won't open, it keeps crashing", "I can't print", "my laptop won't wake from sleep", "bluetooth headphones won't connect", "what's wrong with my computer?", "the screen flickers", "games are really slow", "my mouse is not working", "people can't hear me on calls", "the battery drains fast"] {
             assert!(troubled(t), "{t}");
+        }
+        // As people put it, without the word for the trouble.
+        let missed: Vec<&str> = ["It says there's no space left when I save things. What's taking up the room?", "My disk is almost full", "My screen is really dim", "my wifi keeps asking for the password", "the mouse scrolls the wrong way", "My laptop battery dies in two hours", "Firefox closes by itself", "the printer says it is offline", "Nothing prints anymore", "my microphone is really quiet", "People say I sound far away on calls", "the clock on my computer is an hour off", "Downloads are super slow", "Why is my fan so loud?", "Videos are choppy", "The update failed", "My external drive doesn't show up", "my second monitor isn't detected", "My headphones sound awful since this morning", "I have no sound", "my computer turns itself off", "my laptop gets really hot", "Steam games stutter", "The internet is down", "I can't get on the wifi", "Chrome takes forever to open", "my keyboard types the wrong letters", "my computer takes ages to start up", "My computer makes a weird noise", "the screen stays black after sleep", "I think my computer has a virus", "Bluetooth doesn't find my headphones", "My internet feels slow today. Can you see what's wrong?", "there is an error when I print"].into_iter().filter(|t| !troubled(t)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+        for t in ["how much space is there on Mars", "write a story where the internet is down", "my printer is a Canon, which ink does it take?", "how do I screen print a shirt", "sleep better at night", "what does a hot drive mean in golf", "The mouse in my kitchen is dim witted", "a song about a slow train", "sum up this update from my boss", "how fast does a cheetah run", "the play closes in June", "my battery of tests at the doctor", "what is taking up my time"] {
+            assert!(!troubled(t), "{t}");
         }
         for t in ["how does sound travel?", "fix my writing", "write a story about a broken computer in a script", "why is my python script so slow", "my car won't start, the battery is dead", "What is the capital of France?", "make a spreadsheet for my music", "Open the settings and turn on dark mode", "how do I fix a leaking faucet", "play some music", "how slow is a snail"] {
             assert!(!troubled(t), "{t}");
