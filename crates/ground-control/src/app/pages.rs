@@ -1243,7 +1243,7 @@ impl App {
             if matches!(found, Some((_, _, true))) {
                 b.push(self.dots(name, vec![("Remove this box".into(), self.free().then(|| Msg::BoxRemove(name.to_string())))]));
             }
-            b.push(plain("Open terminal", Some(Msg::BoxOpen(cmd))));
+            b.push(plain(if self.narrow() { "Open" } else { "Open terminal" }, Some(Msg::BoxOpen(cmd))));
             rows.push(Item::Row(line(self.narrow(), box_title(name), about, Tone::Plain, b)));
         }
         let big = self.boxes.bytes > BOXES_BIG;
@@ -1698,7 +1698,12 @@ impl App {
 
     fn help_page(&self) -> Col<'_> {
         let long = "Let a person you trust see and steer this computer while you watch, with RustDesk. It shows an ID and a one-time password to read to them. Nothing is shared until you do.";
-        let open = primary(if self.help_installed { "Open remote help" } else { "Set up remote help" }, (!self.help_busy).then_some(Msg::Help));
+        let open = primary(match (self.help_installed, self.narrow()) {
+            (true, true) => "Open",
+            (true, false) => "Open remote help",
+            (false, true) => "Set up",
+            (false, false) => "Set up remote help",
+        }, (!self.help_busy).then_some(Msg::Help));
         let remote = Item::Row(self.about_line("Remote help", if self.narrow() { "" } else { "Someone you trust sees this screen" }, long, Some(open)));
         let mut remote = vec![remote];
         if !self.help_note.is_empty() {
