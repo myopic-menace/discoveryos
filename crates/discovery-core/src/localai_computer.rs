@@ -2264,7 +2264,7 @@ fn same_step(ok: &Step, now: &Step) -> bool {
 /// tries something else instead of the same click again.
 const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
 
-/// Told when a click on a slider's handle changed nothing to see. Sliders in
+/// Told after a click on a slider: it clicked the handle again and again. Those of
 /// COSMIC hear these keys while the mouse is on them.
 const SLIDER: &str = " (the slider is chosen now: move it with the keys down for less or up for more, and times)";
 
@@ -2655,7 +2655,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     return End::Failed(format!("It tried several things, but nothing changed on the screen, so it stopped there. The last one was: {}.", clip(&last, 120)));
                 }
                 if let Some(d) = s.done.last_mut() {
-                    d.push_str(if last.action == "click" && contains_word(&last.target.to_lowercase(), "slider") { SLIDER } else { NO_CHANGE });
+                    if !d.ends_with(SLIDER) {
+                        d.push_str(NO_CHANGE);
+                    }
                 }
                 // The keys put no box up, so its words would land somewhere
                 // else (in the search box of Files, once).
@@ -3126,6 +3128,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             step.note = clip(&step.why, 120);
         }
         let leaves = matches!(step.action.as_str(), "open" | "other_screen" | "scroll" | "click" | "double_click") || step.action == "key" && s.front.is_empty();
+        let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
