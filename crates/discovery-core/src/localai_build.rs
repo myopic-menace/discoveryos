@@ -426,7 +426,9 @@ pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, St
     };
     let (mut old, f) = at_point(home, &p.id, point.n).ok_or("The earlier version couldn't be read.")?;
     if all.last().and_then(|l| at_point(home, &p.id, l.n)).is_none_or(|(_, l)| l != now) || all.last().is_some_and(|l| l.n != point.n) {
-        remember(home, p, &format!("Before going back to: {}", point.words))?;
+        // Called what it holds: "back to Before going back to" tells nobody anything.
+        let same = all.iter().rev().find(|x| at_point(home, &p.id, x.n).is_some_and(|(_, f)| f == now));
+        remember(home, p, &same.map_or_else(|| format!("Before going back to: {}", point.words.trim_start_matches("Before going back to: ")), |x| x.words.clone()))?;
     }
     // Where it opens from and what it's called stay: the person's entries hang on them.
     old.made = p.made.clone();
@@ -852,7 +854,8 @@ fn marked(text: &str) -> String {
     let word = |l: &str, w: &str| {
         let t = l.trim_matches(['#', '*', ':', ' ', '`', '/']);
         // FIND only as a heading: it's a likely word in an app.
-        t.eq_ignore_ascii_case(w) || w == "SEARCH" && l.trim_start().starts_with(['#', '*']) && t == "FIND"
+        let noted = l.trim_start().starts_with("//") && l.trim_end().ends_with(':');
+        t.eq_ignore_ascii_case(w) || w == "SEARCH" && (l.trim_start().starts_with(['#', '*']) && t == "FIND" || noted && t.eq_ignore_ascii_case("find")) || w == "REPLACE" && noted && t.eq_ignore_ascii_case("replace with")
     };
     let fence = |l: &str| l.trim_start().starts_with("```");
     let text = &full_marks(text);
@@ -1745,6 +1748,11 @@ impl Work<'_> {
                         }
                     }
                 }
+                // Only the tests got in: there's nothing to try them on yet.
+                let idle = !wrong.is_empty() && next != now && next.len() >= now.len() && next.iter().all(|(n, t)| is_test(n) || now.get(n) == Some(t));
+                if idle {
+                    now = next.clone();
+                }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
                 if cut {
@@ -1809,8 +1817,10 @@ impl Work<'_> {
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
                 let helps = guide::help(self.home, p, &said);
                 said.push_str(&helps);
+                // What didn't get in comes first: the tests below mostly fail over it.
                 if !told.is_empty() {
-                    said.push_str(&format!("{}\n", told.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")));
+                    let note = if tried.is_some() { "Something in your answer itself wasn't right. Do this first; what doesn't pass below may only come from it:\n" } else { "" };
+                    said = format!("{note}{}\n{said}", told.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n"));
                 }
                 let same = said == last;
                 last = said.clone();

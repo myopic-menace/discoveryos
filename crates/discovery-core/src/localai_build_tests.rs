@@ -80,7 +80,7 @@ fn every_step_can_be_gone_back_to() {
     let (back, to) = go_back(&h, &p, None).unwrap();
     assert!(files(&h, &p.id) == f && back.asks.len() == 1 && back.made == p.made && to == "My plants");
     let all = points(&h, &p.id);
-    assert!(all.len() == 4 && all[3].words.starts_with("Before going back"), "{all:?}");
+    assert!(all.len() == 4 && all[3].words == "two", "{all:?}");
     let (back, _) = go_back(&h, &back, Some(all[1].n)).unwrap();
     assert!(files(&h, &p.id)["plants.js"] == "one" && back.asks.len() == 2);
     assert!(go_back(&h, &back, Some(99)).is_err());
@@ -844,7 +844,7 @@ fn gone_means_the_word_itself() {
     }
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Plants', icon: 'home', draw(el) { const w = load('w', false), d = load('d', false); if (!d) el.append(h('p', null, 'Fern'), h('p', null, w ? 'Watered today' : 'Dry'), button('Delete', () => { save('d', true); toast('Fern deleted'); redraw(); })); if (!w) el.append(button('Water', () => { save('w', true); redraw(); })); } });".into());
-    f.insert("tests-01.js".into(), "test('water', async t => { await t.tap('Water'); await t.see('Watered today'); await t.gone('Water'); }); test('order', async t => { await t.see('Fern Dry Delete'); await t.before('Fern', 'Dry'); let no = ''; try { await t.before('Dry', 'Fern'); } catch (e) { no = e.message; } t.check(no.includes('should come before')); }); test('delete', async t => { await t.tap('Delete'); await t.gone('Fern'); }); test('still', async t => { await t.gone('Dry'); });".into());
+    f.insert("tests-01.js".into(), "test('water', async t => { await t.see('#screen button'); let no = ''; try { await t.gone('#screen button'); } catch (e) { no = e.message; } t.check(no.includes('still there')); await t.tap('Water'); await t.see('Watered today'); await t.gone('Water'); }); test('order', async t => { await t.see('Fern Dry Delete'); await t.before('Fern', 'Dry'); let no = ''; try { await t.before('Dry', 'Fern'); } catch (e) { no = e.message; } t.check(no.includes('should come before')); }); test('delete', async t => { await t.tap('Delete'); await t.gone('Fern'); }); test('still', async t => { await t.gone('Dry'); });".into());
     let p = Project { id: "app-gone".into(), name: "Plants".into(), ..Default::default() };
     let t = try_page(Path::new("/nowhere"), &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.broken.is_empty() && t.passed == 3 && t.failed.len() == 1 && t.failed[0].1.contains("is still there, in"), "{t:?}");
@@ -996,3 +996,14 @@ fn an_app_half_put_in_the_menu_gets_no_double() {
     let _ = fs::remove_dir_all(&h);
 }
 
+
+/// As Qwen4 wrote a change to an app once: the two halves under notes.
+#[test]
+fn find_and_replace_with_as_notes_are_read() {
+    let t = "### EDIT: a-screen.js\n```javascript\n// Find:\n    one(1,\n      two);\n// Replace with:\n    one(2,\n      two);\n```\n\n```javascript\n// Find:\n  end();\n// Replace with:\n  end(3);\n```\n\n### TESTS\n```javascript\ntest('x', async t => { await t.see('y'); });\n```\n";
+    let now: Files = [("a-screen.js".to_string(), "start();\n    one(1,\n      two);\n  end();\n".to_string())].into();
+    let (f, wrong) = put_in(Kind::Desktop, &now, &read_answer(t, true), "tests-01.js", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(f["a-screen.js"].trim(), "start();\n    one(2,\n      two);\n  end(3);");
+    assert!(f["tests-01.js"].contains("t.see('y')"));
+}
