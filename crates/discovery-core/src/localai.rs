@@ -3953,6 +3953,7 @@ enum NotDone {
     Listed,
     Timer,
     Job,
+    Tools,
 }
 
 impl NotDone {
@@ -3965,6 +3966,7 @@ impl NotDone {
             NotDone::Listed => "today_list",
             NotDone::Timer => "set_timer",
             NotDone::Job => "scheduled_jobs",
+            NotDone::Tools => "more_tools",
         }
     }
 
@@ -3981,6 +3983,7 @@ impl NotDone {
     fn nudge(self) -> &'static str {
         match self {
             NotDone::Listed => "(From the app, not the person.) Their to-do list is as it was: today_list wasn't called. Call it now, with action add for each new to-do or done for one that is finished. Then answer.",
+            NotDone::Tools => "(From the app, not the person.) You may well be able to do this: more tools are there. Call more_tools now with the groups that fit, then use them. If none of them fits, give your answer once more.",
             NotDone::Job => "(From the app, not the person.) The job still runs: nothing was stopped. Call scheduled_jobs now with action remove and its title (action list shows the titles). Then answer.",
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
@@ -3995,7 +3998,7 @@ impl NotDone {
             NotDone::Plan => Some("Nothing was laid out: the model spoke of a plan but didn't make one. Ask again, or pick a bigger model."),
             NotDone::Change => Some("The file wasn't changed: the model said it changed it but didn't. Ask again, or pick a bigger model for files."),
             // Said well enough by an answer that has the table in it.
-            NotDone::File | NotDone::Search => None,
+            NotDone::File | NotDone::Search | NotDone::Tools => None,
             NotDone::Listed => Some("The to-do list wasn't changed: the model said so but didn't do it. Ask again, or add it on Today yourself."),
             NotDone::Job => Some("The job wasn't stopped: the model said so but didn't do it. Switch it off in Settings \u{203a} Schedules."),
             NotDone::Timer => Some("Nothing was set, so nothing will remind you: the model said so but didn't do it. Ask again, or set it under the clock yourself."),
@@ -4052,7 +4055,13 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
         return Some(NotDone::Change);
     }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
-    (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
+    if look && !used(&["web_search", "open_web_page", "research", "more_tools"]) {
+        return Some(NotDone::Search);
+    }
+    // "I don't have access to your calendar", with the tools for it one call
+    // away: no list of words knows every way to ask (localai_tools::route).
+    let cannot = has(&["don't have access to", "do not have access to", "don't have direct access", "can't access", "cannot access", "don't have the ability", "don't have a way to", "no way to access", "don't have real-time", "don't have live", "can't check your", "can't see your", "can't set ", "cannot set ", "can't look up", "can't browse", "don't have any information about your", "don't have your", "can't send you", "can't remind you", "as an ai"]);
+    (cannot && asked.is_empty()).then_some(NotDone::Tools)
 }
 
 /// "I'll remind you at five", "Added to your to-do list", with nothing set or
@@ -6358,9 +6367,10 @@ mod tests {
             ("Set a timer for 5 minutes", "Your timer is set for 5 minutes.", Some(NotDone::Timer)),
             ("Is my timer still running?", "Your timer is running.", None),
             ("Remind me how to set a timer", "Open the clock and press Timer.", None),
-            ("Set a timer for 5 minutes", "I can't set a timer here.", None),
+            ("Set a timer for 5 minutes", "I can't set a timer here.", Some(NotDone::Tools)),
             ("Write a web page with a timer", "The page has a button to set a timer.", None),
             ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
+            ("When do I see Anna next?", "I don't have access to your calendar, so I can't tell.", Some(NotDone::Tools)),
             ("What makes a good to-do list?", "Items that are added early.", None),
         ] {
             let c = ask(q, &[]);

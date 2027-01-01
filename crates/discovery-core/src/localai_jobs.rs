@@ -274,7 +274,11 @@ fn says_not_there(t: &str) -> Wrong {
 /// A made file by its ending, as text.
 fn made(g: &Got, ext: &str) -> Result<(PathBuf, String), String> {
     let f = g.files.iter().rev().find(|f| f.extension().is_some_and(|e| e.to_string_lossy() == ext)).ok_or_else(|| format!("no {ext} file: {:?}", g.files.iter().filter_map(|f| f.file_name()).collect::<Vec<_>>()))?;
-    let t = if ["csv", "txt", "md", "html"].contains(&ext) { fs::read_to_string(f).map_err(|e| e.to_string()) } else { localai::index_text(f, &AtomicBool::new(false)).map(|t| t.to_string()).map_err(|e| e.words().to_string()) };
+    let t = if ["csv", "txt", "md", "html"].contains(&ext) { fs::read_to_string(f).map_err(|e| e.to_string()) } else if ext == "epub" {
+        // Its pages as they are in the file.
+        let o = std::process::Command::new("unzip").arg("-p").arg(f).args(["*.xhtml", "*.html"]).output().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    } else { localai::index_text(f, &AtomicBool::new(false)).map(|t| t.to_string()).map_err(|e| e.words().to_string()) };
     Ok((f.clone(), t.map_err(|e| format!("the {ext} file can't be read: {e}"))?))
 }
 

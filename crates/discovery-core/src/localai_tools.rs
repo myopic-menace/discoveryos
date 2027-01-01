@@ -422,11 +422,16 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["http://", "https://", "www.", ".com", ".org", ".net", "link", "website", "web page", "webpage", "article"]) {
         g.push("web");
     }
-    if has(&["today", "latest", "news", "current", "price", "cost", "weather", "forecast", "open now", "opening hours", "this week", "this year", "2025", "2026", "2027", "recent", "who won", "search", "look up", "google", "near me", "release", "update", "score", "stock"]) {
+    if has(&["today", "latest", "news", "current", "price", "cost", "weather", "forecast", "open now", "opening hours", "this week", "this year", "2025", "2026", "2027", "recent", "who won", "search", "look up", "google", "near me", "release", "update", "score", "stock"])
+        // What changes from week to week, in everyday words.
+        || has(&["right now", "come out", "comes out", "coming out", "should i buy", "worth buying", "traffic", "who is the president", "who is the prime minister", "who is the ceo", "who's the president", "how much is a", "how much are ", "how much does a", "is it open", "closing time", "what time does", "best place", "good place", "places to eat", "restaurant", "tickets", "flights", "on sale", "showtimes", "find me a", "playing near", "nearby", "what time is the", "are there any new", "happening in", "this weekend"])
+        || ["open on ", "open late", "open until", "still open"].iter().any(|w| t.contains(w)) && [" is ", " are ", " when "].iter().any(|w| t.contains(w))
+        || t.contains(" good ") && t.contains(" places")
+    {
         g.push("search");
         g.push("web");
     }
-    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit "]) && !new_file(&t) {
+    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit ", "did i save", "did i put", "i saved", "contract", "warranty", "manual for", "open the ", "taking up space", "screenshots", "the lease", "videos"]) && !new_file(&t) {
         g.push("files");
     }
     if has(&[" who ", " what ", " when ", " where ", " why ", " how ", "explain", "history", "define", "meaning", "fix ", "repair", "broken", "symptom", "medicine", "dose", "recipe", "book", "wikipedia", "ifixit", "tell me about", "learn"]) {
@@ -438,16 +443,16 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
         g.push("pictures");
     }
-    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds", " remind me to ", " remind me at ", " alarm ", " alarm.", "wake me", "ping me", "nudge me", "buzz me", "get me up at", "let me know in", "half an hour", "in an hour", "quarter of an hour", "in a minute"]) || in_a_while(&t) {
         g.push("time");
     }
-    if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
+    if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost", "a jacket", "a sweater", "hot outside", "cold outside", "warm outside", "is it outside", "like outside", "like out there", "laundry out", "freezing", "picnic", "barbecue", "should i wear", "do i wear", "sun coming", "sun out", "the temps", "go for a walk"]) || t.contains("going to be") && has(&[" hot", " cold", " warm", " wet", " nice", " cool", " icy"]) {
         g.push("weather");
     }
-    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) || set_times(&t) {
+    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) || set_times(&t) || wants_it_stopped(text) || has(&["from now on", "anymore", "planned to run", "remind me this", "remind me next", "remind me later", "remind me tonight", "every couple of"]) {
         g.push("later");
     }
-    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
+    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them", "on my list", "off my list", "to my list", "from my list", "still have to do", "left to do", "need to do", "my tasks", "what tasks", "which tasks", "have i got on", "do i have on", "am i free", "am i busy", "'s message", "'s mail", "appointments", "do i have plans", "any plans", "get done today", "get done tomorrow", "off the list", "on the list", "to the list", "write that down", "write this down", "answered yet", "replied yet", "written back", "write back", "new messages", "any messages", "did i get anything", "i need to buy", "i need to call", "don't let me forget"]) {
         g.push("today");
     }
     if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "in the settings", "in settings", "dark mode", "light mode", "volume", "brightness", "bluetooth", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
@@ -495,13 +500,21 @@ fn tidy_movies(ctx: &Ctx, folder: &str) -> std::result::Result<Outcome, String> 
     Ok(Outcome { result: json!({ "waiting_for_ok": true, "renames": n, "more_after_this": more, "movies_not_sure": unsure, "note": format!("The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop. {rest}") }), words: format!("Laid out {n} new name{} for your OK", if n == 1 { "" } else { "s" }), file: None })
 }
 
+/// "When 10 min are up", "in 2 hours".
+fn in_a_while(t: &str) -> bool {
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    w.windows(3).any(|w| ["in", "after", "when", "for"].contains(&w[0]) && w[1].parse::<u32>().is_ok() && ["min", "mins", "minute", "sec", "secs", "hour", "hours", "h"].contains(&w[2]))
+}
+
 /// "Every Friday at 5", "on weekdays", "each month": a job at set times (5.151).
 fn set_times(t: &str) -> bool {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
     // "Which jobs have I set?" is about them as well.
     has(&["schedule", " jobs", "weekday", "every day", "every week", "every month", "every morning", "every evening", "every night", "every other", "each day", "each week", "each month", "each morning", "each evening", "on weekends", "at noon", "at midnight"])
-        || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))))
+        || has(&["once a week", "twice a week", "once a month", "twice a month", "once a day", "twice a day", "a week,", "times a week", "times a day", "every 1st", "of every month", "of the month", "every two ", "every few "])
+        || t.contains("remind me") && [" at ", "tomorrow", "next ", " on the "].iter().any(|w| t.contains(w))
+        || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))) || t.contains(&format!(" {d}s at ")))
         || (has(&["tomorrow", "tonight", "daily", "weekly", "monthly"]) && has(&[" at 1", " at 2", " at 3", " at 4", " at 5", " at 6", " at 7", " at 8", " at 9"]))
 }
 
@@ -3300,6 +3313,40 @@ mod tests {
         assert_eq!(plan(fewer)["waiting_for_ok"], true);
         assert_eq!(plan(vec![step("a.pdf", "Documents/Invoices/"), step("b.jpg", "Downloads/Photos/"), step("c.jpg", "Downloads/Photos/")])["waiting_for_ok"], true);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Ordinary ways to ask for something only a tool can do. Small models
+    /// seldom ask for more tools: they say "Okay, I'll remind you" instead.
+    #[test]
+    fn everyday_words_bring_the_right_tools() {
+        let mut missed = Vec::new();
+        for (group, asks) in [
+            ("time", &["Remind me to take the bread out in 20 minutes", "Wake me in half an hour", "Set an alarm for 6", "Remind me to call mom in an hour", "Let me know when 10 min are up", "Ping me in a quarter of an hour", "Tell me when 5 minutes have passed", "Remind me to switch the laundry in 40 mins", "Get me up at 6:30", "How much longer on the timer?", "Buzz me in an hour and a half", "Give me a 10 minute countdown", "Nudge me in 15"][..]),
+            ("later", &["Remind me tomorrow at 9 to call the bank", "Remind me on Friday to pay rent", "Remind me at 5 pm to leave", "Each morning give me the news", "Once a week, check for new movies", "Stop the daily news thing", "Cancel the Friday job", "Every 1st of the month remind me about rent", "Twice a week ask me about my workouts", "Every Sunday evening sum up my week", "On the first of each month, check my bills", "Mondays at 8 tell me the week's plan", "Remind me next week about the car", "Don't send me the morning summary anymore", "Remind me this evening to water the plants", "Every couple of days ask how I slept", "What do you have planned to run for me?", "From now on, tell me the weather at 7"][..]),
+            ("today", &["Put milk on my list", "Add call the plumber to my to-dos", "What do I still have to do?", "What have I got on tomorrow?", "Am I free on Thursday afternoon?", "Anything in my mailbox from Anna?", "Did Anna write back?", "What tasks are left?", "Cross milk off my list", "When is my dentist appointment?", "Write an answer to Ben's message", "I need to buy stamps, write that down for me", "What's next on my agenda?", "Did I get anything from the bank?", "Do I have plans on Saturday?", "What should I get done today?", "Take the dentist off the list", "Has Maria answered yet?", "Any new messages?"][..]),
+            ("weather", &["Do I need a jacket today?", "Is it going to be hot this weekend?", "Will it rain tomorrow?", "How cold is it outside?", "Can I hang the laundry out today?", "What's it like outside?", "Should I bring an umbrella?", "Is it freezing tonight?", "Can we have a picnic on Saturday?", "What should I wear tomorrow?", "Is the sun coming out later?", "What are the temps this week?"][..]),
+            ("files", &["Clean up Downloads", "Where did I save the lease?", "Which pictures did I take in Rome?", "Put the PDFs into one folder", "How big is my music collection?", "Find the warranty for the dishwasher", "Give these photos better names", "Look in Documents for the lease", "Is there a contract with the gym somewhere?", "Open the lease", "Show me my tax papers from 2025", "I lost my passport scan, where is it?", "What's taking up space in Videos?", "Delete the old screenshots", "Zip up the vacation pictures"][..]),
+            ("search", &["What's the score of the Lakers game?", "Is the library open on Monday?", "How much is a PS5 right now?", "Who is the president of France?", "Any good pizza places in Boulder?", "When does the next Avatar come out?", "Which phone should I buy?", "Is there traffic on I-25?", "Who won last night?", "Is Trader Joe's open now?", "Find me a cheap laptop", "What movies are playing nearby?", "What time is the Broncos game?", "Are there any new Pixel phones?", "What's happening in Denver this weekend?"][..]),
+            ("notes", &["Write this down in my notes", "What did I write about the trip in Obsidian?", "Add that to today's note"][..]),
+        ] {
+            for a in asks {
+                if !route(a).contains(&group) {
+                    missed.push(format!("{group}: {a}"));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{} missed:\n{}", missed.len(), missed.join("\n"));
+        // And no clock or list where nothing of the kind is meant.
+        for (group, asks) in [
+            ("time", &["What is the capital of Peru?", "Write a poem about autumn", "How old is the universe?", "He was alarmed by the news"][..]),
+            ("later", &["What is the capital of Peru?", "Explain how a job interview works", "Write a poem about Monday"][..]),
+            ("today", &["What is the capital of Peru?", "Give me a list of fruits", "Write a story about a dragon", "How do I list files in Python?"][..]),
+            ("weather", &["What is a hot dog?", "Write a poem about love", "How cold is space?"][..]),
+        ] {
+            for a in asks {
+                assert!(!route(a).contains(&group), "{group}: {a}");
+            }
+        }
     }
 
     #[test]
