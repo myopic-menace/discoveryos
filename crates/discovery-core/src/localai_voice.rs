@@ -625,6 +625,7 @@ pub fn speakable(md: &str) -> String {
         s.push_str(rest);
         let s = s.split_whitespace().map(site_only).filter(|w| !w.chars().all(picture_sign)).collect::<Vec<_>>().join(" ");
         let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#') && !picture_sign(*c)).collect();
+        let s = signs_as_words(s.trim());
         let s = s.trim();
         if s.is_empty() {
             continue;
@@ -646,6 +647,46 @@ fn site_only(word: &str) -> String {
     let site = rest.split(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace() || ")>,;!\"'".contains(c)).next().unwrap_or("");
     let end: String = word.trim_end().chars().rev().take_while(|c| ").,;:!?>\"'".contains(*c)).collect::<Vec<_>>().into_iter().rev().filter(|c| *c != '>').collect();
     format!("{}{}{}", word[..i].trim_end_matches('<'), site.trim_start_matches("www.").trim_end_matches(['.', ':']), end)
+}
+
+/// Signs as one says them: "10 to 20" for "10\u{2013}20", "about 5" for "~5", and
+/// neither the numbers of sources nor tags.
+fn signs_as_words(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let digit = |j: Option<&char>| j.is_some_and(char::is_ascii_digit);
+        let before = i.checked_sub(1).and_then(|j| c.get(j));
+        match c[i] {
+            '[' if digit(c.get(i + 1)) => {
+                let n = c[i + 1..].iter().take_while(|x| x.is_ascii_digit() || matches!(x, ',' | ' ')).count();
+                if c.get(i + 1 + n) == Some(&']') {
+                    i += n + 2;
+                    // "words [1]." and not "words ."
+                    if out.ends_with(' ') && c.get(i).is_none_or(|x| x.is_ascii_punctuation() || *x == ' ') {
+                        out.pop();
+                    }
+                    continue;
+                }
+                out.push('[');
+            }
+            '<' => match c[i..].iter().take(8).position(|x| *x == '>') {
+                Some(n) if c.get(i + 1).is_some_and(|x| x.is_ascii_alphabetic() || *x == '/') => {
+                    out.push(' ');
+                    i += n + 1;
+                    continue;
+                }
+                _ => out.push('<'),
+            },
+            '\u{2013}' if digit(before) && digit(c.get(i + 1)) => out.push_str(" to "),
+            '~' if digit(c.get(i + 1)) => out.push_str("about "),
+            '\u{2192}' => out.push_str("to"),
+            x => out.push(x),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Emoji and the like: the voice would say their long names.
@@ -945,6 +986,7 @@ mod tests {
         assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
         assert_eq!(speakable("Two:\n| a | b |\n|---|---|\n| 1 | 2 |\nDone."), "Two: There's a table in the chat. Done.");
         assert_eq!(speakable("See https://www.example.com/a/b?c=1, or (http://plums.org/x). \u{1f600} Nice \u{2705}"), "See example.com, or (plums.org). Nice.");
+        assert_eq!(speakable("It takes 10\u{2013}20 minutes [1, 2]. Use ~5 cups [3] of it<br>and go from A \u{2192} B [as shown]."), "It takes 10 to 20 minutes. Use about 5 cups of it and go from A to B [as shown].");
         assert_eq!(speakable(md), "Planting. Start tomatoes in late March. Keep them warm. Light. I've put the code in the chat. There's a table in the chat.");
     }
 
