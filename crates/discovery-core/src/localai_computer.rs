@@ -483,7 +483,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
          - A window too small to work in: double_click the empty part of its title bar, and it fills the screen.\n\
-         - A slider: click its handle, then the key down makes it less and up makes it more; times says how far (20 is a clear change).\n\
+         - A slider: click its handle, then the key down makes it less and up makes it more; times says how far (10 is a clear change).\n\
          - A setting that already shows, in the settings themselves, what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
@@ -590,7 +590,7 @@ fn slider_keys(s: &mut Step) {
         _ => return,
     };
     if s.keys.is_empty() && s.times.is_none() {
-        s.times = Some(20);
+        s.times = Some(10);
     }
     s.keys = if up { "up" } else { "down" }.into();
 }
@@ -5017,7 +5017,7 @@ mod tests {
         // Other keys aren't held: Super + click moves windows about.
         assert_eq!(held(&Step { keys: "super".into(), ..s.clone() }), None);
         let slide = |keys: &str, why: &str| read_step(&format!(r#"{{"action":"key","keys":"{keys}","why":"{why}","target":"Repeat delay slider","undoable":true}}"#)).map(|s| (s.keys, s.times));
-        assert_eq!(slide("", "Move repeat delay slider to the right for slower repeat"), Ok(("up".into(), Some(20))));
+        assert_eq!(slide("", "Move repeat delay slider to the right for slower repeat"), Ok(("up".into(), Some(10))));
         assert_eq!(slide("left", ""), Ok(("down".into(), None)));
         assert_eq!(slide("down", "to the right"), Ok(("down".into(), None)));
         assert!(slide("", "move it").unwrap_err().contains("No key was named"));
