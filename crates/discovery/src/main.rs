@@ -5352,7 +5352,7 @@ fn fix_drive_open() -> Result<u8> {
         println!("The drive \"{name}\" is open again.");
     }
     if left > 0 {
-        bail!("a drive still could not be opened. Its files were not changed. If Windows used it last, it may need Windows to shut it down fully; otherwise the drive may be failing (Ground Control \u{203a} Get help)");
+        bail!("a drive still could not be opened. Its files were not changed. If Windows used it last, it may need Windows to shut it down fully; otherwise the drive may be failing (Ground Control \u{203a} Help and guide)");
     }
     Ok(0)
 }

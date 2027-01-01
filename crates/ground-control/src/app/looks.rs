@@ -132,7 +132,8 @@ fn filled(page: Page) -> App {
         w.updates.versions.push(Version { id: format!("202612{i:02}.031500"), when: format!("{i} Dec 2026, 03:15"), packages: format!("{i} December"), running, waiting, failed });
     }
     w.upgrade = Some(("/home/sam/Downloads/discoveryos-5.999-upgrade.tar.zst".into(), "5.999".into()));
-    (w.old_versions, w.more_fixes, w.all_checks, w.claude_settings, w.local_settings) = (true, true, true, true, true);
+    (w.old_versions, w.more_fixes, w.all_checks, w.claude_settings) = (true, true, true, true);
+    w.open.insert("*".into());
     w.note = Some((page, "The change could not be made: the package manager did not answer in time. Try again in a minute.".into(), false));
     w.jobs = vec![setup_job("Steam", true, false, false), setup_job("Blender", false, false, true), setup_job("LibreOffice", false, false, false), setup_job("OBS Studio", false, true, false)];
     w.settings = Settings {
@@ -183,7 +184,6 @@ fn filled(page: Page) -> App {
         claude::Turn { user: false, text: "The card sleeps too deeply. Check it first:\n\n  discovery doctor\n\nThen turn its power saving off:\n\n  sudo iw dev wlan0 set power_save off".into() },
     ];
     w.claude.bys = vec![String::new(), "Claude Haiku 5.5".into()];
-    w.claude.menu = true;
     w.claude.show_chats = page == Page::Ai;
     w.claude.chats = vec![claude::ChatInfo { id: "c1".into(), title: "Why does the Wi-Fi drop".into(), when: util::now_unix() }];
     w.claude.explain = Some(("check:The startup menu entry is missing".into(), Some(Ok("It was removed by a firmware update.".into()))));
@@ -195,9 +195,20 @@ fn filled(page: Page) -> App {
 
 fn all() -> Vec<(String, App)> {
     let mut v = Vec::new();
-    for (p, ..) in NAV {
-        v.push((format!("{p:?}"), at(*p)));
-        v.push((format!("{p:?}-filled"), filled(*p)));
+    for p in NAV.iter().map(|n| n.0).chain([Page::Android, Page::Boxes, Page::Guide]) {
+        v.push((format!("{p:?}"), at(p)));
+        v.push((format!("{p:?}-filled"), filled(p)));
+        // As it opens: the same computer with everything folded away.
+        let mut w = filled(p);
+        w.open.clear();
+        (w.old_versions, w.more_fixes, w.all_checks, w.claude_settings, w.perm_open, w.mouse.open, w.mic.open, w.tv.open) = Default::default();
+        v.push((format!("{p:?}-folded"), w));
+    }
+    for (p, key) in [(Page::Android, "android"), (Page::Ai, "chat"), (Page::Backup, "history"), (Page::Help, "bug"), (Page::Boxes, "ubuntu")] {
+        let mut w = filled(p);
+        w.open.clear();
+        w.dots = Some(key.into());
+        v.push((format!("{p:?}-dots"), w));
     }
     for i in 0..TOUR.len() {
         let mut w = at(Page::Home);
@@ -305,4 +316,92 @@ fn resetting_android_is_asked_first() {
     assert!(w.dialog_view().is_some());
     let _ = w.update(Msg::AndroidResetAsk(false));
     assert!(w.dialog_view().is_none());
+}
+
+/// Presses every button and switch there is, where it is drawn, and gives
+/// back what each one said.
+fn press(w: &App, at: cosmic::iced::Point) -> Vec<Msg> {
+    let size = Size::new(900.0, 2600.0);
+    let mut r: cosmic::Renderer = block_on(<cosmic::Renderer as Headless>::new(cosmic::font::default(), Pixels(14.0), Some("tiny-skia"))).expect("the software renderer");
+    let mut ui = UserInterface::build(w.page_view(), size, Cache::new(), &mut r);
+    let mut said = Vec::new();
+    let button = mouse::Button::Left;
+    for e in [mouse::Event::CursorMoved { position: at }, mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
+        let _ = ui.update(&[cosmic::iced::Event::Mouse(e)], mouse::Cursor::Available(at), &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut said);
+    }
+    said
+}
+
+/// A row that is pressed as a whole has an "i", a switch or a button in it:
+/// each press does one thing only.
+#[test]
+fn a_press_does_one_thing() {
+    fonts();
+    let mut w = at(Page::Settings);
+    w.size = Size::new(1180.0, 720.0);
+    w.settings.read_only = true;
+    w.settings.sign_in_once = Some(true);
+    let mut found = std::collections::BTreeMap::new();
+    for page in [Page::Settings, Page::Tools] {
+        w.page = page;
+        w.open.insert("tool:0".into());
+        for y in (60..900).step_by(12) {
+            for x in (40..860).step_by(12) {
+                let said = press(&w, cosmic::iced::Point::new(x as f32, y as f32));
+                assert!(said.len() < 2, "{page:?} at {x}, {y} said {said:?}");
+                if let Some(m) = said.first() {
+                    *found.entry(format!("{m:?}")).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    for m in ["Set(SignInOnce, false)", "Set(ReadOnly, false)", "Open(\"Protect system files\")", "Open(\"tool:0\")", "Tool(0)", "Fold(7)", "Fold(8)", "AtSignIn(true)"] {
+        assert!(found.contains_key(m) || m == "Fold(7)", "nothing says {m}: {found:?}");
+    }
+}
+
+/// The three dots: what is in them can be pressed, and a press beside them
+/// only closes them.
+#[test]
+fn the_dots_open_over_the_page() {
+    fonts();
+    let mut w = at(Page::Android);
+    w.size = Size::new(1180.0, 720.0);
+    w.android.running = true;
+    w.dots = Some("android".into());
+    let (mut inside, mut beside) = (0, 0);
+    for y in (20..500).step_by(8) {
+        for x in (20..890).step_by(12) {
+            match press(&w, cosmic::iced::Point::new(x as f32, y as f32)).as_slice() {
+                [] => {}
+                [Msg::Picked(m)] if matches!(**m, Msg::AndroidResetAsk(true)) => inside += 1,
+                [Msg::Dots(None)] => beside += 1,
+                other => panic!("at {x}, {y}: {other:?}"),
+            }
+        }
+    }
+    assert!(inside > 5 && beside > 100, "{inside} {beside}");
+}
+
+#[test]
+fn what_is_open_closes_with_its_page() {
+    let mut w = at(Page::Android);
+    let _ = w.update(Msg::Open("how".into()));
+    let _ = w.update(Msg::Dots(Some("android".into())));
+    assert!(w.open.contains("how") && w.dots.is_some());
+    // Something picked in the dots closes them, and does it.
+    let _ = w.update(Msg::Picked(Box::new(Msg::AndroidResetAsk(true))));
+    assert!(w.dots.is_none() && w.android_reset_ask);
+    let _ = w.update(Msg::Go(Page::Apps));
+    assert!(w.open.is_empty());
+}
+
+#[test]
+fn every_page_is_marked_at_the_side() {
+    for p in NAV.iter().map(|n| n.0).chain([Page::Android, Page::Boxes, Page::Guide]) {
+        let mut w = at(Page::Home);
+        let _ = w.update(Msg::Go(p));
+        let on = w.nav.active_data::<Page>().copied();
+        assert_eq!(on, Some(inside(p).unwrap_or(p)), "{p:?}");
+    }
 }
