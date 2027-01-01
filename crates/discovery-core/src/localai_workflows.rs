@@ -19,7 +19,7 @@ fn stopped(stop: &AtomicBool) -> Result<(), String> {
     if stop.load(Ordering::Relaxed) { Err("You stopped this answer.".into()) } else { Ok(()) }
 }
 
-fn supported(path: &Path) -> bool {
+pub(crate) fn supported(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(e.to_ascii_lowercase().as_str(), "txt" | "md" | "markdown" | "pdf" | "docx" | "odt" | "rtf")
     })
@@ -366,6 +366,48 @@ fn compare(a: &str, b: &str, from: u64, stop: &AtomicBool) -> Result<Value, Stri
     }))
 }
 
+/// Render a complete first page without a second model interpretation.
+pub(crate) fn complete_comparison_words(result: &Value) -> Option<String> {
+    if result.get("error").is_some() || !result["next_change"].is_null() {
+        return None;
+    }
+    let changes = result["changes"].as_array()?;
+    if result["changes_in_all"].as_u64()? != changes.len() as u64 || changes.len() > 12 {
+        return None;
+    }
+    // Display document text as text: escape any embedded Markdown marker.
+    let literal = |s: &str| {
+        let mut out = String::new();
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') { out.push('\\'); }
+            out.push(ch);
+        }
+        out
+    };
+    let before = literal(result["before"].as_str()?);
+    let after = literal(result["after"].as_str()?);
+    let mut out = format!("**Compared:** {before} → {after}\n\n{}\n", result["summary"].as_str()?);
+    for (i, c) in changes.iter().enumerate() {
+        if c["change"].as_u64()? != i as u64 + 1 { return None; }
+        let label = |side: &str, line: &str, key: &str| -> Option<String> {
+            Some(format!("{side} (line {}): {}\n\n", c[line].as_u64()?, literal(c[key].as_str()?)))
+        };
+        out.push_str(&format!("\n**Change {}**\n", i + 1));
+        match c["kind"].as_str()? {
+            "changed" => {
+                out.push_str(&label("Before", "line_before", "was")?);
+                out.push_str(&label("After", "line_after", "now")?);
+            }
+            "taken_out" => out.push_str(&label("Removed", "line_before", "was")?),
+            "put_in" => out.push_str(&label("Added", "line_after", "now")?),
+            _ => return None,
+        }
+        if out.len() > 16_000 { return None; }
+    }
+    out.push_str("\n*Only the words were compared, not pictures or layout. Long lines may be shown as excerpts.*");
+    Some(out)
+}
+
 /// A text as it is searched: small letters, one space between words however
 /// the lines run on, straight quotes. With each letter's line in the file.
 fn searched(text: &str) -> (String, Vec<(usize, usize)>) {
@@ -462,6 +504,21 @@ fn review(text: &str, checks: &Value, stop: &AtomicBool) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_comparison_words_keep_before_and_after_without_guessing() {
+        let stop = AtomicBool::new(false);
+        let mut result = compare("Rent: $1340\nNotice: 75 days", "Rent: $1415\nNotice: 90 days", 1, &stop).unwrap();
+        result["before"] = json!("old.txt");
+        result["after"] = json!("new.txt");
+        let words = complete_comparison_words(&result).unwrap();
+        assert!(words.contains("4 lines") && words.contains("Before (line 1): Rent: $1340") && words.contains("After (line 1): Rent: $1415") && words.contains("75 days") && words.contains("90 days"), "{words}");
+        result["next_change"] = json!(3);
+        assert!(complete_comparison_words(&result).is_none());
+        result["next_change"] = Value::Null;
+        result["changes"][0]["change"] = json!(2);
+        assert!(complete_comparison_words(&result).is_none());
+    }
 
     #[test]
     fn actual_tool_dispatch_reads_only_authorized_files_and_never_changes_them() {
