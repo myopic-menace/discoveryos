@@ -412,7 +412,7 @@ fn small_things_go_as_a_person_means_them() {
     // A row goes by its words, whatever button is inside it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Road Trip'], a => ({ title: a, detail: '0 songs', onclick: () => toast('Opened'), right: iconButton('edit', 'Edit ' + a, () => toast('Changing')) })) });\n".into());
-    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); });\n".into());
+    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); await t.tap('Edit Road Trip right now'); await t.see('Changing'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
     // Choices as { value, label }, picked by their words or their place.
@@ -432,6 +432,10 @@ fn small_things_go_as_a_person_means_them() {
             fs::write(Path::new(&d).join(format!("rows-{n}.png")), page::look(&html, size).unwrap().picture).unwrap();
         }
     }
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'food', draw: () => button('Add', () => 0) });\n".into());
+    f.insert("tests-01.js".into(), "test('weeks', async t => { const w = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']; for (const d of w) t.same(weekOf(d), w); t.check(weekOf().includes(today())); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Nothing appended is nothing on the screen.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw(el) { el.append(null, 'One'); el.append(undefined, [card('Two'), false]); } });\n".into());
     f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());

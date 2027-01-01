@@ -109,6 +109,7 @@
   const today = () => ymd(new Date()), addDays = (d, n) => { const x = asDate(d); x.setDate(x.getDate() + n); return ymd(x); }, daysBetween = (a, b) => Math.round((asDate(ymd(asDate(b))) - asDate(ymd(asDate(a)))) / 864e5);
   const niceDate = d => { const x = asDate(d); if (isNaN(x)) return ''; const n = daysBetween(today(), ymd(x)); return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(x.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
   const niceTime = d => asDate(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const weekOf = (day = today()) => { const from = addDays(day, -((new Date(day + 'T12:00:00').getDay() + 6) % 7)); return Array.from({ length: 7 }, (_, i) => addDays(from, i)); };
   const lastDays = n => Array.from({ length: n }, (_, i) => addDays(today(), i - n + 1));
   const mmss = s => { s = Math.max(0, Math.floor(s || 0)); const m = Math.floor(s / 60); return m >= 60 ? Math.floor(m / 60) + ':' + two(m % 60) + ':' + two(s % 60) : m + ':' + two(s % 60); };
 
@@ -225,5 +226,5 @@
     Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
   const menu = () => { const d = dialog(h('div', { class: 'in' }, h('h2', null, D.title), h('p', { class: 'soft' }, 'What you enter stays on this device.'), button('Save a copy of my entries', () => { d.close(); backup(); }, '', 'download'), button('Bring back a copy', () => { d.close(); restore(); }, '', 'upload'), buttons(button('Close', () => d.close(), 'quiet')))); };
-  Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
+  Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
 })();

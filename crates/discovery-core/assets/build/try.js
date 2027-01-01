@@ -30,6 +30,8 @@
       l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
       const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && words(e) !== words(l[0]) && has(words(e).toLowerCase(), w)) : [];
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
+      // "Delete this recipe", where the one button for it says only "Delete".
+      if (!l.length) { const s = all.filter(e => words(e) && w.startsWith(words(e).toLowerCase() + ' ') && !e.closest('#nav')); if (s.length === 1) l = s; }
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
     if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
