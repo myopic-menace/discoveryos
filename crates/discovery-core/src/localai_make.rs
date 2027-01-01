@@ -753,6 +753,15 @@ pub(crate) fn replace_one(text: &str, find: &str, put: &str) -> Result<String, S
             return Ok(format!("{}{}{}", &text[..a], put.trim_matches('\n'), &text[b..]));
         }
     }
+    // The same lines, with an empty line more or less between them.
+    if hits.is_empty() && want.len() > 1 {
+        let (full, want): (Vec<(usize, &str)>, Vec<&str>) = (at.iter().filter(|x| !x.1.trim().is_empty()).copied().collect(), want.iter().filter(|w| !w.is_empty()).copied().collect());
+        let at: Vec<usize> = (0..(full.len() + 1).saturating_sub(want.len())).filter(|i| want.iter().enumerate().all(|(k, w)| full[i + k].1.trim() == *w)).collect();
+        if let [i] = at[..] {
+            let (last_at, last) = full[i + want.len() - 1];
+            return Ok(format!("{}{}{}", &text[..full[i].0], put.trim_matches('\n'), &text[last_at + last.trim_end_matches(['\n', '\r']).len()..]));
+        }
+    }
     match hits[..] {
         [i] => {
             let (start, first) = at[i];
@@ -845,7 +854,19 @@ fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<
 }
 
 #[test]
+fn how_many_slides_somebody_wants() {
+    for (t, want) in [
+        ("Make a five-slide deck about our club", Some((5, false))), ("Make slides from this report for the meeting, six at most.", Some((6, true))), ("a presentation with at most 6 slides", Some((6, true))), ("Make me a slide deck, no more than eight slides", Some((8, true))),
+        ("a slideshow of up to 10 slides", Some((10, true))), ("slides about the garden, 6 slides or fewer", Some((6, true))), ("slides for a talk of 10 minutes at most", None), ("make slides about our 12 members", None), ("Make the last 3 slides shorter", None), ("make a deck with 4 slides", Some((4, false))),
+    ] {
+        assert_eq!(slides_said(t), want, "{t}");
+    }
+}
+
+#[test]
 fn changes_find_their_place() {
+    assert_eq!(replace_one("# A\n\n---\n\n# Goals\n- x\n", "---\n# Goals", "---\n\n# Help\n\n---\n\n# Goals").unwrap(), "# A\n\n---\n\n# Help\n\n---\n\n# Goals\n- x\n");
+    assert!(replace_one("a\n\nb\n\na\nb\n\na\n\nb", "a\n\n\nb", "c").is_err(), "twice");
     let t = "- **Garlic**: planted in autumn\n- Kale\nWe like garlic\u{2019}s smell.\n";
     assert_eq!(replace_one(t, "Garlic: planted in autumn", "Onions: planted in spring").unwrap(), "- Onions: planted in spring\n- Kale\nWe like garlic\u{2019}s smell.\n");
     assert!(replace_one(t, "We like garlic's smell.", "We don't.").unwrap().ends_with("We don't.\n"));
@@ -971,8 +992,9 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             if !crate::localai_tools::everything(ctx, false).iter().any(|t| t.name == "make_picture") {
                 m.problems.retain(|p| !p.contains("isn't in this chat"));
             }
-            if let Some(n) = slides_wanted(ctx).filter(|n| *n != deck.slides.len()) {
+            if let Some((n, most)) = slides_wanted(ctx).filter(|(n, most)| if *most { deck.slides.len() > *n } else { *n != deck.slides.len() }) {
                 m.problems.push(match deck.slides.len() {
+                    has if most => format!("{n} slides at most were asked for and this has {has}. Put two that belong together on one, or leave out the one that says least: call save_file again with the whole deck."),
                     // Small models send a deck slide by slide.
                     has if has * 2 < n => format!("{n} slides were asked for and this has only {has}. save_file writes the whole file each time: call it again with all {n} slides in one go, a line with only --- between them."),
                     has => format!("{n} slides were asked for and this has {has}. Put them right with edit_file, with --- between slides."),
@@ -992,7 +1014,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "xlsx" => {
-            put(target, &slides::xlsx(&slides::sheet_rows(content)))?;
+            put(target, &slides::workbook(content))?;
             keep = true;
         }
         "pdf" | "png" | "jpg" | "jpeg" => {
@@ -1074,7 +1096,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 }
                 Err(_) => {
                     let to = unique(&target.with_extension(if ext == "ods" { "xlsx" } else { "docx" }));
-                    let b = if ext == "ods" { slides::xlsx(&slides::sheet_rows(content)) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
+                    let b = if ext == "ods" { slides::workbook(content) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
                     put(&to, &b)?;
                     m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Change your apps), so it was saved as {} instead.", name_of(&to)));
                     m.path = to;
@@ -1184,13 +1206,28 @@ fn outside(html: &str) -> Vec<String> {
 }
 
 /// How many slides the person asked for: "7 slides", "a 10-slide deck".
-fn slides_wanted(ctx: &Ctx) -> Option<usize> {
+fn slides_wanted(ctx: &Ctx) -> Option<(usize, bool)> {
+    slides_said(&ctx.chat.msgs.iter().rev().find(|m| m.user)?.text)
+}
+
+/// How many slides somebody asks for, and whether that is the most there may
+/// be ("six at most").
+fn slides_said(text: &str) -> Option<(usize, bool)> {
     const SAID: [&str; 10] = ["three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-    let t = ctx.chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase().replace('-', " ");
+    let t = text.to_lowercase().replace('-', " ");
     let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
     // "Make slides 2 to 4 shorter" and "the last 3 slides" aren't that.
     let make = asked_for(&t) == Some(Kind::Slides) && w.iter().all(|x| !["last", "first", "other", "these", "those"].contains(x));
-    w.windows(2).find(|x| matches!(x[1], "slide" | "slides")).and_then(|x| x[0].parse().ok().or_else(|| SAID.iter().position(|w| *w == x[0]).map(|n| n + 3))).filter(|n| make && (3..=40).contains(n))
+    let number = |x: &str| x.parse().ok().or_else(|| SAID.iter().position(|w| *w == x).map(|n| n + 3)).filter(|n| (3..=40).contains(n));
+    let is = |x: Option<&&str>| x.is_some_and(|x| matches!(*x, "slide" | "slides"));
+    (0..w.len()).filter_map(|i| Some((i, number(w[i])?))).find_map(|(i, n)| {
+        let after = if is(w.get(i + 1)) { i + 2 } else { i + 1 };
+        let next = [w.get(after).copied().unwrap_or(""), w.get(after + 1).copied().unwrap_or("")];
+        let most = matches!(next, ["at", "most"] | ["or", "fewer" | "less"] | ["max" | "maximum" | "tops", _]) || i > 0 && matches!(w[i - 1], "max" | "maximum") || i > 1 && matches!([w[i - 2], w[i - 1]], ["at", "most"] | ["more", "than"] | ["up", "to"] | ["maximum", "of"]);
+        // "6 pages at most" is about something else.
+        let others = !is(w.get(i + 1)) && (!most || w.get(i + 1).is_some_and(|x| matches!(*x, "pages" | "minutes" | "words" | "points" | "people")));
+        (!others).then_some((n, most))
+    }).filter(|_| make)
 }
 
 /// Did the person ask for a single page?

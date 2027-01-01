@@ -2305,6 +2305,15 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     s
 }
 
+/// Is this only what a model says to itself before its next step? Every
+/// paragraph begins like that, and nothing in it is for the person to keep.
+fn only_the_way(text: &str) -> bool {
+    const SO: [&str; 22] = ["let me ", "let's ", "i need to ", "i'll ", "i will ", "i should ", "i have to ", "i'm going to ", "i am going to ", "now i ", "now let", "now, i", "next, i", "first, i", "first, let", "first i", "then i", "okay, ", "ok, ", "it looks like i ", "i see the ", "i made a mistake"];
+    let t = text.trim();
+    !t.is_empty() && t.len() < 700 && !t.contains(['|', '#', '`']) && !t.ends_with('?')
+        && t.split('\n').map(|p| p.trim().to_lowercase().replace('\u{2019}', "'")).filter(|p| !p.is_empty()).all(|p| SO.iter().any(|s| p.starts_with(s)))
+}
+
 /// Does the clock matter to this question? Then it carries the time it was
 /// asked, the same each time the chat is read.
 fn about_time(text: &str) -> bool {
@@ -3525,7 +3534,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool()) && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).filter(|n| tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
                     // The whole changed file is in the answer: put it in the file.
@@ -3538,7 +3547,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 } else if !told_undone {
                     told_undone = true;
                     emit(Event::TakeBack(text.clone()));
-                    match (n, change_it_now(&req.chat)) {
+                    match (n, change_it_now(&req.chat, tl.iter().any(|t| t.name == "edit_file"))) {
                         // With its own "Done, I've added it" before it, the
                         // model only says so again.
                         (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
@@ -3588,7 +3597,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::Text(if file_failed { "\n\n*The file wasn't changed: the model's change didn't fit it. Ask again, or pick a bigger model for files.*" } else { "\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*" }.into()));
             return Ok(());
         }
-        wrote |= !text.trim().is_empty();
+        // What it says to itself on the way to the next step ("I need to fix
+        // the edit. Let me...") isn't part of the answer.
+        let aside = !calls.is_empty() && !no_tools && !stop.load(Ordering::Relaxed) && only_the_way(&text);
+        if aside {
+            emit(Event::TakeBack(text.clone()));
+            emit(Event::Thinking(format!("\n{}\n", text.trim())));
+        }
+        wrote |= !aside && !text.trim().is_empty();
         // Small models sometimes stop without a word, or with a tool call too
         // garbled to read: asked once more, that nearly always comes right.
         if calls.is_empty() && !wrote && !made_file && !cut && !silent && !req.carry_on && !stop.load(Ordering::Relaxed) {
@@ -3628,7 +3644,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             for c in &calls {
                 msgs.push(json!({ "role": "tool", "tool_name": c["function"]["name"], "content": ASKED_ALREADY }));
             }
-            if !text.is_empty() {
+            if !aside && !text.is_empty() {
                 emit(Event::Text("\n\n".into()));
             }
             continue;
@@ -3660,7 +3676,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if let Some(png) = look.filter(|_| m.vision).and_then(|p| fs::read(p).ok()) {
             msgs.push(json!({ "role": "user", "content": LOOK, "images": [base64(&png)] }));
         }
-        if !text.is_empty() {
+        if !aside && !text.is_empty() {
             emit(Event::Text("\n\n".into()));
         }
     }
@@ -4036,10 +4052,14 @@ fn a_change_written_into_the_answer_is_found() {
 
 /// The change asked for once more, with the file's name and its text, so
 /// that the next thing the model writes is the call.
-fn change_it_now(chat: &Chat) -> Option<String> {
+/// Without edit_file (`edit`), for a Word or Excel file dropped in: written anew.
+fn change_it_now(chat: &Chat, edit: bool) -> Option<String> {
     let f = newest_to_change(chat)?;
     let name = Path::new(&f).file_name()?.to_string_lossy().into_owned();
     let now = small_made_file(Path::new(&f), 0).filter(|t| t.len() < 6000).map(|t| format!(" Its text now:\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
+    if !edit {
+        return Some(format!("(From the app, not the person.) There is no changed file yet: the person has only {name} as it was. Call save_file now, with name \"{name}\" and the whole content: everything that is in it, with what the person asked for changed or added. Answer after it has run."));
+    }
     Some(format!("(From the app, not the person.) {name} hasn't been changed yet. Only edit_file changes it; saying so in an answer doesn't.{now} Call edit_file now, with name \"{name}\" and the changes the person asked for, a total or anything else that goes with them too. Answer after it has run."))
 }
 
@@ -5876,6 +5896,13 @@ mod tests {
         assert_eq!((text.as_str(), end), ("Yes, both are 42.", None));
         assert!(seen[2]["tools"].is_array() && seen[3]["tools"].is_null());
         assert!(seen[3]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("exactly this before"));
+        // What it says to itself on the way isn't the answer, a finding is.
+        let way = |t: &str| json!({ "content": t, "tool_calls": sum("6*7")["tool_calls"] });
+        let (text, _, seen) = with_answers("way", vec![way("I need to work that out first.\n\nLet me use the calculator:"), yes.clone()]);
+        assert_eq!(text, "Yes, both are 42.");
+        assert!(seen[1]["messages"].to_string().contains("work that out first"));
+        let (text, _, _) = with_answers("way2", vec![way("Six sevens are easy. Let me check."), yes.clone()]);
+        assert_eq!(text, "Six sevens are easy. Let me check.\n\nYes, both are 42.");
         // It won't stop even then.
         let (_, end, seen) = with_answers("never", vec![sum("6*7")]);
         assert_eq!((end.as_deref(), seen.len()), (Some(TOO_MANY_ROUNDS), 4));
@@ -6214,7 +6241,7 @@ mod tests {
         assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
         assert_eq!(not_done(said, &mail, &[], true), None);
         let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
-        assert!(change_it_now(&bills).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail).is_none());
+        assert!(change_it_now(&bills, true).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail, true).is_none());
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));

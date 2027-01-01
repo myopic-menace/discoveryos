@@ -36,13 +36,13 @@ pub const STEP: &str = "fix";
 /// Where a problem can be, and the words people use for it.
 const AREAS: [(&str, &[&str]); 15] = [
     ("sound", &["sound", "audio", "speaker", "headphone", "headset", "earbud", "volume", "hear", "music"]),
-    ("microphone", &["microphone", "mic", "hear me", "dictation"]),
-    ("internet", &["internet", "wifi", "wi-fi", "network", "online", "offline", "website", "web page", "ethernet", "vpn", "connection", "hotspot"]),
+    ("microphone", &["microphone", "mic", "hear me", "dictation", "on calls", "in calls", "on a call"]),
+    ("internet", &["internet", "wifi", "wi-fi", "network", "online", "offline", "website", "web page", "ethernet", "vpn", "connection", "hotspot", "download", "downloads", "downloading"]),
     ("bluetooth", &["bluetooth", "earbud", "airpods", "pair", "wireless headphone"]),
-    ("printer", &["printer", "print", "printing"]),
+    ("printer", &["printer", "print", "prints", "printing"]),
     ("screen", &["screen", "monitor", "display", "brightness", "flicker", "hdmi", "displayport"]),
     ("battery", &["battery", "charge", "charging", "charger", "sleep", "wake", "suspend", "power"]),
-    ("slow", &["slow", "slowly", "sluggish", "lag", "laggy", "freeze", "freezing", "frozen", "froze", "hang", "stutter", "memory", "hot", "fan", "overheating"]),
+    ("slow", &["slow", "slowly", "sluggish", "lag", "laggy", "freeze", "freezing", "frozen", "froze", "hang", "stutter", "choppy", "ages", "forever", "memory", "hot", "fan", "overheating"]),
     ("space", &["space", "storage", "drive", "disk", "full"]),
     ("apps", &["app", "program", "crash", "browser", "firefox", "brave", "chrome", "closes", "quits", "store", "flatpak"]),
     ("games", &["game", "steam", "proton"]),
@@ -85,17 +85,19 @@ pub fn troubled(text: &str) -> bool {
     let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     // Other things that break, and work on words or code.
-    if has(&[" code", "script", "python", "function", "sentence", "essay", "spelling", "grammar", " letter", "paragraph", " car ", " bike", "fridge", "washer", "dishwasher", "toilet", "faucet", "oven", "my phone", "iphone", "my tv", "recipe"]) {
+    if has(&[" code", "script", "python", "function", "sentence", "essay", "spelling", "grammar", " letter ", "cover letter", "my letter", "paragraph", " car ", " bike", "fridge", "washer", "dishwasher", "toilet", "faucet", "oven", "my phone", "iphone", "my tv", "recipe", " story", " poem", " a song ", " lyrics", "kitchen"]) {
         return false;
     }
     let computer = has(&["my computer", "this computer", "the computer", "my laptop", "this laptop", "the laptop", " my pc", " this pc", "my machine"]);
     let trouble = has(&[
         "not working", "n't work", "not work", "stopped working", "won't", "wont ", " no sound", " no audio", " no internet", " no wifi", " no wi-fi", "can't hear", "cannot hear", "can't connect", "cannot connect", "won't connect", "not connect", "can't print", "can't get online", "disconnect", "dropping", "keeps ", "broken", "crash", "freez", "frozen", "froze", " stuck", "slow", "lagg", " lag ", "sluggish", "problem with", "trouble with", "issue with", "wrong with", "something's wrong", "something is wrong", "acting up", "acting weird", "drain", "overheat", "too hot", "runs hot", "flicker", "black screen", "not charging", "n't charg", "out of space", "is full", "almost full", "too quiet", "is muted", "find my printer", "fan is loud", "fans are loud", "doesn't show", "not showing", "is wrong",
-    ]);
+        // As it is said without the word for it.
+        "no space", "space left", "taking up", "takes up", "wrong way", "wrong letters", " dies ", " by itself", " itself off", " offline", " anymore", "nothing prints", "too quiet", "really quiet", "so quiet", "very quiet", "far away", " hour off", " hours off", "minutes off", "so loud", "too loud", "really loud", "choppy", "failed", "n't detected", "not detected", "n't recogni", "not recogni", "sound awful", "sounds awful", "sound terrible", "sounds terrible", "crackl", "distort", "robotic", "gets hot", "so hot", "really hot", "very hot", "stutter", " is down", "can't get on", "can't log", "can't sign in", "takes forever", "takes ages", "takes so long", "weird noise", "strange noise", "stays black", "goes black", " virus", "doesn't find", "does not find", " error",
+    ]) || areas_in(text).contains(&"screen") && has(&[" dim"]);
     let mend = has(&["fix ", "repair ", "troubleshoot", "diagnose", "figure out why"]);
     let about = areas_in(text);
     // "How slow is a snail?" names nothing of the computer's.
-    let part = about.iter().any(|a| *a != "slow") || !about.is_empty() && has(&["everything", "it keeps"]);
+    let part = about.iter().any(|a| *a != "slow") || !about.is_empty() && has(&["everything", "it keeps", " my fan", "videos ", "video is "]);
     computer && (trouble || mend || has(&["check my computer", "check this computer", "what's wrong", "is anything wrong"])) || part && (trouble || mend)
 }
 
@@ -1288,6 +1290,12 @@ mod tests {
     fn a_problem_is_heard_and_other_talk_is_not() {
         for t in ["My sound isn\u{2019}t working", "there's no sound", "the wifi keeps dropping", "my computer is so slow", "Fix my computer", "Brave won't open, it keeps crashing", "I can't print", "my laptop won't wake from sleep", "bluetooth headphones won't connect", "what's wrong with my computer?", "the screen flickers", "games are really slow", "my mouse is not working", "people can't hear me on calls", "the battery drains fast"] {
             assert!(troubled(t), "{t}");
+        }
+        // As people put it, without the word for the trouble.
+        let missed: Vec<&str> = ["It says there's no space left when I save things. What's taking up the room?", "My disk is almost full", "My screen is really dim", "my wifi keeps asking for the password", "the mouse scrolls the wrong way", "My laptop battery dies in two hours", "Firefox closes by itself", "the printer says it is offline", "Nothing prints anymore", "my microphone is really quiet", "People say I sound far away on calls", "the clock on my computer is an hour off", "Downloads are super slow", "Why is my fan so loud?", "Videos are choppy", "The update failed", "My external drive doesn't show up", "my second monitor isn't detected", "My headphones sound awful since this morning", "I have no sound", "my computer turns itself off", "my laptop gets really hot", "Steam games stutter", "The internet is down", "I can't get on the wifi", "Chrome takes forever to open", "my keyboard types the wrong letters", "my computer takes ages to start up", "My computer makes a weird noise", "the screen stays black after sleep", "I think my computer has a virus", "Bluetooth doesn't find my headphones", "My internet feels slow today. Can you see what's wrong?", "there is an error when I print"].into_iter().filter(|t| !troubled(t)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+        for t in ["how much space is there on Mars", "write a story where the internet is down", "my printer is a Canon, which ink does it take?", "how do I screen print a shirt", "sleep better at night", "what does a hot drive mean in golf", "The mouse in my kitchen is dim witted", "a song about a slow train", "sum up this update from my boss", "how fast does a cheetah run", "the play closes in June", "my battery of tests at the doctor", "what is taking up my time"] {
+            assert!(!troubled(t), "{t}");
         }
         for t in ["how does sound travel?", "fix my writing", "write a story about a broken computer in a script", "why is my python script so slow", "my car won't start, the battery is dead", "What is the capital of France?", "make a spreadsheet for my music", "Open the settings and turn on dark mode", "how do I fix a leaking faucet", "play some music", "how slow is a snail"] {
             assert!(!troubled(t), "{t}");
