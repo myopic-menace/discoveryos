@@ -1326,12 +1326,41 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
             one.path = one.subject.split_whitespace().skip_while(|w| ["when", "the", "a", "person", "user", "asks", "for", "ask", "i"].contains(&w.to_lowercase().as_str())).take(6).collect::<Vec<_>>().join(" ").if_empty(&one.subject);
         }
     }
+    // "2026-04 plumber.pdf" came out as "2026-04-plumber.pdf": a name they
+    // put between quotes is spelled their way.
+    let there = |f: &str| crate::ai::meant(ctx.home, f).exists();
+    for s in &mut p.steps {
+        match s.action.as_str() {
+            "move" if !there(&s.to) => s.to = spelled(&s.to, asked),
+            "write_file" | "make_folder" if !there(&s.path) => s.path = spelled(&s.path, asked),
+            _ => {}
+        }
+    }
     if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
         if one.action == "save_skill" && !one.text.contains(said) {
             one.text = format!("{}\n\nThe person's own words, which count over the steps above: {said}", one.text.trim_end());
         }
     }
     p
+}
+
+/// A path whose last part is a name the person wrote between quotes, but for
+/// its spaces, hyphens and capitals: with the name as they wrote it.
+fn spelled(path: &str, asked: &str) -> String {
+    let bare = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (folder, name) = path.rsplit_once('/').map_or(("", path), |(f, n)| (f, n));
+    let same: String = asked.chars().map(|c| if matches!(c, '\u{201c}' | '\u{201d}' | '`') { '"' } else { c }).collect();
+    for said in same.split('"').skip(1).step_by(2).map(str::trim) {
+        if said.is_empty() || said.len() > 200 || said.contains(['/', '\n']) || said.starts_with('.') {
+            continue;
+        }
+        let end = name.rsplit_once('.').map(|(_, e)| format!(".{e}")).filter(|e| !said.to_lowercase().ends_with(&e.to_lowercase())).unwrap_or_default();
+        let full = format!("{said}{end}");
+        if bare(&full) == bare(name) && !bare(name).is_empty() {
+            return if folder.is_empty() && !path.starts_with('/') { full } else { format!("{folder}/{full}") };
+        }
+    }
+    path.to_string()
 }
 
 /// "Take the stove off my packing list", "add it to my notes": about
@@ -3738,6 +3767,20 @@ mod tests {
             let step = crate::localai_actions::Step { action: "save_skill".into(), path: path.into(), subject: subject.into(), text: "1. x".into(), ..Default::default() };
             let p = keep_their_words(&ctx, crate::localai_actions::Plan { steps: vec![step], ..Default::default() });
             assert_eq!(p.steps[0].path, name);
+        }
+    }
+
+    #[test]
+    fn a_quoted_name_is_spelled_their_way() {
+        for (path, said, out) in [
+            ("Documents/Invoices/2026-04-plumber.pdf", "Rename the April invoice to \"2026-04 plumber.pdf\".", "Documents/Invoices/2026-04 plumber.pdf"),
+            ("/home/sam/our_trip.txt", "call it \u{201c}Our trip\u{201d}", "/home/sam/Our trip.txt"),
+            ("our-trip", "make a folder \"Our trip\"", "Our trip"),
+            ("Documents/other.pdf", "rename it to \"2026-04 plumber.pdf\"", "Documents/other.pdf"),
+            ("Documents/a.pdf", "rename it to a", "Documents/a.pdf"),
+            ("Documents/.pdf", "\"\" and \"", "Documents/.pdf"),
+        ] {
+            assert_eq!(spelled(path, said), out);
         }
     }
 
