@@ -405,6 +405,8 @@ pub enum Msg {
     Engine(Event),
     /// Show words that came in since the answer was last drawn (see `REDRAW_EVERY`).
     ShowNewText,
+    /// The person may still be reading: the model stays in memory (see `stay_ready`).
+    StayReady,
     ChatScrolled(f32, f32),
     JumpLatest,
     Retry,
@@ -1079,6 +1081,10 @@ pub struct App {
     on: OnlineForm,
     /// What was last read ahead for a question being typed, when, and its stop.
     ready: Option<(String, std::time::Instant, Arc<AtomicBool>)>,
+    /// The model of this computer that answered last, and when it was last needed.
+    in_use: Option<(String, std::time::Instant)>,
+    /// A reminder to keep it ready is on its way (`Msg::StayReady`).
+    stay_due: bool,
     /// The model for one question only ("Ask another model").
     once: Option<String>,
     index_looking: bool,
@@ -1256,6 +1262,8 @@ impl App {
             on: OnlineForm::default(),
             once: None,
             ready: None,
+            in_use: None,
+            stay_due: false,
         };
         if damaged {
             a.notice = Some(if ai::save_prefs(&a.home, &a.prefs).is_ok() {
@@ -1324,6 +1332,9 @@ impl App {
         if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             let h = a.home.clone();
             std::thread::spawn(move || addons::mend_kits(&h));
+            // So the first words typed don't wait for the list of apps.
+            let h = a.home.clone();
+            std::thread::spawn(move || discovery_core::localai_apps::apps(&h));
         }
         a.first_icon();
         a.today = td::load(&a.home);
@@ -1835,7 +1846,9 @@ impl App {
             self.model().is_some_and(|m| !m.online || !self.prefs.offline)
         };
         if !available {
-            self.notice = Some(if self.loaded && self.models.is_empty() && self.place.missing.is_none() {
+            self.notice = Some(if self.waiting_for_models() && self.place.missing.is_none() && !cfg!(test) && !ai::ollama_up() {
+                "Local AI is still starting. Send this again in a moment; what you typed stays here.".into()
+            } else if self.loaded && self.models.is_empty() && self.place.missing.is_none() {
                 "There's no model on this computer yet. Get one in Settings \u{203a} Models; what you typed stays here.".into()
             } else if self.prefs.offline || self.auto() {
                 "Choose a model on this computer in Settings › Models before sending.".into()
@@ -1896,6 +1909,9 @@ impl App {
         self.status.clear();
         self.follow_reply = true;
         self.asked_at = Some(std::time::Instant::now());
+        if !model.online {
+            self.in_use = Some((model.id.clone(), std::time::Instant::now()));
+        }
         // Editing can replace a question and discard its entire suffix.
         let unchanged = self.chat.msgs.len().saturating_sub(if carry_on { 1 } else { 2 });
         self.md.truncate(unchanged);
@@ -1964,9 +1980,7 @@ impl App {
         }
         // Auto can't tell a quick question from a hard one by its first words,
         // and loading the wrong model first would only slow things down.
-        if self.auto() && !spoken && typed.split_whitespace().count() < 5 && !ai::looks_hard(typed, self.chat.effort) {
-            return;
-        }
+        let unclear = self.auto() && !spoken && typed.split_whitespace().count() < 5 && !ai::looks_hard(typed, self.chat.effort);
         let mut chat = self.chat.clone();
         chat.spoken = spoken;
         chat.msgs.push(Turn { attachments: self.pending.clone(), ..Turn::ask(typed) });
@@ -1977,6 +1991,10 @@ impl App {
             if let Some(r) = self.ready.take() {
                 r.2.store(true, Ordering::Relaxed);
             }
+            return;
+        }
+        // In a chat that stays with its model either way, it can.
+        if unclear && !self.either_way(&chat, &model) {
             return;
         }
         let key = ai::warm_key(&self.home, &chat, &model);
@@ -1992,6 +2010,56 @@ impl App {
             let home = self.home.clone();
             std::thread::spawn(move || ai::warm(&home, &chat, &model, &stop));
         }
+    }
+
+    /// A long chat is summed up while its answer is read, so the next
+    /// question doesn't wait for that. Only in the window in use: a game gets
+    /// the whole computer.
+    fn sum_up_ahead(&mut self) {
+        if !self.focused || self.computer_running || self.chat.learning || self.chat.lesson.is_some() {
+            return;
+        }
+        let mut chat = self.chat.clone();
+        self.keep_offline(&mut chat);
+        let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        if let Some((_, _, stop)) = &self.ready {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // Under no question's name: the first word typed gets ready as ever.
+        let stop = Arc::new(AtomicBool::new(false));
+        self.ready = Some((String::new(), std::time::Instant::now(), stop.clone()));
+        if !cfg!(test) {
+            let home = self.home.clone();
+            std::thread::spawn(move || ai::sum_up_ahead(&home, &chat, &model, &stop));
+        }
+    }
+
+    /// Would Auto pick this model too if the question turned out a hard one?
+    fn either_way(&self, chat: &Chat, model: &Model) -> bool {
+        let hard = Chat { effort: 2, ..chat.clone() };
+        self.model_for(&hard).is_some_and(|m| m.id == model.id)
+    }
+
+    /// While the person reads an answer or thinks about the next question, the
+    /// model stays in memory: Ollama takes it out after five minutes, and the
+    /// next question then waits for all of it again. Only while this window is
+    /// the one in use, so a game or another program gets the memory soon
+    /// after, and for half an hour at most.
+    fn stay_ready(&mut self) -> Task<Msg> {
+        let Some((id, at)) = &self.in_use else { return Task::none() };
+        if at.elapsed() >= STAY_READY {
+            return Task::none();
+        }
+        // Once another model is picked, the old one can go.
+        let same = self.model_for(&self.chat).is_none_or(|m| m.id == *id);
+        if same && at.elapsed().as_secs() >= 45 && !self.answering() && !cfg!(test) {
+            let id = id.clone();
+            std::thread::spawn(move || ai::keep_ready(&id));
+        }
+        if std::mem::replace(&mut self.stay_due, true) {
+            return Task::none();
+        }
+        later(STAY_EVERY, Msg::StayReady)
     }
 
     /// What started wasn't someone talking over it: go back to what it was doing.
@@ -2531,6 +2599,10 @@ impl App {
                 if !self.chat.msgs.is_empty() {
                     self.save();
                 }
+                // The one just picked is loaded right away, not at the first words.
+                if !self.auto() {
+                    self.get_ready("", false);
+                }
             }
             Msg::ConfirmOnline(chat, id) => {
                 if self.popup != Popup::ConfirmOnline || self.chat.id != chat || self.prefs.offline
@@ -2832,7 +2904,13 @@ impl App {
                             return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
                         }
                         let look = self.models_gone(failed && !stopped);
-                        return Task::batch([back, look, self.follow_end()]);
+                        if let Some(u) = &mut self.in_use {
+                            u.1 = std::time::Instant::now();
+                        }
+                        if !failed && !stopped {
+                            self.sum_up_ahead();
+                        }
+                        return Task::batch([back, look, self.follow_end(), self.stay_ready()]);
                     }
                 }
             }
@@ -2866,6 +2944,12 @@ impl App {
             Msg::ShowNewText => {
                 if self.undrawn && self.busy.is_some() {
                     return self.draw_new_text();
+                }
+            }
+            Msg::StayReady => {
+                self.stay_due = false;
+                if self.focused && !self.away {
+                    return self.stay_ready();
                 }
             }
             Msg::Retry => {
@@ -4007,10 +4091,12 @@ impl App {
                 if f && self.busy.is_none() {
                     self.take_in_jobs();
                 }
+                let stay = if f { self.stay_ready() } else { Task::none() };
                 // Typed right away, also when the window comes back with a card.
                 if f && std::mem::take(&mut self.just_opened) && self.typing() {
-                    return keyboard_in(ASK);
+                    return Task::batch([stay, keyboard_in(ASK)]);
                 }
+                return stay;
             }
             // A job began or ended in the background (5.151): its chat turns
             // up in the list, and its answer in the chat when that is open.
@@ -5963,6 +6049,11 @@ const KEEP_EVERY: u64 = 20;
 /// Loading a very big model from a slow drive and reading a long chat on a
 /// slow computer take minutes without a word. Nothing takes this long.
 const GONE_QUIET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How long after the last answer a model is kept in memory for the next
+/// question, and how often that is said (milliseconds; Ollama's own limit is
+/// five minutes).
+const STAY_READY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const STAY_EVERY: u64 = 4 * 60 * 1000;
 /// How often it is looked at again whether a download may keep the computer awake.
 const AWAKE_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 

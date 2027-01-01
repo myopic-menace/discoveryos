@@ -9,7 +9,9 @@
         "Local AI has quieter screens. Tools, schedules, mail and made files take one line each, with the rest in the three dots",
         "Ground Control is quieter too. Settings, fixes and permissions open from one line, and there are nine pages at the side instead of twelve",
         "Forge builds on after a stop, a power cut or a restart of Ollama. \"Looks good to me\" starts a build, and a change asked for right after an app is done changes that app",
-        "Answers that come in at the same moment no longer get mixed up or lost, on your phone too"
+        "Answers that come in at the same moment no longer get mixed up or lost, on your phone too",
+        "A long answer carries on after the engine stops, and a model's download carries on after a power cut. Long chats no longer wait minutes for their notes",
+        "Changing a reminder or a job you just set changes that one. Tables and bank statements add up right, and it can say what fills your drive"
       ]
     },
     {
