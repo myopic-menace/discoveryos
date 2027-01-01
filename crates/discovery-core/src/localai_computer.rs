@@ -2285,6 +2285,18 @@ pub struct Rules {
     pub every_step: bool,
 }
 
+/// How long an app may take from the first change on the screen to its window.
+const SLOW_APP: u128 = 10_000;
+
+/// Is the window of what was just opened in front? Where the desktop doesn't
+/// tell, the picture alone counts.
+fn window_up(desk: &dyn Desk, step: &Step) -> bool {
+    let Some(all) = desk.windows() else { return true };
+    let page = step.app.contains("://");
+    let app = desk.app_called(&step.app);
+    all.iter().any(|w| w.front && if page { w.web } else { app.as_ref() == Some(&w.app) })
+}
+
 /// Look again until the screen has come to rest after a step: an app takes a
 /// moment to open or to answer. After opening something, wait for a change
 /// first (a Flatpak can take several seconds).
@@ -2296,6 +2308,9 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     let pause = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 250 });
     let began = std::time::Instant::now();
     let mut changed_at = None;
+    // Something else can change first, such as a picture in the dock: it went
+    // on without the app's window, and opened the app once more.
+    let mut up = step.action != "open" || window_up(desk, step);
     let spent = |t: &std::time::Instant| if cfg!(test) { u128::MAX } else { t.elapsed().as_millis() };
     while !stopped(stop) {
         if changed_at.is_none() && !seen.as_ref().is_some_and(|n| same_screen(old, n)) {
@@ -2303,7 +2318,7 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         }
         match &changed_at {
             None if spent(&began) > change => break,
-            Some(t) if spent(t) > rest => break,
+            Some(t) if spent(t) > rest && (up || spent(t) > SLOW_APP) => break,
             _ => {}
         }
         std::thread::sleep(pause);
@@ -2311,7 +2326,8 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
         let now = glance(&next.png);
         let quiet = matches!((&seen, &now), (Some(a), Some(b)) if same_screen(a, b));
         (shot, seen) = (next, now);
-        if quiet && changed_at.is_some() {
+        up = up || window_up(desk, step);
+        if quiet && changed_at.is_some() && up {
             break;
         }
     }
