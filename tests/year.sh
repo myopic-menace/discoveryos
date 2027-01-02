@@ -10,7 +10,7 @@ T="$(mktemp -d /tmp/discovery-year.XXXXXX)"
 ok()   { printf '  ok   %s\n' "$1"; }
 fail() { printf '  FAIL %s\n' "$1"; exit 1; }
 check() { if eval "$2"; then ok "$1"; else fail "$1   [$2]"; fi; }
-shut() { umount "$T/top" 2>/dev/null || true; rm -rf "$T/top" "$T/disk.img" "$T/esp" "$T/state" "$T/log" "$T/run"; }
+shut() { umount "$T/top" 2>/dev/null || true; rm -rf "$T/top" "$T/disk.img" "$T/esp" "$T/state" "$T/log" "${T:?}/run"; }
 trap 'shut; rm -rf "$T"' EXIT
 V1=20260104.090000
 

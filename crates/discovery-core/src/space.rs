@@ -169,7 +169,7 @@ fn empty_folder(p: &Path) -> (u64, usize) {
 /// hold small files whole). A drive that was once full has every piece dealt
 /// out to contents, and stays so after much is deleted: each piece is half
 /// empty, none is free for the lists, and saving a small file fails with "no
-/// space left" while half the drive is free (5.187; tests/year.sh).
+/// space left" while half the drive is free (5.188; tests/year.sh).
 #[derive(Debug, PartialEq, Clone, Copy, Default)]
 pub struct Pieces {
     pub total: u64,

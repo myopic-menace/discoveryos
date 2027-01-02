@@ -4162,7 +4162,7 @@ fn notify(l: &Layout) -> Result<u8> {
                 let ready = Day::from_unix(util::now_unix()).minus(deploy::DELAY_DAYS);
                 let week = ready.to_days().div_euclid(7);
                 if ready.to_days() - pin.to_days() >= 14 {
-                    // 5.187: the usual reason on an older computer is room, not the internet.
+                    // 5.188: the usual reason on an older computer is room, not the internet.
                     let no_room = util::avail_and_total(Path::new("/")).is_some_and(|(free, _)| free < health::UPDATE_ROOM);
                     note_once(
                         &format!("update-week-{week}"),

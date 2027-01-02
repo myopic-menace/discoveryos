@@ -1241,7 +1241,7 @@ fn make_room(l: &Layout) -> Result<()> {
     if !fewer_versions(l, need_esp, &|| util::free_bytes(&esp))? {
         bail!("The startup partition has no room for another version. Nothing was changed. Another system's files there take it, or versions kept for good: 'sudo discovery unpin' lets go of one.");
     }
-    // The drive itself (5.187): a year of versions and downloads can be
+    // The drive itself (5.188): a year of versions and downloads can be
     // 30 GB. Until then a small drive that had filled up got no more
     // updates, with all of that still on it.
     let need = crate::health::UPDATE_ROOM;

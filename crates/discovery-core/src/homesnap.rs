@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const KEEP_HOURLY: i64 = 12 * 3600;
 const KEEP_DAILY_DAYS: i64 = 7;
 /// Older copies make room when less than this much of the drive is free, and
-/// never because of more than MIN_FREE_MOST: until 5.187 it was the fraction
+/// never because of more than MIN_FREE_MOST: until 5.188 it was the fraction
 /// alone, and a 2 TB drive lost its file history with 160 GB still free.
 const MIN_FREE_FRACTION: f64 = 0.08;
 const MIN_FREE_MOST: u64 = 16 << 30;
@@ -168,7 +168,7 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
             if room(measured(&home)) == Room::Short {
                 // The newest copy stays for a while: a full drive must not
                 // take the last way back to an earlier file with it. But not
-                // for good (5.187): it holds on to everything deleted since,
+                // for good (5.188): it holds on to everything deleted since,
                 // so the drive stayed full however much was deleted, and no
                 // new copy was ever taken.
                 let Some((t, newest)) = list(l).pop() else { return Ok(None) };
