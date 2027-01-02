@@ -2654,13 +2654,16 @@ fn moved(files: &[String]) -> Option<String> {
     let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| f.ends_with(GONE));
     let ([gone], [new]) = (gone.as_slice(), new.as_slice()) else { return None };
     let (gone, new) = (path(gone)?, path(new)?);
-    let ((from, old), (to, now)) = (gone.rsplit_once('/')?, new.rsplit_once('/')?);
+    let parts = |p: &str| p.rsplit_once('/').map_or(("Home".to_string(), p.to_string()), |(d, n)| (d.to_string(), n.to_string()));
+    let ((from, old), (to, now)) = (parts(&gone), parts(&new));
     let what = match (from == to, old == now) {
         (false, true) => format!("\u{201c}{old}\u{201d} was moved: it is in {to} now and no longer in {from}"),
         (true, false) => format!("In {to}, \u{201c}{old}\u{201d} is called \u{201c}{now}\u{201d} now"),
         _ => return None,
     };
-    Some(format!("{what}. If that is all the job asked for, your next step is done.\n"))
+    // The home folder is where a paste lands that went wrong.
+    let next = if to == "Home" && from != to { "If it belongs in another folder, move it on" } else { "If that is all the job asked for, your next step is done" };
+    Some(format!("{what}. {next}.\n"))
 }
 
 /// The folder a window of Files shows, from its title.
@@ -2674,11 +2677,13 @@ const NOT_THERE: &str = "Nothing was pasted yet, the folder that is open is ";
 /// be right ("put it where my invoices are"), and then it does it again.
 fn wrong_folder(s: &Session, x: &Step, w: Option<&Win>) -> Option<String> {
     let w = w.filter(|w| in_files(&w.app) && in_files(&x.app))?;
-    if x.action != "key" || key_codes(&x.keys).as_deref() != Some(&[29, 47]) || s.done.iter().any(|d| d.contains(NOT_THERE)) {
-        return None;
-    }
     let folder = folder_of(w);
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    // "Move it to Pictures" is plain: there it isn't done on a second word.
+    let plain = ["to", "into"].iter().any(|to| ["documents", "downloads", "pictures", "music", "videos"].iter().any(|f| [" ", " my ", " the "].iter().any(|m| contains_word(&asked, &format!("{to}{m}{f}")))));
+    if x.action != "key" || key_codes(&x.keys).as_deref() != Some(&[29, 47]) || s.done.iter().filter(|d| d.contains(NOT_THERE)).count() > plain as usize {
+        return None;
+    }
     (!folder.is_empty() && !contains_word(&asked, &folder.to_lowercase())).then(|| format!("{NOT_THERE}{}. If it belongs in another folder, double_click that folder first. If this is the right one, press ctrl+v again", clip(&folder, 80)))
 }
 
@@ -2891,7 +2896,10 @@ fn opens_in_files(s: &Step) -> bool {
     let into = a_folder(s) && !["select", "choose", "rename", "delete", "remove", "trash", "copy", "cut", "compress", "properties", "move the", "right"].iter().any(|w| contains_word(&why, w));
     s.action == "click" && held(s).is_none() && (in_files(&s.app) || s.app == FILE_DIALOG)
         && (into || ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w)))
-        && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+        && !["menu", "button", "icon", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+        // It says sidebar of folders in the list too, and two clicks on one
+        // that is in the sidebar open it just as well.
+        && (into || !["sidebar", "side bar"].iter().any(|w| contains_word(&t, w)))
 }
 
 /// "Click the Settings icon in the dock": the app is what is meant, and its
@@ -5646,16 +5654,17 @@ mod tests {
         assert_eq!(told, [false, false, false, true, false], "{}", eyes.1[3]);
         // In a folder nobody named it isn't pasted, until it says so again.
         let paste = r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#;
-        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder","x":200,"y":500,"undoable":true}"#, paste, paste], vec![]);
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder in sidebar","x":200,"y":500,"undoable":true}"#, paste, paste, paste], vec![]);
         let mut s = Session { task: "move holiday.jpg from Downloads to Pictures".into(), opened: vec!["Files".into()], ..Default::default() };
         run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].starts_with("Press Ctrl + V"), "{:?}", s.done);
+        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].contains(NOT_THERE) && s.done[5].starts_with("Press Ctrl + V"), "{:?}", s.done);
         let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
         let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
         assert!(f(&["\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().starts_with("\u{201c}holiday.jpg\u{201d} was moved: it is in Pictures now and no longer in Downloads."));
         assert!(f(&["\u{201c}Downloads/sea.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("is called \u{201c}sea.jpg\u{201d} now"));
         assert!(f(&["\u{201c}Pictures/sea.jpg\u{201d} (174 bytes)", gone]).is_none() && f(&[gone]).is_none() && f(&[gone, gone]).is_none());
+        assert!(f(&["\u{201c}holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("it is in Home now and no longer in Downloads. If it belongs in another folder"));
         // Choosing a file needs no OK; a button that names one does.
         let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
         assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
