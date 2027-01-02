@@ -71,7 +71,7 @@ def s_old(r):
     now = r.build()
     r.check(r.version() != old and now != was, f"this build runs: {now}")
     r.files_ok("after the upgrade")
-    r.healthy("after the upgrade")
+    fixes(r, "after the upgrade")
     whole(r, "after the upgrade")
     if own:
         r.expect(r.m.run("command -v cowsay")[0] == 0, "the person's own program is still there")
@@ -83,7 +83,8 @@ def s_old(r):
     r.restart()
     r.check(r.version() == old, f"going back starts {was} again")
     r.files_ok("after going back")
-    fixes(r, "after going back")
+    # (Not its health check: old ones had faults of their own.)
+    r.expect(not r.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip(), "nothing failed to start after going back")
     code, out = r.m.run("discovery", wait=100)
     r.expect(code == 0 and "panicked" not in out, f"the old build lists its versions {bad_lines(out, 400)}")
     r.m.run("discovery cleanup --after-boot", wait=300)

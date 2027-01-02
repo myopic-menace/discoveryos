@@ -3378,7 +3378,9 @@ fn desktops_open(dir: &Path) -> Vec<String> {
         .filter_map(|f| {
             let t = util::read_opt(&f.path())?;
             let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim_matches('"').to_string();
-            let screen = matches!(get("SERVICE=").as_str(), "greetd" | "cosmic-greeter" | policy::ONCE_SERVICE);
+            // (The sign-in screen's own place, whatever name it signs people in
+            // under: Arch's says "login", as a text screen's does.)
+            let screen = get("SEAT=") == "seat0" && get("VTNR=") == "1" && get("REMOTE=") != "1";
             (person_session(&t) && screen && get("STATE=") != "closing").then(|| format!("{} {}", f.file_name().to_string_lossy(), get("REALTIME=")))
         })
         .collect()
@@ -8475,8 +8477,8 @@ mod exit_code_tests {
     fn only_desktops_of_people_are_watched() {
         let dir = std::env::temp_dir().join(format!("desks-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (n, class, service, state) in [("1", "greeter", "greetd", "active"), ("2", "user", "login", "active"), ("3", "user", "greetd", "active"), ("4", "user", "greetd", "closing"), ("5", "manager", "systemd-user", "active")] {
-            std::fs::write(dir.join(n), format!("UID=1000\nSTATE={state}\nCLASS={class}\nSERVICE={service}\nREALTIME=77\n")).unwrap();
+        for (n, class, place, state) in [("1", "greeter", "SEAT=seat0\nVTNR=1", "active"), ("2", "user", "SEAT=seat0\nVTNR=2", "active"), ("3", "user", "SEAT=seat0\nVTNR=1", "active"), ("4", "user", "SEAT=seat0\nVTNR=1", "closing"), ("5", "manager", "", "active"), ("6", "user", "REMOTE=1", "active")] {
+            std::fs::write(dir.join(n), format!("UID=1000\nSTATE={state}\nCLASS={class}\n{place}\nSERVICE=login\nREALTIME=77\n")).unwrap();
         }
         assert_eq!(desktops_open(&dir), ["3 77"]);
         let _ = std::fs::remove_dir_all(&dir);

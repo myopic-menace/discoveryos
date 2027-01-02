@@ -56,7 +56,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     # NAME@MINUTES: one that goes on for hours (tests/vm/stress.py).
-    timeout-minutes: ${{ contains(matrix.scenario, '@') && 355 || 90 }}
+    # NAME+NAME: one after the other on the same machine, when machines are scarce.
+    timeout-minutes: ${{ (contains(matrix.scenario, '@') || contains(matrix.scenario, '+')) && 355 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +89,7 @@ jobs:
           set -euo pipefail
           name='${{ matrix.scenario }}'
           xvfb-run -a -s '-screen 0 1600x1200x24' python3 tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade build/discovery-upgrade-build*.tar.gz \
-              --installer build/discovery-installer --latest /mnt/vm/latest.json --work /mnt/vm/work "${name%%-5.*}"
+              --installer build/discovery-installer --latest /mnt/vm/latest.json --work /mnt/vm/work $(tr + ' ' <<< "${name%%-5.*}")
       - name: Pictures
         if: always()
         run: |
