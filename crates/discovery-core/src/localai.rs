@@ -3212,6 +3212,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         if let Some(s) = crate::localai_days::spelled(&m.text) {
             t.push_str(&format!("\n\n{s}"));
         }
+        if let Some(s) = crate::localai_quick::answer(&m.text, asked_on) {
+            t.push_str(&format!("\n\n(The app worked this out exactly: {s} Give this.)"));
+        }
     }
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).

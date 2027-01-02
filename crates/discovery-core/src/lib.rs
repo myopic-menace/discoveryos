@@ -74,6 +74,7 @@ pub mod localai_subtitles;
 pub mod localai_sums;
 pub mod localai_words;
 pub mod localai_days;
+pub mod localai_quick;
 pub mod localai_doc;
 mod localai_cells;
 mod localai_word;
