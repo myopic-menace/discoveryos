@@ -132,6 +132,8 @@ pub enum Msg {
     Resized(Size),
     /// Tab was pressed (true with Shift held: go backwards).
     Tab(bool),
+    /// The keyboard came to a box or left it: the window is made anew.
+    Moved,
 
     // The drive step.
     Probed(usize, Option<Disk>),
@@ -1519,6 +1521,7 @@ impl App {
                 self.narrow = self.wide < NARROW;
             }
             Msg::Tab(back) => return keys::go(back),
+            Msg::Moved => {}
         }
         Task::none()
     }
@@ -1734,7 +1737,7 @@ impl App {
     fn region(&self) -> Element<'_, Msg> {
         let zone = field(
             "Time zone",
-            keys::typed(combo_box(&self.zones, "Type a city", self.zone.as_ref(), Msg::Zone).padding(11).size(15.0).input_style(style::input).menu_style(style::dropdown)),
+            keys::typed(combo_box(&self.zones, "Type a city", self.zone.as_ref(), Msg::Zone).padding(11).size(15.0).input_style(style::input).menu_style(style::dropdown), Msg::Moved),
             match (self.zone_time.is_empty(), self.zone_auto) {
                 (true, _) => String::new(),
                 (false, true) => format!("Found from your internet connection. It's {} there.", self.zone_time),

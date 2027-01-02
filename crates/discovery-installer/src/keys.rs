@@ -71,8 +71,9 @@ enum How<M> {
     Press,
     /// The arrows go to the one before and the next.
     Turn(Option<M>, Option<M>),
-    /// A box to type in that is opened by pressing it.
-    Type,
+    /// A box to type in that is opened by pressing it. What it says then
+    /// only has the window made anew, or its words come a key too late.
+    Type(M),
 }
 
 /// A switch or a tick box.
@@ -89,8 +90,8 @@ pub fn beside<T: Clone + PartialEq>(all: &[T], now: &T) -> (Option<T>, Option<T>
     (at.and_then(|n| n.checked_sub(1)).and_then(|n| all.get(n)).cloned(), at.map_or(all.first(), |n| all.get(n + 1)).cloned())
 }
 /// A list that is searched by typing.
-pub fn typed<'a, M: Clone + 'a>(what: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    Element::new(Keyed { inner: what.into(), how: How::Type, round: style::R_BTN })
+pub fn typed<'a, M: Clone + 'a>(what: impl Into<Element<'a, M>>, moved: M) -> Element<'a, M> {
+    Element::new(Keyed { inner: what.into(), how: How::Type(moved), round: style::R_BTN })
 }
 
 struct Keyed<'a, M> {
@@ -173,15 +174,16 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Keyed<'_, M> {
         match &event {
             // The mouse takes over: no ring any more.
             Event::Mouse(mouse::Event::ButtonPressed(_)) | Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-                let here = matches!(self.how, How::Type) && (cursor.is_over(layout.bounds()) || state.open && state.on);
+                let here = matches!(self.how, How::Type(_)) && (cursor.is_over(layout.bounds()) || state.open && state.on);
                 (state.on, state.down, state.open) = (here, false, here);
             }
-            // A frame is no time to change what is in the window.
-            Event::Window(iced::window::Event::RedrawRequested(_)) => {}
-            _ if matches!(self.how, How::Type) && state.on != state.open => {
+            _ if matches!(self.how, How::Type(_)) && state.on != state.open => {
                 (state.open, state.used) = (state.on, false);
                 let at = if state.on { middle } else { mouse::Cursor::Unavailable };
                 self.click(tree, layout, at, r, clipboard, shell, viewport);
+                if let How::Type(moved) = &self.how {
+                    shell.publish(moved.clone());
+                }
                 if matches!(&event, Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Tab | Named::Enter), .. })) {
                     return event::Status::Ignored;
                 }
@@ -214,9 +216,9 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Keyed<'_, M> {
                     }
                     // iced's own goes through its list with Tab and never lets go,
                     // and Enter takes the first city there is.
-                    (How::Type, Key::Named(Named::Tab)) => return event::Status::Ignored,
-                    (How::Type, Key::Named(Named::Enter)) if !state.used => return event::Status::Ignored,
-                    (How::Type, _) => state.used |= pressed,
+                    (How::Type(_), Key::Named(Named::Tab)) => return event::Status::Ignored,
+                    (How::Type(_), Key::Named(Named::Enter)) if !state.used => return event::Status::Ignored,
+                    (How::Type(_), _) => state.used |= pressed,
                     _ => {}
                 }
             }
@@ -230,7 +232,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Keyed<'_, M> {
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &Theme, s: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         self.inner.as_widget().draw(&tree.children[0], r, theme, s, layout, cursor, viewport);
         // A box to type in has its own edge.
-        if !tree.state.downcast_ref::<State>().on || matches!(self.how, How::Type) {
+        if !tree.state.downcast_ref::<State>().on || matches!(self.how, How::Type(_)) {
             return;
         }
         // Around it, or inside its edge where a scrolling page would cut it off.
