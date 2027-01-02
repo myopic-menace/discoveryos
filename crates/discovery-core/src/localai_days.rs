@@ -225,6 +225,17 @@ pub fn named(text: &str, today: i64) -> Option<String> {
         (Some(a), Some(b)) if how_long && a != b => format!("; from the first of these to the last is {}", spell(b - a)),
         _ => String::new(),
     };
+    // "A plan for the next 4 weeks, starting on January 4": a small model
+    // left the dates out, or counted them wrong.
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let weeks = w.iter().zip(w.iter().skip(1)).find(|(_, b)| **b == "weeks").and_then(|(a, _)| a.parse::<i64>().ok().or_else(|| ["two", "three", "four", "five", "six", "seven", "eight"].iter().position(|x| x == a).map(|i| i as i64 + 2))).filter(|n| (2..=12).contains(n));
+    let weeks = match (weeks, &days[..]) {
+        (Some(n), [d]) if w.iter().any(|x| ["plan", "schedule", "rota", "calendar", "turns", "table", "spreadsheet"].contains(x)) && w.iter().any(|x| ["starting", "start", "starts", "beginning", "begin", "from"].contains(x)) => {
+            let all: Vec<String> = (0..n).map(|i| { let (_, m, d) = civil_from_days(d + 7 * i); let name = MONTHS[m as usize - 1]; format!("{} {d}", name[..1].to_uppercase() + &name[1..]) }).collect();
+            format!("; the {n} weeks begin on {}", all.join(", "))
+        }
+        _ => String::new(),
+    };
     let words: Vec<String> = days.iter().map(|n| {
         let (y, m, d) = civil_from_days(*n);
         let name = MONTHS[m as usize - 1];
@@ -244,7 +255,7 @@ pub fn named(text: &str, today: i64) -> Option<String> {
         _ => String::new(),
     };
     let exact = if how_long { " The app counted these days exactly: give these numbers." } else { "" };
-    Some(format!("(By the calendar: {}{between}{weekends}.{exact})", words.join("; ")))
+    Some(format!("(By the calendar: {}{between}{weeks}{weekends}.{exact})", words.join("; ")))
 }
 
 /// The next one of a holiday the question asks the day of, or how long it is
@@ -378,6 +389,8 @@ mod tests {
         assert!(n("before Saturday, January 16, 2027. I have weekends only").ends_with("; the weekends before it are Saturday, January 2 and Sunday, January 3; Saturday, January 9 and Sunday, January 10.)"));
         assert!(n("How long since December 31?").contains("2026, 1 day ago"));
         assert!(n("How many days from March 3 to March 20, 2027").contains("2 weeks and 3 days"), "{}", n("How many days from March 3 to March 20, 2027"));
+        assert!(n("Make a cleaning plan for the next 4 weeks, starting on Monday, January 4.").ends_with("; the 4 weeks begin on January 4, January 11, January 18, January 25.)"));
+        assert!(!n("We were away for 4 weeks from January 4").contains("begin on"));
         // From June to September: only its ends.
         assert_eq!(n("closed June 1 to September 1").matches(" is ").count(), 2);
         for no in ["5 may be too few", "the 5 may not fit", "I march 3 miles"[..7].as_ref(), "February 30, 2027", "version 4.10", "3 apples", "", "in January", "2027", "page 12 - 14"] {

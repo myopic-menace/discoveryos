@@ -44,6 +44,9 @@ impl Skill {
     }
 }
 
+/// What stands before the person's words, kept as they said them.
+pub const OWN_WORDS: &str = "The person's own words, which count over the steps above:";
+
 /// Most skills listed in a chat, and most characters of a "when to use it" line.
 const MOST_LISTED: usize = 40;
 const LINE: usize = 240;
@@ -526,6 +529,12 @@ pub fn read_draft(text: &str) -> Option<Draft> {
             _ => {}
         }
     }
+    // What the writer was told, copied in as a step: "Remove specific names
+    // and dates; replace them with variables".
+    steps.retain(|l| {
+        let l = l.to_lowercase();
+        !(["variable", "placeholder"].iter().any(|w| l.contains(w)) && ["name", "date", "path"].iter().any(|w| l.contains(w)) && ["replace", "remove", "instead"].iter().any(|w| l.contains(w)))
+    });
     d.steps = steps.join("\n").trim().to_string();
     (!tidy_name(&d.name).is_empty() && !d.when.is_empty() && !d.steps.is_empty()).then_some(d)
 }
@@ -537,9 +546,14 @@ fn for_any_file(mut d: Draft, chat: &localai::Chat) -> Draft {
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     for n in names {
         for t in [&mut d.name, &mut d.when, &mut d.steps] {
+            // "October.csv", and the file is october.csv.
+            while let Some(i) = t.to_ascii_lowercase().match_indices(&n.to_ascii_lowercase()).map(|x| x.0).find(|i| t.get(*i..i + n.len()).is_some_and(|x| x != n)) {
+                t.replace_range(i..i + n.len(), n);
+            }
             for (open, close) in [("`", "`"), ("\"", "\""), ("\u{201c}", "\u{201d}"), ("[", "]"), ("", "")] {
                 *t = t.replace(&format!("{open}{n}{close}"), "the file");
             }
+            *t = t.replace("a file like the file", "a file").replace("a file such as the file", "a file");
         }
     }
     d
@@ -559,7 +573,7 @@ fn with_their_words(mut d: Draft, chat: &localai::Chat) -> Draft {
     // leave out" of "without the rent".
     let later: Vec<String> = job_of(chat).iter().filter(|m| m.user).skip(1).map(|m| m.text.trim()).filter(|s| (4..=40).contains(&s.split_whitespace().count()) && !s.ends_with('?') && any_day(s) && !d.steps.contains(s)).map(|s| format!("\u{201c}{s}\u{201d}")).take(3).collect();
     if !later.is_empty() {
-        d.steps.push_str(&format!("\n\nThe person's own words, which count over the steps above: {}", later.join(" ")));
+        d.steps.push_str(&format!("\n\n{OWN_WORDS} {}", later.join(" ")));
     }
     d
 }
@@ -706,6 +720,8 @@ mod tests {
         assert_eq!((d.name.as_str(), d.when.as_str(), d.steps.as_str()), ("Compare bills", "When bills differ", "1. Read them"));
         let chat = localai::Chat { msgs: vec![localai::Msg { user: true, attachments: vec![localai::Attachment { name: "october.csv".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
         let any = for_any_file(Draft { name: "Sum".into(), when: "When a file comes".into(), steps: "1. Read `october.csv`.\n2. Say the total of october.csv.".into() }, &chat);
+        let named = for_any_file(Draft { name: "Sum".into(), when: "When asked for totals from a file like October.csv, \u{201c}OCTOBER.CSV\u{201d} too".into(), steps: "1. x".into() }, &chat);
+        assert_eq!(named.when, "When asked for totals from a file, the file too");
         assert_eq!(any.steps, "1. Read the file.\n2. Say the total of the file.");
         for (said, kept) in [("Sum up my spending from this file.", true), ("Write to Sam Miller about the rent", false), ("Sum up the 312 dollars", false)] {
             let chat = localai::Chat { msgs: vec![localai::Msg { user: true, text: said.into(), ..Default::default() }], ..Default::default() };
@@ -725,6 +741,9 @@ mod tests {
         let is = |n: &str| meant(all.clone(), n).map(|k| k.name).unwrap_or_default();
         assert_eq!((is("Weekly review").as_str(), is("trip sheet for a place").as_str(), is("menu").as_str()), ("weekly-review", "skills", "weekly-menu"));
         assert_eq!((is("weekly").as_str(), is("zebra").as_str(), is("the").as_str(), is("").as_str()), ("", "", "", ""));
+        // What the writer was told isn't a step of the job.
+        let d = read_draft("NAME: Monthly spending\nWHEN: When asked to sum up.\nSTEPS:\n1. Add up the amounts.\n2. Remove specific names, dates, and raw file paths; replace them with variables like \"[date]\".\n3. Replace the old total.").unwrap();
+        assert_eq!(d.steps, "1. Add up the amounts.\n3. Replace the old total.");
         assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
         let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
         let a = draft_ask(&c, 5000);

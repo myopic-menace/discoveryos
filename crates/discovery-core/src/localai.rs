@@ -2648,6 +2648,18 @@ fn compact_prompt(model: &Model) -> bool {
 }
 
 /// The instructions every chat starts with.
+/// "Rent goes up to 1,250", said in the United States, and the answer spoke of
+/// \u{a3}1,250: which money is theirs, from the computer's region.
+fn their_money(set: &str) -> &'static str {
+    let land = set.split('_').nth(1).and_then(|r| r.get(..2)).unwrap_or("");
+    match land {
+        "US" | "PR" | "EC" | "SV" => " Amounts without a currency are US dollars ($).",
+        "GB" => " Amounts without a currency are pounds (\u{a3}).",
+        "AT" | "BE" | "HR" | "CY" | "EE" | "FI" | "FR" | "DE" | "GR" | "IE" | "IT" | "LV" | "LT" | "LU" | "MT" | "NL" | "PT" | "SK" | "SI" | "ES" => " Amounts without a currency are euros (\u{20ac}).",
+        _ => " Add no currency sign to amounts that came without one.",
+    }
+}
+
 pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>) -> String {
     system_prompt_cached(home, chat, model, prefs, project, &ExtractionCache::default(), &AtomicBool::new(false))
 }
@@ -2672,6 +2684,8 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         "You are Local AI, a helpful assistant in DiscoveryOS{}. Today is {now}.",
         if model.online { "" } else { ", running on the person's own computer, so the chat stays private" }
     );
+    let set = ["LC_ALL", "LC_MONETARY", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default();
+    s.push_str(their_money(&set));
     if compact {
         s.push_str("\nAnswer warmly and briefly in Markdown, with lists when useful and fenced, language-named code.");
     } else {
@@ -2977,9 +2991,12 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if !req.model.online && !c.msgs[i].not_theirs {
         let ask = &c.msgs[i].text;
         let said: Vec<&str> = c.msgs[..i].iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str()).collect();
-        for s in [crate::localai_amounts::recipe(ask, ask).or_else(|| crate::localai_amounts::recipe_before(ask, &said)), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
+        for s in [crate::localai_amounts::recipe(ask, ask).or_else(|| crate::localai_amounts::recipe_before(ask, &said)), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask), crate::localai_amounts::shifts(ask), crate::localai_amounts::per_unit(ask, ask), crate::localai_amounts::their_money(ask), crate::localai_amounts::arrives(ask), crate::localai_amounts::walls(ask)].into_iter().flatten() {
             t.push_str(&format!("\n\n{s}"));
         }
+    }
+    if let Some(s) = crate::localai_make::slides_there(c, &c.msgs[i].text).or_else(|| crate::localai_make::sheet_there(c, &c.msgs[i].text)).or_else(|| crate::localai_make::dropped_there(&c.msgs[i])).filter(|_| req.model.tools && !c.msgs[i].not_theirs) {
+        t.push_str(&format!("\n\n{s}"));
     }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
@@ -3135,6 +3152,16 @@ fn skill_now(home: &Path, k: &crate::localai_skills::Skill, online: bool) -> Str
     }
 }
 
+/// What the person themselves said in the skill that these words are for.
+fn skill_words(home: &Path, asked: &str) -> String {
+    let prefs = load_prefs(home);
+    if !prefs.tool_on("skills") {
+        return String::new();
+    }
+    let on = crate::localai_skills::on(home, &prefs);
+    crate::localai_skills::called_for(&on, asked).and_then(|k| k.body.split_once(crate::localai_skills::OWN_WORDS)).map(|(_, w)| format!(" {}", w.trim())).unwrap_or_default()
+}
+
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, tools: bool, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     // A book pasted into the question box: the engine would quietly drop its
@@ -3172,10 +3199,12 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     }
     let most = file_share(m, room);
     let mut tables: Vec<(&str, std::sync::Arc<str>)> = Vec::new();
+    // "Without the rent" is what their skill for this says: the sums go by it.
+    let ask = format!("{}{}", m.text, if m.user && !m.not_theirs && tools && !m.attachments.is_empty() { skill_words(home, &m.text) } else { String::new() });
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
+                let sums = crate::localai_amounts::per_unit(&m.text, &x).filter(|_| crate::localai_read::is_table(&a.name)).or_else(|| crate::localai_read::worked_out(&a.name, &x, &ask)).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
                 if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
                     tables.push((&a.name, x.clone()));
                 }
@@ -3195,6 +3224,8 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     }
     let tables: Vec<(&str, &str)> = tables.iter().map(|(n, x)| (*n, &**x)).collect();
     if let Some(s) = crate::localai_lists::ready(&tables, &m.text) {
+        t.push_str(&format!("\n\n{s}"));
+    } else if let Some(s) = tables.first().filter(|_| tools && tables.len() == 1).and_then(|f| crate::localai_lists::wants_it_back(f.0, &m.text)) {
         t.push_str(&format!("\n\n{s}"));
     }
     t
@@ -4372,6 +4403,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
     let mut asked: Vec<String> = Vec::new();
+    // What it said on the way, between its tools, which stays in the answer.
+    let mut before = String::new();
     // The answer has to come now, without tools; and what was tried once
     // already when it went wrong.
     let (mut no_tools, mut over_again, mut garbled) = (false, false, false);
@@ -4745,6 +4778,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if cut {
                 emit(Event::CutShort);
             } else if !stop.load(Ordering::Relaxed) {
+                if let Some(once) = said_once(&before, &text) {
+                    emit(Event::TakeBack(text.clone()));
+                    emit(Event::Text(once));
+                }
                 let trail = ctx.trail.borrow();
                 if let Some(footer) = trail.source_footer(&req.chat, &text).or_else(|| trail.sources_left_out(&req.chat, &text)) {
                     emit(Event::Text(footer));
@@ -4754,6 +4791,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if no_tools {
             return Err(TOO_MANY_ROUNDS.into());
+        }
+        if !aside {
+            before.push_str(&text);
+            before.push_str("\n\n");
         }
         for c in &mut calls {
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
@@ -4884,6 +4925,15 @@ impl LongJob {
         }
     }
 
+    /// Nothing but a file was made or changed in this answer, and that
+    /// worked. The file is looked over as it is saved; the notes here don't
+    /// have what is in it, and a right sheet was told as "Not done".
+    fn only_a_file(&self) -> bool {
+        let is = |l: &String, w: &[&str]| w.iter().any(|w| l.strip_prefix("- ").is_some_and(|l| l.starts_with(&format!("{w} "))));
+        let makes = |l: &&String| is(l, &["save_file", "edit_file"]);
+        self.did.iter().rfind(makes).is_some_and(|l| l.ends_with(": worked")) && !self.did.iter().any(|l| is(l, &["propose_plan", "remember"]) && l.ends_with(": worked") || is(l, &["use_computer", "run_command", "schedule_job", "set_timer", "today_list", "start_helper", "do_overnight", "make_book", "tidy_movies"]))
+    }
+
     fn what_was_done(&self) -> String {
         let from = self.did.len().saturating_sub(40);
         let files = crate::localai_computer::files_since(&self.home, self.began, &[]);
@@ -4899,7 +4949,7 @@ impl LongJob {
 
     fn before_round(&mut self, round: usize, m: &Model, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Option<String> {
         use crate::localai_pad as pad;
-        if self.own_notes || self.job.is_empty() || round < pad::HANDFUL {
+        if self.own_notes || self.job.is_empty() || round < pad::HANDFUL || self.only_a_file() {
             return None;
         }
         if !self.pad.made {
@@ -4923,7 +4973,7 @@ impl LongJob {
         if let Some(why) = self.failed.take().filter(|_| !admits(text)) {
             return AtEnd::Add(format!("This wasn't finished: {}.", only_words(&why).trim_end_matches('.')));
         }
-        if self.own_notes || !self.pad.in_use() {
+        if self.own_notes || !self.pad.in_use() || self.only_a_file() {
             return AtEnd::Fine;
         }
         emit(Event::Status("Checking that it is really done\u{2026}".into()));
@@ -5147,7 +5197,7 @@ impl NotDone {
             NotDone::Timer => "(From the app, not the person.) Nothing is set, so nothing will ring or remind them: no tool was called. Call set_timer now (or schedule_job, for another day or something that repeats). Then answer.",
             NotDone::Plan => "(From the app, not the person.) There is no plan and nothing to press: propose_plan wasn't called. Call it now with every step. If it has no step for what the person asked, tell them plainly that you can't do it, and give them what you can in your answer.",
             NotDone::Change => "(From the app, not the person.) The file is still as it was: edit_file wasn't called. Call it now with the changes, and don't forget a total or anything else that goes with them.",
-            NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Call save_file now with its name and whole content.",
+            NotDone::File => "(From the app, not the person.) The person asked for a file, and none was made. Make it from what they wrote; nothing more is needed. Call save_file now with its name and whole content.",
             NotDone::Search => "(From the app, not the person.) The person asked you to look this up, and nothing was searched. Call web_search now, then answer from what it finds.",
         }
     }
@@ -5206,6 +5256,21 @@ fn carried_out(text: &str) -> bool {
     ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| text.contains(w))
 }
 
+/// The end of an answer without the tables and paragraphs that already stand
+/// above it: said before the file was made, and then again. None: nothing was
+/// said twice, or nothing else would be left.
+fn said_once(before: &str, text: &str) -> Option<String> {
+    // Code keeps its empty lines, and what it says.
+    if before.contains("```") || text.contains("```") {
+        return None;
+    }
+    let old: Vec<&str> = before.split("\n\n").map(str::trim).collect();
+    let twice = |p: &str| (p.len() > 60 || p.starts_with('|')) && old.contains(&p);
+    let all: Vec<&str> = text.split("\n\n").collect();
+    let left: Vec<&str> = all.iter().copied().filter(|p| !twice(p.trim())).collect();
+    (left.len() < all.len() && left.iter().any(|p| !p.trim().is_empty())).then(|| left.join("\n\n"))
+}
+
 fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<NotDone> {
     let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
@@ -5260,10 +5325,19 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // "Make me a spreadsheet", not "write a summary of this PDF".
     let ws: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let wants_file = !q.contains("how ") && !q.trim_end().ends_with('?') && ws.iter().enumerate().any(|(i, w)| {
-        ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(6).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
+        ["make", "create", "build", "give", "write"].contains(w) && ws[i + 1..].iter().take(12).take_while(|x| !["of", "from", "this", "that", "the", "about", "in", "to"].contains(x)).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx"].contains(x))
     });
+    // "How many hours did each team work? Put it in a spreadsheet."
+    let wants_file = wants_file || !q.trim_end().ends_with('?') && ["put it in a", "put that in a", "put this in a", "put them in a", "put it into a", "put them into a", "put that into a", "put this into a", "save it as a", "save that as a", "save this as a"].iter().any(|w| q.split(w).skip(1).any(|r| r.trim_start_matches("n ").split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(2).any(|x| ["spreadsheet", "csv", "excel", "xlsx", "docx", "pdf", "pptx", "word"].contains(&x))));
     // "I will create a five-slide deck now."
     let promised = crate::localai_make::asked_for(&q).is_some() && !q.trim_end().ends_with('?') && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["create", "make", "build", "write", "prepare", "generate", "put together", "save"].iter().any(|v| r.trim_start_matches("now ").starts_with(v))));
+    // "Make a three-slide deck: 1. Garden plan, ...", and the answer wants the
+    // notes for it pasted in: what goes on it was in the question.
+    let told_all = !acted && !planned && q.len() > 60 && (q.contains(':') || q.contains('(')) && ws.first().is_some_and(|w| ["make", "create", "build", "write"].contains(w)) && crate::localai_make::asked_for(&q).is_some()
+        && has(&["paste", "please provide", "please share", "could you share", "could you provide"]);
+    if told_all && !chat.msgs.iter().any(|m| !m.attachments.is_empty()) {
+        return Some(NotDone::File);
+    }
     if (wants_file || promised) && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
         return Some(NotDone::File);
     }
@@ -6225,6 +6299,21 @@ mod long_jobs {
         j.did("use_computer", &json!({}), &json!({ "finished": false, "why": "x" }));
         j.did("use_computer", &json!({}), &json!({ "finished": true }));
         assert!(matches!(j.at_the_end(1, &m, "Done.", &stop, &mut quiet), AtEnd::Fine));
+        // A file that was made is checked as it is saved, not from the notes.
+        let mut j = job("make a plan");
+        j.did("calculate", &json!({}), &json!({ "error": "no" }));
+        assert!(!j.only_a_file());
+        j.did("save_file", &json!({ "name": "plan.xlsx" }), &json!({ "saved": true }));
+        assert!(j.only_a_file());
+        j.did("edit_file", &json!({}), &json!({ "error": "no" }));
+        assert!(!j.only_a_file());
+        j.did("edit_file", &json!({}), &json!({ "saved": true }));
+        // A plan that was turned down left nothing undone.
+        j.did("propose_plan", &json!({}), &json!({ "error": "call edit_file" }));
+        assert!(j.only_a_file());
+        j.did("use_computer", &json!({}), &json!({ "finished": true }));
+        assert!(!j.only_a_file());
+        let mut j = job("save it");
         // A quick question never gets a notepad.
         assert!(j.before_round(crate::localai_pad::HANDFUL - 1, &m, &stop, &mut quiet).is_none() && !j.pad.made);
     }
@@ -6232,6 +6321,12 @@ mod long_jobs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn money_is_theirs() {
+        assert!(their_money("en_US.UTF-8").contains('$') && their_money("de_DE.UTF-8").contains('\u{20ac}') && their_money("en_GB").contains('\u{a3}'));
+        assert!(their_money("").contains("no currency sign") && their_money("C.UTF-8").contains("no currency sign"));
+    }
+
     #[test]
     fn thinking_out_loud_is_not_the_answer() {
         assert_eq!(thought_aloud("Four\n", "</think>"), Some(("Four\n".into(), String::new())));
@@ -6572,6 +6667,9 @@ mod tests {
         let t = Msg { at: 1_766_500_000, ..Msg::ask("How long until 5 pm?") };
         assert!(say(&t).contains("(Asked at ") && say(&t) == say(&t));
         assert_eq!(say(&Msg::ask("What is the capital of Peru?")), "What is the capital of Peru?");
+        // Their skill leaves the rent out: so does the sum beside it.
+        crate::localai_skills::save(&h, "Monthly spending", "When asked. For example: \u{201c}Sum up my spending from this file.\u{201d}", "1. Add it up.\n\nThe person's own words, which count over the steps above: \u{201c}Without the rent.\u{201d}").unwrap();
+        assert!(skill_words(&h, "Sum up my spending from this file.").contains("Without the rent") && skill_words(&h, "What is the capital of Peru?").is_empty());
         // A job for the screen: told whether it can be done, and never to pretend.
         let job = Msg::ask("Click the Save button on my screen");
         assert!(say(&job).contains("switched off") && !say(&job).contains("Call use_computer"));
@@ -8362,6 +8460,14 @@ mod tests {
         assert_eq!(not_done("There are two folders like that. I'll move them once I know: which one?", &pdfs, &[], false), None);
         let sheet = ask("Look through the invoices and make me a spreadsheet of the unpaid ones.", &[]);
         assert_eq!(not_done("| Invoice | Amount |\n|---|---|\n| 102 | 486 |", &sheet, &["read_file {}".into()], false), Some(NotDone::File));
+        let deck = ask("Make a three-slide deck: 1. Garden plan 2026, 2. What we plant (beans, kale, garlic), 3. Who does what.", &[]);
+        assert_eq!(not_done("I cannot make an accurate deck. Please paste the relevant text.", &deck, &["list_folder {}".into()], false), Some(NotDone::File));
+        assert_eq!(not_done("The deck is ready.", &deck, &["save_file {}".into()], false), None);
+        assert_eq!(not_done("| Team | Hours |\n|---|---|\n| North | 16.5 |", &ask("How many hours did each team work? Put it in a spreadsheet with one row per team and a total.", &[]), &[], false), Some(NotDone::File));
+        let t = "| Team | Hours |\n|---|---|\n| North | 16.5 |";
+        assert_eq!(said_once(&format!("{t}\n\n"), &format!("{t}\n\nIt's in the file.")).as_deref(), Some("It's in the file."));
+        assert_eq!(said_once(&format!("{t}\n\n"), t), None);
+        assert_eq!(said_once("Let me look.\n\n", "Here it is.\n\nDone."), None);
         assert_eq!(not_done("**When:** first Tuesday.\n\nI will create a five-slide deck now.", &ask("Make a five-slide deck about our book club.", &[]), &[], false), Some(NotDone::File));
         assert_eq!(not_done("Here it is.", &sheet, &["save_file {}".into()], false), None);
         assert_eq!(not_done("It is about boats.", &ask("Write a summary of this PDF.", &[]), &[], false), None);
