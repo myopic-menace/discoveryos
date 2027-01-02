@@ -5096,6 +5096,10 @@ impl App {
             Msg::Fold(name) => {
                 if !self.unfolded.remove(name) {
                     self.unfolded.insert(name);
+                    // It says there when the search model would help.
+                    if name == "playbook" && self.index.is_none() && !self.index_looking {
+                        return self.look_at_index();
+                    }
                 }
             }
             Msg::BriefClose => {

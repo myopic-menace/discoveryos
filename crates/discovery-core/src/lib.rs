@@ -49,6 +49,7 @@ pub mod localai_math;
 pub mod localai_meaning;
 pub mod localai_mend;
 pub mod localai_panel;
+pub mod localai_playbook;
 pub mod localai_pointer;
 pub mod localai_names;
 pub mod localai_night;

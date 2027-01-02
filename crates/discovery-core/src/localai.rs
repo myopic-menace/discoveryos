@@ -2948,13 +2948,17 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if req.model.tools && !c.msgs[i].not_theirs && !c.tools_off.iter().any(|t| t == "skills") {
         let prefs = load_prefs(&req.home);
-        let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
+        let on: Vec<_> = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs).into_iter().filter(|k| !k.guide()).collect() } else { Vec::new() };
         if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }
     }
     if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
         t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
+    }
+    // The playbook: how this kind of job is done well.
+    if let Some(k) = crate::localai_playbook::with(req) {
+        t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
     }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.
@@ -3408,6 +3412,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
             return answer(&again, stop, prefs, images, emit);
         }
+    }
+    if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
+        emit(Event::Tool(crate::localai_playbook::note(&k)));
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
@@ -4119,6 +4126,9 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
         return;
     }
     if known_remote_ollama(&model.id) { return; }
+    if !after && load_prefs(home).tool_on("skills") {
+        crate::localai_playbook::get_ready();
+    }
     let url = answers_at();
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {

@@ -955,7 +955,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("tidy_movies", "act", "Give the movie files in one of the person's folders clear names, like Heat (1995).mkv, when they ask for that. It works out the names itself and lays them out as a plan for their OK; never rename movies with propose_plan. Movies it isn't sure about are left out.", obj(json!({ "folder": s("Full path of the folder with the movies") }), &["folder"]));
     }
     {
-        let ks = crate::localai_skills::on(ctx.home, p);
+        // The playbook's guides come with the question, not by this.
+        let ks: Vec<_> = crate::localai_skills::on(ctx.home, p).into_iter().filter(|k| !k.guide()).collect();
         if !ks.is_empty() {
             let names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));

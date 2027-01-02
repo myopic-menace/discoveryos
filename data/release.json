@@ -5,6 +5,10 @@
       "version": "5.180",
       "date": "2027-01-02",
       "changes": [
+        "Local AI knows how to do 30 usual jobs well, such as notes from a meeting, a complaint or a trip. Change or switch off each one under Settings, Skills",
+        "A bank list dropped into a chat is added up name by name, with what you really spent",
+        "A bad update always goes back by itself, also when it hangs on a dark screen, and a computer hurt by a power cut puts itself right at the next start",
+        "An update that stops says why: the drive is full, or the internet went",
         "The sign-in screen comes up sooner after switching on, and Local AI comes forward at once when it is already open",
         "Local AI finds the right place in a long document even when your words differ from its words, and long chats keep exact words from early on",
         "Auto picks a stronger model and more effort for hard questions",
