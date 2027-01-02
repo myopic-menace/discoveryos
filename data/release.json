@@ -1,6 +1,24 @@
 {
-  "version": "5.186",
+  "version": "5.187",
   "history": [
+    {
+      "version": "5.187",
+      "date": "2027-01-02",
+      "changes": [
+        "The panel reaches the screen's edges: apps in the middle, the clock and status icons at the right. Settings, Panel brings the gap back",
+        "The screen stays on while you play with a controller, and Local AI gives the graphics card's memory back to a game",
+        "Game Mode gets the rights it needs, Windows games use the kernel's ntsync, and a laptop with two graphics chips uses the stronger one for games",
+        "After a crash or a power cut, Local AI opens the chat it was answering, says where it was cut off, and goes on from there",
+        "When the drive is full, Local AI's chats stay in the window and save themselves once there is room",
+        "Try again that fails or is stopped gives the earlier answer back",
+        "Local AI at the computer knows when a file is where it belongs, and goes straight to the folder it is copied to",
+        "Ask Local AI how to do something in DiscoveryOS and it answers from the guide, which is half as long now",
+        "About 65 error messages also say what to do next",
+        "Ground Control opens once, and asks before it restarts the computer or removes something",
+        "Type backup, disk space or mouse buttons in the launcher to find the right page",
+        "The installer, Change your apps and Ground Control work with only the keyboard, and Local AI's pages hold its largest text"
+      ]
+    },
     {
       "version": "5.186",
       "date": "2027-01-02",
