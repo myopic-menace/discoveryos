@@ -3271,6 +3271,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // only if it isn't they are typed.
         let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
         if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && written.iter().any(same_words)) {
+            // "576" and ctrl+s in one step, with the 576 there already: the
+            // keys are what is left of it.
+            if let Some((n, _)) = second.as_mut() {
+                *n = s.steps.saturating_sub(1);
+                before = None;
+                s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
+                continue;
+            }
             again += 1;
             if again == 1 {
                 before = None;
@@ -5736,6 +5744,10 @@ mod tests {
         // Another box ("your address", "your address again") is another matter.
         let c = r#"{"action":"type","app":"Text Editor","target":"the second field","text":"11.61","x":650,"y":400,"undoable":true}"#;
         assert_eq!(go(vec![a, c]).1.len(), 2);
+        // With the keys for saving beside them, only those are pressed.
+        let d = r#"{"action":"type","app":"Text Editor","target":"text field","text":"11.61","keys":"ctrl+s","undoable":true}"#;
+        let did = go(vec![a, d]).1;
+        assert!(did.len() == 2 && did[1].contains("Ctrl + S"), "{did:?}");
         // Nor once more after saving, unless it was taken back.
         let key = |k: &str| -> &'static str { Box::leak(format!(r#"{{"action":"key","app":"Text Editor","keys":"{k}","undoable":true}}"#).into_boxed_str()) };
         assert_eq!(go(vec![a, key("ctrl+s"), b, b]).1.len(), 2);
