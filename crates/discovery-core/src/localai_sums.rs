@@ -26,8 +26,11 @@ pub fn page(content: &str) -> Option<String> {
     };
     let (form, _, end) = between("<form", "</form>")?;
     let (_, sum, sum_end) = between("<script", "</script>")?;
-    let work = ["function work(", "function work (", "work = ", "work="].iter().any(|w| content[sum..sum_end].contains(w));
-    if !work || ["<!doctype", "<style", "<canvas", "localstorage"].iter().any(|w| low.contains(w)) {
+    let code = &content[sum..sum_end];
+    let work = ["function work(", "function work (", "work = ", "work="].iter().any(|w| code.contains(w)) && (code.contains("return") || code.contains("=>"));
+    // A doctype or a style around it changes nothing: only the boxes and the
+    // sum are taken. A sum that draws by itself is a page of its own.
+    if !work || ["document.", "localStorage", "querySelector", "addEventListener"].iter().any(|w| code.contains(w)) || low.contains("<canvas") || low.matches("<script").count() > 1 || low.matches("<form").count() > 1 {
         return None;
     }
     let title = between("<title", "</title>").or_else(|| between("<h1", "</h1>")).map_or("Calculator", |(_, a, b)| content[a..b].trim());
@@ -36,9 +39,12 @@ pub fn page(content: &str) -> Option<String> {
     while let Some((a, b)) = form.find("<button").and_then(|a| Some((a, a + form[a..].find("</button>")? + 9))) {
         form.replace_range(a..b, "");
     }
+    for br in ["<br>", "<br/>", "<br />"] {
+        form = form.replace(br, "");
+    }
     let (head, rest) = AROUND.split_once("\nFORM\n")?;
     let (mid, tail) = rest.split_once("\nSUM\n")?;
-    Some(format!("{}\n{form}\n{mid}\n{}\n{tail}", head.replace("TITLE", title), content[sum..sum_end].trim()))
+    Some(format!("{}\n{form}\n{mid}\n{}\n{tail}", head.replace("TITLE", title), code.trim()))
 }
 
 #[cfg(test)]
@@ -60,6 +66,10 @@ mod tests {
         assert!(page("<h1>Bakery</h1><p>Open at 7</p>").is_none() && page("<form></form><script>draw()</script>").is_none());
         let t = page("<h1>Tip</h1><form><label>Bill <input name=\"b\"></label><button type=\"submit\">Calculate</button></form><script>const work = v => v.b * 0.2;</script>").unwrap();
         assert!(t.contains("<title>Tip</title>") && !t.contains("Calculate"));
+        // A small model puts a whole page round it all the same.
+        let t = page("<!DOCTYPE html><html><head><title>Tip</title><style>p{color:red}</style></head><body><h1>Tip</h1><form><label>Bill <input name=\"b\"></label></form><script>function work(v) { return v.b * 0.2; }</script></body></html>").unwrap();
+        assert!(t.matches("<title>").count() == 1 && !t.contains("p{color:red}"));
+        assert!(page("<form></form><script>function work(v) { document.title = 1; return 2; }</script>").is_none());
         assert!(asked_for("Make me a page to work out how much paint I need") && !asked_for("A page about my bakery") && !asked_for("A page to track how much I walk, with a chart"));
     }
 
@@ -81,5 +91,18 @@ mod tests {
         let pale = example().replace("color:var(--ink)", "color:var(--line)");
         let l = look::look(&pale, look::Size::Screen).unwrap();
         assert!(l.problems.iter().any(|p| p.contains("can hardly be read")), "{:?}", l.problems);
+    }
+
+    /// Real answers: each file of DISCOVERY_SUMS becomes a page in LOOKS_DIR.
+    #[test]
+    #[ignore = "needs answers and a browser"]
+    fn real_answers_become_pages() {
+        for (i, f) in std::env::var("DISCOVERY_SUMS").unwrap().split_whitespace().enumerate() {
+            let html = page(&std::fs::read_to_string(f).unwrap()).expect("only boxes and a sum");
+            let l = look::look(&html, look::Size::Screen).unwrap();
+            eprintln!("{f}: {:?}", l.problems);
+            let d = std::env::var_os("LOOKS_DIR").unwrap();
+            std::fs::write(std::path::Path::new(&d).join(format!("sum-{i}.png")), &l.picture).unwrap();
+        }
     }
 }

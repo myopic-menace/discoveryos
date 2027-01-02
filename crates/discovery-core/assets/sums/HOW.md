@@ -13,4 +13,4 @@ function work(v) {
   return ['$' + (gallons * v.price).toFixed(2), gallons.toFixed(1) + ' gallons'];
 }
 </script>
-work(v) runs at every change. v has each box by its name: a number, true or false for a checkbox, the chosen value of a select. The first thing it gives back stands large at the top, each other one as a small line under it, short like “352 sq ft of wall”. At most 5 boxes stand before “More details”, each with its usual value in it. A label is a name and its unit, never an instruction. No style, button, heading or explanation. The result is never written into the form: work(v) gives it back.
+work(v) runs at every change. v has each box by its name: a number, true or false for a checkbox, the chosen value of a select. The first thing it gives back stands large at the top, at most three others as a small line each under it, short like “352 sq ft of wall”. At most 5 boxes stand before “More details”, each with its usual value in it. A label is a name and its unit, never an instruction. No style, button, heading or explanation. The result is never written into the form: work(v) gives it back.

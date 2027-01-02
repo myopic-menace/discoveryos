@@ -47,7 +47,9 @@ SUM
       if (e.type === 'radio') { if (e.checked) v[e.name] = e.value; else v[e.name] ??= ''; }
       else v[e.name] = e.type === 'checkbox' ? e.checked : e.type === 'number' || e.type === 'range' ? Number(e.value) || 0 : e.value;
     }
-    const r = [work(v)].flat().map(x => String(x ?? '')).filter(Boolean);
+    // "3 gallon(s)" in plain words, and no more than what is worth reading.
+    const plain = x => x.replace(/([\d.,]*\d) (\w+)\(s\)/g, (_, n, w) => n + ' ' + w + (Number(n) === 1 ? '' : 's'));
+    const r = [work(v)].flat().map(x => plain(String(x ?? ''))).filter(Boolean).slice(0, 4);
     // A box still empty: a dash, not "NaN".
     out.replaceChildren(...(r.length && !odd(r[0]) ? r.filter(x => !odd(x)) : ['\u2013']).map((x, i) => {
       const e = document.createElement(i ? 'span' : 'b');
