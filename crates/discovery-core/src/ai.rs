@@ -137,8 +137,36 @@ impl Settings {
         self.editable = Some(e);
     }
     /// The person's own copy if they have one, else what the installer chose.
+    /// A damaged copy of their own never counts as none: the installer's
+    /// choice could open folders they closed since, or look where it never may.
     pub fn for_user(home: &Path) -> Settings {
-        Settings::load(&home.join(".config/discovery/ai.json")).or_else(|| Settings::load(Path::new(SYSTEM_SETTINGS))).unwrap_or_default()
+        let own = Settings::own(home);
+        match crate::localai_mend::read_object::<Settings>(&own) {
+            Ok((s, None)) if own.exists() => s,
+            Ok((_, None)) => Settings::load(Path::new(SYSTEM_SETTINGS)).unwrap_or_default(),
+            // What can be read stays; folders are shared again by hand.
+            Ok((s, Some(_))) => Settings { folders: Vec::new(), edit: false, editable: Some(Vec::new()), files: false, ..s },
+            Err(_) => Settings { editable: Some(Vec::new()), files: false, ..Default::default() },
+        }
+    }
+    fn own(home: &Path) -> PathBuf {
+        home.join(".config/discovery/ai.json")
+    }
+    /// Change the person's own copy, as it is now: Ground Control, Local AI
+    /// and the command each have a copy open, and writing back an old one
+    /// shared a folder again that had just been closed in another window.
+    pub fn change(home: &Path, edit: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let own = Settings::own(home);
+        let _turn = crate::localai_mend::turn(&own.with_extension("lock"))?;
+        // Not readable just now isn't the same as empty.
+        if own.exists() {
+            fs::read(&own)?;
+        }
+        let mut s = Settings::for_user(home);
+        edit(&mut s);
+        s.save(&own)?;
+        s.tidy();
+        Ok(s)
     }
 }
 
@@ -917,6 +945,49 @@ pub fn vram_words(mb: u64) -> &'static str {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn a_folder_closed_in_another_window_stays_closed() {
+        let h = std::env::temp_dir().join(format!("discovery-ai-change-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        Settings::change(&h, |s| s.folders = vec!["Documents".into(), "Work".into()]).unwrap();
+        // One window has this copy open while the other takes Work away.
+        let old = Settings::for_user(&h);
+        Settings::change(&h, |s| {
+            s.folders.retain(|f| f != "Work");
+            s.never.push("Documents/Private".into());
+        })
+        .unwrap();
+        let now = Settings::change(&h, |s| s.set_edit("Documents", true)).unwrap();
+        assert_ne!(old, now);
+        assert_eq!((now.folders.clone(), now.never.clone()), (vec!["Documents".to_string()], vec!["Documents/Private".to_string()]));
+        assert!(now.can_edit("Documents"));
+        assert_eq!(Settings::for_user(&h), now);
+        // Many at once: each is there.
+        std::thread::scope(|t| {
+            for i in 0..20 {
+                let h = &h;
+                t.spawn(move || Settings::change(h, |s| s.never.push(format!("n{i}"))).unwrap());
+            }
+        });
+        assert_eq!(Settings::for_user(&h).never.len(), 21);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_damaged_copy_shares_nothing_by_itself() {
+        let h = std::env::temp_dir().join(format!("discovery-ai-damaged-{}", std::process::id()));
+        let own = Settings::own(&h);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        for bad in ["", "{\"folders\": [\"Documents\"], \"never\": [\"Documents/Private\"], \"edit\": tr", "{\"folders\": [\"Documents\"], \"edit\": true, \"never\": 5, \"models\": \"/home/AI\"}"] {
+            fs::write(&own, bad).unwrap();
+            let s = Settings::for_user(&h);
+            assert!(!s.files && s.editable().is_empty() && s.folders.is_empty(), "{bad}: {s:?}");
+        }
+        fs::write(&own, "{\"never\": [\"Documents/Private\"], \"folders\": 1}").unwrap();
+        assert_eq!(Settings::for_user(&h).never, ["Documents/Private"]);
+        let _ = fs::remove_dir_all(&h);
+    }
 
     #[test]
     fn models_get_a_folder_of_their_own() {

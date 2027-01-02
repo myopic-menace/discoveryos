@@ -185,7 +185,7 @@ fn put(home: &Path, share: &Path, rel: &str, name: &str) -> Result<()> {
     if !keep.exists() {
         std::fs::create_dir_all(keep.parent().unwrap_or(home))?;
         match std::fs::read(&dst) {
-            Ok(old) => std::fs::write(&keep, old)?,
+            Ok(old) => util::write_atomic(&keep, &old, 0o644)?,
             // Not set before: an empty marker says "remove it to go back".
             Err(_) => std::fs::write(keep.with_extension("absent"), b"")?,
         }

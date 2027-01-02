@@ -162,6 +162,9 @@ cp "$B/flatpak" "$T/flatpak.ok"
 printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\ncase "$1" in update) exit 1 ;; info) echo org.freedesktop.Platform/x86_64/25.08; [ "$2" = --system ] && [ "$3" = --show-runtime ] ;; esac\n' "$T" > "$B/flatpak"
 touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || echo "$?" > "$T/code"
 check "one app's failed update doesn't stop Zen's codecs, and it is tried again later" 'grep -q "^install .*codecs-extra" "$T/flatpak.log" && [ "$(cat "$T/code" 2>/dev/null)" = 1 ] && [ -n "$(find "$T/stamp" -mmin +1200)" ]'
+printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\n[ "$*" != "info --system org.gtk.Gtk3theme.adw-gtk3-dark" ]\n' "$T" > "$B/flatpak"
+touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log"; fup
+check "GTK 3 apps get the dark part of their theme too" 'grep -q "^install .*adw-gtk3-dark$" "$T/flatpak.log"'
 cp "$T/flatpak.ok" "$B/flatpak"
 printf '#!/bin/sh\necho none\n' > "$B/nmcli"; chmod 755 "$B/nmcli"
 touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || echo "$?" > "$T/code"

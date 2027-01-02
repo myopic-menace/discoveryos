@@ -95,6 +95,10 @@ fn open(home: &Path, id: &str) -> Result<(), String> {
     let p = build::load(home, id).ok_or("it isn't on this computer any more")?;
     let (program, kept) = build::cosmic_app(home, &p).ok_or("it hasn't been finished yet")?;
     let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("there is no desktop here")?);
+    let Some(_only) = only_one(&run, &p.id) else {
+        let _ = Command::new("notify-send").args(["-a", "Local AI", &format!("{} is already open", p.name)]).status();
+        return Ok(());
+    };
     let socket = run.join(format!("forge-{}-{}", p.id, std::process::id()));
     let door = door(&socket, &build::cosmic_id(&p), &std::process::id().to_string())?;
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
@@ -111,6 +115,14 @@ fn open(home: &Path, id: &str) -> Result<(), String> {
     let said = String::from_utf8_lossy(&end);
     let l = said.lines().rev().find(|l| l.contains("panicked") || l.starts_with("bwrap:")).or(said.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("").chars().take(200).collect::<String>();
     Err(format!("{} stopped by itself. Ask Local AI to fix it: {l}", p.name))
+}
+
+/// Each window of an app keeps all it knows, over what the other kept: two of
+/// them lose what was entered in one. Held for as long as the app is open.
+fn only_one(run: &Path, id: &str) -> Option<std::fs::File> {
+    let f = std::fs::File::create(run.join(format!("forge-{id}.lock"))).ok()?;
+    let held = matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    (!held).then_some(f)
 }
 
 /// The end of what it says until it closes. An app that's open for days and
@@ -191,6 +203,17 @@ pub fn page(file: &str) {
 #[cfg(test)]
 mod tests {
     use super::{own_window, Browser};
+
+    #[test]
+    fn an_app_that_keeps_things_is_open_once() {
+        let d = std::env::temp_dir().join(format!("local-ai-once-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let first = super::only_one(&d, "a");
+        assert!(first.is_some() && super::only_one(&d, "a").is_none() && super::only_one(&d, "b").is_some());
+        drop(first);
+        assert!(super::only_one(&d, "a").is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn only_a_browser_that_can_opens_a_window_of_its_own() {

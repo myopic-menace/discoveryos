@@ -412,11 +412,7 @@ pub(crate) fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -
     if status.success() {
         return Ok((0, String::new()));
     }
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        use std::io::Read;
-        let _ = e.read_to_string(&mut err);
-    }
+    let err = child.stderr.take().map(util::all_of).unwrap_or_default();
     Ok((status.code().unwrap_or(-1), err.trim().lines().last().unwrap_or("").to_string()))
 }
 
@@ -1424,6 +1420,22 @@ fn flatpak_install(id: &str) -> Result<()> {
     }
 }
 
+/// The dark part of the GTK 3 theme, beside the light one Flatpak brings along
+/// with the first app that wants it: without it LibreOffice drew a light
+/// window with the dark theme's white icons on it (5.180). A miss is only
+/// logged; the daily app update (flatpak-auto-update) tries again.
+fn dark_theme_for_apps() {
+    const LIGHT: &str = "org.gtk.Gtk3theme.adw-gtk3";
+    let dark = format!("{LIGHT}-dark");
+    let here = |id: &str| Path::new("/var/lib/flatpak/runtime").join(id).exists();
+    if crate::layout::scratch_mode() || !here(LIGHT) || here(&dark) {
+        return;
+    }
+    if let Err(e) = util::run_ok(&["flatpak", "install", "--system", "--noninteractive", "flathub", &dark]) {
+        util::log(&format!("the dark theme for apps did not install: {e}"));
+    }
+}
+
 /// Check every downloaded store file, throw away damaged ones, and download
 /// them again. Safe to run at any time; failures are only logged.
 pub fn repair_flatpak_store() {
@@ -1691,6 +1703,7 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool, have: &[Str
         let mut argv = vec!["flatpak", "install", "--system", "--noninteractive", "--or-update", "flathub"];
         argv.extend(apps.iter().copied());
         if util::run_ok(&argv).is_ok() {
+            dark_theme_for_apps();
             done = apps.iter().map(|s| s.to_string()).collect();
         } else {
             util::log("small apps: store apps did not install together; each one installs by itself");
@@ -1780,8 +1793,12 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps
         argv.extend(a.pacman.iter().map(|s| s.as_str()));
         pacman_patiently(&argv)?;
     }
+    let some = !store.is_empty();
     for id in store {
         flatpak_install(id)?;
+    }
+    if some {
+        dark_theme_for_apps();
     }
     for unit in &a.enable {
         step(&["systemctl", "enable", "--now", unit])?;

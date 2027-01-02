@@ -8,7 +8,7 @@
 //!   projects/ID/project.json a project; its files beside it in files/
 //!   attachments/CHAT/        files and pictures dropped into a chat
 //!   made/CHAT/               files the model made (Save as a file)
-//!   memory.json, prefs.json
+//!   memory.json, corrections.json, prefs.json
 
 use crate::localai_lesson::{Learn, Lesson};
 use crate::localai_check as check;
@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 #[path = "localai_recall.rs"]
 mod recall;
+pub(crate) use recall::terms;
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
@@ -529,6 +530,7 @@ pub fn save_unsent(home: &Path, all: &AllUnsent) -> Result<()> {
 pub fn forget_waiting(home: &Path, id: &str) {
     crate::localai_actions::drop_plan(home, id);
     crate::localai_fix::forget(home, id);
+    crate::localai_undo::forget(home, id);
     crate::localai_computer::forget(home, id);
 }
 
@@ -552,20 +554,17 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
 pub fn tidy_old(home: &Path, keep_days: u32) {
-    tidy_old_when(home, keep_days, Path::new("/run/systemd/timesync/synchronized").exists());
+    tidy_old_when(home, keep_days, util::may_age);
 }
 
-fn tidy_old_when(home: &Path, keep_days: u32, clock_is_right: bool) {
+fn tidy_old_when(home: &Path, keep_days: u32, may: impl Fn(i64, &[i64]) -> bool) {
     if keep_days == 0 || !prefs_readable(home) {
         return;
     }
     let now = util::now_unix();
     let cut = now - keep_days as i64 * 86_400;
     let chats = list_chats(home);
-    // A computer whose clock woke up years ahead (an empty clock battery)
-    // would find every chat too old. Two months without one chat: only once
-    // the time is known to be right.
-    if !clock_is_right && !chats.iter().any(|c| (now - c.updated).abs() < 60 * 86_400) {
+    if !may(now, &chats.iter().map(|c| c.updated).collect::<Vec<_>>()) {
         return;
     }
     for c in chats {
@@ -993,6 +992,9 @@ pub struct Prefs {
     /// Don't offer to save a skill after a hard job (5.151).
     #[serde(default, skip_serializing_if = "is_false")]
     pub skill_offers_off: bool,
+    /// Don't learn from being corrected, nor use what was learned (Jan 2 2027).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub corrections_off: bool,
     /// Using the computer and running commands (5.136): both off until the
     /// person turns them on; they check before what can't be undone, or
     /// before every step.
@@ -1008,6 +1010,9 @@ pub struct Prefs {
     /// The model that plans long jobs on the screen: empty picks one, "off" none.
     #[serde(default)]
     pub long_model: String,
+    /// The model for overnight jobs ("": the best one here, see localai_night).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub night_model: String,
     /// Don't listen while it uses the computer (it listens by default, so
     /// the person can steer it or say stop, when the voice add-on is there).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1072,7 +1077,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, corrections_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), night_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -2870,7 +2875,24 @@ const JOB_NUDGE: &str = "(From the app, not the person.) Nothing has happened on
 
 /// Tools that do a job for the person's apps, or set it up for their OK.
 fn does_the_job(tool: &str) -> bool {
-    matches!(tool, "use_computer" | "run_command" | "propose_plan")
+    matches!(tool, "use_computer" | "run_command" | "propose_plan" | crate::localai_direct::TOOL | crate::localai_undo::TOOL)
+}
+
+/// "Undo that", and "open Firefox and turn on dark mode": done by the app
+/// itself, whichever model the chat has. None: a model answers as ever.
+fn done_at_once(req: &Request, prefs: &Prefs) -> Option<String> {
+    // Undo in Forge is about the app that is being made.
+    if crate::localai_build::at_once(&req.home, &req.chat).is_some() {
+        return None;
+    }
+    if !no_screen(&req.chat) {
+        if let Some(b) = crate::localai_undo::plainly(&req.home, &req.chat) {
+            return Some(crate::localai_undo::report(&crate::localai_undo::undo(&req.home, &b.id)));
+        }
+    }
+    Some(match crate::localai_direct::at_once(&req.home, prefs, &req.chat)? {
+        crate::localai_direct::Came::Done(w) | crate::localai_direct::Came::Asks(w) => w,
+    })
 }
 
 /// Is using the computer off for this chat, whatever Settings says?
@@ -2926,10 +2948,17 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if req.model.tools && !c.msgs[i].not_theirs && !c.tools_off.iter().any(|t| t == "skills") {
         let prefs = load_prefs(&req.home);
-        let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
+        let on: Vec<_> = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs).into_iter().filter(|k| !k.guide()).collect() } else { Vec::new() };
         if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }
+    }
+    if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
+        t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
+    }
+    // The playbook: how this kind of job is done well.
+    if let Some(k) = crate::localai_playbook::with(req) {
+        t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
     }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.
@@ -2947,7 +2976,8 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if !req.model.online && !c.msgs[i].not_theirs {
         let ask = &c.msgs[i].text;
-        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
+        let said: Vec<&str> = c.msgs[..i].iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str()).collect();
+        for s in [crate::localai_amounts::recipe(ask, ask).or_else(|| crate::localai_amounts::recipe_before(ask, &said)), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
             t.push_str(&format!("\n\n{s}"));
         }
     }
@@ -3011,12 +3041,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
         }
     }
+    // Last, so that they count over everything before them.
+    t.push_str(&crate::localai_corrections::told(&crate::localai_corrections::for_question(req, &load_prefs(&req.home))));
     t
 }
 
 /// What they can't eat or take, with a question about food or medicine. In
 /// the instructions alone it was passed over: somebody allergic to peanuts
-/// got a recipe for peanut sauce, without a word (5.179).
+/// got a recipe for peanut sauce, without a word (5.180).
 fn mind_this(notes: &[Note], ask: &str) -> Option<String> {
     let has = |t: &str, all: &[&str]| { let t = format!(" {} ", t.to_lowercase()); all.iter().any(|w| t.contains(w)) };
     if !has(ask, &["recipe", "cook", " bake", "baking", " eat", "food", "meal", "dinner", "lunch", "breakfast", "supper", "snack", "dessert", "sauce", "soup", "salad", "cake", "cookie", "bread", "restaurant", "menu", "grocer", "ingredient", "drink", "cocktail", "smoothie", "diet", "dish", "picnic", "barbecue", "medicine", "medication", "painkiller", "pill", "tablet", "ibuprofen", "aspirin", "antibiotic", "supplement", "vitamin", "dose", "headache", "sunscreen", "lotion"]) {
@@ -3130,7 +3162,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
-        t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
+        t.push_str(if no_screen { JOB_NOT_HERE } else if !load_prefs(home).computer { JOB_OFF } else if tools && crate::localai_direct::only_a_setting(&m.text) { "" } else { JOB_ON });
     }
     if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && crate::localai_build::nudge(home, chat_id, &m.text).is_none() && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
@@ -3396,6 +3428,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             return answer(&again, stop, prefs, images, emit);
         }
     }
+    if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
+        emit(Event::Tool(crate::localai_playbook::note(&k)));
+    }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     // Half read, a document's answer is missed as if it weren't there, and the
@@ -3409,6 +3444,14 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let project = project.filter(|_| !req.model.online || req.chat.share_project);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
     ctx.trail.borrow_mut().model = Some(req.model.clone());
+    // Plainly one thing that needs no model to be understood (5.179).
+    if !req.carry_on && !stop.load(Ordering::Relaxed) {
+        if let Some(words) = done_at_once(req, &prefs) {
+            drop(ctx);
+            emit(Event::Text(words));
+            return emit(Event::Done(None));
+        }
+    }
     let mut wanted = wanted_tools(&req.home, &req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
@@ -3956,7 +3999,15 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         o
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
-        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), args["skill"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+        let (task, skill) = (args["task"].as_str().unwrap_or(""), args["skill"].as_str().unwrap_or(""));
+        tools::refusal(ctx, name).or_else(|| skill.is_empty().then(|| crate::localai_direct::instead_of_clicking(ctx, task)).flatten()).unwrap_or_else(|| {
+            let before = crate::localai_direct::settings_now(ctx.home);
+            let o = crate::localai_computer::computer_tool(ctx, task, skill, &mut |w| emit(Event::Status(w.to_string())));
+            if o.result["waiting_for_ok"].is_null() {
+                crate::localai_direct::note_settings(ctx.home, ctx.chat_id, &before);
+            }
+            o
+        })
     } else if name == "build_app" {
         // Hours of work, told step by step.
         tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_build::tool(ctx, args, emit))
@@ -4044,6 +4095,14 @@ fn ollama_history(req: &Request, ctx: &Ctx, from: usize, upto: usize, stop: &Ato
     Ok(out)
 }
 
+/// How hard a model thinks before it answers this chat. In a talk nobody
+/// should wait for the first word: qwen3.5:4b was silent for a minute over
+/// the time to boil an egg, and without thinking it began at once and was as
+/// right. Who asks for High still gets it.
+fn thinks(chat: &Chat) -> u8 {
+    if chat.spoken && chat.effort == 1 { 0 } else { chat.effort }
+}
+
 /// How a model is told to think, from the chat's effort (None: it can't).
 fn think_setting(m: &Model, effort: u8) -> Option<Value> {
     m.think.then(|| match effort {
@@ -4082,6 +4141,9 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
         return;
     }
     if known_remote_ollama(&model.id) { return; }
+    if !after && load_prefs(home).tool_on("skills") {
+        crate::localai_playbook::get_ready();
+    }
     let url = answers_at();
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
@@ -4138,7 +4200,7 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     // only to a mark the engine leaves four tokens before the end. With just
     // the instructions, the longer opening of an answer without thinking
     // would put that mark too late to be of use.
-    if let Some(t) = think_setting(model, if only_opening { 1 } else { chat.effort }) {
+    if let Some(t) = think_setting(model, if only_opening { 1 } else { thinks(chat) }) {
         body["think"] = t;
     }
     let _ = stream_lines(&url, &[], &body, stop, &mut quiet);
@@ -4264,7 +4326,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if remembered.is_empty() && !req.carry_on {
         recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
     }
-    let mut effort = req.chat.effort;
+    let mut effort = thinks(&req.chat);
     if req.carry_on {
         if let Some(rest) = left_off(req) {
             // Handed its own words back, a model on this computer goes on from
@@ -4288,6 +4350,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut told_undone = false;
+    let corrected = crate::localai_corrections::for_question(req, ctx.prefs);
+    let mut slipped = req.carry_on;
     let mut fixing = false;
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
@@ -4524,7 +4588,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
+            // A plan sent back with "save_file makes that", and it did: done.
+            let again = || (plan_failed && !planned && !made_file && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
             if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())).filter(|n| *n != NotDone::Unseen("search_my_files") || tools::everything(ctx, false).iter().any(|t| t.name == "search_my_files")) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
@@ -4573,6 +4638,25 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 } else if let Some(w) = n.words() {
                     emit(Event::Text(format!("\n\n*{w}*")));
                 }
+            }
+        }
+        // "The laundry timer is cancelled", and it rings all the same.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) && !asked.iter().any(|a| a.starts_with("timers")) && ctx.prefs.tool_on("time") {
+            if let Some(args) = tools::said_cancel(ctx) {
+                emit(Event::TakeBack(text.clone()));
+                text.clear();
+                calls.push(json!({ "function": { "name": "timers", "arguments": args } }));
+            }
+        }
+        // The mistake they corrected before, all the same: once more.
+        if calls.is_empty() && !made_file && !cut && !slipped && !stop.load(Ordering::Relaxed) {
+            let ask = req.chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| m.text.as_str());
+            if let Some(c) = crate::localai_corrections::slip(&corrected, ask, &text) {
+                slipped = true;
+                emit(Event::TakeBack(text.clone()));
+                msgs.push(json!({ "role": "assistant", "content": text }));
+                msgs.push(json!({ "role": "user", "content": crate::localai_corrections::again(c) }));
+                continue;
             }
         }
         // Small models also write the whole file into the answer (seen with
@@ -5105,13 +5189,13 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
-    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file"]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file", crate::localai_direct::TOOL]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
         return Some(NotDone::Plan);
     }
     let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
-    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
@@ -5279,6 +5363,13 @@ fn spoken_change(chat: &Chat, text: &str) -> Option<(String, Value)> {
 
 fn newest_to_change(chat: &Chat) -> Option<String> {
     chat.msgs.iter().rev().find_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().filter(|a| !a.image).map(|a| a.path.clone())).find(|f| can_change(Path::new(f))))
+}
+
+#[cfg(test)]
+#[test]
+fn a_talk_is_answered_without_a_long_think() {
+    let chat = |spoken, effort| Chat { spoken, effort, ..Default::default() };
+    assert_eq!([thinks(&chat(true, 1)), thinks(&chat(true, 2)), thinks(&chat(false, 1)), thinks(&chat(false, 0))], [0, 2, 1, 0]);
 }
 
 #[test]
@@ -6634,7 +6725,7 @@ mod tests {
         fs::write(&path, r#"{"id":"unreadable","title":"Old","updated":1,"msgs":"not a transcript"}"#).unwrap();
         assert_eq!(list_chats(&h).len(), 1);
         assert!(load_chat(&h, "unreadable").is_none());
-        tidy_old_when(&h, 30, true);
+        tidy_old_when(&h, 30, |_, _| true);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&h);
     }
@@ -6669,9 +6760,9 @@ mod tests {
         keep.updated = 1;
         save_chat(&h, &keep).unwrap();
         // Every chat too old at once: that may be the clock, not the chats.
-        tidy_old_when(&h, 30, false);
+        tidy_old_when(&h, 30, |n, t| util::may_age_when(n, t, false, None));
         assert_eq!(list_chats(&h).len(), 2);
-        tidy_old_when(&h, 30, true);
+        tidy_old_when(&h, 30, |_, _| true);
         let left = list_chats(&h);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, c.id);
@@ -6767,7 +6858,7 @@ mod tests {
         old.updated = 1;
         save_json(&chats_dir(&h).join(format!("{}.json", chat.id)), &old).unwrap();
         fs::write(data_dir(&h).join("prefs.json"), "not json").unwrap();
-        tidy_old_when(&h, 365, true);
+        tidy_old_when(&h, 365, |_, _| true);
         assert!(load_chat(&h, &chat.id).is_some());
         let _ = fs::remove_dir_all(&h);
     }
@@ -7537,6 +7628,38 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         let seen = seen.lock().unwrap().clone();
         (a.text.trim().to_string(), end, seen)
+    }
+
+    #[test]
+    fn a_mistake_corrected_before_is_put_right_before_the_answer_stands() {
+        use crate::localai_corrections::{add, Correction};
+        let h = std::env::temp_dir().join(new_id("corrected-before"));
+        add(&h, Correction { rule: "Give temperatures in Fahrenheit.".into(), about: "the weather".into(), wrong: "Celsius".into(), right: "Fahrenheit".into(), ..Default::default() }).unwrap();
+        let ask = |answers: Vec<Value>, q: &str, temporary: bool| {
+            let seen = stand_in(answers);
+            let chat = Chat { id: "t".into(), temporary, msgs: vec![Msg { user: true, text: q.into(), ..Default::default() }], ..Default::default() };
+            let mut a = Msg::default();
+            run(&Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                Event::Text(t) => a.text.push_str(&t),
+                Event::TakeBack(t) => a.take_back(&t),
+                _ => {}
+            });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let seen = seen.lock().unwrap().clone();
+            (a.text, seen)
+        };
+        let (wrong, right) = (json!({ "content": "24 degrees Celsius." }), json!({ "content": "75 degrees Fahrenheit." }));
+        let (text, seen) = ask(vec![wrong.clone(), right.clone()], "How is the weather?", false);
+        assert_eq!((text.as_str(), seen.len()), ("75 degrees Fahrenheit.", 2));
+        assert!(seen[0]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("Give temperatures in Fahrenheit."));
+        // Asked once more, never for ever.
+        assert_eq!(ask(vec![wrong.clone(), wrong.clone(), wrong.clone()], "How is the weather?", false).1.len(), 2);
+        // Another subject, and a private chat, hear nothing of it.
+        for (q, private) in [("What boils at 100?", false), ("How is the weather?", true)] {
+            let (text, seen) = ask(vec![wrong.clone(), right.clone()], q, private);
+            assert!(text.contains("Celsius") && seen.len() == 1 && !seen[0].to_string().contains("Fahrenheit"), "{q}");
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     /// The stand-in itself, for this test's thread: what it was sent.

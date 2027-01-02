@@ -30,6 +30,18 @@ pub struct Skill {
     pub dir: PathBuf,
     /// Came with DiscoveryOS (can be switched off, not deleted).
     pub builtin: bool,
+    /// A guide of the playbook: which requests it is for, and which only
+    /// sound like it (localai_playbook.rs). Empty for any other skill.
+    pub fits: String,
+    pub not: String,
+}
+
+impl Skill {
+    /// A guide as it came. One they wrote themselves, or changed, is theirs:
+    /// it is listed like any other skill, and picked for its requests too.
+    pub fn guide(&self) -> bool {
+        self.builtin && !self.fits.is_empty()
+    }
 }
 
 /// Most skills listed in a chat, and most characters of a "when to use it" line.
@@ -42,7 +54,17 @@ pub fn own_dir(home: &Path) -> PathBuf {
     localai::data_dir(home).join("skills")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The built-in skills of one test only: others run beside it.
+    pub(crate) static TRY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 fn builtin_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TRY.with_borrow(Clone::clone) {
+        return d;
+    }
     std::env::var_os("DISCOVERY_SKILLS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/usr/share/discovery/skills"))
 }
 
@@ -118,7 +140,14 @@ fn unquote(v: &str) -> String {
     v.replace("\\\"", "\"").trim().to_string()
 }
 
-fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
+/// One more line of a SKILL.md's front matter, or nothing.
+fn head_line(text: &str, key: &str) -> String {
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    let Some(head) = t.strip_prefix("---").and_then(|r| r.split_once("\n---")).map(|x| x.0) else { return String::new() };
+    head.lines().find_map(|l| l.strip_prefix(key)).unwrap_or("").trim().to_string()
+}
+
+pub(crate) fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else { return out };
     for e in rd.flatten() {
@@ -126,7 +155,7 @@ fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
         let Ok(t) = fs::read_to_string(d.join("SKILL.md")) else { continue };
         let folder = e.file_name().to_string_lossy().into_owned();
         if let Some((name, description, body)) = parse(&t, &folder) {
-            out.push(Skill { name, description, body, dir: d, builtin });
+            out.push(Skill { name, description, body, dir: d, builtin, fits: head_line(&t, "match:"), not: head_line(&t, "not:") });
         }
     }
     out
@@ -136,8 +165,11 @@ fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
 pub fn all(home: &Path) -> Vec<Skill> {
     let mut v = read_dir(&own_dir(home), false);
     for b in read_dir(&builtin_dir(), true) {
-        if !v.iter().any(|s| s.name == b.name) {
-            v.push(b);
+        match v.iter_mut().find(|s| s.name == b.name) {
+            // Their own version of a guide is picked for the same requests.
+            Some(own) if own.fits.is_empty() => (own.fits, own.not) = (b.fits, b.not),
+            Some(_) => {}
+            None => v.push(b),
         }
     }
     v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -204,6 +236,8 @@ pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
+    // Guides come with the question they are for.
+    let skills: Vec<&Skill> = skills.iter().filter(|k| !k.guide()).collect();
     if skills.is_empty() {
         return String::new();
     }
@@ -341,6 +375,7 @@ pub fn add_folder(home: &Path, from: &Path) -> Result<Skill, String> {
         let _ = fs::remove_dir_all(&tmp);
         e
     })?;
+    util::settle_on(&tmp);
     fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
     find(home, &name).ok_or_else(|| "The skill was copied but couldn't be read.".to_string())
 }
@@ -385,7 +420,7 @@ pub fn has_original(name: &str) -> bool {
 // ---------------------------------------------------------------- from a hard job (5.151)
 
 /// Tools that say nothing about how a job was done.
-const SMALL_STEPS: [&str; 10] = ["checked", "more_tools", "remember", "forget", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
+const SMALL_STEPS: [&str; 11] = ["checked", "guide", "more_tools", "remember", "forget", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
 
 /// The messages the offer is about: what was asked and done since the last
 /// time the person answered it.
@@ -711,5 +746,20 @@ mod tests {
             assert_eq!(k.dir.file_name().unwrap().to_string_lossy(), k.name, "folder and name differ");
             assert!(k.description.len() < LINE && !k.body.is_empty(), "{}", k.name);
         }
+    }
+
+    #[test]
+    fn an_added_skill_is_whole_after_a_power_cut() {
+        util::power::cut(
+            "skill",
+            |m| {
+                fs::create_dir_all(m.join("from/trip")).unwrap();
+                fs::write(m.join("from/trip/SKILL.md"), file_text("trip", "Plans trips.", "Ask where to.")).unwrap();
+            },
+            |m| {
+                add_folder(m, &m.join("from/trip")).unwrap();
+            },
+            |m| assert!(!own_dir(m).join("trip").exists() || own(m, "trip").is_some()),
+        );
     }
 }

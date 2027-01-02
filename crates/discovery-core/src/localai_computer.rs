@@ -118,6 +118,9 @@ pub struct Session {
     /// The person's files as the job began, by name. Empty: too many to keep.
     #[serde(default)]
     pub there: Vec<String>,
+    /// The computer's settings as the job began.
+    #[serde(default)]
+    pub set: Vec<(String, String)>,
     #[serde(default)]
     pub steps: usize,
     /// Paused because the person took the mouse; Go ahead carries on.
@@ -254,6 +257,10 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
     }
     if final_name(&s.real) {
         return true;
+    }
+    // One click on a file in Files only chooses it, whatever it is for.
+    if s.action == "click" && s.undoable == Some(true) && in_files(&s.app) && a_file(&s.target) {
+        return false;
     }
     let words = format!(" {} {} {} ", s.target, s.to, s.why).to_lowercase().replace("in order to", " ");
     let says_final = FINAL_WORDS.iter().any(|w| contains_word(&words, w));
@@ -763,6 +770,14 @@ pub trait Desk {
     /// The person's files that were made or changed since then, or aren't
     /// where they were (`there`: what was there as the job began).
     fn files_since(&self, _t: i64, _there: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The computer's settings as they stand, by id.
+    fn settings(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// What is set otherwise than it was then, in words.
+    fn settings_since(&self, _was: &[(String, String)]) -> Vec<String> {
         Vec::new()
     }
     /// The names of the person's files, unless there are too many.
@@ -1498,6 +1513,12 @@ impl Desk for Cosmic {
     fn files_since(&self, t: i64, there: &[String]) -> Vec<String> {
         files_since(&self.home, t, there)
     }
+    fn settings(&self) -> Vec<(String, String)> {
+        crate::localai_direct::settings_now(&self.home).into_iter().map(|(id, v)| (id.to_string(), v)).collect()
+    }
+    fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+        crate::localai_direct::settings_since(&self.home, was)
+    }
     fn files_there(&self) -> Vec<String> {
         files_there(&self.home)
     }
@@ -2063,8 +2084,7 @@ impl Bar {
         let (to, out) = (child.stdin.take()?, child.stdout.take()?);
         let (tx, says) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            use std::io::BufRead;
-            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            for l in crate::util::lines_of(out) {
                 let _ = tx.send(l);
             }
         });
@@ -2177,8 +2197,7 @@ impl Notice {
             if let Some(out) = c.stdout.take() {
                 let me = n.clone();
                 std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    for l in crate::util::lines_of(out) {
                         if clicked(&l).is_some_and(|id| id == me.lock().id) {
                             stop_now();
                         }
@@ -2559,6 +2578,25 @@ fn takes_all_cookies(s: &Step) -> bool {
         && ["cookie", "consent"].iter().any(|w| about.contains(w))
 }
 
+/// An address for the address bar: it takes the place of the one there.
+fn an_address_to_go_to(s: &Step) -> bool {
+    let place = s.target.to_lowercase();
+    s.action == "type" && ["address bar", "address and search", "url bar", "location bar", "address field"].iter().any(|w| place.contains(w)) && an_address(s.text.trim()).is_some()
+}
+
+/// A web address as people write one: "example.com", "https://a.org/b". Not a
+/// file ("plan.txt"), an email address or a number.
+fn an_address(w: &str) -> Option<String> {
+    let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    let bare = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://"));
+    let host = bare.unwrap_or(w).split('/').next()?;
+    let (name, end) = host.rsplit_once('.')?;
+    let site = !name.is_empty() && !host.contains("..") && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) && end.len() >= 2 && end.chars().all(|c| c.is_ascii_alphabetic());
+    // Without https:// only the usual endings count: most others are files.
+    let usual = matches!(end.to_lowercase().as_str(), "com" | "org" | "net" | "edu" | "gov" | "io" | "dev" | "app" | "co" | "uk" | "de" | "fr" | "ca" | "au" | "nl" | "eu" | "us" | "tv" | "info" | "me" | "ai");
+    (site && (bare.is_some() || usual)).then(|| if bare.is_some() { w.to_string() } else { format!("https://{w}") })
+}
+
 /// "Go to YouTube in Brave": the first step is the site, not an empty window
 /// whose address bar has to be found and typed into. Only the front page of a
 /// well-known site the person asked to go to, and only one of them.
@@ -2573,8 +2611,23 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     }
     let asked = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ").to_lowercase();
     let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
-    // A window of its own kind, or a page that isn't the front one.
-    if w.iter().any(|w| matches!(*w, "private" | "incognito") || w.contains('/')) {
+    // A window of its own kind.
+    if w.iter().any(|w| matches!(*w, "private" | "incognito")) {
+        return s;
+    }
+    // The one address they wrote out ("go to example.com").
+    let written = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ");
+    let mut sites: Vec<String> = written.split_whitespace().filter_map(an_address).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if let [one] = &sites[..] {
+        if may_go_to(now, one) {
+            s.target = std::mem::replace(&mut s.app, one.clone());
+        }
+        return s;
+    }
+    // A page that isn't the front one, or several.
+    if !sites.is_empty() || w.iter().any(|w| w.contains('/')) {
         return s;
     }
     let mut to: Vec<&str> = (0..w.len())
@@ -2588,6 +2641,42 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
         s.target = std::mem::replace(&mut s.app, format!("https://{one}"));
     }
     s
+}
+
+/// One file gone and one come: said as what it is, moved or renamed. From the
+/// two names alone it didn't see that the job was done, and went to do it again.
+fn moved(files: &[String]) -> Option<String> {
+    const GONE: &str = "\u{201d} (no longer there)";
+    let path = |f: &str| f.strip_prefix('\u{201c}').and_then(|f| f.rsplit_once('\u{201d}')).map(|f| f.0.to_string());
+    let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| f.ends_with(GONE));
+    let ([gone], [new]) = (gone.as_slice(), new.as_slice()) else { return None };
+    let (gone, new) = (path(gone)?, path(new)?);
+    let ((from, old), (to, now)) = (gone.rsplit_once('/')?, new.rsplit_once('/')?);
+    let what = match (from == to, old == now) {
+        (false, true) => format!("\u{201c}{old}\u{201d} was moved: it is in {to} now and no longer in {from}"),
+        (true, false) => format!("In {to}, \u{201c}{old}\u{201d} is called \u{201c}{now}\u{201d} now"),
+        _ => return None,
+    };
+    Some(format!("{what}. If that is all the job asked for, your next step is done.\n"))
+}
+
+/// The folder a window of Files shows, from its title.
+fn folder_of(w: &Win) -> String {
+    w.title.split(" \u{2014} ").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const NOT_THERE: &str = "Nothing was pasted yet, the folder that is open is ";
+
+/// Ctrl+V in a folder the person didn't name. Said once: the folder may well
+/// be right ("put it where my invoices are"), and then it does it again.
+fn wrong_folder(s: &Session, x: &Step, w: Option<&Win>) -> Option<String> {
+    let w = w.filter(|w| in_files(&w.app) && in_files(&x.app))?;
+    if x.action != "key" || key_codes(&x.keys).as_deref() != Some(&[29, 47]) || s.done.iter().any(|d| d.contains(NOT_THERE)) {
+        return None;
+    }
+    let folder = folder_of(w);
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    (!folder.is_empty() && !contains_word(&asked, &folder.to_lowercase())).then(|| format!("{NOT_THERE}{}. If it belongs in another folder, double_click that folder first. If this is the right one, press ctrl+v again", clip(&folder, 80)))
 }
 
 /// Words for the page of a text editor, not for its box to search in.
@@ -2765,13 +2854,24 @@ fn in_files(app: &str) -> bool {
     matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
 }
 
+/// "holiday.jpg", and nothing said beside the name.
+fn a_file(target: &str) -> bool {
+    let target = target.trim();
+    let target = target.strip_prefix("the ").unwrap_or(target);
+    let target = target.strip_suffix(" file").unwrap_or(target);
+    target.rsplit_once('.').is_some_and(|(n, end)| !n.is_empty() && (2..=5).contains(&end.len()) && end.chars().all(|c| c.is_ascii_alphanumeric())) && !target.contains(['(', ':', '/']) && !FINAL_WORDS.iter().any(|w| contains_word(&target.to_lowercase(), w))
+}
+
 /// "Click Documents to open it": in Files one click only chooses a folder, and
 /// what came next then happened in the folder it was in before.
 fn opens_in_files(s: &Step) -> bool {
     let t = format!(" {} ", s.target.to_lowercase());
     let why = s.why.to_lowercase();
+    // "Pictures folder", with no word of doing something to the folder itself,
+    // is a folder to go into: what was cut was pasted beside it otherwise.
+    let into = a_folder(s) && !["select", "choose", "rename", "delete", "remove", "trash", "copy", "cut", "compress", "properties", "move the", "right"].iter().any(|w| contains_word(&why, w));
     s.action == "click" && held(s).is_none() && (in_files(&s.app) || s.app == FILE_DIALOG)
-        && ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w))
+        && (into || ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w)))
         && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
 }
 
@@ -2852,6 +2952,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     if s.started == 0 {
         s.started = crate::util::now_unix();
         s.there = desk.files_there();
+        s.set = desk.settings();
     }
     let mut approved = approved;
     // The screen before the last step, and that step.
@@ -2863,6 +2964,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut took: Option<Step> = None;
     // How often in a row it wanted to type what it had just typed.
     let mut again = 0;
+    // What it cut or copied in Files and hasn't pasted: what, how, from where.
+    let mut held: Option<(String, &str, String)> = None;
     // What it wrote on the page of a text editor: also some steps later
     // ("eggs and milk" once more, after saving).
     let mut written: Vec<Step> = Vec::new();
@@ -2961,12 +3064,28 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             told = told.replace(SUM_HERE, " (in front, has the keyboard)");
         }
         told.push_str(&s.pad.told_after(s.steps));
+        // What it cut in Files is nowhere to be seen, and it went back to cut
+        // it again. Said last, and with the folder that is open now.
+        if let (Some(h), Some(w)) = (&held, open.iter().flatten().find(|w| w.front && in_files(&w.app))) {
+            let folder = folder_of(w);
+            if !folder.is_empty() && folder != h.2 {
+                told.push_str(&format!("\n{} was {} and waits to be pasted. The folder that is open now is {}. If that is where it goes, your next step is the key ctrl+v.\n", clip(&h.0, 80), h.1, clip(&folder, 80)));
+            }
+        }
         // A folder it made can be out of sight (a search is on, or another
         // folder is shown), and it went to make it again.
         if s.steps > 0 {
             let files = desk.files_since(s.started, &s.there);
             if !files.is_empty() {
                 told.push_str(&format!("\nChanged in their folders since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
+                told.push_str(&moved(&files).unwrap_or_default());
+            }
+            // "Light" was pressed and chosen, and it pressed it again and again.
+            if open.iter().flatten().any(|w| w.front && w.app.to_lowercase().contains("settings")) {
+                let set = desk.settings_since(&s.set);
+                if !set.is_empty() {
+                    told.push_str(&format!("\nChanged in the settings since the job began: {} If that is all the job asked for, your next step is done.\n", clip(&set[..set.len().min(4)].join(" "), 400)));
+                }
             }
         }
         if let Some(all) = &open {
@@ -3013,6 +3132,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             // that, with the other answer right beside it.
             None if takes_all_cookies(&x) && !s.done.iter().any(|d| d.contains(LEAST)) && !s.said.iter().chain([&s.task]).any(|t| t.to_lowercase().contains("cookie")) => Err(format!("{LEAST}: click Reject all, Decline, or Only necessary instead. Only if there is no such button, click this one again")),
             // One number at a time, each with Enter, gave something else.
+            // Pasted into a folder nobody spoke of: asked once if it's the one.
+            None if held.is_some() && wrong_folder(s, &x, open.iter().flatten().find(|w| w.front)).is_some() => Err(wrong_folder(s, &x, open.iter().flatten().find(|w| w.front)).unwrap_or_default()),
             None if half_a_sum(&x) && !s.done.iter().any(|d| d.contains(WHOLE_SUM)) => Err(format!("{WHOLE_SUM}, as in 48*3.99, with * for times and / for divided by, then press enter")),
             None if new_sum(&x) && s.done.iter().rfind(|d| !d.starts_with("(not done")).is_some_and(|d| d.ends_with(ITS_ANSWER) && d.contains(&format!("\u{201c}{}\u{201d}", x.text.trim()))) => Err(format!("{SUM_DONE}{}. Leave the calculator and take the next part of the job, with that answer", answer_to(&x.text).map_or(String::new(), |a| format!(": {a}")))),
             // Done before the first step ("it is dark already", from the
@@ -3143,7 +3264,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
             let w = words(&step);
             let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
-            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && (s.done.contains(&w) || s.done.last().is_some_and(|d| !d.starts_with("(not done") && !d.contains(NO_CHANGE))) {
                 step = Step { action: "done".into(), text: format!("Done. The last step was: {w}."), ..Default::default() };
             }
         }
@@ -3388,7 +3509,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 Ok(true)
             }
             _ => {
-                if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
+                // A click in an address bar that has the keyboard already puts
+                // the new address in the middle of the old one.
+                if an_address_to_go_to(&step) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+l".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                    (step.x, step.y) = (None, None);
+                } else if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
                     // The click that goes before the words would undo this one.
                     if let (true, Some(_), Some(_)) = (new_sum(&step), step.x, step.y) {
                         let _ = desk.act(&Step { action: "click".into(), target: step.target.clone(), app: step.app.clone(), x: step.x, y: step.y, ..Default::default() }, x, y);
@@ -3482,10 +3608,22 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
         box_up = box_in_files(box_up, &step);
-        took = Some(step.clone());
+        let earlier = took.replace(step.clone());
         again = if step.action == "type" { 0 } else { again };
         if step.action == "type" && on_the_page(&step) {
             written.push(step.clone());
+        }
+        // Cut or copied in Files, until it is pasted.
+        if step.action == "key" && in_files(&step.app) {
+            match key_codes(&step.keys).as_deref() {
+                Some(k @ ([29, 45] | [29, 46])) => {
+                    let from = open.iter().flatten().find(|w| w.front).map(folder_of).unwrap_or_default();
+                    let what = earlier.as_ref().filter(|t| t.action == "click" && !t.target.is_empty()).map_or("What was chosen".to_string(), |t| t.target.clone());
+                    held = Some((what, if k[1] == 45 { "cut" } else { "copied" }, from));
+                }
+                Some([29, 47]) => held = None,
+                _ => {}
+            }
         }
         // Taken back or wiped out: it may write it anew.
         if step.action == "key" && key_codes(&step.keys).is_some_and(|k| k == [29, 44] || k.contains(&14) || k.contains(&111)) {
@@ -3781,13 +3919,16 @@ fn helper_up() -> bool {
 
 /// What the chat is told when a run ends, and the words for the person.
 pub fn report(e: &End, s: &Session) -> (Value, String) {
+    // What it was held back from isn't something it did: "(not done: ...)" came
+    // out as done in the chat's own report.
+    let done: Vec<&String> = s.done.iter().filter(|d| !d.starts_with("(not done")).collect();
     match e {
-        End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
-        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
-        End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
-        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": s.done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
-        End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
-        End::Failed(why) => (json!({ "finished": false, "steps": s.done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
+        End::Done(t) => (json!({ "finished": true, "steps": done, "result": t }), t.clone()),
+        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
+        End::Stopped => (json!({ "stopped": true, "steps": done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
+        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
+        End::Paused => (json!({ "paused": true, "steps_so_far": done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
+        End::Failed(why) => (json!({ "finished": false, "steps": done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
     }
 }
 
@@ -4389,6 +4530,13 @@ mod tests {
     }
 
     #[test]
+    fn a_new_address_takes_the_place_of_the_old_one() {
+        let of = |target: &str, text: &str| an_address_to_go_to(&Step { action: "type".into(), target: target.into(), text: text.into(), ..Default::default() });
+        assert!(of("8 text box \"Address and search bar\"", "example.com") && of("address bar", "https://a.example/b"));
+        assert!(!of("Street address", "example.com") && !of("address bar", "knots for beginners") && !of("the message box", "example.com"));
+    }
+
+    #[test]
     fn a_browser_opens_at_the_site_it_was_asked_for() {
         let go = |task: &str, app: &str, opened: &[&str]| {
             let s = Session { task: task.into(), opened: opened.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -4398,13 +4546,19 @@ mod tests {
         };
         assert_eq!(go("Go to YouTube in Brave, search for lofi music and play the first video", "Brave", &[]), "https://youtube.com");
         assert_eq!(go("look up knots on Wikipedia", "Firefox", &[]), "https://wikipedia.org");
+        assert_eq!(go("Open Brave, go to example.com and tell me what the page says", "Brave", &[]), "https://example.com");
+        assert_eq!(go("open github.com/rust-lang in Brave.", "Brave", &[]), "https://github.com/rust-lang");
+        assert_eq!(go("read https://a-b.example/Page?x=1, in Firefox", "Firefox", &[]), "https://a-b.example/Page?x=1");
         for (task, app, opened) in [
             ("Go to YouTube in Brave", "Brave", &["Brave"][..]),
             ("Go to YouTube", "Text Editor", &[]),
             ("open YouTube Music in Brave", "Brave", &[]),
             ("compare prices on Amazon and on eBay", "Brave", &[]),
             ("open YouTube in a private window", "Brave", &[]),
-            ("open github.com/rust-lang in Brave", "Brave", &[]),
+            ("compare a.com with b.com", "Brave", &[]),
+            ("upload plan.txt, notes.md and run.sh", "Brave", &[]),
+            ("write to ann@example.com", "Brave", &[]),
+            ("open example.com in a private window", "Brave", &[]),
             ("open Brave", "Brave", &[]),
         ] {
             assert_eq!(go(task, app, opened), app, "{task}");
@@ -4547,6 +4701,10 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
         assert_eq!(s.steps, 1);
+        // Called a little otherwise it is the same one.
+        let mut eyes = Script(vec![first, light("").replace("Light", "Light button").leak()], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        assert!(matches!(run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {}), End::Done(_)) && s.steps == 1);
         // One like it in another place is another one.
         let mut eyes = Script(vec![first, light("").replace("\"x\":1", "\"x\":300").leak(), "{\"action\":\"done\",\"text\":\"Both.\"}"], vec![]);
         let mut s = Session { task: "x".into(), ..Default::default() };
@@ -5426,6 +5584,74 @@ mod tests {
         assert!(did.len() == 3 && did[0].contains("Ctrl + End") && did[1].contains("eggs") && did[2].contains("milk"), "{did:?}");
         assert_eq!(go("write eggs at the top of the list", vec![at]).len(), 1);
         assert_eq!(go("add eggs", vec![r#"{"action":"type","app":"COSMIC Text Editor","target":"the find box","text":"eggs","x":500,"y":900,"undoable":true}"#]).len(), 1);
+    }
+
+    #[test]
+    fn what_was_cut_is_not_forgotten() {
+        struct Folders(usize, &'static str);
+        impl Desk for Folders {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 += 1;
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                let title = if self.0 < 3 { "Downloads" } else { self.1 };
+                Some(vec![Win { id: "f".into(), app: "Files".into(), title: format!("{title} \u{2014} COSMIC Files"), front: true, place: Some((0, 0, 1000, 800)), ..Default::default() }])
+            }
+            fn app_called(&self, name: &str) -> Option<String> {
+                Some(name.to_string())
+            }
+        }
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"action":"double_click","app":"Files","target":"Pictures","x":200,"y":500,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#], vec![]);
+        run(&mut Session { task: "move holiday.jpg to Pictures".into(), opened: vec!["Files".into()], ..Default::default() }, Rules::default(), None, &mut Folders(0, "Pictures"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        let told: Vec<bool> = eyes.1.iter().map(|p| p.contains("holiday.jpg was cut and waits to be pasted. The folder that is open now is Pictures.")).collect();
+        assert_eq!(told, [false, false, false, true, false], "{}", eyes.1[3]);
+        // In a folder nobody named it isn't pasted, until it says so again.
+        let paste = r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#;
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder","x":200,"y":500,"undoable":true}"#, paste, paste], vec![]);
+        let mut s = Session { task: "move holiday.jpg from Downloads to Pictures".into(), opened: vec!["Files".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].starts_with("Press Ctrl + V"), "{:?}", s.done);
+        let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
+        let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
+        assert!(f(&["\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().starts_with("\u{201c}holiday.jpg\u{201d} was moved: it is in Pictures now and no longer in Downloads."));
+        assert!(f(&["\u{201c}Downloads/sea.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("is called \u{201c}sea.jpg\u{201d} now"));
+        assert!(f(&["\u{201c}Pictures/sea.jpg\u{201d} (174 bytes)", gone]).is_none() && f(&[gone]).is_none() && f(&[gone, gone]).is_none());
+        // Choosing a file needs no OK; a button that names one does.
+        let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
+        assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
+        assert!(why("") && why("paste it there") && !why("Select it to rename it") && !why("Need to delete this one"));
+    }
+
+    #[test]
+    fn what_was_set_is_told() {
+        struct Sets(bool);
+        impl Desk for Sets {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 = true;
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(vec![Win { id: "s".into(), app: "COSMIC Settings".into(), title: "Appearance".into(), front: true, place: Some((0, 0, 1000, 800)), ..Default::default() }])
+            }
+            fn settings(&self) -> Vec<(String, String)> {
+                vec![("look".into(), "dark".into())]
+            }
+            fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+                assert_eq!(was, [("look".to_string(), "dark".to_string())]);
+                if self.0 { vec!["The light look is on.".into()] } else { vec![] }
+            }
+        }
+        let mut eyes = Script(vec![r#"{"action":"click","app":"COSMIC Settings","target":"Light","x":200,"y":300,"undoable":true,"left":"see it"}"#], vec![]);
+        run(&mut Session { task: "light theme".into(), opened: vec!["COSMIC Settings".into()], ..Default::default() }, Rules::default(), None, &mut Sets(false), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(!eyes.1[0].contains("Changed in the settings") && eyes.1[1].contains("since the job began: The light look is on. If that is all"), "{}", eyes.1[1]);
     }
 
     #[test]

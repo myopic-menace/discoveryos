@@ -102,7 +102,7 @@ fn months_on(day: i64, months: i64) -> i64 {
 
 /// "Is it still under warranty?" beside a receipt with the day it was bought
 /// and "3 years": when that ends, by the calendar. Small models were months
-/// off, each time another number of them (5.179).
+/// off, each time another number of them (5.180).
 pub fn runs_out(ask: &str, text: &str, today: i64) -> Option<String> {
     let q = ask.to_lowercase();
     if text.len() > 20_000 || !["warrant", "guarant", "expire", "run out", "runs out", "until when", "till when", "how long", "valid", "still ", "covered", "when does", "when do ", "when is", " end"].iter().any(|w| q.contains(w)) {
@@ -217,8 +217,21 @@ pub fn named(text: &str, today: i64) -> Option<String> {
         let name = MONTHS[m as usize - 1];
         format!("{} is {} {d}, {y}{}", DAYS[(n + 3).rem_euclid(7) as usize], name[..1].to_uppercase() + &name[1..], if how_long { away(n - today) } else { String::new() })
     }).collect();
+    // "I have weekends only": models called a Tuesday a Saturday.
+    let weekends = match days.iter().max() {
+        Some(last) if low.contains("weekend") && (1..=92).contains(&(last - today)) => {
+            let all: Vec<String> = (today..*last).filter(|n| (n + 3).rem_euclid(7) == 5 && *n + 1 < *last).map(|n| {
+                let (_, m, d) = civil_from_days(n);
+                let (_, m2, d2) = civil_from_days(n + 1);
+                let name = |m: u32| { let n = MONTHS[m as usize - 1]; n[..1].to_uppercase() + &n[1..] };
+                format!("Saturday, {} {d} and Sunday, {} {d2}", name(m), name(m2))
+            }).collect();
+            if all.is_empty() { "; no whole weekend is left before it".into() } else { format!("; the weekends before it are {}", all.join("; ")) }
+        }
+        _ => String::new(),
+    };
     let exact = if how_long { " The app counted these days exactly: give these numbers." } else { "" };
-    Some(format!("(By the calendar: {}{between}.{exact})", words.join("; ")))
+    Some(format!("(By the calendar: {}{between}{weekends}.{exact})", words.join("; ")))
 }
 
 /// "120 days (that is 17 weeks and 1 day)".
@@ -258,6 +271,7 @@ mod tests {
         assert!(n("born 2000-02-29").contains("Tuesday is February 29, 2000"));
         assert!(n("by 5 May at the latest").contains("Wednesday is May 5, 2027"));
         assert_eq!(n("How many days until May 1, 2027?"), "(By the calendar: Saturday is May 1, 2027, 120 days (that is 17 weeks and 1 day) from today. The app counted these days exactly: give these numbers.)");
+        assert!(n("before Saturday, January 16, 2027. I have weekends only").ends_with("; the weekends before it are Saturday, January 2 and Sunday, January 3; Saturday, January 9 and Sunday, January 10.)"));
         assert!(n("How long since December 31?").contains("2026, 1 day ago"));
         assert!(n("How many days from March 3 to March 20, 2027").contains("2 weeks and 3 days"), "{}", n("How many days from March 3 to March 20, 2027"));
         // From June to September: only its ends.

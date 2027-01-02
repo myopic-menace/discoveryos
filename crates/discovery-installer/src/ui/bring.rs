@@ -325,14 +325,21 @@ impl App {
                 self.bring.busy = false;
                 match r {
                     Ok(s) => {
+                        // Something else may have been picked while it was
+                        // being opened: that stays.
+                        let meant = self.bring.lock == s.luks_uuid;
                         self.bring.sources.retain(|x| x.luks_uuid != s.luks_uuid);
                         self.bring.sources.insert(0, s.clone());
+                        if !meant {
+                            return Task::none();
+                        }
                         self.bring.lock.clear();
                         // One backup on it is surely the one that was meant.
                         if let (1, Some(p)) = (s.people.len(), s.people.first()) {
                             return self.bring_choose(&s, &p.clone());
                         }
                     }
+                    Err(_) if self.bring.lock.is_empty() => {}
                     Err(why) => self.bring.error = why,
                 }
             }

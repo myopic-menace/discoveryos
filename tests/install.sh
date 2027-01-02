@@ -176,6 +176,7 @@ check "the whole system is mounted for a terminal" '[ -f "$T/repair/target/etc/h
 rm -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
 FIXED=$(rp fix-boot)
 check "fixing the startup menu puts the loader and the startup image back" 'echo "$FIXED" | grep -q "\"ok\"" && [ -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/repair/esp/EFI/Linux/discovery-$NOW.efi" ]'
+check "and lists the builds to start again" 'rp builds | grep -q "\"id\":\"$NOW\""'
 truncate -s 1000000 "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
 rp fix-boot >/dev/null
 check "a startup image that was cut short is put back whole" 'cmp -s "$T/repair/target/boot/discovery.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"'
@@ -183,6 +184,35 @@ check "picking a build records the choice" 'rp start "$NOW" | grep -q "\"current
 check "a build that is not there is refused" '{ rp start 20200101.000000 || true; } | grep -q "\"error\""'
 rp close >/dev/null
 check "closing leaves nothing mounted" '! grep -q "$T/repair" /proc/mounts'
+if command -v btrfs >/dev/null; then
+  HURT="$(dirname "$0")/damage-btrfs.py"
+  cp "$(losetup -nO BACK-FILE "$ROOT")" "$T/before-damage.img"
+  # Something written for certain just before the power goes: the drive as it is at that moment.
+  mount -o noatime,subvol=@home "$ROOT" "$T/look"; for n in $(seq 40); do echo "$n" > "$T/look/last"; sync "$T/look/last"; done
+  cp "$(losetup -nO BACK-FILE "$ROOT")" "$T/cut.img"; umount "$T/look"
+  hurt() { # IMAGE WHAT: as the drive, damaged
+    cp "$1" "$(losetup -nO BACK-FILE "$ROOT")"; blockdev --flushbufs "$ROOT"
+    python3 "$HURT" "$2" "$ROOT" >/dev/null
+    ! mount -o noatime "$ROOT" "$T/look" 2>/dev/null || { umount "$T/look"; return 1; }
+  }
+  check "a power cut's damage to the last writes keeps the drive from opening" 'hurt "$T/cut.img" log'
+  MENDED=$(rp open "$ROOT" < /dev/null || true)
+  check "Repair puts it right, says so, and lists the build" 'echo "$MENDED" | grep -q "put right" && echo "$MENDED" | grep -q "$NOW" && [ -d "$T/repair/home/al" ]'
+  rp close >/dev/null
+  check "and it opens as usual from then on" 'mount -o noatime "$ROOT" "$T/look" && umount "$T/look"'
+  check "a damaged front page keeps it from opening" 'hurt "$T/before-damage.img" super'
+  MENDED=$(rp open "$ROOT" < /dev/null || true)
+  check "Repair puts that right too" 'echo "$MENDED" | grep -q "put right" && echo "$MENDED" | grep -q "$NOW"'
+  rp close >/dev/null
+  check "so does a damaged table of contents" 'hurt "$T/before-damage.img" root'
+  MENDED=$(rp open "$ROOT" < /dev/null || true)
+  check "then the files can still be had, to read" 'echo "$MENDED" | grep -q "\"target\":\"\"" && [ -d "$T/repair/home/al" ] && ! touch "$T/repair/home/al/x" 2>/dev/null'
+  check "and nothing else is tried on it" 'rp fix-boot | grep -q "too damaged" || { rp fix-boot || true; } | grep -q "too damaged"'
+  rp close >/dev/null
+  check "closing leaves nothing mounted again" '! grep -q "$T/repair" /proc/mounts'
+  cp "$T/before-damage.img" "$(losetup -nO BACK-FILE "$ROOT")"; blockdev --flushbufs "$ROOT"
+  rm -f "$T/before-damage.img" "$T/cut.img"
+fi
 
 echo "3. Problems are reported, and nothing stays mounted"
 bad() { { cfg false | sed "$1" | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend 2>/dev/null || true; } | tail -1; }

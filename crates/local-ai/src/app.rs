@@ -6,6 +6,7 @@
 //! in discovery_core::localai.
 
 mod chat;
+mod corrections;
 mod keys;
 mod lesson;
 mod marks;
@@ -36,6 +37,7 @@ use discovery_core::localai_lesson::Learn;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_undo as undo;
 use discovery_core::localai_drop as drop;
 use discovery_core::localai_schedule as jobs;
 use discovery_core::localai_show as show;
@@ -213,9 +215,9 @@ pub enum Phase {
 }
 
 /// Says sentences one after another, making the next while one plays.
-/// `speaking` stays on from the first sentence handed over until the last
-/// one has been said (not just while a sentence plays), so the gap while the
-/// next sentence is made doesn't let the microphone take its voice for a person.
+/// `speaking` is on while its voice can be heard, and only then: on while the
+/// first sentence was still being made, a person who talked in those seconds
+/// was taken for its own voice and not heard (5.180).
 struct Speaker {
     tx: Option<std::sync::mpsc::Sender<String>>,
     stop: Arc<AtomicBool>,
@@ -224,6 +226,8 @@ struct Speaker {
     /// Sentences handed over and not yet said.
     pending: Arc<AtomicUsize>,
     speaking: Arc<AtomicBool>,
+    /// A sentence is under way, heard or held still.
+    playing: Arc<AtomicBool>,
 }
 
 /// One sentence said (or dropped): speaking ends with the last one.
@@ -268,12 +272,29 @@ impl Speaker {
                 }
             }
         });
-        let (s2, pa2, p2, sp2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone());
+        let playing = Arc::new(AtomicBool::new(false));
+        let (s2, pa2, p2, sp2, pl2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone(), playing.clone());
         std::thread::spawn(move || {
-            while let Ok(w) = wav_rx.recv() {
+            loop {
+                // The next one isn't made yet: a silence, in which people may talk.
+                let next = match wav_rx.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        pl2.store(false, Ordering::Relaxed);
+                        if !s2.load(Ordering::Relaxed) {
+                            sp2.store(false, Ordering::Relaxed);
+                        }
+                        wav_rx.recv().ok()
+                    }
+                    w => w.ok(),
+                };
+                let Some(w) = next else { break };
                 if s2.load(Ordering::Relaxed) {
                     let _ = std::fs::remove_file(&w);
                     continue;
+                }
+                pl2.store(true, Ordering::Relaxed);
+                if !pa2.load(Ordering::Relaxed) {
+                    sp2.store(true, Ordering::Relaxed);
                 }
                 let r = caught(|| voice::play(&w, &s2, &pa2)).unwrap_or_else(|| Err(TRIPPED.into()));
                 sentence_done(&p2, &sp2, &s2);
@@ -283,16 +304,13 @@ impl Speaker {
             }
             let _ = done_tx.unbounded_send(None);
         });
-        (Speaker { tx: Some(tx), stop, paused, pending, speaking }, done_rx)
+        (Speaker { tx: Some(tx), stop, paused, pending, speaking, playing }, done_rx)
     }
     fn say(&self, t: &str) {
-        let t = voice::speakable(t);
+        let t = voice::aloud(t);
         if !t.is_empty() {
             if let Some(tx) = &self.tx {
                 self.pending.fetch_add(1, Ordering::Relaxed);
-                if !self.paused.load(Ordering::Relaxed) {
-                    self.speaking.store(true, Ordering::Relaxed);
-                }
                 if tx.send(t).is_err() {
                     sentence_done(&self.pending, &self.speaking, &self.stop);
                 }
@@ -311,7 +329,7 @@ impl Speaker {
     /// Carry on: it was only a cough, or its own voice.
     fn resume(&self) {
         self.paused.store(false, Ordering::Relaxed);
-        if self.busy() {
+        if self.busy() && self.playing.load(Ordering::Relaxed) {
             self.speaking.store(true, Ordering::Relaxed);
         }
     }
@@ -542,6 +560,9 @@ pub enum Msg {
     PlanDo,
     PlanDone(String, Vec<(String, bool, String)>),
     PlanSkip,
+    /// Put back what was last changed from this chat.
+    Undo,
+    Undone(String, String),
     /// The question box gets the keyboard again.
     Keyboard,
     /// The window it closed to step aside is gone from the screen.
@@ -708,7 +729,11 @@ pub enum Msg {
     CancelTimer(String),
     CancelJob(String),
     RunJobsNow,
+    /// The next question is for tonight.
+    Overnight,
+    NightModel(String),
     ForgetTaste,
+    Fix(corrections::Do),
     /// A few words for the notice line.
     Note(String),
     /// Esc: close what's open, else leave an edit, else stop the answer.
@@ -970,6 +995,7 @@ pub struct App {
     plan_form: Option<PlanForm>,
     plan_note: Option<String>,
     skill_note: Option<String>,
+    notebook: corrections::Notebook,
     tool_url: String,
     tool_name: String,
     mcp: McpForm,
@@ -1012,6 +1038,8 @@ pub struct App {
     today: td::Today,
     /// The plan in this chat waiting for Do it (5.131), and whether it is being carried out.
     plan: Option<act::Plan>,
+    /// The change under the last answer that Undo takes back.
+    can_undo: Option<String>,
     plan_running: bool,
     /// A computer job waiting for an OK in this chat, and whether one is running.
     computer: Option<pc::Session>,
@@ -1122,6 +1150,9 @@ pub struct App {
     index_looking: bool,
     /// This chat's helper threads (5.127), looked at again while any is unfinished.
     helpers: Vec<extras::Job>,
+    /// This chat's questions that wait for the night, and whether the next one will.
+    tonight: Vec<extras::Job>,
+    overnight: bool,
 }
 
 impl App {
@@ -1204,6 +1235,7 @@ impl App {
             plan_form: None,
             plan_note: None,
             skill_note: None,
+            notebook: Default::default(),
             tool_url: String::new(),
             tool_name: String::new(),
             mcp: McpForm::default(),
@@ -1231,6 +1263,7 @@ impl App {
             unfolded: Default::default(),
             today: td::Today::default(),
             plan: None,
+            can_undo: None,
             plan_running: false,
             computer: None,
             computer_running: false,
@@ -1292,6 +1325,8 @@ impl App {
             index: None,
             index_looking: false,
             helpers: Vec::new(),
+            tonight: Vec::new(),
+            overnight: false,
             online: online::Online::default(),
             on: OnlineForm::default(),
             once: None,
@@ -1370,6 +1405,7 @@ impl App {
             let h = a.home.clone();
             std::thread::spawn(move || discovery_core::localai_apps::apps(&h));
         }
+        a.let_browsers_tell();
         a.first_icon();
         a.today = td::load(&a.home);
         a.account = td::account(&a.home);
@@ -1540,12 +1576,13 @@ impl App {
     }
 
     /// The shared folders, written where Ground Control › AI helpers keeps them.
-    fn save_folders(&mut self) {
-        let f = self.home.join(".config/discovery/ai.json");
-        let ok = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && self.folders.save(&f).is_ok();
-        if !ok {
-            self.folders = discovery_core::ai::Settings::for_user(&self.home);
-            self.notice = Some("That couldn't be saved.".into());
+    fn change_folders(&mut self, edit: impl FnOnce(&mut discovery_core::ai::Settings)) {
+        match discovery_core::ai::Settings::change(&self.home, edit) {
+            Ok(s) => self.folders = s,
+            Err(_) => {
+                self.folders = discovery_core::ai::Settings::for_user(&self.home);
+                self.notice = Some("That couldn't be saved.".into());
+            }
         }
     }
 
@@ -1809,9 +1846,10 @@ impl App {
                 m.error = err.unwrap_or_default();
                 let failed = stopped || !m.error.is_empty();
                 there.chat.skill_offer = sk::worth_saving(&there.chat, &self.prefs);
-                let (gone, title) = (there.gone, there.chat.title.clone());
+                let (gone, title, corrected) = (there.gone, there.chat.title.clone(), there.chat.clone());
                 self.with_elsewhere(|a| a.save());
                 self.elsewhere = None;
+                let learn = if gone { Task::none() } else { self.learn_from(corrected) };
                 self.checkpoint_dirty = false;
                 // What the person stopped themselves needs no word.
                 if !gone && !stopped {
@@ -1826,7 +1864,7 @@ impl App {
                 if let Some(chat) = self.recorded.take() {
                     return self.sum_up_recording(*chat);
                 }
-                return self.models_gone(failed && !stopped);
+                return Task::batch([learn, self.models_gone(failed && !stopped)]);
             }
         }
         if self.checkpoint_dirty && self.kept_at.is_none_or(|t| t.elapsed().as_secs() >= KEEP_EVERY) {
@@ -1913,6 +1951,7 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
+        self.learn_later();
         // The question itself comes first now: reading ahead for it stops.
         if let Some(r) = self.ready.take() {
             r.2.store(true, Ordering::Relaxed);
@@ -1981,6 +2020,14 @@ impl App {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
+        // What waits for the night is answered then, not along with this.
+        let last = chat.msgs.len().saturating_sub(1);
+        for i in (0..last).rev().filter(|_| !self.tonight.is_empty()) {
+            if self.tonight.iter().any(|j| j.is_for(&chat.msgs[i])) {
+                chat.msgs.remove(i);
+                chat.summary_upto -= usize::from(i < chat.summary_upto);
+            }
+        }
         // Shared with the model the switches named, and no other.
         let include = model.online && !asked_other && !carry_on && !live && !self.auto();
         chat.share_about = std::mem::take(&mut self.share_about) && include;
@@ -1992,6 +2039,33 @@ impl App {
             answer_or_say(&tx, |tell| ai::run_with_images(&req, &stop, images, tell));
         });
         Task::batch([Task::run(rx, Msg::Engine), speech])
+    }
+
+    /// The question just sent goes on tonight's list instead of being answered.
+    fn leave_for_tonight(&mut self) -> Task<Msg> {
+        if self.chat.title.is_empty() {
+            if let Some(q) = self.chat.msgs.iter().find(|m| m.user) {
+                self.chat.title = ai::title_of(q);
+            }
+        }
+        let start = self.md.len().min(self.chat.msgs.len() - 1);
+        self.md.truncate(start);
+        self.md.extend(self.chat.msgs[start..].iter().map(md_parse));
+        self.notice = None;
+        self.save();
+        if self.notice.is_some() {
+            // Not saved, and that was said.
+            return Task::none();
+        }
+        match extras::add_question(&self.home, &self.chat) {
+            Ok(_) => {
+                self.overnight = false;
+                self.notice = Some("It starts around 2:30 AM. Leave the computer on, plugged in and signed in.".into());
+            }
+            Err(e) => self.notice = Some(format!("It couldn't be put on tonight's list ({e}).")),
+        }
+        self.look_at_helpers();
+        to("chat", 1.0)
     }
 
     /// The model that answers this chat's last question: the one picked, or
@@ -2126,6 +2200,9 @@ impl App {
         if live && self.elsewhere.is_some() && !self.can_ask() {
             return Task::none();
         }
+        // Ready by the time they have finished.
+        #[cfg(not(test))]
+        discovery_core::localai_engine::wake(&self.home, live);
         let v = Voice::new(live, Phase::Listening);
         let (stop, enough, speaking) = (v.stop.clone(), v.enough.clone(), v.speaking.clone());
         self.voice = Some(v);
@@ -2222,7 +2299,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || self.notebook.reading.is_some() || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -2584,7 +2661,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || self.popup == Popup::Line && matches!(&msg, Msg::FolderShare(..) | Msg::FolderPick | Msg::IndexStart | Msg::SkillEdit(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Overnight | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || self.popup == Popup::Line && matches!(&msg, Msg::FolderShare(..) | Msg::FolderPick | Msg::IndexStart | Msg::SkillEdit(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2832,7 +2909,12 @@ impl App {
                     self.notice = Some("Still answering. Send this when it's done, or press Stop first.".into());
                     return Task::none();
                 }
-                if !self.can_ask() {
+                let tonight = self.overnight && !self.chat.temporary;
+                if tonight && !self.models.iter().any(|m| !m.online) {
+                    self.notice = Some("Overnight needs a model on this computer. Get one in Settings \u{203a} Models.".into());
+                    return Task::none();
+                }
+                if !tonight && !self.can_ask() {
                     return Task::none();
                 }
                 self.draft = text_editor::Content::new();
@@ -2846,6 +2928,9 @@ impl App {
                 let learn = self.learn_of(&q, !attachments.is_empty());
                 self.chat.msgs.push(Turn { attachments, learn, ..Turn::ask(q) });
                 self.in_project = None;
+                if tonight {
+                    return self.leave_for_tonight();
+                }
                 let t = self.ask(false);
                 return Task::batch([t, to("chat", 1.0)]);
             }
@@ -3017,10 +3102,11 @@ impl App {
                         if let Some(u) = &mut self.in_use {
                             u.1 = std::time::Instant::now();
                         }
-                        if !failed && !stopped {
+                        let learn = self.learn_from(self.chat.clone());
+                        if !failed && !stopped && self.notebook.reading.is_none() {
                             self.sum_up_ahead();
                         }
-                        return Task::batch([back, look, self.follow_end(), self.stay_ready()]);
+                        return Task::batch([back, look, learn, self.follow_end(), self.stay_ready()]);
                     }
                 }
             }
@@ -3869,7 +3955,7 @@ impl App {
                 return self.listen(true);
             }
             Msg::Heard(h) => match h {
-                Heard::Level(l) => self.level = self.level * 0.5 + l * 0.5,
+                Heard::Level(l) => self.level = if l == 0.0 { 0.0 } else { self.level * 0.5 + l * 0.5 },
                 Heard::Started => {
                     // Maybe talking over it: hold the voice still and listen.
                     // The answer is stopped only once real words come back
@@ -4046,7 +4132,23 @@ impl App {
                 let mine = self.chat.id == id;
                 self.in_chat(&id, |c, writing| Self::add_report(c, writing, words, "Done after your OK"));
                 if mine {
+                    self.look_at_helpers();
                     self.today = td::load(&self.home);
+                    return self.follow_end();
+                }
+            }
+            Msg::Undo => {
+                if let Some(change) = self.can_undo.take().filter(|_| self.busy.is_none()) {
+                    let (h, id) = (self.home.clone(), self.chat.id.clone());
+                    return Task::perform(async move { std::thread::spawn(move || (id, undo::report(&undo::undo(&h, &change)))).join().unwrap_or_default() }, |(id, w)| Msg::Undone(id, w));
+                }
+            }
+            Msg::Undone(id, words) => {
+                let mine = self.chat.id == id;
+                self.in_chat(&id, |c, writing| Self::add_report(c, writing, words, ""));
+                if mine {
+                    self.today = td::load(&self.home);
+                    self.look_at_helpers();
                     return self.follow_end();
                 }
             }
@@ -4293,6 +4395,12 @@ impl App {
                 }
                 if live && !say.is_empty() {
                     return self.say_now(&say.join(" "));
+                }
+                // What was left for the night began, or is done: its answer
+                // joins this chat.
+                if !self.tonight.is_empty() && (self.now % 4 == 0 || !self.tonight.iter().any(|j| j.started > 0)) {
+                    self.look_at_helpers();
+                    self.take_in_jobs();
                 }
                 // Helpers at work: look again every few seconds; when the
                 // wrap-up has been written into this chat, read the chat again.
@@ -4988,6 +5096,10 @@ impl App {
             Msg::Fold(name) => {
                 if !self.unfolded.remove(name) {
                     self.unfolded.insert(name);
+                    // It says there when the search model would help.
+                    if name == "playbook" && self.index.is_none() && !self.index_looking {
+                        return self.look_at_index();
+                    }
                 }
             }
             Msg::BriefClose => {
@@ -5003,6 +5115,7 @@ impl App {
                 // What is half written waits for the way back.
                 self.skill_form.take_if(|f| !f.touched);
                 self.skill_note = None;
+                self.notebook.form = None;
                 if t == Tab::Phone {
                     self.phone.error = None;
                     self.look_at_phone();
@@ -5021,13 +5134,25 @@ impl App {
                 extras::cancel_timer(&self.home, &id);
                 return self.update(Msg::TimersChanged);
             }
-            Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
+            Msg::CancelJob(id) => {
+                extras::cancel_job(&self.home, &id);
+                self.look_at_helpers();
+            }
+            Msg::Overnight => self.overnight = !self.overnight,
+            Msg::NightModel(id) => {
+                let mut next = self.prefs.clone();
+                next.night_model = id;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
             Msg::RunJobsNow => {
                 // In the background, one at a time, so it carries on with Local AI closed (5.127).
                 extras::start_jobs();
                 self.notice = Some("Working on them now, one at a time. Each answer goes into its chat, with a notice; you can close Local AI.".into());
                 self.look_at_helpers();
             }
+            Msg::Fix(d) => return self.fix_update(d),
             Msg::ForgetTaste => extras::forget_taste(&self.home),
 
             // ------------------------------------------------ the chat list's ⋯ menu
@@ -5123,6 +5248,7 @@ impl App {
                     self.notice = Some(format!("This chat couldn't be deleted ({e}). Nothing in it was removed."));
                     return Task::none();
                 }
+                self.forget_to_learn(&id);
                 if id == self.chat.id {
                     let p = self.chat.project.clone();
                     self.refresh_lists();
@@ -5159,10 +5285,14 @@ impl App {
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                     self.notice = None;
+                    if !on && k == "computer" {
+                        self.let_browsers_tell();
+                    }
                     if on && matches!(k, "computer" | "terminal") {
                         // The stop key works for both; the pointer setting makes clicks land.
                         let _ = discovery_core::setup::add_shortcut(&self.home, &["Super"], "Escape", "discovery ai stop");
                         if k == "computer" {
+                            self.let_browsers_tell();
                             let _ = pc::steady_pointer(&self.home);
                             self.first_icon();
                             if !cfg!(test) && self.sheet == Sheet::Settings {
@@ -5325,16 +5455,16 @@ impl App {
                 }
             }
             Msg::FolderEdit(f, on) => {
-                self.folders.set_edit(&f, on);
-                self.save_folders();
+                self.change_folders(|s| s.set_edit(&f, on));
             }
             Msg::FolderShare(f, on) => {
-                self.folders.folders.retain(|x| x != &f);
-                if on {
-                    self.folders.folders.push(f);
-                    self.folders.files = true;
-                }
-                self.save_folders();
+                self.change_folders(|s| {
+                    s.folders.retain(|x| x != &f);
+                    if on {
+                        s.folders.push(f);
+                        s.files = true;
+                    }
+                });
             }
             Msg::FolderPick => return Task::perform(pick_folder(), Msg::FolderPicked),
             Msg::FolderPicked(None) => {}
@@ -5549,21 +5679,42 @@ impl App {
                 let phone_file = phone_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
+                    use std::time::{Duration, Instant};
+                    const PAUSE: Duration = Duration::from_millis(600);
                     let (mut seen, mut jobs_seen) = (None, None);
+                    // The kernel tells when one of them changes: the window
+                    // comes forward at once, and nothing runs until then.
+                    let mut files = discovery_core::watch::Files::new(&[raise_file(), panel::order_file(), jobs_file.clone(), phone_file.clone(), timer_file.clone()]);
+                    let (mut raised, mut looked): (Option<Instant>, Option<Instant>) = (None, None);
+                    std::thread::sleep(PAUSE);
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(600));
                         if tx.is_closed() { break; }
-                        if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
+                        let mut again = Duration::from_secs(60);
+                        if raise_file().exists() {
+                            // The window takes the file away when it comes. Asked again only if it doesn't.
+                            if raised.is_none_or(|t| t.elapsed() >= PAUSE) && tx.try_send(Msg::Raise).is_ok() { raised = Some(Instant::now()); }
+                            again = PAUSE;
+                        } else {
+                            raised = None;
+                        }
                         if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
+                        // The lists are read anew for these, so not at every one of many changes.
+                        let since = looked.map_or(PAUSE, |t| t.elapsed());
+                        if since < PAUSE {
+                            files.wait(again.min(PAUSE - since));
+                            continue;
+                        }
+                        looked = Some(Instant::now());
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
                         let jobs_now = (stamp_of(&jobs_file), stamp_of(&phone_file));
-                        if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
-                            jobs_seen = Some(jobs_now);
+                        if jobs_seen != Some(jobs_now) {
+                            if jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok() { jobs_seen = Some(jobs_now); } else { again = PAUSE; }
                         }
                         let stamp = stamp_of(&timer_file);
-                        if seen != Some(stamp) && tx.try_send(Msg::TimersChanged).is_ok() {
-                            seen = Some(stamp);
+                        if seen != Some(stamp) {
+                            if tx.try_send(Msg::TimersChanged).is_ok() { seen = Some(stamp); } else { again = PAUSE; }
                         }
+                        files.wait(again);
                     }
                 });
                 while let Some(msg) = rx.next().await {
@@ -5572,7 +5723,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done) || self.tonight.iter().any(|j| j.started > 0);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
@@ -5583,6 +5734,23 @@ impl App {
                         match tx.try_send(()) {
                             Err(e) if e.is_disconnected() => break,
                             _ => {}
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::Tick).await;
+                    }
+                })
+            })
+        } else if !self.tonight.is_empty() {
+            // Waiting for the night: a look now and then is enough.
+            Subscription::run_with("slow-tick", |_| {
+                iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
+                    use iced::futures::{SinkExt, StreamExt};
+                    let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        if tx.try_send(()).is_err_and(|e| e.is_disconnected()) {
+                            break;
                         }
                     });
                     while rx.next().await.is_some() {
@@ -5634,13 +5802,23 @@ impl App {
     }
 
 
+    /// Browsers tell their buttons' names while Use the computer is on.
+    fn let_browsers_tell(&self) {
+        if !cfg!(test) {
+            let (h, on) = (self.home.clone(), self.prefs.computer);
+            std::thread::spawn(move || discovery_core::localai_apps::keep_telling(&h, on));
+        }
+    }
+
     /// This chat's helpers and wrap-up, from the jobs list (a small file).
     fn look_at_helpers(&mut self) {
         let id = self.chat.id.clone();
         self.helpers = if id.is_empty() { Vec::new() } else { extras::jobs(&self.home).into_iter().filter(|j| j.parent == id).collect() };
+        self.tonight = if id.is_empty() { Vec::new() } else { extras::for_tonight(&self.home, &id) };
         if !self.plan_running {
             self.plan = act::pending(&self.home, &id);
         }
+        self.can_undo = undo::fresh(&self.home, &self.chat).map(|b| b.id);
         if !self.computer_running {
             self.computer = pc::waiting(&self.home, &id);
         }

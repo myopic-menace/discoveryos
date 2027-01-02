@@ -10,6 +10,7 @@
 //! contents kept for undo, mail only to the addresses in the plan).
 
 use crate::localai;
+use crate::localai_undo::{self as undo, Change};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,6 +101,7 @@ fn plain_words(s: &Step) -> String {
             format!("Name \u{201c}{}\u{201d} what is now \u{201c}{}\u{201d}", name(&s.to), name(&s.path))
         },
         crate::localai_fix::STEP => crate::localai_fix::words(s),
+        crate::localai_direct::STEP => s.text.clone(),
         USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
     }
@@ -452,16 +454,20 @@ const THERE: &str = "there";
 
 /// A skill saved over one that is there: what it said before is kept where the
 /// earlier copies of files are.
-fn save_skill(home: &Path, s: &Step) -> Result<(), String> {
+fn save_skill(home: &Path, s: &Step) -> Result<Vec<Change>, String> {
     use crate::localai_skills as skills;
+    let mut earlier = String::new();
     if let Some(old) = skills::own(home, &s.path) {
         let to = home.join(".local/share/discovery/ai-changes").join(util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true)).join("skills").join(&old.name).join("SKILL.md");
         let made = to.exists() || to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && util::copy_whole(&old.dir.join("SKILL.md"), &to).is_ok();
         if !made {
             return Err("its earlier steps couldn't be kept safe first, so nothing was changed".into());
         }
+        earlier = to.display().to_string();
     }
-    skills::save(home, &s.path, &s.subject, &s.text).map(|_| ())
+    let dir = skills::save(home, &s.path, &s.subject, &s.text)?.dir;
+    let wrote = undo::wrote(&dir.join("SKILL.md"), &earlier);
+    Ok(if earlier.is_empty() { vec![Change::Folder { path: dir }, wrote] } else { vec![wrote] })
 }
 
 /// The plan with whole paths. Models write "~/Documents/list.txt" and
@@ -524,6 +530,13 @@ fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// The folders on the way to this path that aren't there yet, the highest first.
+fn not_there(path: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = path.ancestors().take_while(|p| !p.exists()).map(Path::to_path_buf).collect();
+    v.reverse();
+    v
+}
+
 /// Do it: every step in order. Each comes back as (words, done, why not).
 /// `shown` is the plan the person said OK to: when a job in the background
 /// has put another in its place since, nothing is done.
@@ -538,13 +551,26 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
     let mut out = Vec::new();
     // What commands printed, shown under their step.
     let mut outputs: Vec<String> = Vec::new();
+    // What to put back on "undo that" (localai_undo.rs).
+    let (mut did, mut changes): (Vec<String>, Vec<Change>) = Default::default();
     for s in &p.steps {
         let w = words(s);
+        let on_the_way = match s.action.as_str() {
+            "write_file" | "make_folder" => not_there(&crate::ai::meant(home, &s.path)),
+            "move" => not_there(&crate::ai::meant(home, &s.to)),
+            _ => Vec::new(),
+        };
+        let mut new: Vec<Change> = Vec::new();
         let r: Result<(), String> = match s.action.as_str() {
             "write_file" => {
                 let _ = folders_to(&g, home, &s.path);
                 let (code, v) = crate::ai::handle(&g, home, "/write", &json!({ "path": s.path, "content": s.text }));
-                if code == 200 { Ok(()) } else { Err(v["error"].as_str().unwrap_or("it couldn't be saved").to_string()) }
+                if code == 200 {
+                    new.push(undo::wrote(Path::new(v["path"].as_str().unwrap_or(&s.path)), v["earlier_copy"].as_str().unwrap_or("")));
+                    Ok(())
+                } else {
+                    Err(v["error"].as_str().unwrap_or("it couldn't be saved").to_string())
+                }
             }
             "make_folder" => folders_to(&g, home, &s.path).and_then(|_| g.writable(&s.path, home)).and_then(|p| fs::create_dir_all(&p).map_err(|e| e.to_string())),
             "move" => (|| {
@@ -568,15 +594,17 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                 if to.exists() {
                     return Err(format!("{} is already there, so nothing was moved over it.", short(&s.to)));
                 }
-                fs::rename(&from, &to).map_err(|e| if e.raw_os_error() == Some(libc::EXDEV) { "the two places are on different drives; Local AI only moves within one drive".to_string() } else { e.to_string() })
+                fs::rename(&from, &to).map_err(|e| if e.raw_os_error() == Some(libc::EXDEV) { "the two places are on different drives; Local AI only moves within one drive".to_string() } else { e.to_string() })?;
+                new.push(Change::Moved { from, to });
+                Ok(())
             })(),
             "send_email" => {
                 let acc = crate::localai_today::account(home);
                 let subject = if s.subject.trim().is_empty() { "(no subject)".to_string() } else { s.subject.clone() };
                 crate::localai_today::send(&acc, &crate::localai_today::Draft { to: s.to.clone(), subject, body: s.text.clone(), ..Default::default() })
             }
-            "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
-            "save_skill" => save_skill(home, s),
+            "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|i| new.push(Change::Todo { id: i.id })).map_err(|e| e.to_string()),
+            "save_skill" => save_skill(home, s).map(|c| new.extend(c)),
             // "Copy it, then delete the first one": never the second without the first.
             "run_command" if out.iter().any(|r: &(String, bool, String)| !r.1) => Err("not run, because a step before it didn't work".into()),
             "run_command" => {
@@ -596,8 +624,16 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                 g.writable(&s.to, home)?;
                 let m = crate::localai_movies::look_at(&from).ok_or("it isn't a movie file any more")?;
                 let to = Path::new(&s.to).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                crate::localai_movies::name_it(home, &format!("plan-{chat}-{}", p.made), &m, &to).map(|_| ())
+                let id = format!("plan-{chat}-{}", p.made);
+                crate::localai_movies::name_it(home, &id, &m, &to)?;
+                // One undo takes back all the names of a plan.
+                let c = Change::Movies { id };
+                if !changes.contains(&c) {
+                    new.push(c);
+                }
+                Ok(())
             })(),
+            crate::localai_direct::STEP => crate::localai_direct::do_step(home, s).map(|c| new.extend(c)),
             crate::localai_fix::STEP => crate::localai_fix::repair(home, s).map(|said| outputs.push(said)),
             USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
                 Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
@@ -605,17 +641,26 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
             },
             "add_to_note" => {
                 let vs = crate::localai_obsidian::shared(home);
-                crate::localai_obsidian::target(&vs, &s.path).and_then(|p| crate::localai_obsidian::add_to(home, &p, &s.text, None))
+                crate::localai_obsidian::target(&vs, &s.path).and_then(|p| crate::localai_obsidian::add_to(home, &p, &s.text, None)).map(|c| new.extend(c))
             }
             "add_to_daily_note" => match crate::localai_obsidian::shared(home).first() {
                 Some(v) => {
                     let (p, tpl) = crate::localai_obsidian::daily_path(v, util::now_unix());
-                    crate::localai_obsidian::add_to(home, &p, &s.text, tpl.as_deref())
+                    crate::localai_obsidian::add_to(home, &p, &s.text, tpl.as_deref()).map(|c| new.extend(c))
                 }
                 None => Err("no Obsidian vault is shared with Local AI".into()),
             },
             _ => Err("not something Local AI can do".into()),
         };
+        // Folders made for a step that failed are noted as well.
+        changes.extend(on_the_way.into_iter().filter(|p| p.is_dir()).map(|path| Change::Folder { path }));
+        if r.is_ok() {
+            if matches!(s.action.as_str(), "send_email" | "run_command" | USE_TOOL | crate::localai_fix::STEP) {
+                new.push(Change::Stays { why: w.clone() });
+            }
+            did.push(w.clone());
+        }
+        changes.append(&mut new);
         match r {
             Ok(()) if s.action == crate::localai_fix::STEP => {
                 let said = outputs.pop().unwrap_or_default();
@@ -629,6 +674,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
             Err(e) => out.push((w, false, e)),
         }
     }
+    undo::note(home, chat, did, changes);
     out
 }
 

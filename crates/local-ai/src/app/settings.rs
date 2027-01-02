@@ -150,6 +150,7 @@ impl App {
                     rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Forget(n.clone())))))));
                 }
                 c = c.push(section("Things it remembers", rows));
+                c = c.push(self.corrections_part());
                 c = c.push(section("Looking back", vec![switch("Use earlier chats", if self.prefs.extra_tools.is_empty() { "Finds what you wrote before when it fits your question. Only while Offline only is on." } else { "Finds what you wrote before when it fits your question. Only while Offline only is on and you have no added tools." }, self.prefs.recall_chats, Some(Msg::PrefRecallChats))]));
                 let r = extras::ratings(&self.home);
                 let about = "Thumbs under an answer shape how long the next ones are and how they look.";
@@ -523,7 +524,7 @@ impl App {
                 c = c.push(body("Ask \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Adding waits for your OK, and the earlier version is kept."));
             }
             "skills" => {
-                let n = discovery_core::localai_skills::all(&self.home).len();
+                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|k| !k.guide()).count();
                 c = c.push(section("", vec![self.item(if n == 0 { "No skills yet".to_string() } else { format!("{n} skill{}", if n == 1 { "" } else { "s" }) }, "Make, change and switch off skills", Some(btn("Open Skills", Some(Msg::SettingsTab(Tab::Skills)))))]));
             }
             "pictures" => {
@@ -578,11 +579,19 @@ impl App {
                     rows.push(self.item(if j.title.is_empty() { &j.task } else { &j.title }, &state, Some(act)));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("Nothing for tonight", "Say \u{201c}summarize my tax papers by morning\u{201d}. It's done at night, while the computer is plugged in and idle.", None));
+                    rows.push(self.item("Nothing for tonight", "In a chat, press + and Overnight, or say \u{201c}by morning\u{201d}", None));
                 }
                 c = c.push(section("", rows));
                 if js.iter().any(|j| !j.done) {
                     c = c.push(row![fill(), btn("Do them now", Some(Msg::RunJobsNow))]);
+                }
+                // Which model does them: the best one here, unless one is picked.
+                let order = discovery_core::localai_night::order(&self.models, &ai::Prefs { night_model: String::new(), ..self.prefs.clone() }, false, self.run_room);
+                if let Some(best) = order.first() {
+                    let ids: Vec<String> = std::iter::once(String::new()).chain(order.iter().map(|m| m.id.clone())).collect();
+                    let names: Vec<String> = std::iter::once(format!("Best here \u{00b7} {}", best.label())).chain(order.iter().map(|m| m.label())).collect();
+                    let on = ids.iter().position(|i| *i == self.prefs.night_model).unwrap_or(0);
+                    c = c.push(section("", vec![self.item("Model", "", Some(ui::choose(names, Some(on), move |i| Msg::NightModel(ids[i].clone()))))]));
                 }
                 let n = jobs::all(&self.home).iter().filter(|s| s.on).count();
                 c = c.push(section("", vec![self.item("At times you set", &if n == 0 { "Like every Friday at 5 PM".to_string() } else { format!("{n} job{} set", if n == 1 { "" } else { "s" }) }, Some(btn("Open Schedules", Some(Msg::SettingsTab(Tab::Schedules)))))]));
@@ -783,10 +792,9 @@ impl App {
         let skills = sk::all(&self.home);
         let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
-        if skills.is_empty() {
-            rows.push(self.item("No skills yet", sk_about(), None));
-        }
-        for k in &skills {
+        // The playbook's guides are many, and work by themselves: folded up.
+        let (guides, own): (Vec<sk::Skill>, Vec<sk::Skill>) = skills.into_iter().partition(sk::Skill::guide);
+        let line = |k: &sk::Skill| {
             let on = !self.prefs.skills_off.contains(&k.name);
             let name = k.name.clone();
             let mut ends = Vec::new();
@@ -795,9 +803,25 @@ impl App {
             }
             ends.push(self.dots(Popup::Line, &format!("skill:{}", k.name), "More"));
             ends.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
-            rows.push(Item::Row(self.line(sk::title(&k.name), "", Tone::Plain, ends)));
+            Item::Row(self.line(sk::title(&k.name), "", Tone::Plain, ends))
+        };
+        if own.is_empty() {
+            rows.push(self.item("No skills yet", sk_about(), None));
         }
+        rows.extend(own.iter().map(line));
         c = c.push(section("", rows));
+        if !guides.is_empty() {
+            let off = guides.iter().filter(|k| self.prefs.skills_off.contains(&k.name)).count();
+            let what = if off == 0 { guides.len().to_string() } else { format!("{} of {} on", guides.len() - off, guides.len()) };
+            let mut rows: Vec<Item<Msg>> = vec![self.fold_head("playbook", "Guides for usual jobs", what).into()];
+            if self.unfolded.contains("playbook") {
+                if self.index.as_ref().is_some_and(|i| !i.model && !i.running) {
+                    rows.push(self.item("Picks the right one more often", format!("With the search model, {} GB", discovery_core::localai_index::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
+                }
+                rows.extend(guides.iter().map(line));
+            }
+            c = c.push(section("", rows));
+        }
         c = c.push(row![btn("New skill", Some(Msg::SkillNew)), self.dots(Popup::Skill, "", "Other ways to add one")].spacing(4).align_y(Alignment::Center));
         if !self.prefs.tool_on("skills") {
             c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));

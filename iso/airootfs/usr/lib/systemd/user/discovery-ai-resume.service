@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: go on with Local AI's overnight jobs after a restart
+# Local AI takes this file away when the night's jobs are done.
+ConditionPathExists=%h/.local/share/discovery/local-ai/night-at-work
+ConditionPathExists=/usr/bin/ollama
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user start --no-block discovery-ai-jobs.service

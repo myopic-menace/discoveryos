@@ -24,7 +24,7 @@ use iced::widget::{
 };
 use iced::{window, Alignment, Element, Length, Size, Subscription, Task};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 const TIPS: [(&str, &str); 4] = [
@@ -186,6 +186,7 @@ pub enum Msg {
     RepStart(String),
     RepFix,
     RepFixed(Result<String, String>),
+    RepBuilds(Result<Vec<repair::Build>, String>),
     RepFiles,
     RepTerminal,
     RepClose,
@@ -634,7 +635,13 @@ impl App {
                     ],
                     home: "/run/discovery-repair/home".into(),
                     target: "/run/discovery-repair/target".into(),
+                    note: String::new(),
                 });
+                Step::Repair
+            }
+            "repair-files" => {
+                self.rep.looked = true;
+                self.rep.opened = Some(Opened { home: "/run/discovery-repair/home".into(), ..Opened::default() });
                 Step::Repair
             }
             "installing-details" => {
@@ -1254,7 +1261,10 @@ impl App {
                     return Task::none();
                 }
                 match r {
-                    Ok(o) => {
+                    Ok(mut o) => {
+                        if !o.note.is_empty() {
+                            self.rep.note = std::mem::take(&mut o.note);
+                        }
                         self.rep.opened = Some(o);
                         self.rep.error.clear();
                     }
@@ -1285,8 +1295,15 @@ impl App {
                     Ok(done) => {
                         self.rep.note = done;
                         self.rep.error.clear();
+                        // An emptied startup partition had none to start before.
+                        return Task::perform(async { repair::call::<Vec<repair::Build>>(&["builds"], None) }, Msg::RepBuilds);
                     }
                     Err(why) => self.rep.error = why,
+                }
+            }
+            Msg::RepBuilds(r) => {
+                if let (Ok(builds), Some(o)) = (r, &mut self.rep.opened) {
+                    o.builds = builds;
                 }
             }
             Msg::RepFiles => {
@@ -2401,7 +2418,7 @@ fn run_backend(cfg: Config, demo: bool, tx: mpsc::UnboundedSender<Event>) {
     });
     let mut finished = false;
     if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
+        for line in discovery_core::util::lines_of(out) {
             if let Ok(ev) = serde_json::from_str::<Event>(&line) {
                 finished |= matches!(ev, Event::Done | Event::Error { .. });
                 send(ev);
@@ -2471,6 +2488,28 @@ mod tests {
         let _ = a.update(Msg::AppDrives(vec![]));
         assert!(a.picked_words().ends_with("to download after you restart."));
         assert!(a.first_start_words().contains("online"));
+    }
+
+    #[test]
+    fn starting_fresh_stays_picked_while_a_locked_drive_opens() {
+        use bring::Do;
+        let opened = || {
+            let mut s = bring::demo_sources(false).remove(0);
+            s.luks_uuid = "demo-lock".into();
+            s.people.truncate(1);
+            s
+        };
+        let mut a = App::new();
+        let _ = a.update(Msg::Bring(Do::Found(Ok(bring::demo_sources(true)))));
+        let _ = a.update(Msg::Bring(Do::Lock("demo-lock".into())));
+        let _ = a.update(Msg::Bring(Do::Fresh));
+        let _ = a.update(Msg::Bring(Do::Opened(Ok(opened()))));
+        assert!(a.bring_pick().is_none() && a.user.is_empty(), "the answer came after Start fresh");
+        assert!(a.bring_offered() && !a.bring_waits());
+        // Still waited for: picked at once.
+        let _ = a.update(Msg::Bring(Do::Lock("demo-lock".into())));
+        let _ = a.update(Msg::Bring(Do::Opened(Ok(opened()))));
+        assert!(a.bring_pick().is_some() && !a.bring_waits());
     }
 
     #[test]

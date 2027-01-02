@@ -5,6 +5,7 @@ through what can happen to a real one. See docs/BUILDING.md.
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade discovery-upgrade-build.tar.gz SCENARIO…
 """
 import argparse
+import base64
 import http.server
 import json
 import os
@@ -22,6 +23,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from machine import Machine, Trouble  # noqa: E402
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 PW = "tree-hill9"
 # The buttons to press first, in the usual dark look.
 ACCENT = (180, 192, 255)
@@ -247,6 +249,20 @@ def s_upgrade(r):
     r.check(r.m.run("systemctl is-enabled discovery-auto-update.timer")[1].strip() == "disabled", "weekly updates stay off")
     r.check(r.m.run("systemctl is-enabled discovery-doctor.timer")[1].strip() == "enabled", "the other services stay on")
     r.healthy("after going back and forward")
+    profiles_ready(r)
+
+
+def profiles_ready(r):
+    """The start after the first one of a version loads AppArmor's profiles already prepared.
+    5.46 to 5.178 meant to, and compiled them twice at every start, unnoticed."""
+    r.restart()
+    log, kept = (r.m.run(c)[1] for c in ("journalctl -b --no-pager -o cat -u apparmor.service -u discovery-apparmor.service", "cd /var/cache/discovery/apparmor-watch && ls | wc -l && head -3 failed; grep -a ' -$' stamp"))
+    modes = r.m.ok("cat /sys/kernel/security/apparmor/profiles").splitlines()
+    print(log, kept, "\n".join(modes), sep="\n")
+    r.expect("Reloading AppArmor" not in log and "apparmor: " not in log, "AppArmor's profiles load already prepared")
+    held = [m for m in modes if m.endswith("(enforce)")]
+    r.expect(held and all(m.startswith(("avahi", "dnsmasq")) for m in held), f"only the network services are held to their rules {held}")
+    r.expect(sum(m.endswith("(complain)") for m in modes) > 100, "the other programs are watched")
 
 
 def s_full_update(r):
@@ -1481,6 +1497,77 @@ def s_wear_work(r):
     wrote(r, a, "the weekly update, made ready")
 
 
+def weigh(r, what, user=False):
+    """tests/vm/weigh.py inside: `snap` as root, `open` as the person."""
+    r.m.ok(f"[ -s /run/weigh.py ] || {{ echo {base64.b64encode(open(os.path.join(HERE, 'weigh.py'), 'rb').read()).decode()} | base64 -d > /run/weigh.py; chmod 644 /run/weigh.py; }}")
+    cmd = f"python3 /run/weigh.py {what}"
+    return desk(r, cmd)[1].strip().splitlines()[-1:] if user else json.loads(r.m.ok(cmd))
+
+
+def weighed(r, what, a, b, rows=14):
+    """Processor time, wake-ups and memory between two snaps, biggest first."""
+    s = b["up"] - a["up"]
+    top = sum(v - a["groups"].get(k, 0) for k, v in b["groups"].items() if k == "/")
+    r.say(f"WEIGHT {what}: {1000 * top / s:.2f} ms of processor a second, {(b['started'] - a['started']) / s * 60:.1f} programs started a minute, {b['used']} MB in use ({b['shared']} shared, {b['slab']} kernel), over {s:.0f} s")
+    was = {p: v for p, v in a["programs"].items() if b["programs"].get(p, {}).get("name") == v["name"]}
+    grew = [(v["cpu"] - was.get(p, {"cpu": 0})["cpu"], v["wakes"] - was.get(p, {"wakes": 0})["wakes"], v["mb"], v["name"]) for p, v in b["programs"].items()]
+    print("  by processor:", *(f"\n    {1000 * c / s:7.3f} ms/s {w / s:6.2f} wakes/s {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, reverse=True)[:rows]))
+    print("  by wake-ups:", *(f"\n    {1000 * c / s:7.3f} ms/s {w / s:6.2f} wakes/s {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, key=lambda i: -i[1])[:rows]))
+    print("  by memory:", *(f"\n    {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, key=lambda i: -i[2])[:rows * 2]))
+    print("  by service, also those that ended:", *(f"\n    {1000 * c / s:7.3f} ms/s  {k}" for c, k in sorted(((v - a["groups"].get(k, 0), k) for k, v in b["groups"].items()), reverse=True)[:rows * 2]))
+
+
+def weight_of(r, note):
+    """Start-up, windows, and eleven minutes left alone, of the build that runs."""
+    signed_in(r)
+    r.m.ok("systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target")
+    print(r.m.run("systemd-analyze time; systemd-analyze blame --no-pager | head -45; systemd-analyze critical-chain --no-pager")[1])
+    print(desk(r, "systemd-analyze --user time; systemd-analyze --user blame --no-pager | head -25; systemd-analyze --user critical-chain --no-pager")[1])
+    zero = {"up": 0, "programs": {}, "groups": {}, "started": 0}
+    weighed(r, f"{note}, starting up and signing in", zero, weigh(r, "snap"))
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    for cmd in ("ground-control", "local-ai", "cosmic-files"):
+        for cold in (True, False):
+            ms = []
+            for _ in range(3 if cold else 5):
+                if cold:
+                    r.m.ok("sync; echo 3 > /proc/sys/vm/drop_caches; sleep 2")
+                ms += weigh(r, f"open 3 {cmd}", user=True)
+                time.sleep(1)
+            r.say(f"WEIGHT {note}, {cmd} on the screen after {', '.join(ms)} ms ({'from the drive' if cold else 'again'})")
+    # Left open, nobody touching it.
+    for cmd in ("ground-control", "local-ai"):
+        desk(r, f"(setsid {cmd} > /tmp/open.log 2>&1 &)")
+        time.sleep(40)
+        a = weigh(r, "snap")
+        time.sleep(120)
+        weighed(r, f"{note}, {cmd} open", a, weigh(r, "snap"), rows=6)
+        desk(r, f"pkill -u test -x {cmd}; sleep 1")
+    time.sleep(60)
+    a = weigh(r, "snap")
+    time.sleep(660)
+    weighed(r, f"{note}, left alone", a, weigh(r, "snap"))
+    print(r.m.run("journalctl -b --no-pager -o short-monotonic | grep -E 'Consumed .* CPU' | sed 's/vmtest systemd//' | tail -80; journalctl -b --no-pager | wc -l")[1])
+
+
+def s_weight(r):
+    """What the system and its own apps cost: start-up, windows, memory, and processor time when left alone. The release before, then this build."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    # The very first start also sets things up: the next is an ordinary one.
+    signed_in(r)
+    r.restart()
+    weight_of(r, "released")
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    signed_in(r)
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    weight_of(r, "this build")
+
+
 def comp(r):
     """The desktop's own program, for the person signed in."""
     return r.m.run("pgrep -u test -x cosmic-comp")[1].split()
@@ -2081,7 +2168,7 @@ def s_show(r):
     model.steps.clear()
     before = len(model.said)
     # Do it, the arrow beside the skill's name.
-    r.m.press(984, 228)
+    r.m.press(984, 178)
     time.sleep(4)
     r.m.shot("asked")
     desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
@@ -2221,13 +2308,79 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
     r.healthy("after the hotspot")
 
 
+def s_overnight(r):
+    """A question left for the night: the computer stays awake for it, the night starts it, and after a power cut it is finished by itself."""
+    import fake_night
+    model = fake_night.Model()
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    r.m.ok("for i in 1 2 3; do pacman -Sy --noconfirm --needed ollama >/tmp/pac.log 2>&1 && break; sleep 10; done; pacman -Q ollama || { tail -20 /tmp/pac.log; false; }", wait=600)
+    r.m.run("systemctl disable --now ollama.service ollama.socket")
+    # It is there after a restart too, as Ollama is.
+    unit = f"[Service]\nExecStart=/usr/bin/systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_night.PORT}\nRestart=always\n[Install]\nWantedBy=multi-user.target\n"
+    r.m.ok(f"printf '%s' {shlex.quote(unit)} > /etc/systemd/system/fake-ollama.service; systemctl daemon-reload; systemctl enable --now fake-ollama; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
+    # An evening in the past, so that the real time after the power cut is later.
+    r.m.ok("timedatectl set-ntp false; date -s \"$(date -d '2 days ago' +%F) 21:30\"")
+    now = int(r.m.ok("date +%s"))
+    ai = "/home/test/.local/share/discovery/local-ai"
+    chat = {"id": "c1", "title": "Harbours", "model": "", "created": now, "updated": now, "msgs": [{"user": True, "text": "Write about harbours", "at": now}]}
+    jobs = [{"id": "j1", "chat": "c1", "task": "Write about harbours", "made": now, "asked": now}]
+    r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} {ai}/chats; printf '%s' {shlex.quote(json.dumps(chat))} > {ai}/chats/c1.json; printf '%s' {shlex.quote(json.dumps(jobs))} > {ai}/jobs.json; chown -R test:test {ai}; sync")
+    # What sending a question with "Overnight" on does (localai_extras::tonight).
+    code, out = desk(r, "systemctl --user enable --now discovery-ai-jobs.timer discovery-ai-awake.timer 2>&1 && systemctl --user start --no-block discovery-ai-awake.service 2>&1")
+    r.check(code == 0, f"the night is set {out}")
+    time.sleep(5)
+    held = r.m.run("systemd-inhibit --list --no-pager")[1]
+    r.check("A job is set for tonight" in held, "the computer is kept awake for it" + ("" if "A job is set" in held else "\n" + held + desk(r, "systemctl --user status discovery-ai-awake --no-pager")[1]))
+    out = r.m.run("systemctl suspend 2>&1")[1]
+    r.expect("nhibit" in out, f"going to sleep is refused: {out.strip()[:200]}")
+    r.expect(not model.begun, "it doesn't start before the night")
+    # The night: the timer starts it, not this test.
+    r.m.ok("date -s \"$(date -d 'tomorrow' +%F) 03:05\"")
+    kept = f"cat {ai}/night/j1.json 2>/dev/null"
+    for _ in range(90):
+        if "Point 9 " in r.m.run(kept)[1]:
+            break
+        time.sleep(2)
+    else:
+        print(desk(r, "systemctl --user list-timers --all --no-pager; systemctl --user status discovery-ai-jobs --no-pager")[1], r.m.run(kept)[1])
+        r.check(False, "the night starts it, and what is written is kept")
+    r.say("ok: the night starts it, and what is written is kept")
+    held = r.m.run("systemd-inhibit --list --no-pager")[1]
+    r.expect("Doing the jobs asked for by morning" in held, "the computer stays awake while it works")
+    r.expect("A job is set for tonight" not in r.m.run("sleep 25; systemd-inhibit --list --no-pager")[1], "waiting for the night has ended")
+    r.m.pull_plug()
+    model.pace = 0.2
+    r.boot()
+    signed_in(r)
+    for _ in range(60):
+        if '"done":true' in r.m.run(f"cat {ai}/jobs.json")[1].replace(" ", ""):
+            break
+        time.sleep(3)
+    text = r.m.run(f"cat {ai}/chats/c1.json")[1]
+    print("begun at:", model.begun, desk(r, "systemctl --user status discovery-ai-resume discovery-ai-jobs --no-pager; journalctl --user -b --no-pager -o cat -u discovery-ai-resume -u discovery-ai-jobs")[1])
+    msgs = json.loads(text)["msgs"]
+    r.check(len(msgs) == 2, f"after the power cut the answer is in the chat: {len(msgs)} messages")
+    wrong = [w for w in fake_night.WORDS if msgs[1]["text"].count(w.strip()) != 1]
+    r.expect(not wrong, f"nothing is missing or said twice {wrong[:3]}")
+    r.expect(len(model.begun) == 2 and model.begun[1] > 0, f"it went on where it was: {model.begun}")
+    r.expect(r.m.run(f"ls {ai}/night-at-work {ai}/night/j1.json 2>/dev/null")[1].strip() == "", "and nothing is left to go on with")
+    r.healthy("after the night")
+
+
 SCENARIOS = {
     "tv": s_tv,
     "show": s_show, "everyday": s_everyday, "evening": s_evening, "second": s_second,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
+    "weight": s_weight,
     "wear": s_wear, "wear-work": s_wear_work,
-    "computer": s_computer,
+    "computer": s_computer, "overnight": s_overnight,
     "windows": s_windows,
     "backups": s_backups, "bring-back": s_bring_back,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
@@ -2268,10 +2421,11 @@ def main():
     p.add_argument("--cuts", type=int, default=8)
     p.add_argument("--seed", type=int, default=int(time.time()))
     p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
-    import stress  # it uses this file
+    import comeback  # these use this file
     import first_day
-    SCENARIOS.update(stress.SCENARIOS)
-    SCENARIOS.update(first_day.SCENARIOS)
+    import stress
+    import week
+    SCENARIOS.update({**stress.SCENARIOS, **comeback.SCENARIOS, **week.SCENARIOS, **first_day.SCENARIOS})
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
@@ -2283,6 +2437,7 @@ def main():
             shutil.copyfileobj(src, dst)
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
     shutil.copy(a.upgrade, f"{web}/upgrade.tar.gz")
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../damage-btrfs.py"), web)
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
     if a.latest:

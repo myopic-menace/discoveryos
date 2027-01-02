@@ -21,6 +21,13 @@ fn used(name: &str) -> App {
     a
 }
 
+fn corrected(a: &App) {
+    use discovery_core::localai_corrections::{add, Correction};
+    for (i, (rule, about)) in [("Call the cabin by its name, Larkspur.", "the cabin"), ("Plan weeks from Monday to Sunday.", "plans"), ("Never use the word delve.", ""), ("Their dentist is Dr. Okafor, not Dr. Brown.", "their dentist"), ("End emails with Cheers, Everett, and leave out anything after that, also when the other person is a customer.", "emails to customers, neighbors and the school"), ("Put the total first.", "bills"), ("Give distances in miles.", "trips"), ("Give temperatures in Fahrenheit, not Celsius.", "the weather")].into_iter().enumerate() {
+        add(&a.home, Correction { rule: rule.into(), about: about.into(), made: i as i64, ..Default::default() }).unwrap();
+    }
+}
+
 fn talked(name: &str) -> App {
     let mut a = used(name);
     a.chat.id = "c0".into();
@@ -619,7 +626,18 @@ fn skills_and_schedules_look_right() {
     show::looked_over(&a.home, &k).unwrap();
     let _ = a.update(Msg::OpenSettingsAt(Tab::Skills));
     a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() });
+    // The playbook, folded up and open, with one guide switched off.
+    for n in ["meeting-notes", "numbers-into-update", "where-money-went"] {
+        let d = a.home.join("built-in").join(n);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), format!("---\nname: {n}\ndescription: \"When I ask\"\nmatch: {n}\nnot: x\n---\n\n1. Do it.\n")).unwrap();
+    }
+    std::env::set_var("DISCOVERY_SKILLS_DIR", a.home.join("built-in"));
     a = look("shown skills", a, &mut out);
+    a.prefs.skills_off.push("meeting-notes".into());
+    a.index = Some(Default::default());
+    a.unfolded.insert("playbook");
+    a = look("open playbook", a, &mut out);
     let _ = a.update(Msg::ShowWritten(Ok(sk::Draft { name: "Job in Files".into(), when: "When I ask for it".into(), steps: "1. Open Files.\n2. Type the month (this time it was March).".into() })));
     look("shown form", a, &mut out);
     let mut a = used("look-schedules");
@@ -765,6 +783,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         a.saved.insert(f.display().to_string(), "/home/x/Downloads/Tip calculator.html".into());
         let _ = a.update(Msg::RowMenu(Popup::File, 1, f.display().to_string()));
     }, talk);
+    add("now-undo", |a, _| a.can_undo = Some("u1".into()), talk);
     add("now-plan", |a, _| {
         let s = |action: &str, path: &str, to: &str, subject: &str, text: &str| act::Step { action: action.into(), path: path.into(), to: to.into(), subject: subject.into(), text: text.into() };
         a.plan = Some(act::Plan { summary: "Put the bills in order and tell Sam".into(), steps: vec![s("make_folder", "/home/x/Documents/Bills/2026", "", "", ""), s("move", "/home/x/Downloads/Electric bill December.pdf", "/home/x/Documents/Bills/2026/Electric bill December.pdf", "", ""), s("send_email", "", "Sam <sam@example.org>", "The electric bill", "Hi Sam,\n\nThe electric bill went up by $14 a month.\n\nThanks"), s("run_command", "", "", "", "ls -la ~/Documents/Bills/2026")], made: 1 });
@@ -774,10 +793,28 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         a.computer = Some(pc::Session { task: "Write to the neighbors, then put the date in the calendar".into(), done: vec!["Opened Thunderbird".into(), "Wrote the message".into()], waiting: Some(pc::Step { action: "click".into(), target: "the Send button".into(), app: "Thunderbird".into(), ..Default::default() }), ..Default::default() });
     }, talk);
     add("now-offer", |a, _| a.offer_computer = true, talk);
+    add("now-noted", |a, _| {
+        corrected(a);
+        let c = discovery_core::localai_corrections::all(&a.home).pop().unwrap();
+        a.notebook.noted = Some((a.chat.id.clone(), c, Vec::new()));
+    }, talk);
+    add("correction-open", |a, _| {
+        corrected(a);
+        let c = discovery_core::localai_corrections::all(&a.home).pop().unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Memory));
+        let _ = a.update(Msg::Fix(corrections::Do::Open(Box::new(c))));
+    }, || used("draw"));
     add("now-skill", |a, _| a.chat.skill_offer = true, talk);
     add("now-helpers", |a, _| {
         let j = |title: &str, done, started, error: &str| extras::Job { id: title.into(), chat: "c1".into(), task: title.into(), title: title.into(), done, started, error: error.into(), made: 1, ..Default::default() };
         a.helpers = vec![j("Read the 2025 bills", true, 1, ""), j("Read the 2026 bills, with the ones from the old apartment", false, 1, ""), j("Compare them", false, 0, ""), j("Look up the new prices", true, 1, "No connection")];
+    }, talk);
+    add("now-tonight", |a, _| {
+        a.overnight = true;
+        for at in [7, 8] {
+            a.chat.msgs.push(Turn { at, ..Turn::ask("Compare the three insurance offers in detail and say which one fits us best") });
+            a.tonight.push(extras::Job { id: at.to_string(), chat: a.chat.id.clone(), task: a.chat.msgs.last().unwrap().text.clone(), asked: at, started: at - 7, ..Default::default() });
+        }
     }, talk);
     add("now-timers", |a, now| {
         let t = |id: &str, label: &str, ends, started| extras::Timer { id: id.into(), label: label.into(), ends, started, ..Default::default() };
@@ -803,6 +840,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         let id = jobs::all(&a.home)[0].id.clone();
         let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id));
     }, empty);
+    add("playbook", |a, _| { a.unfolded.insert("playbook"); a.index = Some(Default::default()); let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); }, empty);
     add("skills-menu", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); let _ = a.update(Msg::RowMenu(Popup::Skill, 0, String::new())); }, empty);
     add("brief-bare", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), ..Default::default() }), empty);
     fn mail(a: &mut App, now: i64) {
@@ -890,6 +928,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     add("memory-used", |a, _| {
         ai::remember(&a.home, "Grows tomatoes in zone 5b, in raised beds").unwrap();
         ai::remember(&a.home, "Has a sister called Ana").unwrap();
+        corrected(a);
         let _ = a.update(Msg::OpenSettingsAt(Tab::Memory));
     }, empty);
     add("project-used", |a, _| {
@@ -916,7 +955,18 @@ fn draw_every_screen() {
         ("nomodels".into(), Box::new(|| { let mut a = super::tests::app("draw"); a.models.clear(); a.loaded = true; a }), None),
         ("chat".into(), Box::new(|| talked("draw")), None),
         ("at-chat".into(), Box::new(|| talked("draw")), None),
+        ("undo".into(), Box::new(|| { let mut a = used("draw"); a.chat.msgs = vec![Turn { user: true, text: "Turn on dark mode and set the volume to 30".into(), ..Default::default() }, Turn { text: "The dark look is on. The volume is at 30% now.".into(), ..Default::default() }]; a.can_undo = Some("u".into()); a.reparse(); a }), None),
         ("quick-model".into(), Box::new(|| { let mut a = used("draw"); a.chat.model = a.models[1].id.clone(); a }), Some(Msg::Popup(Popup::Model))),
+        ("night-on".into(), Box::new(|| { let mut a = talked("draw"); a.overnight = true; a }), Some(Msg::Popup(Popup::Add))),
+        ("night-waits".into(), Box::new(|| {
+            let mut a = talked("draw");
+            a.chat.msgs.clear();
+            a.chat.msgs.push(Turn { at: 7, ..Turn::ask("Compare the three insurance offers in detail and say which one fits us") });
+            a.md = a.chat.msgs.iter().map(md_parse).collect();
+            a.tonight = vec![extras::Job { id: "n".into(), chat: a.chat.id.clone(), task: a.chat.msgs.last().unwrap().text.clone(), asked: 7, ..Default::default() }];
+            a
+        }), None),
+        ("night-list".into(), Box::new(|| { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); let _ = a.update(Msg::ToolPage(Some("later"))); a }), None),
         ("odd".into(), Box::new(|| { let mut a = used("draw"); a.models[0].online = true; a.chat.research = true; a.chat.tools_off = vec!["memory".into(), "weather".into()]; a }), None),
         ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),
         ("inproject".into(), Box::new(|| used("draw")), Some(Msg::OpenProject("p1".into()))),

@@ -1306,12 +1306,12 @@ fn outdated(pid: u32) -> bool {
     matches!((id(format!("/proc/{pid}/exe")), id(format!("{}/app/usr/bin/handy", crate::handy::DIR))), (Some(a), Some(b)) if a != b)
 }
 
-/// Start a Handy over that is outdated, or still runs with the old paste
-/// time, if nobody is using it. True when there is nothing (more) to do.
+/// Start a Handy over that is outdated, or still runs with settings
+/// that need a change, if nobody is using it. True when there is nothing (more) to do.
 fn freshen(f: &Files) -> bool {
     let Some(pid) = handy_pid() else { return true };
     let old = outdated(pid);
-    if !old && !crate::handy::pastes_too_fast(&f.home) {
+    if !old && !crate::handy::to_tune(&f.home) {
         return true;
     }
     let set = handy_settings(&f.home);
@@ -1334,7 +1334,7 @@ pub fn refresh() -> Result<u8> {
     let f = Files::new();
     // At sign-in Handy may still be on its way up.
     for _ in 0..60 {
-        if handy_pid().is_some() || !crate::handy::pastes_too_fast(&f.home) {
+        if handy_pid().is_some() || !crate::handy::to_tune(&f.home) {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));

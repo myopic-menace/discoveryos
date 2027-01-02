@@ -24,7 +24,7 @@ fn clipped(t: &str, max: usize) -> &str {
     &t[..n]
 }
 
-fn terms(t: &str) -> BTreeSet<String> {
+pub(crate) fn terms(t: &str) -> BTreeSet<String> {
     let mut w = telling(t);
     for common in ["use", "using", "remember", "chat", "conversation", "earlier", "previous", "prior", "past", "last", "want", "need", "like", "help", "decision", "decided", "prefer", "preference", "thing", "name", "good", "best", "better", "new", "make", "made", "get", "got", "let", "put", "time", "today", "yesterday", "tomorrow", "week", "month", "year", "day", "know", "think", "should", "write", "wrote", "add", "set", "start", "open", "work", "way", "now", "one", "two", "did", "going", "really", "very", "again", "back", "question", "answer", "explain", "anything", "something", "people", "long", "first", "next", "mine", "call", "called"] {
         w.remove(common);

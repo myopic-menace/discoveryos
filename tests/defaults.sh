@@ -157,6 +157,7 @@ check "Open WebUI and its folder helper no longer start by themselves; the libra
 check "a force-quit Open WebUI stays stopped" 'grep -qx "RestartPreventExitStatus=SIGKILL" iso/airootfs/usr/lib/systemd/user/discovery-ai-webui.service'
 check "with AppArmor's switch off, its profiles aren't loaded at a start either" 'grep -qx "ConditionPathExists=!/etc/discovery/apparmor-off" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
 check "whenever AppArmor's profiles load, the service that sets them to watch-only comes along" 'grep -qx "Wants=discovery-apparmor.service" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
+check "without prepared copies AppArmor loads its profiles its own way" 'grep -qx "ExecStart=/bin/sh -c .*discovery apparmor --start || exec /lib/apparmor/apparmor.systemd reload.*" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
 check "Ollama gives way to the desktop and the network" 'grep -qx "Nice=5" iso/airootfs/usr/lib/systemd/system/ollama.service.d/discovery-share.conf'
 # The login keyring opens at sign-in (5.111): Arch's rule files get the lines once.
 P="$T/etc/pam.d"; mkdir -p "$P"
@@ -170,4 +171,9 @@ check "changing the password changes the keyring's too" 'tail -1 "$P/passwd" | g
 check "a file that already opens the keyring keeps its own rule; only the missing kind is added" '[ "$(grep -c "^auth.*pam_gnome_keyring" "$P/cosmic-greeter")" = 1 ] && ! grep -q "^auth.*discovery-keyring" "$P/cosmic-greeter" && grep -q "^session .*auto_start  # discovery-keyring" "$P/cosmic-greeter"'
 check "a missing rule file is not made" '[ ! -e "$P/login" ]'
 check "signing in once opens it with the drive's password, never stopping the sign-in" 'grep -q "^session   optional  pam_exec.so quiet /usr/bin/discovery keyring sign-in-once$" iso/airootfs/etc/pam.d/discovery-sign-in-once && grep -qx "etc/pam.d/discovery-sign-in-once" tools/upgrade-etc.txt && grep -qx gnome-keyring iso/packages.x86_64'
+# A full drive, or a program that ends halfway: the rules for signing in stay whole.
+printf 'auth required pam_unix.so\nsession required pam_unix.so\n' > "$P/login"; chmod 640 "$P/login"; cp "$P/login" "$T/login"
+mkdir -p "$T/full"; printf '#!/bin/bash\n[ $# -gt 0 ] && exec /usr/bin/env -i /bin/cat "$@"\nhead -c 20; echo "cat: write error: No space left on device" >&2; exit 1\n' > "$T/full/cat"; chmod +x "$T/full/cat"
+check "sign-in rules are never left half written" '! PATH="$T/full:$PATH" DISCOVERY_ROOT="$T" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults 2>/dev/null && cmp -s "$T/login" "$P/login" && [ -z "$(ls "$P"/*.discovery-new 2>/dev/null)" ]'
+check "and are put in once there is room, with the same rights" 'run; grep -q "^auth .*pam_gnome_keyring" "$P/login" && [ "$(stat -c %a "$P/login")" = 640 ]'
 echo; echo "All $pass checks passed."

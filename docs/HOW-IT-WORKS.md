@@ -20,7 +20,21 @@ the one that starts next.
 
 **Safety net.** A new version gets three attempts. It counts as good once the
 sign-in screen has stayed up for twenty seconds. If it never does, the boot
-loader goes back to the previous version by itself and you are told.
+loader goes back to the previous version by itself and you are told. Nobody
+has to touch the computer for that: a version that stops, hangs or crashes
+restarts by itself until its tries are used up (`discovery health`, the
+kernel's `panic=30`, `initrd/start-problem`). One whose desktop falls shut
+three times right after signing in is written off the same way
+(`discovery desk-watch`).
+
+**After a power cut.** Btrfs keeps files whole, but its list of the very last
+writes can be damaged, and then the drive does not open. The startup image
+notices exactly that and clears the list; Repair on the USB stick does the
+same, puts a damaged superblock back from its copies, and opens a drive that
+is worse off for reading only, so files can be copied. The record of versions
+(`state.json`) has a copy beside it and is made anew from the drive when both
+are damaged. A damaged startup image on the startup partition (the boot
+loader would pass over it without a word) is written again from its version.
 
 **Drive lock.** The drive is encrypted with LUKS2 using your password. The
 unlock screen uses the keyboard layout chosen in the installer. Three designs
