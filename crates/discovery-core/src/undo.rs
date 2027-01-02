@@ -87,7 +87,7 @@ pub fn prune(l: &Layout) {
         util::log("undo: skipped pruning because the system version inventory is unavailable");
         return;
     }
-    for id in expired(&points, &versions, util::now_unix()) {
+    for id in expired(&points, &versions, deploy::clock()) {
         drop_point(l, &id);
     }
     // Copies without a note (an interrupted run) are of no use. One made in
@@ -123,7 +123,7 @@ pub fn take(l: &Layout, what: &str) -> Result<Point> {
         util::path_str(&l.undo_dir().join(&id)),
     ])
     .ctx("could not take a copy of the system")?;
-    let p = Point { id: id.clone(), version: booted, what: what.to_string(), time: util::now_unix() };
+    let p = Point { id: id.clone(), version: booted, what: what.to_string(), time: deploy::clock() };
     util::write_atomic(&record(l, &id), serde_json::to_string_pretty(&p)?.as_bytes(), 0o644)?;
     prune(l);
     Ok(p)

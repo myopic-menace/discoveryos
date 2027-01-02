@@ -5242,7 +5242,8 @@ itself up (asks for your password once). There's one box per Linux, each
 keeps its own settings in <code>~/.local/share/discovery-boxes/</code>,
 and they all see your Documents, Downloads, Desktop, Pictures, Music,
 Videos and Projects. Apps you install in a box appear in your apps.
-Boxes are updated weekly and removed after 60 days unused (their
+Boxes are updated weekly and removed after 60 days unused (time switched
+off doesn't count; their
 settings folder is kept). Ground Control's <strong>Dev boxes</strong>
 card shows them and how much space they use.</td>
 </tr>
@@ -9584,18 +9585,20 @@ longer needed, downloaded packages that are already installed, old logs,
 crash reports, left-over AUR build files, unused parts of store apps).
 Add <code>--trash</code> to empty the wastebasket too. The same thing is
 <strong>Ground Control › Fix a problem › Free up space</strong>. None of
-it touches your files.</p>
+it touches your files. Only when room is short does it also offer the
+earlier copies of files you changed or deleted.</p>
 <p>Discovery watches the drive. When room runs low (under 8 GB, or a
 tenth of a small drive) a notice says so once, and again if it becomes
 nearly full. It also sets 1 GB aside while there is plenty of room. If
 the drive ever fills right up, that reserve is let go by itself, so
-there is room left to sign in and clean up.</p>
+there is room left to sign in and clean up. A big file you delete on a
+nearly full drive gives its room back within half a day, or at once with
+Free up space. Updates make room for themselves from old versions and
+downloads, and always leave one version to go back to.</p>
 <p><strong>By hand:</strong> <code>flatpak uninstall --unused</code>;
 empty the Files trash; unpin old kept versions you don't need
-(<code>discovery unpin</code>); clean pacman's download cache with
-<code>sudo pacman -S pacman-contrib</code> then
-<code>sudo paccache -rk1</code> (keeps one old copy of each
-package).</p>
+(<code>discovery unpin</code>); pacman's download cache clears itself every week (one copy of each
+package stays).</p>
 <h3 id="187-system-information-for-asking-for-help">18.7 System
 information (for asking for help)</h3>
 <table>

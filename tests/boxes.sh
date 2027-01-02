@@ -158,6 +158,25 @@ rm "$state/arch.apps" "$state/arch.used"
 : > "$HOME/boxlog"
 aur
 if grep -q 'paru-bin' "$HOME/boxlog"; then exit 1; fi
+# Three months in a drawer: the box used the day before stays. Only one left
+# unused through eight weekly looks goes.
+touch "$HOME/made"
+rm -f "$entries/arch-"*.desktop "$state/arch.bins"
+touch -d '92 days ago' "$state/arch.used"
+box --tidy
+box --tidy
+test -e "$HOME/made"
+test "$(wc -l < "$state/arch.idle")" = 1
+seq 1 7 > "$state/arch.idle"
+box --tidy
+test ! -e "$HOME/made"
+touch "$HOME/made" "$state/arch.used"
+seq 1 9 > "$state/arch.idle"
+touch -d '1 hour ago' "$state/arch.idle"
+box --tidy
+test -e "$HOME/made"
+test "$(wc -l < "$state/arch.idle")" = 1
+rm "$state/arch.idle" "$state/arch.used"
 # A home/data directory with spaces is ordinary; recognise a system-only
 # package from its complete archive path rather than fragments of the path.
 export XDG_DATA_HOME="$t/data with spaces"

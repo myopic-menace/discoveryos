@@ -170,7 +170,7 @@ impl State {
 
 /// Version names sort by time: 20261203.141502 (UTC).
 pub fn new_id() -> String {
-    util::fmt_time(util::now_unix(), "%Y%m%d.%H%M%S", false)
+    util::fmt_time(clock(), "%Y%m%d.%H%M%S", false)
 }
 
 /// A name for a version made now. The boot loader starts the newest name:
@@ -561,6 +561,17 @@ pub fn pick_day(choice: DateChoice) -> Result<Day> {
 }
 
 // ------------------------------------------------------------------ subvolumes
+
+/// Btrfs takes a removed copy apart afterwards, in the background: only then
+/// is its room free. Waits for that, two minutes at most.
+pub(crate) fn wait_cleaned(l: &Layout) {
+    // Written out before, which wakes the background work (it otherwise
+    // begins with the next half minute), and after, when the room counts.
+    let sync = || util::run(&["btrfs", "filesystem", "sync", util::path_str(&l.top)]);
+    let _ = sync();
+    let _ = util::run(&["timeout", "120", "btrfs", "subvolume", "sync", "-s", "1", util::path_str(&l.top)]);
+    let _ = sync();
+}
 
 pub(crate) fn delete_subvolume(l: &Layout, path: &Path) -> Result<()> {
     if !path.exists() {
@@ -1221,29 +1232,51 @@ pub struct Plan<'a> {
 }
 
 /// Remove older versions until the boot partition has room for one more
-/// startup image, never going below one fallback.
+/// startup image and the system drive for one more version, never going
+/// below one fallback.
 fn make_room(l: &Layout) -> Result<()> {
     ensure_esp(l)?;
     let need_esp = largest_uki(l) * 13 / 10 + (16 << 20);
-    if !fewer_versions(l, need_esp)? {
+    let esp = l.esp.clone();
+    if !fewer_versions(l, need_esp, &|| util::free_bytes(&esp))? {
         bail!("The startup partition has no room for another version. Nothing was changed. Another system's files there take it, or versions kept for good: 'sudo discovery unpin' lets go of one.");
     }
-    if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
-        bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
+    // The drive itself (5.188): a year of versions and downloads can be
+    // 30 GB. Until then a small drive that had filled up got no more
+    // updates, with all of that still on it.
+    let need = crate::health::UPDATE_ROOM;
+    let free = || util::avail_and_total(&l.top).map(|x| x.0).ok_or_else(|| Error("the room on the system drive could not be measured".into()));
+    let before = free()?;
+    if before < need {
+        if !layout::scratch_mode() {
+            crate::space::clear_old_packages();
+            crate::space::even_out(l);
+        }
+        if !fewer_versions(l, need, &free)? {
+            bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
+        }
+        util::log(&format!("made room for the update: {} free, {} before", util::human_size(free()?), util::human_size(before)));
     }
     Ok(())
 }
 
 /// Older versions go, the oldest first and never the newest fallback, until
-/// `need` bytes are free on the boot partition. False: there is still less.
-fn fewer_versions(l: &Layout, need: u64) -> Result<bool> {
+/// `free` gives `need` bytes. False: there is still less.
+fn fewer_versions(l: &Layout, need: u64, free: &dyn Fn() -> Result<u64>) -> Result<bool> {
     let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
-    prune(l, keep)?;
-    while util::free_bytes(&l.esp)? < need && keep > 1 {
+    loop {
+        let removed = prune(l, keep)?;
+        if free()? < need && !removed.is_empty() {
+            wait_cleaned(l);
+        }
+        if free()? >= need {
+            return Ok(true);
+        }
+        if keep == 1 {
+            return Ok(false);
+        }
         keep -= 1;
-        prune(l, keep)?;
     }
-    Ok(util::free_bytes(&l.esp)? >= need)
 }
 
 fn preparing_file(l: &Layout) -> PathBuf {
@@ -1288,7 +1321,7 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     }
     make_room(l)?;
 
-    let id = next_id(l, &booted, util::now_unix());
+    let id = next_id(l, &booted, clock());
     let new_root = l.version_root(&id);
     // Written down before there is anything of it.
     let mut st = State::read(l)?;
@@ -1305,7 +1338,7 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     let mut st = State::read(l)?;
     st.versions.push(Meta {
         id: id.clone(),
-        created: util::now_unix(),
+        created: clock(),
         pin: plan.pin.slash(),
         parent: Some(booted.clone()),
         origin: plan.origin.to_string(),
@@ -1836,7 +1869,7 @@ pub fn switch_set_aside(l: &Layout) -> Option<(String, String)> {
 // ------------------------------------------------------------------ pinned versions
 
 /// The time used for checkpoint decisions (shiftable so it can be tested).
-fn clock() -> i64 {
+pub(crate) fn clock() -> i64 {
     util::now_unix() + std::env::var("DISCOVERY_TIME_SHIFT").ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0)
 }
 
@@ -2319,7 +2352,7 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
     // were no longer there (5.165). An update being prepared makes its own.
     let need = fs::metadata(&uki)?.len() + (16 << 20);
     if util::free_bytes(&l.esp).is_ok_and(|free| free < need) && !being_prepared(l) {
-        if let Err(e) = fewer_versions(l, need) {
+        if let Err(e) = fewer_versions(l, need, &|| util::free_bytes(&l.esp)) {
             util::log(&format!("making room for the rebuilt startup image: {e}"));
         }
     }

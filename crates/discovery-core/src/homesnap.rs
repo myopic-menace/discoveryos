@@ -7,8 +7,20 @@ use std::path::{Path, PathBuf};
 
 const KEEP_HOURLY: i64 = 12 * 3600;
 const KEEP_DAILY_DAYS: i64 = 7;
-/// Stop taking snapshots, and drop old ones, when the drive is this full.
+/// Older copies make room when less than this much of the drive is free, and
+/// never because of more than MIN_FREE_MOST: until 5.188 it was the fraction
+/// alone, and a 2 TB drive lost its file history with 160 GB still free.
 const MIN_FREE_FRACTION: f64 = 0.08;
+const MIN_FREE_MOST: u64 = 16 << 30;
+
+/// Less free than this, and older copies make room. On a drive of 40 GB and
+/// more always above what an update needs: with 8 % alone, a deleted film
+/// stayed held at 4.5 GB free, where updates no longer come (seen by the
+/// virtual computer `year`).
+fn min_free(total: u64) -> u64 {
+    let least = (crate::health::UPDATE_ROOM + (1 << 30)).min(total / 20 * 3);
+    ((total as f64 * MIN_FREE_FRACTION) as u64).min(MIN_FREE_MOST).max(least)
+}
 
 pub fn snapshot_name(unix: i64) -> String {
     util::fmt_time(unix, "%Y%m%d-%H%M%S", false)
@@ -82,37 +94,36 @@ pub fn list(l: &Layout) -> Vec<(i64, PathBuf)> {
     v
 }
 
-/// How much of the drive is free, or None when that cannot be told (the
-/// space check failed): never taken to mean an empty drive.
-fn free_fraction(path: &Path) -> Option<f64> {
+/// Free and total bytes, or None when that cannot be told (the space check
+/// failed): never taken to mean an empty drive.
+fn measured(path: &Path) -> Option<(u64, u64)> {
     // statvfs on Btrfs is an estimate, which is good enough for a safety margin.
-    let (avail, total) = util::avail_and_total(path)?;
-    (total > 0).then(|| avail as f64 / total as f64)
+    util::avail_and_total(path).filter(|(_, total)| *total > 0)
 }
 
 /// What `take` does about room on the drive this round.
 #[derive(Debug, PartialEq)]
 enum Room {
     Plenty,
-    /// Give room back, oldest first, and skip this round.
+    /// Give room back, oldest first.
     Short,
     /// Room could not be measured: neither take a copy nor delete any for
     /// room, and look again next hour.
     Unknown,
 }
 
-fn room(free: Option<f64>) -> Room {
-    match free {
+fn room(measured: Option<(u64, u64)>) -> Room {
+    match measured {
         None => Room::Unknown,
-        Some(f) if f < MIN_FREE_FRACTION => Room::Short,
+        Some((free, total)) if free < min_free(total) => Room::Short,
         Some(_) => Room::Plenty,
     }
 }
 
-/// True when the drive is so full that no new copies are taken (see `take`).
+/// True when the drive is so full that only one copy is kept (see `take`).
 /// Unknown room is not "full": that would say so for no reason.
 pub fn short_of_room(l: &Layout) -> bool {
-    room(free_fraction(&l.home_subvol())) == Room::Short
+    room(measured(&l.home_subvol())) == Room::Short
 }
 
 fn delete(path: &Path) -> bool {
@@ -133,7 +144,7 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
     if !home.is_dir() || !hist.is_dir() {
         return Ok(None);
     }
-    let now = util::now_unix();
+    let now = crate::deploy::clock();
     let have = list(l);
     // A backup to another drive may be copying from one of them right now
     // (for hours, the first time): that one stays until it is done.
@@ -141,34 +152,123 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
     for p in paths_to_drop(&have, now, util::clock_checked(), in_use.as_deref()) {
         delete(&p);
     }
-    match room(free_fraction(&home)) {
+    match room(measured(&home)) {
         Room::Plenty => {}
         Room::Unknown => {
             util::log("file history: the room left on the drive could not be measured, so no snapshot was taken or removed for room this hour");
             return Ok(None);
         }
-        // Under space pressure, give room back oldest first and skip this round.
         Room::Short => {
-            // The newest copy always stays: a full drive must never take the
-            // last way back to an earlier file with it.
-            let have = list(l);
+            // Oldest first, and no more than it takes.
             let mut removed = 0;
-            for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)).filter(|x| Some(x.1.as_path()) != in_use.as_deref()) {
-                if delete(p) {
-                    removed += 1;
+            while let Some(oldest) = oldest_but_one(&list(l), in_use.as_deref()) {
+                if !delete(&oldest) {
+                    break;
+                }
+                removed += 1;
+                crate::deploy::wait_cleaned(l);
+                if room(measured(&home)) != Room::Short {
+                    break;
                 }
             }
-            util::log(&format!("drive nearly full: removed {removed} older file-history snapshots and skipped a new one"));
-            return Ok(None);
+            if removed > 0 {
+                util::log(&format!("drive nearly full: removed {removed} older file-history snapshots"));
+            }
+            if room(measured(&home)) == Room::Short {
+                // The newest copy stays for a while: a full drive must not
+                // take the last way back to an earlier file with it. But not
+                // for good (5.188): it holds on to everything deleted since,
+                // so the drive stayed full however much was deleted, and no
+                // new copy was ever taken.
+                let Some((t, newest)) = list(l).pop() else { return Ok(None) };
+                if !outlived(t, now) || Some(newest.as_path()) == in_use.as_deref() {
+                    return Ok(None);
+                }
+                return renew(l, now);
+            }
         }
     }
-    let dest = hist.join(snapshot_name(now));
+    snapshot(l, now)
+}
+
+/// The oldest copy that may go: never the newest, nor one a backup copies from.
+fn oldest_but_one(have: &[(i64, PathBuf)], in_use: Option<&Path>) -> Option<PathBuf> {
+    have[..have.len().saturating_sub(1)].iter().map(|x| &x.1).find(|p| Some(p.as_path()) != in_use).cloned()
+}
+
+/// On a drive short of room: has the one copy left been there long enough?
+/// (One named by a clock that was far ahead has, too.)
+fn outlived(taken: i64, now: i64) -> bool {
+    (now - taken).abs() >= KEEP_HOURLY
+}
+
+fn snapshot(l: &Layout, now: i64) -> Result<Option<PathBuf>> {
+    let dest = l.home_history().join(snapshot_name(now));
     if dest.exists() {
         return Ok(None);
     }
-    util::run_ok(&["btrfs", "subvolume", "snapshot", "-r", util::path_str(&home), util::path_str(&dest)])
+    util::run_ok(&["btrfs", "subvolume", "snapshot", "-r", util::path_str(&l.home_subvol()), util::path_str(&dest)])
         .ctx("could not take a file-history snapshot")?;
     Ok(Some(dest))
+}
+
+/// A copy could not be made because there is no room to note it down, and for
+/// no other reason.
+fn no_room(error: &str, measured: Option<(u64, u64)>) -> bool {
+    error.contains("No space left on device") || measured.is_some_and(|(free, _)| free < 16 << 20)
+}
+
+/// Make a copy. Only when there is no room even for that do the earlier ones
+/// go first (the second answer: they did). After any other failure they are
+/// all there is, and they stay.
+fn made_or_cleared(
+    make: &mut dyn FnMut() -> Result<Option<PathBuf>>,
+    no_room: &dyn Fn(&str) -> bool,
+    clear: &mut dyn FnMut(),
+) -> Result<(Option<PathBuf>, bool)> {
+    match make() {
+        Ok(made) => Ok((made, false)),
+        Err(e) if no_room(&e.to_string()) => {
+            util::log(&format!("file history: {e}; the earlier copies go first"));
+            clear();
+            Ok((make()?, true))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// One copy of the files as they are now in place of all earlier ones: the
+/// room held by what was changed or deleted since comes back. Every hour when
+/// room is short (`take`, only the last one left), and when the person asks
+/// for room (`discovery space free`).
+pub fn renew(l: &Layout, now: i64) -> Result<Option<PathBuf>> {
+    crate::deploy::ensure_top(l)?;
+    let in_use = crate::backup::copying_from(l);
+    let before = list(l);
+    let (made, cleared) = made_or_cleared(
+        &mut || snapshot(l, now),
+        &|e| no_room(e, measured(&l.home_subvol())),
+        &mut || {
+            for (_, p) in before.iter().filter(|x| Some(x.1.as_path()) != in_use.as_deref()) {
+                delete(p);
+            }
+            crate::deploy::wait_cleaned(l);
+        },
+    )?;
+    let before = if cleared { list(l) } else { before };
+    let mut gone = 0;
+    for (_, p) in before.iter().filter(|x| Some(x.1.as_path()) != in_use.as_deref() && Some(&x.1) != made.as_ref()) {
+        // Nothing new was taken (one of this very second): that one stays.
+        if made.is_none() && Some(p) == before.last().map(|x| &x.1) {
+            continue;
+        }
+        gone += delete(p) as usize;
+    }
+    if gone > 0 {
+        crate::deploy::wait_cleaned(l);
+        util::log(&format!("file history: one fresh copy in place of {gone} earlier ones, to make room"));
+    }
+    Ok(made)
 }
 
 /// Whether `p` really lies in the snapshot `snap`. A folder on the way that
@@ -224,10 +324,59 @@ mod tests {
     #[test]
     fn unknown_room_is_neither_empty_nor_full() {
         assert_eq!(room(None), Room::Unknown);
-        assert_eq!(room(Some(0.5)), Room::Plenty);
-        assert_eq!(room(Some(0.02)), Room::Short);
-        assert_eq!(free_fraction(Path::new("/nonexistent/discovery-homesnap")), None);
-        assert!(free_fraction(&std::env::temp_dir()).is_some());
+        const GB: u64 = 1 << 30;
+        assert_eq!(room(Some((50 * GB, 100 * GB))), Room::Plenty);
+        assert_eq!(room(Some((2 * GB, 100 * GB))), Room::Short);
+        // A large drive keeps its history while there is room in plain numbers.
+        assert_eq!(room(Some((60 * GB, 2000 * GB))), Room::Plenty);
+        assert_eq!(room(Some((15 * GB, 2000 * GB))), Room::Short);
+        // While a deleted file is held, updates must not be what waits for it.
+        for total in [40, 64, 256] {
+            assert_eq!(room(Some((crate::health::UPDATE_ROOM, total * GB))), Room::Short, "{total}");
+        }
+        assert_eq!(room(Some((7 * GB, 64 * GB))), Room::Plenty);
+        // It gives way before the "getting full" notice comes (space::level).
+        for total in [64, 128, 500, 2000, 8000] {
+            let low = (0..200 * 4).map(|q| q * GB / 4).find(|f| room(Some((*f, total * GB))) == Room::Plenty).unwrap();
+            assert!(total < 100 || crate::space::level(low, total * GB) == crate::space::Level::Fine, "{total}");
+        }
+        assert_eq!(measured(Path::new("/nonexistent/discovery-homesnap")), None);
+        assert!(measured(&std::env::temp_dir()).is_some());
+    }
+
+    #[test]
+    fn earlier_copies_go_first_only_for_lack_of_room() {
+        const GB: u64 = 1 << 30;
+        let room = Some((9 * GB, 100 * GB));
+        assert!(no_room("ERROR: Could not create subvolume: No space left on device", room));
+        assert!(no_room("anything", Some((0, 100 * GB))));
+        assert!(!no_room("ERROR: Could not create subvolume: Read-only file system", room));
+        assert!(!no_room("ERROR: Could not create subvolume: Input/output error", None));
+        for (why, goes) in [("No space left on device", true), ("Read-only file system", false)] {
+            let (mut tries, mut cleared) = (0, 0);
+            let r = made_or_cleared(
+                &mut || {
+                    tries += 1;
+                    if tries == 1 { Err(util::Error(why.into())) } else { Ok(Some(PathBuf::from("new"))) }
+                },
+                &|e| no_room(e, room),
+                &mut || cleared += 1,
+            );
+            assert_eq!((r.is_ok(), tries, cleared), if goes { (true, 2, 1) } else { (false, 1, 0) }, "{why}");
+        }
+    }
+
+    #[test]
+    fn what_goes_first_when_room_is_short() {
+        let p = |n: &str| PathBuf::from(n);
+        let have = vec![(1, p("a")), (2, p("b")), (3, p("c"))];
+        assert_eq!(oldest_but_one(&have, None), Some(p("a")));
+        assert_eq!(oldest_but_one(&have, Some(Path::new("a"))), Some(p("b")), "a backup copies from it");
+        assert_eq!(oldest_but_one(&have[2..], None), None, "the newest stays");
+        assert_eq!(oldest_but_one(&[], None), None);
+        let now = 1_796_307_302;
+        assert!(!outlived(now - 3600, now) && outlived(now - KEEP_HOURLY, now));
+        assert!(outlived(now + 400 * 86_400, now), "named by a clock that was ahead");
     }
 
     #[test]

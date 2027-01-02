@@ -66,7 +66,7 @@ pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short
     if stale && short_of_room {
         Check::problem(
             format!("No new earlier copy of your files since {}", util::fmt_time(newest, "%A %-d %B", true)),
-            "File history stops taking copies when the drive is nearly full. Free some room and it carries on by itself.",
+            "The drive is nearly full. Free some room and it carries on by itself.",
         )
     } else if stale && last_try_failed {
         Check::problem(

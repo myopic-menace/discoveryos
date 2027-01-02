@@ -132,6 +132,8 @@ echo "== the offline app drive (a small store of its own, real Flatpak)"
 bash tests/app-drive.sh target/debug/discovery | tail -1
 echo "== updates, going back, clean-up (scratch Btrfs)"
 bash tests/versions.sh target/debug/discovery | tail -1
+echo "== a year of updates, and drives that fill up (scratch Btrfs)"
+bash tests/year.sh target/debug/discovery | tail -1
 echo "== starting that stops part way (scratch Btrfs, a drive a power cut damaged)"
 bash tests/start-problem.sh | tail -1
 echo "== a power cut or a kill at every step of the same (scratch Btrfs, a few minutes)"
