@@ -2066,6 +2066,9 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
     if let Some(s) = crate::localai_read::worked_out(name, text, own_words(ctx.chat).next_back().unwrap_or("")) {
         result["worked_out"] = json!(s);
     }
+    if let Some(s) = crate::localai_days::runs_out(own_words(ctx.chat).next_back().unwrap_or(""), text, crate::localai_days::today()) {
+        result["counted"] = json!(s);
+    }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
 }
 

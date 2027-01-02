@@ -198,10 +198,13 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
 }
 
 /// Begin on a long document while its question is still being typed.
-pub fn ahead(t: &str, most: usize, stop: &std::sync::atomic::AtomicBool) {
-    if t.len() > most {
-        meaning::ahead(t, &passages(t), stop);
-    }
+pub fn ahead(t: &str, stop: &std::sync::atomic::AtomicBool) {
+    meaning::ahead(t, &passages(t), stop);
+}
+
+/// Will a question about this document wait for it to be read by meaning?
+pub fn to_be_read(t: &str, most: usize) -> bool {
+    t.len() > most && !meaning::has_read(t, passages(t).len())
 }
 
 fn cut_to_fit(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {

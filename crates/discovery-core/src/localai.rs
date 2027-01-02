@@ -2243,12 +2243,19 @@ fn at_work(m: &Model) -> u64 {
 /// Muse Glimmer 1.5 at 17 GB is well ahead of Qwen4 at 37.
 pub fn capable(m: &Model) -> u32 {
     let id = m.id.to_lowercase();
+    let gb = m.bytes as f64 / (1u64 << 30) as f64;
+    // Squeezed below this, it loops and can't call tools (measured by
+    // Pondhouse and njannasch).
+    if (id.contains("nemochonk") || id.contains("mistral-5-nano")) && gb > 0.0 && m.bytes < 45_000_000_000 {
+        return 10;
+    }
+    // Copies with their refusals taken out lose some of their wits.
+    let less = if ["unbound", "heretic", "abliterated", "uncensored"].iter().any(|w| id.contains(w)) { 4 } else { 0 };
     const KNOWN: [(&str, u32); 4] = [("nemochonk", 33), ("mistral-5-nano", 33), ("muse-glimmer", 31), ("qwen4", 24)];
     if let Some(k) = KNOWN.iter().find(|k| id.contains(k.0)) {
-        return k.1;
+        return k.1 - less;
     }
-    let gb = m.bytes as f64 / (1u64 << 30) as f64;
-    (5.0 * (gb + 1.0).log2()).clamp(1.0, 23.0) as u32
+    ((5.0 * (gb + 1.0).log2()).clamp(1.0, 23.0) as u32).saturating_sub(less)
 }
 
 pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64) -> Option<Model> {
@@ -2977,6 +2984,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     t
 }
 
+/// The long documents of the newest question that are still to be read by
+/// meaning: their names and texts.
+fn long_ones(req: &Request, cache: &ExtractionCache, stop: &AtomicBool) -> Vec<(String, Arc<str>)> {
+    let Some(m) = req.chat.msgs.last().filter(|m| m.user) else { return Vec::new() };
+    let most = file_share(m, room_for(&req.model));
+    m.attachments.iter().filter(|a| !a.image).filter_map(|a| Some((a.name.clone(), cache.managed(&req.home, &attachments_dir(&req.home, &req.chat.id), Path::new(&a.path), stop).ok()?))).filter(|(_, t)| crate::localai_read::to_be_read(t, most)).collect()
+}
+
 /// As much of each file as the model can keep in mind with room left for
 /// the instructions and the answer (about four letters to a token).
 fn file_share(m: &Msg, room: usize) -> usize {
@@ -3009,10 +3024,12 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
+    let mut asked_on = 0;
     if m.user && m.at > 0 {
         let (y, mo, d) = (util::fmt_time(m.at, "%Y", true), util::fmt_time(m.at, "%m", true), util::fmt_time(m.at, "%d", true));
         if let (Ok(y), Ok(mo), Ok(d)) = (y.parse(), mo.parse(), d.parse()) {
-            if let Some(s) = crate::localai_days::named(&m.text, crate::localai_today::days_from_civil(y, mo, d)) {
+            asked_on = crate::localai_today::days_from_civil(y, mo, d);
+            for s in [crate::localai_days::named(&m.text, asked_on), crate::localai_days::stay(&m.text)].into_iter().flatten() {
                 t.push_str(&format!("\n\n{s}"));
             }
         }
@@ -3034,9 +3051,13 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                 if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
                     tables.push((&a.name, x.clone()));
                 }
+                let ends = crate::localai_days::runs_out(&m.text, &x, asked_on);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
+                    t.push_str(&format!("\n{s}"));
+                }
+                if let Some(s) = ends.filter(|_| asked_on > 0) {
                     t.push_str(&format!("\n{s}"));
                 }
             }
@@ -3255,6 +3276,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
+    if let Some((name, _)) = long_ones(req, &cache, stop).first() {
+        emit(Event::Status(format!("Reading {name}\u{2026}")));
+    }
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     // Kept back from its tools too, which would read the files for it.
     let project = project.filter(|_| !req.model.online || req.chat.share_project);
@@ -3597,7 +3621,7 @@ fn sum_up_from(req: &Request, (mut summary, mut from): (String, usize), full: us
     // the model can read at once (the end of it used to be left out).
     for (old, upto) in to_sum_up(&c.msgs[from..keep], budget * 3) {
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
-        let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
+        let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. First what the person said about themselves, their people, plans and decisions, with every name, date, number and code exactly as it was said, and what is still to be done. Then what was asked for and answered, in a few words for each subject, with lists or choices that were offered. Leave out small talk and general advice, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         let Ok(s) = quick_answer(req, &ask, None, SUMMARY_MOST, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
@@ -3937,6 +3961,12 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(home, chat)) } else { Vec::new() };
     let req = Request { home: home.to_path_buf(), chat: chat.clone(), model: model.clone(), carry_on: false };
     let sizes = tool_defs_claude(&tl).to_string();
+    // On the processor, beside what the model itself reads.
+    let long = long_ones(&req, &cache, stop);
+    if !long.is_empty() {
+        let stop = stop.clone();
+        std::thread::spawn(move || long.iter().for_each(|(_, t)| crate::localai_read::ahead(t, &stop)));
+    }
     let have = crate::localai_ahead::ready(chat, &model.id, stop).unwrap_or_else(|| summed_up(chat));
     if stop.load(Ordering::Relaxed) {
         return;
@@ -4929,7 +4959,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
-    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }

@@ -99,7 +99,8 @@ pub const JOBS: &[Job] = &[
         let f = s.put("dishwasher.txt", &format!("RECEIPT\nHalden D460 dishwasher, $649.00\nBought on {md} {}\nThe maker's warranty runs for 3 years from the day of purchase.\n", y - 3));
         let g = s.ask_with("Is my dishwasher still under warranty, and until when?", &[f]);
         let (d, m) = md.split_once(' ').unwrap();
-        [must(&g.text, &["yes|still", &format!("{} {d}|{d} {}|{d}th of {}|{d} of", m.to_lowercase(), m.to_lowercase(), m.to_lowercase()), &y.to_string()]), mustnt(&g.text, &["has expired", "no longer"])].concat()
+        let m = m.to_lowercase();
+        [must(&g.text, &["yes|still", &format!("{m} {d}, {y}|{m} {d} {y}|{d} {m} {y}|{d} {m}, {y}|{d}th of {m} {y}|{m} {d}th, {y}")]), mustnt(&g.text, &["has expired", "no longer"])].concat()
     }),
     // His files, without saying which
     ("ans-files-passport", |s| {
@@ -471,7 +472,7 @@ fn the_right_place_goes_with_the_question() {
 fn the_right_place_by_meaning() {
     let h = handbook();
     let began = std::time::Instant::now();
-    crate::localai_read::ahead(&h, 8_192, &AtomicBool::new(false));
+    crate::localai_read::ahead(&h, &AtomicBool::new(false));
     println!("read in {:.1} s", began.elapsed().as_secs_f64());
     for off in ["What is the fine for smoking in the stairwell?", "Who won the world cup in 1998?", "How do I bake bread?"] {
         println!("nothing for {off}: {} letters", crate::localai_read::about(&h, off, 4_000).len());

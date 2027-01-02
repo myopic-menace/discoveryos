@@ -101,6 +101,17 @@ pub fn ahead(t: &str, passages: &[(usize, usize)], stop: &AtomicBool) {
     }
 }
 
+/// Is there nothing (more) to read in this one?
+pub fn has_read(t: &str, passages: usize) -> bool {
+    if passages > MOST || !here() {
+        return true;
+    }
+    let numbers = kept(t);
+    // Being read right now: not finished then.
+    let done = numbers.try_lock().is_ok_and(|n| n.len() >= passages);
+    done
+}
+
 /// How close each passage is to the question, by where the passage begins.
 /// Empty when that can't be told.
 pub fn near(t: &str, passages: &[(usize, usize)], ask: &str) -> HashMap<usize, f32> {
