@@ -1078,6 +1078,10 @@ pub fn guard_run(turn: u64) -> Result<u8> {
             Act::Crashed => {
                 note(&f.home, "guard: Handy went away while listening, starting it again");
                 launch(false);
+                // Nothing is being listened to any more: letting go was taken
+                // for a microphone that went away, and told as one (5.181).
+                (s.want, s.on, s.asked, s.since) = (Want::Off, false, None, now);
+                let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
                 said = Some(CRASHED);
             }
         }
