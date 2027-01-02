@@ -852,10 +852,11 @@ fn note_words(t: &str) -> std::collections::BTreeSet<String> {
 /// untrue: "lives in Portlaw" beside "lives in Boulder now". A word that
 /// most notes have, like the person's name, doesn't count.
 pub fn notes_beside(home: &Path, note: &str) -> Vec<Note> {
-    let all = memory(home);
+    // Itself is among them by now, and would make its words common ones.
+    let all: Vec<Note> = memory(home).into_iter().filter(|n| !n.text.eq_ignore_ascii_case(note.trim())).collect();
     let have: Vec<_> = all.iter().map(|n| note_words(&n.text)).collect();
     let want: Vec<String> = note_words(note).into_iter().filter(|w| { let n = have.iter().filter(|h| h.contains(w)).count(); n > 0 && (n == 1 || n * 3 <= all.len()) }).collect();
-    all.iter().zip(&have).filter(|(n, h)| !n.text.eq_ignore_ascii_case(note.trim()) && want.iter().any(|w| h.contains(w))).map(|(n, _)| n.clone()).take(4).collect()
+    all.iter().zip(&have).filter(|(_, h)| want.iter().any(|w| h.contains(w))).map(|(n, _)| n.clone()).take(4).collect()
 }
 
 const NOTES_MOST: usize = 100;
@@ -4495,7 +4496,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
             let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
-            if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
+            if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())).filter(|n| *n != NotDone::Unseen("search_my_files") || tools::everything(ctx, false).iter().any(|t| t.name == "search_my_files")) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
                     // The whole changed file is in the answer: put it in the file.
@@ -4517,7 +4518,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     // Looking changes nothing, so the app looks by itself.
                     emit(Event::TakeBack(text.clone()));
                     text.clear();
-                    let args = match tool { "today_list" => json!({ "action": "read" }), "scheduled_jobs" => json!({ "action": "list" }), _ => json!({}) };
+                    let args = match tool { "today_list" => json!({ "action": "read" }), "scheduled_jobs" => json!({ "action": "list" }), "search_my_files" => json!({ "question": req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default() }), _ => json!({}) };
                     calls.push(json!({ "function": { "name": tool, "arguments": args } }));
                 } else if let Some(words) = Some(n).filter(|n| *n == NotDone::Search && !stop.load(Ordering::Relaxed)).and_then(|_| tools::search_words(&req.chat)) {
                     // Told to look online, it told of it from memory, made up
@@ -5092,6 +5093,10 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
             return Some(NotDone::Unseen(tool));
         }
     }
+    // "I searched your files but didn't find it", and no file was looked at.
+    if !acted && !planned && asked.iter().all(|a| ["dates", "calculate", "more_tools"].iter().any(|w| a.starts_with(w))) && left_to_them(&t, &q) && chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| m.attachments.is_empty() && !m.not_theirs) {
+        return Some(NotDone::Unseen("search_my_files"));
+    }
     // "I'll move all three for you", and then nothing.
     if !planned && !acted && !asks_back && q_has(&["move", "rename", "sort", "tidy", "add", "change", "replace", "remove", "delete"]) && ["i'll ", "i will ", "let me "].iter().any(|w| t.split(w).skip(1).any(|r| ["move", "rename", "sort", "tidy", "add", "update", "change", "replace", "remove"].iter().any(|v| r.trim_start_matches("now ").starts_with(v)))) {
         return Some(NotDone::Plan);
@@ -5154,6 +5159,18 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // away: no list of words knows every way to ask (localai_tools::route).
     let cannot = has(&["don't have access to", "do not have access to", "don't have direct access", "can't access", "cannot access", "don't have the ability", "don't have a way to", "no way to access", "don't have real-time", "don't have live", "can't check your", "can't see your", "can't set ", "cannot set ", "can't look up", "can't browse", "don't have any information about your", "don't have your", "can't send you", "can't remind you", "as an ai"]);
     (cannot && asked.is_empty()).then_some(NotDone::Tools)
+}
+
+/// A question about their own papers ("When does my passport run out?"),
+/// answered with "check your passport".
+fn left_to_them(t: &str, q: &str) -> bool {
+    let q = format!(" {} ", q.replace('\u{2019}', "'"));
+    let theirs = [" my ", " our ", "did i write", "did i note", "did i put", "do i have", "have i got"].iter().any(|w| q.contains(w));
+    let asks = q.contains('?') || ["what", "when", "which", "where", "who", "how"].iter().any(|w| q.trim_start().starts_with(w));
+    // Their list, days and mail have tools of their own, and advice isn't in any file.
+    let other = ["should i", "how do i", "how can i", "how to", " code", "to-do", "calendar", "timer", "computer"].iter().any(|w| q.contains(w));
+    theirs && asks && !other && q.len() < 250
+        && ["searched your files", "looked in your files", "looked through your files", "search your files", "didn't find", "couldn't find", "don't see ", "check your", "check the ", "should check", "need to check", "look at your", "don't have any record", "don't have a record", "don't have that information", "don't have your", "don't have information about your", "don't have details", "don't know your", "don't know when your", "can't tell", "scan it"].iter().any(|w| t.contains(w))
 }
 
 /// "Source: /Documents/House/Notes.txt (page 2)", and there is no such file
@@ -8067,6 +8084,16 @@ mod tests {
         list.msgs[1].attachments.push(Attachment { name: "price-list.csv".into(), ..Default::default() });
         assert_eq!(not_done("Here is the updated file. I've changed the price of the **oak shelf** to 89.00.\n\nprice-list.csv", &list, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("monthly-bills.csv has three rows.", &bills, &[], false), None);
+        for (q, a, looks) in [
+            ("When does my passport run out?", "You should check your passport documents or scan it.", true),
+            ("What number do I call for roadside help with my car insurance?", "I searched your files but didn't find a number.", true),
+            ("When should I water my tomatoes?", "In the morning. Check the soil first.", false),
+            ("When is Easter?", "I can't tell without the year.", false),
+        ] {
+            let c = Chat { msgs: vec![Msg { user: true, text: q.into(), ..Default::default() }], ..Default::default() };
+            assert_eq!(not_done(a, &c, &["dates {}".into()], false), looks.then_some(NotDone::Unseen("search_my_files")), "{q}");
+            assert_eq!(not_done(a, &c, &["search_my_files {}".into()], false), None, "{q}");
+        }
         let pdfs = ask("Move all the PDFs in my Downloads folder into Documents/Papers.", &[]);
         assert_eq!(not_done("I'd suggest:\n\n1. Create Documents/Papers.\n2. Move all PDFs.\n\nShall I go ahead with this?", &pdfs, &[], false), Some(NotDone::Plan));
         assert_eq!(not_done("There are two reports. Which one should I rename?", &pdfs, &[], false), None);
