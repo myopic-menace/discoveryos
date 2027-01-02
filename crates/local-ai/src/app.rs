@@ -215,9 +215,9 @@ pub enum Phase {
 }
 
 /// Says sentences one after another, making the next while one plays.
-/// `speaking` stays on from the first sentence handed over until the last
-/// one has been said (not just while a sentence plays), so the gap while the
-/// next sentence is made doesn't let the microphone take its voice for a person.
+/// `speaking` is on while its voice can be heard, and only then: on while the
+/// first sentence was still being made, a person who talked in those seconds
+/// was taken for its own voice and not heard (5.180).
 struct Speaker {
     tx: Option<std::sync::mpsc::Sender<String>>,
     stop: Arc<AtomicBool>,
@@ -226,6 +226,8 @@ struct Speaker {
     /// Sentences handed over and not yet said.
     pending: Arc<AtomicUsize>,
     speaking: Arc<AtomicBool>,
+    /// A sentence is under way, heard or held still.
+    playing: Arc<AtomicBool>,
 }
 
 /// One sentence said (or dropped): speaking ends with the last one.
@@ -270,12 +272,29 @@ impl Speaker {
                 }
             }
         });
-        let (s2, pa2, p2, sp2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone());
+        let playing = Arc::new(AtomicBool::new(false));
+        let (s2, pa2, p2, sp2, pl2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone(), playing.clone());
         std::thread::spawn(move || {
-            while let Ok(w) = wav_rx.recv() {
+            loop {
+                // The next one isn't made yet: a silence, in which people may talk.
+                let next = match wav_rx.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        pl2.store(false, Ordering::Relaxed);
+                        if !s2.load(Ordering::Relaxed) {
+                            sp2.store(false, Ordering::Relaxed);
+                        }
+                        wav_rx.recv().ok()
+                    }
+                    w => w.ok(),
+                };
+                let Some(w) = next else { break };
                 if s2.load(Ordering::Relaxed) {
                     let _ = std::fs::remove_file(&w);
                     continue;
+                }
+                pl2.store(true, Ordering::Relaxed);
+                if !pa2.load(Ordering::Relaxed) {
+                    sp2.store(true, Ordering::Relaxed);
                 }
                 let r = caught(|| voice::play(&w, &s2, &pa2)).unwrap_or_else(|| Err(TRIPPED.into()));
                 sentence_done(&p2, &sp2, &s2);
@@ -285,16 +304,13 @@ impl Speaker {
             }
             let _ = done_tx.unbounded_send(None);
         });
-        (Speaker { tx: Some(tx), stop, paused, pending, speaking }, done_rx)
+        (Speaker { tx: Some(tx), stop, paused, pending, speaking, playing }, done_rx)
     }
     fn say(&self, t: &str) {
-        let t = voice::speakable(t);
+        let t = voice::aloud(t);
         if !t.is_empty() {
             if let Some(tx) = &self.tx {
                 self.pending.fetch_add(1, Ordering::Relaxed);
-                if !self.paused.load(Ordering::Relaxed) {
-                    self.speaking.store(true, Ordering::Relaxed);
-                }
                 if tx.send(t).is_err() {
                     sentence_done(&self.pending, &self.speaking, &self.stop);
                 }
@@ -313,7 +329,7 @@ impl Speaker {
     /// Carry on: it was only a cough, or its own voice.
     fn resume(&self) {
         self.paused.store(false, Ordering::Relaxed);
-        if self.busy() {
+        if self.busy() && self.playing.load(Ordering::Relaxed) {
             self.speaking.store(true, Ordering::Relaxed);
         }
     }
@@ -2184,6 +2200,9 @@ impl App {
         if live && self.elsewhere.is_some() && !self.can_ask() {
             return Task::none();
         }
+        // Ready by the time they have finished.
+        #[cfg(not(test))]
+        discovery_core::localai_engine::wake(&self.home, live);
         let v = Voice::new(live, Phase::Listening);
         let (stop, enough, speaking) = (v.stop.clone(), v.enough.clone(), v.speaking.clone());
         self.voice = Some(v);
@@ -3936,7 +3955,7 @@ impl App {
                 return self.listen(true);
             }
             Msg::Heard(h) => match h {
-                Heard::Level(l) => self.level = self.level * 0.5 + l * 0.5,
+                Heard::Level(l) => self.level = if l == 0.0 { 0.0 } else { self.level * 0.5 + l * 0.5 },
                 Heard::Started => {
                     // Maybe talking over it: hold the voice still and listen.
                     // The answer is stopped only once real words come back
@@ -5077,6 +5096,10 @@ impl App {
             Msg::Fold(name) => {
                 if !self.unfolded.remove(name) {
                     self.unfolded.insert(name);
+                    // It says there when the search model would help.
+                    if name == "playbook" && self.index.is_none() && !self.index_looking {
+                        return self.look_at_index();
+                    }
                 }
             }
             Msg::BriefClose => {
@@ -5656,21 +5679,42 @@ impl App {
                 let phone_file = phone_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
+                    use std::time::{Duration, Instant};
+                    const PAUSE: Duration = Duration::from_millis(600);
                     let (mut seen, mut jobs_seen) = (None, None);
+                    // The kernel tells when one of them changes: the window
+                    // comes forward at once, and nothing runs until then.
+                    let mut files = discovery_core::watch::Files::new(&[raise_file(), panel::order_file(), jobs_file.clone(), phone_file.clone(), timer_file.clone()]);
+                    let (mut raised, mut looked): (Option<Instant>, Option<Instant>) = (None, None);
+                    std::thread::sleep(PAUSE);
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(600));
                         if tx.is_closed() { break; }
-                        if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
+                        let mut again = Duration::from_secs(60);
+                        if raise_file().exists() {
+                            // The window takes the file away when it comes. Asked again only if it doesn't.
+                            if raised.is_none_or(|t| t.elapsed() >= PAUSE) && tx.try_send(Msg::Raise).is_ok() { raised = Some(Instant::now()); }
+                            again = PAUSE;
+                        } else {
+                            raised = None;
+                        }
                         if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
+                        // The lists are read anew for these, so not at every one of many changes.
+                        let since = looked.map_or(PAUSE, |t| t.elapsed());
+                        if since < PAUSE {
+                            files.wait(again.min(PAUSE - since));
+                            continue;
+                        }
+                        looked = Some(Instant::now());
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
                         let jobs_now = (stamp_of(&jobs_file), stamp_of(&phone_file));
-                        if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
-                            jobs_seen = Some(jobs_now);
+                        if jobs_seen != Some(jobs_now) {
+                            if jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok() { jobs_seen = Some(jobs_now); } else { again = PAUSE; }
                         }
                         let stamp = stamp_of(&timer_file);
-                        if seen != Some(stamp) && tx.try_send(Msg::TimersChanged).is_ok() {
-                            seen = Some(stamp);
+                        if seen != Some(stamp) {
+                            if tx.try_send(Msg::TimersChanged).is_ok() { seen = Some(stamp); } else { again = PAUSE; }
                         }
+                        files.wait(again);
                     }
                 });
                 while let Some(msg) = rx.next().await {

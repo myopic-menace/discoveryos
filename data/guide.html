@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.179, January 1, 2027. Covers every build up to this
+<p><em>Version 5.180, January 1, 2027. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -6222,7 +6222,7 @@ PIN after the first start</td>
 for NVIDIA's driver and firmware updates). Then what you'll use the
 computer for: Games, Android apps, Accessibility, Music and video
 production, Offline library, Developer tools, AI assistants, Sharing and
-home server, 3D printing, Smart card sign-in. All start off; a smart
+home server, Older printers, 3D printing, Smart card sign-in. All start off; a smart
 card reader marks Smart card sign-in <strong>Suggested</strong>. Switch
 one on, then <strong>Show options</strong> to pick what comes with it.
 See <a href="#75-use-cases">7.5</a></td>
@@ -6997,6 +6997,12 @@ access</strong> (Tailscale; finish with <code>sudo tailscale up</code>).
 The firewall is opened for Jellyfin and SSH only when picked</td>
 </tr>
 <tr class="odd">
+<td><strong>Older printers</strong></td>
+<td>Drivers for printers that don't show up by themselves:
+<strong>HP</strong>, and <strong>Canon, Epson and others</strong> (see
+<a href="#162-printers-and-scanners">16.2</a>)</td>
+</tr>
+<tr class="odd">
 <td><strong>3D printing</strong></td>
 <td>OrcaSlicer, PrusaSlicer, UltiMaker Cura, FreeCAD, OpenSCAD</td>
 </tr>
@@ -7496,9 +7502,10 @@ changes something waits for your OK on a card. It never runs
 administrator commands or scripts straight from the internet.</li>
 <li><strong>Skills.</strong> Your own way of doing a kind of job. Make
 and switch them in <strong>Settings › Skills</strong>, or say "save this
-as a skill". <strong>Plain letter</strong>, <strong>Weekly
-review</strong> and <strong>Compare and choose</strong> come with it. A
-folder with a <code>SKILL.md</code> can be added as it is. Nothing in a
+as a skill". Guides for 30 usual jobs come with it, folded up on one
+line: notes from a meeting, a complaint, a trip, where the money went.
+The matching one is picked by itself, and each can be changed or switched
+off. A folder with a <code>SKILL.md</code> can be added as it is. Nothing in a
 skill is ever run.</li>
 <li><strong>Tool servers (MCP).</strong> Add the same ready-made tool
 servers that Claude and ChatGPT apps use in <strong>Settings › Tools ›
@@ -8997,29 +9004,19 @@ Wayland keeps apps from watching your screen without asking.</li>
 drivers</strong> (they speak "IPP Everywhere" or AirPrint).</p>
 <ol type="1">
 <li>Connect the printer to the same Wi-Fi, or plug it in by USB.</li>
-<li>Open the <strong>Printers</strong> page in Settings if your build
-has it, or go to <strong>http://localhost:631</strong> in a browser →
-<strong>Administration</strong> → <strong>Add Printer</strong> (sign in
-with your account name and password).</li>
-<li>Prefer a driver labeled <strong>"IPP Everywhere"</strong> or
-<strong>"driverless."</strong></li>
-<li>Print a test page.</li>
+<li>Print. It is in the print window by itself.</li>
 </ol>
-<p><strong>If driverless doesn't work:</strong></p>
-<ul>
-<li><strong>HP:</strong> <code>sudo pacman -S hplip</code></li>
-<li><strong>Epson:</strong>
-<code>sudo pacman -S epson-inkjet-printer-escpr</code></li>
-<li><strong>Brother, Canon:</strong> drivers are in the AUR. Try
-driverless first, then ask Claude.</li>
-</ul>
-<p><strong>Scanners:</strong> use <strong>Document Scanner</strong>
-(Simple Scan). Network scanners usually work via
-<code>sane-airscan</code>; if yours isn't found,
-<code>sudo pacman -S sane-airscan</code> and reopen the app.</p>
-<p><strong>Printer stuck or jobs piling up:</strong>
-http://localhost:631 → <strong>Jobs</strong> → cancel all, then turn the
-printer off and on.</p>
+<p><strong>It isn't there?</strong> Older ones need a driver:
+<strong>Ground Control → Change your apps → Older printers</strong>
+(HP, and Canon, Epson and others). Then open <strong>Print
+Settings</strong> and press <strong>Add</strong>.</p>
+<p><strong>Scanners:</strong> add <strong>Document Scanner</strong>
+in Change your apps. It finds scanners on a cable and on the same
+Wi-Fi.</p>
+<p><strong>Printer stuck or jobs piling up:</strong> open <strong>Print
+Settings</strong>, right-click the printer, <strong>View Print
+Queue</strong>, and cancel what is waiting. Then turn the printer off
+and on.</p>
 <p><strong>Older network printers.</strong> Most printers need no
 setting up: pick yours in the print window. An older one that print
 windows don't show may bring up "Add this printer?" once you have used
@@ -9126,9 +9123,8 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb36-1"><a href=
 <p><strong>If you'd rather not build it:</strong> download the
 <strong>Linux AppImage</strong> from the System76 keyboard-configurator
 releases page on GitHub (linked from system76.com's Launch support
-page), install AppImage support with <code>sudo pacman -S fuse2</code>,
-and open it (Gear Lever from the store keeps AppImages tidy in your app
-list).</p>
+page) and open it (Gear Lever from the store keeps AppImages tidy in
+your app list).</p>
 <p><strong>Or configure it once anywhere.</strong> Because settings live
 on the keyboard, you can set it up from any computer that runs the app
 (the AppImage also works on Fedora) and never install it on Discovery at
@@ -10235,14 +10231,14 @@ drive's own report (SMART; not for drives on USB since 5.31, because
 some USB adapters reset when asked) and Btrfs's error counters. A
 monthly check on mains power reads every file and compares it with its
 checksum (<code>discovery scrub</code>).</li>
-<li><strong>AppArmor at startup (5.46):</strong> every profile outside
-Discovery's enforced few is loaded in watch-only mode before the sign-in
-screen. The watch-only copies are prepared once and kept in
+<li><strong>AppArmor at startup (5.46, 5.180):</strong> every profile
+outside Discovery's enforced few is loaded in watch-only mode before the
+sign-in screen. The profiles are prepared once and kept in
 <code>/var/cache/discovery/apparmor-watch</code>; a start loads them as
-they are. They are made again, once, whenever the kernel, AppArmor
+they are, in one go. They are made again, once, whenever the kernel, AppArmor
 itself, any file in <code>/etc/apparmor.d</code> or your own enforce
-list changes. If the kept copies ever can't be loaded, that computer
-goes back to preparing them at every start, as before 5.46.</li>
+list changes. If the kept copies ever can't be loaded, AppArmor
+prepares its profiles at every start.</li>
 <li><strong>Shutting down (5.46):</strong> a service or program that
 doesn't stop when asked is given 45 seconds, not systemd's 90 (the value
 Fedora uses). Services with their own, longer limit keep it: finishing

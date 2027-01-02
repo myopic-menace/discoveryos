@@ -186,6 +186,7 @@ pub enum Msg {
     RepStart(String),
     RepFix,
     RepFixed(Result<String, String>),
+    RepBuilds(Result<Vec<repair::Build>, String>),
     RepFiles,
     RepTerminal,
     RepClose,
@@ -634,7 +635,13 @@ impl App {
                     ],
                     home: "/run/discovery-repair/home".into(),
                     target: "/run/discovery-repair/target".into(),
+                    note: String::new(),
                 });
+                Step::Repair
+            }
+            "repair-files" => {
+                self.rep.looked = true;
+                self.rep.opened = Some(Opened { home: "/run/discovery-repair/home".into(), ..Opened::default() });
                 Step::Repair
             }
             "installing-details" => {
@@ -1254,7 +1261,10 @@ impl App {
                     return Task::none();
                 }
                 match r {
-                    Ok(o) => {
+                    Ok(mut o) => {
+                        if !o.note.is_empty() {
+                            self.rep.note = std::mem::take(&mut o.note);
+                        }
                         self.rep.opened = Some(o);
                         self.rep.error.clear();
                     }
@@ -1285,8 +1295,15 @@ impl App {
                     Ok(done) => {
                         self.rep.note = done;
                         self.rep.error.clear();
+                        // An emptied startup partition had none to start before.
+                        return Task::perform(async { repair::call::<Vec<repair::Build>>(&["builds"], None) }, Msg::RepBuilds);
                     }
                     Err(why) => self.rep.error = why,
+                }
+            }
+            Msg::RepBuilds(r) => {
+                if let (Ok(builds), Some(o)) = (r, &mut self.rep.opened) {
+                    o.builds = builds;
                 }
             }
             Msg::RepFiles => {

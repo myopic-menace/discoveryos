@@ -175,13 +175,18 @@ impl cosmic::Application for Panel {
             let (tx, rx) = iced::futures::channel::mpsc::unbounded();
             std::thread::spawn(move || {
                 let mut last = None;
+                let mut file = discovery_core::watch::file(&link::now_file());
                 while !tx.is_closed() {
                     let now = link::now();
+                    // While it works it may also end without a word.
+                    let again = std::time::Duration::from_secs(if now.working || now.screen { 1 } else { 60 });
                     if last.as_ref() != Some(&now) {
                         last = Some(now.clone());
                         let _ = tx.unbounded_send(Msg::Now(now));
+                        // Not at every word of an answer that is being written.
+                        std::thread::sleep(std::time::Duration::from_millis(200));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    file.wait(again);
                 }
             });
             rx

@@ -32,6 +32,7 @@ discovery-zen-defaults.service
 discovery-browser-gamepads.service
 discovery-flatpak-look.service
 discovery-startup-lock.service
+discovery-desk-watch.service
 discovery-android-idle.timer
 discovery-settings-copy.service
 discovery-space.timer

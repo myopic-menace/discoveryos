@@ -118,6 +118,9 @@ pub struct Session {
     /// The person's files as the job began, by name. Empty: too many to keep.
     #[serde(default)]
     pub there: Vec<String>,
+    /// The computer's settings as the job began.
+    #[serde(default)]
+    pub set: Vec<(String, String)>,
     #[serde(default)]
     pub steps: usize,
     /// Paused because the person took the mouse; Go ahead carries on.
@@ -767,6 +770,14 @@ pub trait Desk {
     /// The person's files that were made or changed since then, or aren't
     /// where they were (`there`: what was there as the job began).
     fn files_since(&self, _t: i64, _there: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The computer's settings as they stand, by id.
+    fn settings(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// What is set otherwise than it was then, in words.
+    fn settings_since(&self, _was: &[(String, String)]) -> Vec<String> {
         Vec::new()
     }
     /// The names of the person's files, unless there are too many.
@@ -1501,6 +1512,12 @@ impl Desk for Cosmic {
     }
     fn files_since(&self, t: i64, there: &[String]) -> Vec<String> {
         files_since(&self.home, t, there)
+    }
+    fn settings(&self) -> Vec<(String, String)> {
+        crate::localai_direct::settings_now(&self.home).into_iter().map(|(id, v)| (id.to_string(), v)).collect()
+    }
+    fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+        crate::localai_direct::settings_since(&self.home, was)
     }
     fn files_there(&self) -> Vec<String> {
         files_there(&self.home)
@@ -2561,6 +2578,25 @@ fn takes_all_cookies(s: &Step) -> bool {
         && ["cookie", "consent"].iter().any(|w| about.contains(w))
 }
 
+/// An address for the address bar: it takes the place of the one there.
+fn an_address_to_go_to(s: &Step) -> bool {
+    let place = s.target.to_lowercase();
+    s.action == "type" && ["address bar", "address and search", "url bar", "location bar", "address field"].iter().any(|w| place.contains(w)) && an_address(s.text.trim()).is_some()
+}
+
+/// A web address as people write one: "example.com", "https://a.org/b". Not a
+/// file ("plan.txt"), an email address or a number.
+fn an_address(w: &str) -> Option<String> {
+    let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    let bare = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://"));
+    let host = bare.unwrap_or(w).split('/').next()?;
+    let (name, end) = host.rsplit_once('.')?;
+    let site = !name.is_empty() && !host.contains("..") && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) && end.len() >= 2 && end.chars().all(|c| c.is_ascii_alphabetic());
+    // Without https:// only the usual endings count: most others are files.
+    let usual = matches!(end.to_lowercase().as_str(), "com" | "org" | "net" | "edu" | "gov" | "io" | "dev" | "app" | "co" | "uk" | "de" | "fr" | "ca" | "au" | "nl" | "eu" | "us" | "tv" | "info" | "me" | "ai");
+    (site && (bare.is_some() || usual)).then(|| if bare.is_some() { w.to_string() } else { format!("https://{w}") })
+}
+
 /// "Go to YouTube in Brave": the first step is the site, not an empty window
 /// whose address bar has to be found and typed into. Only the front page of a
 /// well-known site the person asked to go to, and only one of them.
@@ -2575,8 +2611,23 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     }
     let asked = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ").to_lowercase();
     let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
-    // A window of its own kind, or a page that isn't the front one.
-    if w.iter().any(|w| matches!(*w, "private" | "incognito") || w.contains('/')) {
+    // A window of its own kind.
+    if w.iter().any(|w| matches!(*w, "private" | "incognito")) {
+        return s;
+    }
+    // The one address they wrote out ("go to example.com").
+    let written = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ");
+    let mut sites: Vec<String> = written.split_whitespace().filter_map(an_address).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if let [one] = &sites[..] {
+        if may_go_to(now, one) {
+            s.target = std::mem::replace(&mut s.app, one.clone());
+        }
+        return s;
+    }
+    // A page that isn't the front one, or several.
+    if !sites.is_empty() || w.iter().any(|w| w.contains('/')) {
         return s;
     }
     let mut to: Vec<&str> = (0..w.len())
@@ -2901,6 +2952,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     if s.started == 0 {
         s.started = crate::util::now_unix();
         s.there = desk.files_there();
+        s.set = desk.settings();
     }
     let mut approved = approved;
     // The screen before the last step, and that step.
@@ -3027,6 +3079,13 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if !files.is_empty() {
                 told.push_str(&format!("\nChanged in their folders since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
                 told.push_str(&moved(&files).unwrap_or_default());
+            }
+            // "Light" was pressed and chosen, and it pressed it again and again.
+            if open.iter().flatten().any(|w| w.front && w.app.to_lowercase().contains("settings")) {
+                let set = desk.settings_since(&s.set);
+                if !set.is_empty() {
+                    told.push_str(&format!("\nChanged in the settings since the job began: {} If that is all the job asked for, your next step is done.\n", clip(&set[..set.len().min(4)].join(" "), 400)));
+                }
             }
         }
         if let Some(all) = &open {
@@ -3205,7 +3264,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
             let w = words(&step);
             let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
-            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && (s.done.contains(&w) || s.done.last().is_some_and(|d| !d.starts_with("(not done") && !d.contains(NO_CHANGE))) {
                 step = Step { action: "done".into(), text: format!("Done. The last step was: {w}."), ..Default::default() };
             }
         }
@@ -3450,7 +3509,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 Ok(true)
             }
             _ => {
-                if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
+                // A click in an address bar that has the keyboard already puts
+                // the new address in the middle of the old one.
+                if an_address_to_go_to(&step) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+l".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                    (step.x, step.y) = (None, None);
+                } else if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
                     // The click that goes before the words would undo this one.
                     if let (true, Some(_), Some(_)) = (new_sum(&step), step.x, step.y) {
                         let _ = desk.act(&Step { action: "click".into(), target: step.target.clone(), app: step.app.clone(), x: step.x, y: step.y, ..Default::default() }, x, y);
@@ -3855,13 +3919,16 @@ fn helper_up() -> bool {
 
 /// What the chat is told when a run ends, and the words for the person.
 pub fn report(e: &End, s: &Session) -> (Value, String) {
+    // What it was held back from isn't something it did: "(not done: ...)" came
+    // out as done in the chat's own report.
+    let done: Vec<&String> = s.done.iter().filter(|d| !d.starts_with("(not done")).collect();
     match e {
-        End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
-        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
-        End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
-        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": s.done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
-        End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
-        End::Failed(why) => (json!({ "finished": false, "steps": s.done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
+        End::Done(t) => (json!({ "finished": true, "steps": done, "result": t }), t.clone()),
+        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
+        End::Stopped => (json!({ "stopped": true, "steps": done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
+        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
+        End::Paused => (json!({ "paused": true, "steps_so_far": done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
+        End::Failed(why) => (json!({ "finished": false, "steps": done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
     }
 }
 
@@ -4463,6 +4530,13 @@ mod tests {
     }
 
     #[test]
+    fn a_new_address_takes_the_place_of_the_old_one() {
+        let of = |target: &str, text: &str| an_address_to_go_to(&Step { action: "type".into(), target: target.into(), text: text.into(), ..Default::default() });
+        assert!(of("8 text box \"Address and search bar\"", "example.com") && of("address bar", "https://a.example/b"));
+        assert!(!of("Street address", "example.com") && !of("address bar", "knots for beginners") && !of("the message box", "example.com"));
+    }
+
+    #[test]
     fn a_browser_opens_at_the_site_it_was_asked_for() {
         let go = |task: &str, app: &str, opened: &[&str]| {
             let s = Session { task: task.into(), opened: opened.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -4472,13 +4546,19 @@ mod tests {
         };
         assert_eq!(go("Go to YouTube in Brave, search for lofi music and play the first video", "Brave", &[]), "https://youtube.com");
         assert_eq!(go("look up knots on Wikipedia", "Firefox", &[]), "https://wikipedia.org");
+        assert_eq!(go("Open Brave, go to example.com and tell me what the page says", "Brave", &[]), "https://example.com");
+        assert_eq!(go("open github.com/rust-lang in Brave.", "Brave", &[]), "https://github.com/rust-lang");
+        assert_eq!(go("read https://a-b.example/Page?x=1, in Firefox", "Firefox", &[]), "https://a-b.example/Page?x=1");
         for (task, app, opened) in [
             ("Go to YouTube in Brave", "Brave", &["Brave"][..]),
             ("Go to YouTube", "Text Editor", &[]),
             ("open YouTube Music in Brave", "Brave", &[]),
             ("compare prices on Amazon and on eBay", "Brave", &[]),
             ("open YouTube in a private window", "Brave", &[]),
-            ("open github.com/rust-lang in Brave", "Brave", &[]),
+            ("compare a.com with b.com", "Brave", &[]),
+            ("upload plan.txt, notes.md and run.sh", "Brave", &[]),
+            ("write to ann@example.com", "Brave", &[]),
+            ("open example.com in a private window", "Brave", &[]),
             ("open Brave", "Brave", &[]),
         ] {
             assert_eq!(go(task, app, opened), app, "{task}");
@@ -4621,6 +4701,10 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
         assert_eq!(s.steps, 1);
+        // Called a little otherwise it is the same one.
+        let mut eyes = Script(vec![first, light("").replace("Light", "Light button").leak()], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        assert!(matches!(run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {}), End::Done(_)) && s.steps == 1);
         // One like it in another place is another one.
         let mut eyes = Script(vec![first, light("").replace("\"x\":1", "\"x\":300").leak(), "{\"action\":\"done\",\"text\":\"Both.\"}"], vec![]);
         let mut s = Session { task: "x".into(), ..Default::default() };
@@ -5541,6 +5625,33 @@ mod tests {
         let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
         assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
         assert!(why("") && why("paste it there") && !why("Select it to rename it") && !why("Need to delete this one"));
+    }
+
+    #[test]
+    fn what_was_set_is_told() {
+        struct Sets(bool);
+        impl Desk for Sets {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 = true;
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(vec![Win { id: "s".into(), app: "COSMIC Settings".into(), title: "Appearance".into(), front: true, place: Some((0, 0, 1000, 800)), ..Default::default() }])
+            }
+            fn settings(&self) -> Vec<(String, String)> {
+                vec![("look".into(), "dark".into())]
+            }
+            fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+                assert_eq!(was, [("look".to_string(), "dark".to_string())]);
+                if self.0 { vec!["The light look is on.".into()] } else { vec![] }
+            }
+        }
+        let mut eyes = Script(vec![r#"{"action":"click","app":"COSMIC Settings","target":"Light","x":200,"y":300,"undoable":true,"left":"see it"}"#], vec![]);
+        run(&mut Session { task: "light theme".into(), opened: vec!["COSMIC Settings".into()], ..Default::default() }, Rules::default(), None, &mut Sets(false), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(!eyes.1[0].contains("Changed in the settings") && eyes.1[1].contains("since the job began: The light look is on. If that is all"), "{}", eyes.1[1]);
     }
 
     #[test]

@@ -97,21 +97,66 @@ impl State {
     pub fn load(l: &Layout) -> State {
         Self::read(l).unwrap_or_default()
     }
-    /// For anything that changes or removes versions: only a record that does
-    /// not exist yet counts as empty. A damaged one stops the work, because an
-    /// empty record would make pinned versions look disposable.
+    /// For anything that changes or removes versions. Only a record that never
+    /// existed counts as empty: an empty one would make pinned versions look
+    /// disposable. One that is damaged (a power cut, a bad spot on the drive)
+    /// is read from its copy, and with that gone too it is made again from
+    /// what is on the drive. Until 5.179 it stopped the work instead, and the
+    /// computer never got another update.
     pub fn read(l: &Layout) -> Result<State> {
         let path = l.state_file();
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|e| Error(format!("the record of system versions ({}) is damaged: {e}. Nothing was changed.", path.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-            Err(e) => Err(Error(format!("could not read {}: {e}", path.display()))),
+        let why = match fs::read(&path) {
+            Ok(text) => match serde_json::from_slice(&text) {
+                Ok(st) => return Ok(st),
+                Err(e) => format!("is damaged: {e}"),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "is missing".to_string(),
+            Err(e) if e.raw_os_error() == Some(libc::EIO) => format!("cannot be read: {e}"),
+            Err(e) => return Err(Error(format!("could not read {}: {e}", path.display()))),
+        };
+        if let Some(st) = fs::read(l.state_copy()).ok().and_then(|t| serde_json::from_slice::<State>(&t).ok()) {
+            util::log(&format!("the record of system versions {why}; its copy is used"));
+            return Ok(st);
         }
+        if why == "is missing" {
+            return Ok(State::default());
+        }
+        let Some(st) = Self::from_drive(l) else {
+            return Err(Error(format!("the record of system versions ({}) {why}. Nothing was changed.", path.display())));
+        };
+        util::log(&format!("the record of system versions {why}; it was made again from the versions on the drive"));
+        Ok(st)
+    }
+    /// The record as far as the drive itself tells it. Which versions were
+    /// kept for good it does not say, so every one a clean-up would take is
+    /// kept: one too many can still be let go of, one too few is lost.
+    fn from_drive(l: &Layout) -> Option<State> {
+        let ids = list_ids(l);
+        let ents = entries(l);
+        // (None: the drive is not open here, and every version would look gone.)
+        let first = ids.first()?.clone();
+        let good: Vec<&String> = ids.iter().filter(|id| ents.iter().any(|e| &e.id == *id && !e.staged && !e.failed())).collect();
+        // The running one and the newest others are not taken anyway, and
+        // the oldest is most likely the one that was installed.
+        let now = clock();
+        let pins = good
+            .iter()
+            .enumerate()
+            .filter(|(i, id)| ***id == first || i + KEEP_OTHERS + 1 < good.len())
+            .map(|(_, id)| Pin { id: id.to_string(), kind: if **id == first { "original" } else { "manual" }.into(), label: String::new(), time: now })
+            .collect();
+        let versions = ids
+            .iter()
+            .map(|id| Meta { id: id.clone(), created: id_unix(id), pin: read_pin(&l.version_root(id)).map(|d| d.slash()).unwrap_or_default(), parent: None, origin: String::new() })
+            .collect();
+        Some(State { versions, pins, ..State::default() })
     }
     pub fn save(&self, l: &Layout) -> Result<()> {
         let text = serde_json::to_string_pretty(self)?;
-        util::write_atomic(&l.state_file(), text.as_bytes(), 0o644)
+        util::write_atomic(&l.state_file(), text.as_bytes(), 0o644)?;
+        // Written after the record itself is whole, so one of the two always is.
+        let _ = util::write_atomic(&l.state_copy(), text.as_bytes(), 0o644);
+        Ok(())
     }
     pub fn meta(&self, id: &str) -> Option<&Meta> {
         self.versions.iter().find(|m| m.id == id)
@@ -293,6 +338,65 @@ pub fn read_entries(l: &Layout) -> Result<Vec<Entry>> {
     Ok(v)
 }
 
+/// Marks a version as one whose tries are used up, the way the boot loader
+/// does: it is never picked again, the next start takes the newest good one,
+/// and from there on everything goes as after an update that did not start.
+/// False: there is no other version that counts as good.
+pub fn write_off(l: &Layout, id: &str) -> Result<bool> {
+    let ents = read_entries(l)?;
+    if !ents.iter().any(|e| e.id.as_str() < id && !e.staged && e.tries_left.is_none() && l.version_root(&e.id).is_dir()) {
+        return Ok(false);
+    }
+    for e in ents.iter().filter(|e| e.id == id && !e.staged) {
+        fs::rename(&e.file, l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+0-3.efi"))).ctx("could not write this version off")?;
+    }
+    let _ = util::run(&["sync", "-f", util::path_str(&l.entries_dir())]);
+    Ok(true)
+}
+
+/// A whole startup image, as far as its first page and its length tell.
+fn whole_image(file: &Path, at_least: u64) -> bool {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let Ok(f) = fs::File::open(file) else { return false };
+    if f.metadata().map(|m| m.len()).unwrap_or(0) < at_least || f.take(4096).read_to_end(&mut b).is_err() || b.len() < 64 || !b.starts_with(b"MZ") {
+        return false;
+    }
+    let at = u32::from_le_bytes([b[60], b[61], b[62], b[63]]) as usize;
+    b.get(at..at + 4) == Some(b"PE\0\0")
+}
+
+/// Puts startup images that are damaged on the startup partition back from
+/// the copy each version carries. The boot loader leaves out a file it can't
+/// read and says nothing: an update never started, without a word, and an
+/// earlier version was not there on the day it was needed (5.179).
+pub fn mend_images(l: &Layout) -> Result<Vec<String>> {
+    let mut mended = Vec::new();
+    for e in read_entries(l)?.into_iter().filter(|e| !e.staged && !e.failed()) {
+        let own = l.version_root(&e.id).join(UKI_IN_ROOT);
+        let len = fs::metadata(&own).map(|m| m.len()).unwrap_or(0);
+        if whole_image(&e.file, len) {
+            continue;
+        }
+        if !whole_image(&own, 1) {
+            util::log(&format!("the startup image of {} is damaged and there is no good copy of it", e.id));
+            continue;
+        }
+        let tmp = l.entries_dir().join(format!(".{ENTRY_PREFIX}{}.efi.new", e.id));
+        util::copy_flush_rename(&own, &tmp)?;
+        if secure::keys_exist() {
+            if let Err(why) = secure::sign(&tmp) {
+                let _ = fs::remove_file(&tmp);
+                return Err(why);
+            }
+        }
+        util::move_into_place(&tmp, &e.file)?;
+        util::log(&format!("the startup image of {} was damaged and was put back", e.id));
+        mended.push(e.id);
+    }
+    Ok(mended)
+}
+
 /// The boot loader can start this version. A version whose only entry is a
 /// waiting one (".staged") cannot be started; unless it is the update that
 /// is waiting, it is what a preparation that was cut short left behind.
@@ -389,8 +493,20 @@ pub fn mirrorlist_for(day: Day, fast: Option<&str>) -> String {
     )
 }
 
+/// The package date noted in a system. A note that is empty or damaged is made
+/// up for by pacman's own address, which holds the same date.
 pub fn read_pin(root: &Path) -> Option<Day> {
-    util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s))
+    util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s)).or_else(|| pin_in_mirrorlist(&util::read_opt(&root.join("etc/pacman.d/mirrorlist"))?))
+}
+
+fn pin_in_mirrorlist(list: &str) -> Option<Day> {
+    list.lines()
+        .filter_map(|l| l.trim().strip_prefix("Server")?.split_once("/$repo/"))
+        .find_map(|(url, _)| {
+            let mut last = url.rsplit('/');
+            let (d, m, y) = (last.next()?, last.next()?, last.next()?);
+            Day::parse(&format!("{y}/{m}/{d}"))
+        })
 }
 
 /// The package date of a system in `root`: a version, or a copy of it taken
@@ -1018,6 +1134,40 @@ fn cancel_staged_unless_running(l: &Layout, running: Option<&str>) -> Result<Opt
     Ok(Some(id))
 }
 
+/// Too little room is left for anything to go on.
+fn drive_full(l: &Layout) -> bool {
+    !layout::scratch_mode() && util::free_bytes(&l.top).is_ok_and(|n| n < 700 << 20)
+}
+
+fn archive_answers() -> bool {
+    let base = archive_base();
+    !base.starts_with("http") || util::run(&["curl", "-sI", "--max-time", "8", "-o", "/dev/null", &base]).is_ok_and(|o| o.code == 0)
+}
+
+fn internet_back(secs: u64) -> bool {
+    let begun = std::time::Instant::now();
+    while begun.elapsed().as_secs() < secs {
+        progress::within(0.02, "waiting for the internet");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if archive_answers() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why the package manager gave up, when that is one of the two things a
+/// person can do something about. Its own words say neither plainly.
+fn known_reason(l: &Layout) -> Option<String> {
+    if drive_full(l) {
+        Some("The drive is full. Nothing was changed. Delete some files, or use Free up space in Ground Control, then update again.".into())
+    } else if !archive_answers() {
+        Some("The internet connection stopped. Nothing was changed. Update again once it is back; what had arrived is kept.".into())
+    } else {
+        None
+    }
+}
+
 /// What to do inside the fresh copy of the system.
 pub enum Work<'a> {
     /// Bring every package up to the copy's package date.
@@ -1155,7 +1305,15 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
             if let Err(e2) = drop_version(l, &mut st, &id) {
                 util::log(&format!("clean-up after a failed attempt also failed: {e2}"));
             }
-            let _ = st.save(l);
+            // On a full drive there is room for the record only once the
+            // drive has let go of the copy, a moment later.
+            for _ in 0..10 {
+                if st.save(l).is_ok() {
+                    break;
+                }
+                let _ = util::run(&["btrfs", "filesystem", "sync", util::path_str(&l.top)]);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             Err(e)
         }
     }
@@ -1339,28 +1497,39 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             // Each step gets a second go by itself. A download cut short by a
             // power cut or a poor connection stays in the package folder; the
             // package manager finds it damaged, throws it away and gives up,
-            // and only the next go fetches it again.
-            let again = |code: i32, argv: &[&str], kind: Watch| -> Result<i32> {
-                if code == 0 {
-                    return Ok(0);
+            // and only the next go fetches it again. While the internet is
+            // away, the next go waits for it a little (5.179).
+            let again = |argv: &[&str], kind: Watch| -> Result<i32> {
+                let mut code = in_stage_watched(&stage, argv, kind)?;
+                for go in 2..=4 {
+                    if code == 0 || drive_full(l) {
+                        break;
+                    }
+                    let away = !archive_answers();
+                    if (away && !internet_back(90)) || (go > 2 && !away) {
+                        break;
+                    }
+                    util::log(&format!("the package manager returned {code}; going again ({go})"));
+                    code = in_stage_watched(&stage, argv, kind)?;
                 }
-                util::log(&format!("the package manager returned {code}; going again once"));
-                in_stage_watched(&stage, argv, kind)
+                Ok(code)
             };
-            let code = again(in_stage_watched(&stage, refresh, Watch::Refresh)?, refresh, Watch::Refresh)?;
+            let code = again(refresh, Watch::Refresh)?;
             if code != 0 {
-                bail!("could not refresh the package list (the package manager returned {code})");
+                let why = format!("could not refresh the package list (the package manager returned {code})");
+                return Err(Error(known_reason(l).unwrap_or(why)));
             }
             let mut upgrade = vec!["pacman", "-Su"];
             if !o.interactive {
                 upgrade.push("--noconfirm");
             }
-            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(in_stage_watched(&stage, &upgrade, Watch::Pacman)?, &upgrade, Watch::Pacman)? };
+            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(&upgrade, Watch::Pacman)? };
             if code != 0 {
-                bail!(
+                let why = format!(
                     "the package manager could not finish (it returned {code}). Nothing was changed. \
                      Running 'discovery update --ask' lets you answer its questions yourself."
                 );
+                return Err(Error(known_reason(l).unwrap_or(why)));
             }
             add_overlay(new_root, o, say)?;
         }
@@ -2214,6 +2383,54 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_startup_image_is_put_back_from_its_version() {
+        let l = scratch_layout("mend-images");
+        let (a, b, c, d) = ("20261201.100000", "20261208.100000", "20261215.100000", "20261222.100000");
+        let mut image = vec![7u8; 9000];
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&128u32.to_le_bytes());
+        image[128..132].copy_from_slice(b"PE\0\0");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let entry = |id: &str, more: &str| l.entries_dir().join(format!("discovery-{id}{more}.efi"));
+        for id in [a, b, c, d] {
+            fs::create_dir_all(l.version_root(id).join("boot")).unwrap();
+            fs::write(l.version_root(id).join(UKI_IN_ROOT), &image).unwrap();
+        }
+        fs::write(entry(a, ""), &image).unwrap();
+        fs::write(entry(b, "+3"), vec![0u8; 9000]).unwrap();
+        fs::write(entry(c, ""), &image[..5000]).unwrap();
+        fs::write(entry(d, ""), "nothing").unwrap();
+        fs::write(l.version_root(d).join(UKI_IN_ROOT), "nothing either").unwrap();
+        assert_eq!(mend_images(&l).unwrap(), [b, c]);
+        assert_eq!(fs::read(entry(b, "+3")).unwrap(), image);
+        assert_eq!(fs::read(entry(c, "")).unwrap(), image);
+        assert_eq!(fs::read(entry(d, "")).unwrap(), b"nothing");
+        assert!(mend_images(&l).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_version_written_off_is_told_about_and_never_the_last_one() {
+        let dir = std::env::temp_dir().join(format!("write-off-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let l = Layout { top: dir.join("top"), esp: dir.join("efi"), state: dir.join("state"), logdir: dir.join("log"), run: dir.join("run") };
+        let (old, new) = ("20261201.100000", "20261208.100000");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        for id in [old, new] {
+            fs::create_dir_all(l.version_root(id)).unwrap();
+        }
+        fs::write(l.entries_dir().join(format!("discovery-{new}.efi")), "new").unwrap();
+        fs::write(l.entries_dir().join(format!("discovery-{old}+0-3.efi")), "old").unwrap();
+        assert!(!write_off(&l, new).unwrap(), "the other one does not start either");
+        fs::rename(l.entries_dir().join(format!("discovery-{old}+0-3.efi")), l.entries_dir().join(format!("discovery-{old}.efi"))).unwrap();
+        assert!(!write_off(&l, old).unwrap(), "nothing came before it");
+        assert!(write_off(&l, new).unwrap());
+        let ents = entries(&l);
+        assert!(ents.iter().any(|e| e.id == new && e.failed()) && ents.iter().any(|e| e.id == old && e.tries_left.is_none()));
+        assert_eq!(rollback_of(&State::default(), &ents, old).unwrap().failed, new);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rollback_is_seen_and_answered() {
         let mut st = State::default();
         let e = |id: &str, tries: Option<u32>| Entry { id: id.into(), file: PathBuf::from(format!("/x/{id}")), tries_left: tries, staged: false };
@@ -2231,13 +2448,42 @@ mod tests {
     }
 
     #[test]
-    fn damaged_state_is_an_error_not_empty() {
+    fn damaged_state_is_read_from_its_copy_or_the_drive_never_empty() {
         let l = scratch_layout("state");
         assert!(State::read(&l).unwrap().pins.is_empty(), "no record yet reads as empty");
-        fs::write(l.state_file(), b"{\"pins\": [ {\"id\": ").unwrap();
-        assert!(State::read(&l).is_err(), "a damaged record must not read as empty");
+        let broken = b"{\"pins\": [ {\"id\": ";
+        fs::write(l.state_file(), broken).unwrap();
+        assert!(State::read(&l).is_err(), "with the drive closed, a damaged record must not read as empty");
         assert!(State::load(&l).pins.is_empty(), "showing things still works");
         assert!(read_entries(&l).is_err(), "a boot partition that cannot be listed is an error");
+        // Made again from the drive: what a clean-up would take is kept.
+        let ids: Vec<String> = (1..=8).map(|d| format!("2026120{d}.100000")).collect();
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        for id in &ids {
+            fs::create_dir_all(l.version_root(id).join("etc/discovery")).unwrap();
+            fs::write(l.version_root(id).join("etc/discovery/pin"), "2026/11/30\n").unwrap();
+            let tries = if id == &ids[6] { "+0-3" } else { "" };
+            fs::write(l.entries_dir().join(format!("discovery-{id}{tries}.efi")), "x").unwrap();
+        }
+        let st = State::read(&l).unwrap();
+        assert_eq!(st.versions.len(), 8);
+        assert_eq!(st.meta(&ids[3]).unwrap().pin, "2026/11/30");
+        let pins: Vec<(&str, &str)> = st.pins.iter().map(|p| (p.id.as_str(), p.kind.as_str())).collect();
+        assert_eq!(pins, vec![(ids[0].as_str(), "original"), (ids[1].as_str(), "manual")]);
+        // Saved once, there is a copy, and that one knows everything.
+        let mut st = st;
+        st.pins[1].label = "Before the trip".into();
+        st.save(&l).unwrap();
+        for text in [&b""[..], &[0u8; 700][..], broken] {
+            fs::write(l.state_file(), text).unwrap();
+            assert_eq!(State::read(&l).unwrap().pins[1].label, "Before the trip");
+        }
+        fs::remove_file(l.state_file()).unwrap();
+        assert_eq!(State::read(&l).unwrap().pins[1].label, "Before the trip");
+        // And with both damaged, the drive again.
+        fs::write(l.state_file(), broken).unwrap();
+        fs::write(l.state_copy(), broken).unwrap();
+        assert_eq!(State::read(&l).unwrap().pins.len(), 2);
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
@@ -2465,6 +2711,9 @@ mod tests {
         let (fast, dated) = (m.find("CacheServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n").unwrap(), m.find("Server = https://archive.archlinux.org/repos/2026/11/30/").unwrap());
         assert!(fast < dated);
         assert_eq!(m.lines().filter(|l| !l.starts_with('#')).count(), 2);
+        // The date comes back out of it when the note of it is lost.
+        assert_eq!(pin_in_mirrorlist(&m), Some(day));
+        assert_eq!(pin_in_mirrorlist("Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"), None);
     }
 
     #[test]

@@ -60,6 +60,10 @@ impl Layout {
     pub fn state_file(&self) -> PathBuf {
         self.state.join("state.json")
     }
+    /// A second copy of it, for when that one is damaged.
+    pub fn state_copy(&self) -> PathBuf {
+        self.state.join("state-copy.json")
+    }
     /// Arch's news: what an update is waiting on, and what was settled (news.rs).
     pub fn news_file(&self) -> PathBuf {
         self.state.join("news.json")

@@ -5,6 +5,7 @@ through what can happen to a real one. See docs/BUILDING.md.
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade discovery-upgrade-build.tar.gz SCENARIO…
 """
 import argparse
+import base64
 import http.server
 import json
 import os
@@ -22,6 +23,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from machine import Machine, Trouble  # noqa: E402
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 PW = "tree-hill9"
 # The buttons to press first, in the usual dark look.
 ACCENT = (180, 192, 255)
@@ -247,6 +249,20 @@ def s_upgrade(r):
     r.check(r.m.run("systemctl is-enabled discovery-auto-update.timer")[1].strip() == "disabled", "weekly updates stay off")
     r.check(r.m.run("systemctl is-enabled discovery-doctor.timer")[1].strip() == "enabled", "the other services stay on")
     r.healthy("after going back and forward")
+    profiles_ready(r)
+
+
+def profiles_ready(r):
+    """The start after the first one of a version loads AppArmor's profiles already prepared.
+    5.46 to 5.178 meant to, and compiled them twice at every start, unnoticed."""
+    r.restart()
+    log, kept = (r.m.run(c)[1] for c in ("journalctl -b --no-pager -o cat -u apparmor.service -u discovery-apparmor.service", "cd /var/cache/discovery/apparmor-watch && ls | wc -l && head -3 failed; grep -a ' -$' stamp"))
+    modes = r.m.ok("cat /sys/kernel/security/apparmor/profiles").splitlines()
+    print(log, kept, "\n".join(modes), sep="\n")
+    r.expect("Reloading AppArmor" not in log and "apparmor: " not in log, "AppArmor's profiles load already prepared")
+    held = [m for m in modes if m.endswith("(enforce)")]
+    r.expect(held and all(m.startswith(("avahi", "dnsmasq")) for m in held), f"only the network services are held to their rules {held}")
+    r.expect(sum(m.endswith("(complain)") for m in modes) > 100, "the other programs are watched")
 
 
 def s_full_update(r):
@@ -1481,6 +1497,77 @@ def s_wear_work(r):
     wrote(r, a, "the weekly update, made ready")
 
 
+def weigh(r, what, user=False):
+    """tests/vm/weigh.py inside: `snap` as root, `open` as the person."""
+    r.m.ok(f"[ -s /run/weigh.py ] || {{ echo {base64.b64encode(open(os.path.join(HERE, 'weigh.py'), 'rb').read()).decode()} | base64 -d > /run/weigh.py; chmod 644 /run/weigh.py; }}")
+    cmd = f"python3 /run/weigh.py {what}"
+    return desk(r, cmd)[1].strip().splitlines()[-1:] if user else json.loads(r.m.ok(cmd))
+
+
+def weighed(r, what, a, b, rows=14):
+    """Processor time, wake-ups and memory between two snaps, biggest first."""
+    s = b["up"] - a["up"]
+    top = sum(v - a["groups"].get(k, 0) for k, v in b["groups"].items() if k == "/")
+    r.say(f"WEIGHT {what}: {1000 * top / s:.2f} ms of processor a second, {(b['started'] - a['started']) / s * 60:.1f} programs started a minute, {b['used']} MB in use ({b['shared']} shared, {b['slab']} kernel), over {s:.0f} s")
+    was = {p: v for p, v in a["programs"].items() if b["programs"].get(p, {}).get("name") == v["name"]}
+    grew = [(v["cpu"] - was.get(p, {"cpu": 0})["cpu"], v["wakes"] - was.get(p, {"wakes": 0})["wakes"], v["mb"], v["name"]) for p, v in b["programs"].items()]
+    print("  by processor:", *(f"\n    {1000 * c / s:7.3f} ms/s {w / s:6.2f} wakes/s {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, reverse=True)[:rows]))
+    print("  by wake-ups:", *(f"\n    {1000 * c / s:7.3f} ms/s {w / s:6.2f} wakes/s {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, key=lambda i: -i[1])[:rows]))
+    print("  by memory:", *(f"\n    {m:6.1f} MB  {n}" for c, w, m, n in sorted(grew, key=lambda i: -i[2])[:rows * 2]))
+    print("  by service, also those that ended:", *(f"\n    {1000 * c / s:7.3f} ms/s  {k}" for c, k in sorted(((v - a["groups"].get(k, 0), k) for k, v in b["groups"].items()), reverse=True)[:rows * 2]))
+
+
+def weight_of(r, note):
+    """Start-up, windows, and eleven minutes left alone, of the build that runs."""
+    signed_in(r)
+    r.m.ok("systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target")
+    print(r.m.run("systemd-analyze time; systemd-analyze blame --no-pager | head -45; systemd-analyze critical-chain --no-pager")[1])
+    print(desk(r, "systemd-analyze --user time; systemd-analyze --user blame --no-pager | head -25; systemd-analyze --user critical-chain --no-pager")[1])
+    zero = {"up": 0, "programs": {}, "groups": {}, "started": 0}
+    weighed(r, f"{note}, starting up and signing in", zero, weigh(r, "snap"))
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    for cmd in ("ground-control", "local-ai", "cosmic-files"):
+        for cold in (True, False):
+            ms = []
+            for _ in range(3 if cold else 5):
+                if cold:
+                    r.m.ok("sync; echo 3 > /proc/sys/vm/drop_caches; sleep 2")
+                ms += weigh(r, f"open 3 {cmd}", user=True)
+                time.sleep(1)
+            r.say(f"WEIGHT {note}, {cmd} on the screen after {', '.join(ms)} ms ({'from the drive' if cold else 'again'})")
+    # Left open, nobody touching it.
+    for cmd in ("ground-control", "local-ai"):
+        desk(r, f"(setsid {cmd} > /tmp/open.log 2>&1 &)")
+        time.sleep(40)
+        a = weigh(r, "snap")
+        time.sleep(120)
+        weighed(r, f"{note}, {cmd} open", a, weigh(r, "snap"), rows=6)
+        desk(r, f"pkill -u test -x {cmd}; sleep 1")
+    time.sleep(60)
+    a = weigh(r, "snap")
+    time.sleep(660)
+    weighed(r, f"{note}, left alone", a, weigh(r, "snap"))
+    print(r.m.run("journalctl -b --no-pager -o short-monotonic | grep -E 'Consumed .* CPU' | sed 's/vmtest systemd//' | tail -80; journalctl -b --no-pager | wc -l")[1])
+
+
+def s_weight(r):
+    """What the system and its own apps cost: start-up, windows, memory, and processor time when left alone. The release before, then this build."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    # The very first start also sets things up: the next is an ordinary one.
+    signed_in(r)
+    r.restart()
+    weight_of(r, "released")
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    signed_in(r)
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    weight_of(r, "this build")
+
+
 def comp(r):
     """The desktop's own program, for the person signed in."""
     return r.m.run("pgrep -u test -x cosmic-comp")[1].split()
@@ -2081,7 +2168,7 @@ def s_show(r):
     model.steps.clear()
     before = len(model.said)
     # Do it, the arrow beside the skill's name.
-    r.m.press(984, 228)
+    r.m.press(984, 178)
     time.sleep(4)
     r.m.shot("asked")
     desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
@@ -2291,6 +2378,7 @@ SCENARIOS = {
     "show": s_show, "everyday": s_everyday, "evening": s_evening, "second": s_second,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
+    "weight": s_weight,
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer, "overnight": s_overnight,
     "windows": s_windows,
@@ -2333,10 +2421,11 @@ def main():
     p.add_argument("--cuts", type=int, default=8)
     p.add_argument("--seed", type=int, default=int(time.time()))
     p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
-    import stress  # it uses this file
+    import comeback  # these use this file
     import first_day
-    SCENARIOS.update(stress.SCENARIOS)
-    SCENARIOS.update(first_day.SCENARIOS)
+    import stress
+    import week
+    SCENARIOS.update({**stress.SCENARIOS, **comeback.SCENARIOS, **week.SCENARIOS, **first_day.SCENARIOS})
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
@@ -2348,6 +2437,7 @@ def main():
             shutil.copyfileobj(src, dst)
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
     shutil.copy(a.upgrade, f"{web}/upgrade.tar.gz")
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../damage-btrfs.py"), web)
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
     if a.latest:
