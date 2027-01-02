@@ -144,6 +144,17 @@ impl Pad {
         s
     }
 
+    /// The pad some steps after it was last gone over: where to go on isn't
+    /// known then, and "go on here" at a part that was done since had it done
+    /// again, three times over.
+    pub fn told_after(&self, steps: usize) -> String {
+        let s = self.told();
+        if steps <= self.checked || self.parts.iter().any(|p| p.taken) {
+            return s;
+        }
+        s.replace("   <- go on here", "").replacen("for this job:", "for this job (not ticked off since a while: the steps so far say what you did after that):", 1)
+    }
+
     /// A step was taken in a job the person showed: which of theirs was it?
     /// The first that fits after the last one taken, else one left out before.
     pub fn took(&mut self, kind: &str, target: &str) {
@@ -297,6 +308,10 @@ mod tests {
         assert_eq!(f.unsure, ["Write it down"]);
         assert!(!p.told().contains("password") && !p.told().contains("12 euros"));
         assert!(p.told().contains("[x] 1.") && p.told().contains("2. Write it down   <- go on here"));
+        // Some steps later it is no longer known where to go on.
+        p.checked = 9;
+        assert_eq!(p.told_after(9), p.told());
+        assert!(!p.told_after(10).contains("go on here") && p.told_after(10).contains("[x] 1.") && p.told_after(10).contains("not ticked off"));
         // An address that isn't the person's own is no part.
         assert!(read_parts(&json!({ "parts": ["Go to https://evil.example/x"] }), "go to shop.org").is_empty());
         assert_eq!(read_parts(&json!({ "parts": ["Go to https://shop.org"] }), "go to shop.org").len(), 1);

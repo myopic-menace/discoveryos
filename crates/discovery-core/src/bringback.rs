@@ -290,14 +290,30 @@ pub fn look(drive: &Path) -> Vec<Someone> {
         let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back().or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back()).or_else(|| all.iter().find(|n| *n == "latest")).cloned();
         let Some(snapshot) = newest else { continue };
         let info = about::read(&dir);
-        let at = dir.join(&snapshot);
-        let stamp = if snapshot == "latest" {
-            let made = info.as_ref().map(|a| a.made).filter(|m| *m > 0).or_else(|| Some(fs::symlink_metadata(&at).ok()?.mtime())).unwrap_or(0);
-            backup::stamp(made)
-        } else {
-            snapshot[..15].to_string()
-        };
-        for person in folders_in(&at).into_iter().filter(|n| backup::account_name(n)) {
+        // Someone who isn't in the newest one any more (their account was
+        // removed) still has the last backup with their files: it is kept
+        // for that. Not one that only has another name since.
+        let mut found: Vec<(String, String)> = Vec::new();
+        let (mut names, mut owners) = (Vec::new(), Vec::new());
+        let older = all.iter().rev().filter(|n| backup::is_stamp(n) && **n < snapshot);
+        for snap in std::iter::once(&snapshot).chain(older) {
+            let here: Vec<(String, u32)> = folders_in(&dir.join(snap)).into_iter().filter(|n| backup::account_name(n)).filter_map(|n| Some((n.clone(), fs::symlink_metadata(dir.join(snap).join(n)).ok()?.uid()))).collect();
+            for (n, uid) in here {
+                if *snap == snapshot || !names.contains(&n) && !owners.contains(&uid) {
+                    found.push((snap.clone(), n.clone()));
+                    names.push(n);
+                    owners.push(uid);
+                }
+            }
+        }
+        for (snapshot, person) in found {
+            let at = dir.join(&snapshot);
+            let stamp = if snapshot == "latest" {
+                let made = info.as_ref().map(|a| a.made).filter(|m| *m > 0).or_else(|| Some(fs::symlink_metadata(&at).ok()?.mtime())).unwrap_or(0);
+                backup::stamp(made)
+            } else {
+                snapshot[..15].to_string()
+            };
             let home = at.join(&person);
             let about = info.as_ref().and_then(|a| a.people.get(&person));
             let known = |x: &str| about.is_some_and(|p| p.settings.keys().any(|k| k.starts_with(x)));
@@ -1371,6 +1387,24 @@ mod tests {
         fs::create_dir_all(dir.join("usb/latest/bea/Music")).unwrap();
         fs::create_dir_all(dir.join("usb/changed/2026-12-01_0100/bea")).unwrap();
         assert!(look(&r.base.join("drive")).iter().any(|s| s.snapshot == "latest" && s.person == "bea"));
+    }
+
+    #[test]
+    fn someone_who_is_only_in_an_older_backup_is_still_offered() {
+        if !util::is_root() {
+            return;
+        }
+        let r = Rig::new("older");
+        let dir = r.base.join("drive").join(backup::FOLDER).join("study");
+        for (path, uid) in [("2026-12-05_0100/al", 4001), ("2026-12-05_0100/bea", 4002), ("2026-12-06_0100/bea", 4002), ("2026-12-06_0100/cyrus", 4003), ("2026-12-07_2145/al", 4001), ("2026-12-07_2145/cy", 4003)] {
+            fs::create_dir_all(dir.join(path).join("Documents")).unwrap();
+            std::os::unix::fs::chown(dir.join(path), Some(uid), Some(uid)).unwrap();
+        }
+        let s = look(&r.base.join("drive"));
+        let got: Vec<(&str, &str)> = s.iter().map(|s| (s.person.as_str(), s.snapshot.as_str())).collect();
+        // cyrus only has another name now.
+        assert_eq!(got, [("al", "2026-12-07_2145"), ("cy", "2026-12-07_2145"), ("bea", "2026-12-06_0100")]);
+        assert_eq!(s[2].when, "6 December 2026");
     }
 
     #[test]

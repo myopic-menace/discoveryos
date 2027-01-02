@@ -50,8 +50,8 @@ fn words(s: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .flat_map(|w| {
-            // One form for one and many: "sections" goes with "section".
-            let one = |w: &str| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w.to_string() };
+            // One form for one and many: "cats" goes with "cat".
+            let one = |w: &str| if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !["this", "does", "says", "yes"].contains(&w) { w[..w.len() - 1].to_string() } else { w.to_string() };
             if w.chars().any(no_spaces) { pieces(w) } else { vec![one(w)] }
         })
         .collect()
@@ -352,7 +352,84 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
         }).take(4).collect();
         return (!all.is_empty()).then(|| all.join("\n"));
     }
-    sums_of(t, ask)
+    match (doubles(t, ask), sums_of(t, ask)) {
+        (Some(d), Some(s)) => Some(format!("{d}\n{s}")),
+        (d, s) => d.or(s),
+    }
+}
+
+/// Whether the words are about entries that are there more than once.
+pub fn about_doubles(ask: &str) -> bool {
+    let q = ask.to_lowercase();
+    ["duplicate", "double entr", "double row", "double line", "double contact", "doubled", "doubles", "dupes", "repeated", "more than once", "listed twice", "nobody twice", "no one twice", "nothing twice", "without repeats", "no repeats", "in there twice", "appear twice", "appears twice", "same email", "same e-mail", "same row", "same number twice", "dedup", "de-dup"].iter().any(|w| q.contains(w))
+}
+
+/// The rows of a table that are there more than once, and the table without
+/// them, for a question about that. Models took the first ones out too, or
+/// an entry whose address only looked alike.
+fn doubles(t: &str, ask: &str) -> Option<String> {
+    if !about_doubles(ask) {
+        return None;
+    }
+    let lines: Vec<&str> = t.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty()).collect();
+    let head = lines.first()?;
+    let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
+    let rows = crate::localai_slides::read_cells(&lines.join("\n"), between);
+    // A cell that runs over several lines: then a row is no line.
+    if rows.len() != lines.len() || rows.len() < 3 || rows.len() > 20_000 || rows.iter().any(|r| r.len() != rows[0].len()) {
+        return None;
+    }
+    let q = format!(" {} ", ask.to_lowercase().replace("e-mail", "email").replace(|c: char| !c.is_alphanumeric(), " "));
+    let names: Vec<String> = rows[0].iter().map(|c| c.trim().to_lowercase().replace("e-mail", "email")).collect();
+    let by: Vec<usize> = (0..names.len()).filter(|i| {
+        let n = names[*i].split_whitespace().next().unwrap_or("");
+        n.len() > 2 && q.contains(&format!("same {n}"))
+    }).collect();
+    let all: Vec<usize> = (0..names.len()).collect();
+    let (by, what) = if by.is_empty() { (all, "words in every column".to_string()) } else { let w = by.iter().map(|i| rows[0][*i].trim()).collect::<Vec<_>>().join(" and "); (by, w) };
+    let mut seen: std::collections::HashMap<Vec<String>, usize> = Default::default();
+    let (mut twice, mut stay) = (Vec::new(), vec![*head]);
+    for (i, r) in rows.iter().enumerate().skip(1) {
+        let key: Vec<String> = by.iter().map(|k| r[*k].trim().to_lowercase()).collect();
+        // Nothing in it is no sameness.
+        if key.iter().all(|c| c.is_empty()) {
+            stay.push(lines[i]);
+            continue;
+        }
+        match seen.get(&key) {
+            Some(first) => twice.push(format!("row {i} ({}) is the same as row {first}", lines[i].trim())),
+            None => {
+                seen.insert(key, i);
+                stay.push(lines[i]);
+            }
+        }
+    }
+    let n = twice.len();
+    if n == 0 {
+        return Some(format!("(Worked out by the app from every row: no two rows are the same in {what}, capitals aside.)"));
+    }
+    let more = if n > 40 { format!("; and {} more", n - 40) } else { String::new() };
+    twice.truncate(40);
+    let mut out = format!("(Worked out by the app from every row, the heading not counted: {n} row{} there again with the same {what}, capitals aside: {}{more}. Without {} {} rows stay", if n == 1 { " is" } else { "s are" }, twice.join("; "), if n == 1 { "it" } else { "them" }, stay.len() - 1);
+    let whole = stay.join("\n");
+    if whole.len() <= 3_000 {
+        out.push_str(&format!(". If they want it cleaned up, this is the whole list without them; save it as it is:\n{whole}\n)"));
+    } else {
+        out.push_str(".)");
+    }
+    Some(out)
+}
+
+#[test]
+fn rows_that_are_there_twice_are_told() {
+    let t = "Name,Email\nAna Ruiz,ana@ruiz.example\nBen Cole,ben@cole.example\nAna Ruiz,ana@ruiz.example\nDora Finch,dora@finch.example\nben cole,BEN@cole.example\nDora Finch,dora.finch@work.example\n";
+    let s = worked_out("contacts.csv", t, "Take out the double entries (same email address).").unwrap();
+    assert!(s.contains("2 rows are there again with the same Email") && s.contains("row 5 (ben cole,BEN@cole.example) is the same as row 2") && s.contains("4 rows stay"), "{s}");
+    assert!(s.ends_with("Name,Email\nAna Ruiz,ana@ruiz.example\nBen Cole,ben@cole.example\nDora Finch,dora@finch.example\nDora Finch,dora.finch@work.example\n)"), "{s}");
+    // No column named: only what is the same all over.
+    assert!(worked_out("c.csv", t, "Are there any duplicates?").unwrap().contains("2 rows are there again with the same words in every column"));
+    assert!(worked_out("c.csv", t, "Who is Dora?").is_none());
+    assert!(worked_out("c.csv", "a,b\n1,x\n2,y\n", "any duplicates?").unwrap().contains("no two rows are the same"));
 }
 
 /// The same for the tables inside a document or a page, as office.rs and
@@ -568,6 +645,60 @@ fn a_banks_own_list_adds_up() {
     assert_eq!(words, [["3,50"], ["n/a"]]);
 }
 
+/// "$12,000 at 6% a year over 4 years": what a loan costs a month, and the
+/// interest in all. Small models know the formula and still get it wrong.
+pub fn loan(ask: &str) -> Option<String> {
+    let low = ask.to_lowercase().replace('\u{a0}', " ");
+    let words: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '-' | '(' | ')' | '?' | '!' | ';' | '/')).map(|w| w.trim_end_matches(['.', ',', ':'])).filter(|w| !w.is_empty()).collect();
+    let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
+    if words.len() > 120 || !has(&["borrow", "borrowed", "borrowing", "loan", "loans", "mortgage", "finance", "financing", "financed"]) || has(&["down", "deposit", "fee", "fees", "extra", "already", "left", "remaining", "balloon", "compound", "simple"]) {
+        return None;
+    }
+    let (mut amounts, mut rates, mut terms): (Vec<(f64, &str)>, Vec<f64>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let sign = ["$", "\u{20ac}", "\u{a3}"].into_iter().find(|s| w.contains(s));
+        let bare = w.trim_matches(['$', '\u{20ac}', '\u{a3}', '%']);
+        let (bare, by) = match bare.strip_suffix('k') { Some(b) if b.ends_with(|c: char| c.is_ascii_digit()) => (b, 1000.0), _ => (bare, 1.0) };
+        let Some(n) = number(bare).map(|n| n * by) else { continue };
+        if w.ends_with('%') || matches!(next, "%" | "percent" | "apr") {
+            rates.push(n);
+        } else if matches!(next, "year" | "years" | "yr" | "yrs") {
+            terms.push((n * 12.0).round() as u32);
+        } else if matches!(next, "month" | "months") {
+            terms.push(n as u32);
+        } else if sign.is_some() || matches!(next, "dollars" | "euros" | "pounds") {
+            amounts.push((n, sign.unwrap_or("")));
+        }
+    }
+    rates.dedup();
+    terms.dedup();
+    let [(sum, sign)] = amounts[..] else { return None };
+    if rates.is_empty() || terms.is_empty() || rates.len() * terms.len() > 4 || sum < 100.0 || rates.iter().any(|r| !(0.1..=60.0).contains(r)) || terms.iter().any(|t| !(2..=600).contains(t)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for r in &rates {
+        for n in &terms {
+            let m = r / 1200.0;
+            let pay = sum * m / (1.0 - (1.0 + m).powi(-(*n as i32)));
+            out.push(format!("at {r}% a year over {n} months: {sign}{pay:.2} a month, {sign}{:.2} paid back in all, of which {sign}{:.2} is interest", pay * f64::from(*n), pay * f64::from(*n) - sum));
+        }
+    }
+    Some(format!("(Worked out by the app, exactly, for {sign}{sum} paid back in equal monthly payments: {}. If that is what they ask, use these numbers and don't work it out again.)", out.join("; ")))
+}
+
+#[test]
+fn a_loan_is_worked_out() {
+    let s = loan("I'm borrowing $12,000 for a car at 6% a year, paid back monthly over 4 years. What's the monthly payment and how much interest do I pay in all?").unwrap();
+    assert!(s.contains("$281.82 a month, $13527.38 paid back in all, of which $1527.38 is interest"), "{s}");
+    let s = loan("Is a 250k\u{20ac} mortgage at 3.5% cheaper over 20 years or 30 years?").unwrap();
+    assert!(s.contains("over 240 months: \u{20ac}1449.90 a month") && s.contains("over 360 months: \u{20ac}1122.61"), "{s}");
+    for q in ["I borrowed $20 from Ana", "I have $5,000 at 4% for 3 years, what will it be?", "A $300,000 mortgage at 6% over 30 years with $60,000 down?", "What is a loan?"] {
+        assert!(loan(q).is_none(), "{q}");
+    }
+}
+
 /// How the sums of just the rows a question is about begin.
 pub const NAMED: &str = "Rows this question names";
 
@@ -600,6 +731,10 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         }
         let low = name.to_lowercase();
         let label = ["id", "no", "nr", "number", "phone", "zip", "code", "year"].iter().any(|w| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+        // "Bill 401, 402, 403": what a row is called, and nothing to add up.
+        let whole: Vec<i64> = full.iter().filter_map(|x| x.parse().ok()).collect();
+        let named_so = ["bill", "invoice", "order", "ref", "reference", "ticket", "account", "receipt", "case", "row", "room", "week"].iter().any(|w| low.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+        let label = label || whole.len() == full.len() && whole.iter().collect::<BTreeSet<_>>().len() == whole.len() && (named_so || c == 0 && whole.windows(2).all(|w| w[1] == w[0] + 1));
         let month = |x: &String| x.len() >= 10 && x.is_char_boundary(10) && x[..10].split('-').map(|p| (p.len(), p.parse::<u32>().is_ok())).eq([(4, true), (2, true), (2, true)]);
         if full.iter().all(month) {
             days.push(c);
@@ -668,6 +803,26 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
         parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
+    // "Which bills are late?": what was due before today, and isn't paid.
+    let asks_late = ["late", "overdue", "past due", "due", "expired", "expire", "expires", "unpaid", "deadline", "deadlines", "outstanding"].iter().any(|w| said.contains(&format!(" {w} ")));
+    let has = |c: &usize, w: &[&str]| names[*c].to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    if let Some(&d) = days.iter().find(|c| has(c, &["due", "deadline", "expires", "expiry", "expiration", "until", "by", "return"])).filter(|_| asks_late) {
+        let today = crate::util::fmt_time(crate::util::now_unix(), "%Y-%m-%d", true);
+        let open = |x: &str| ["no", "n", "unpaid", "open", "not yet", "not paid", "pending", "false", "outstanding", "", "-"].contains(&x.to_lowercase().as_str());
+        let settled = |x: &str| ["yes", "y", "paid", "done", "true", "settled", "closed", "returned", "x", "\u{2713}"].contains(&x.to_lowercase().as_str());
+        // Only a column in which every cell plainly says one or the other.
+        let paid = (0..names.len()).find(|&c| has(&c, &["paid", "status", "settled", "done", "returned", "closed"]) && rows.iter().all(|r| { let x = cell(r, c); open(&x) || settled(&x) }));
+        let waits: Vec<&Vec<String>> = rows.iter().filter(|r| paid.is_none_or(|p| open(&cell(r, p)))).collect();
+        let name = |r: &Vec<String>| (0..names.len()).filter(|c| *c != d && Some(*c) != paid && !numbers.contains(c)).take(2).map(|c| cell(r, c)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+        let told = |rows: Vec<&&Vec<String>>| -> String {
+            let sums: Vec<String> = numbers.iter().take(2).map(|&c| format!("sum of {} {}", names[c], show(rows.iter().filter_map(|r| number(&cell(r, c))).sum()))).collect();
+            let list: Vec<String> = rows.iter().take(12).map(|r| format!("{} ({})", name(r), cell(r, d))).collect();
+            let more = if rows.len() > 12 { format!(" and {} more", rows.len() - 12) } else { String::new() };
+            if rows.is_empty() { "none".into() } else { format!("{} rows, {}: {}{more}", rows.len(), sums.join("; "), list.join(", ")) }
+        };
+        let still = paid.map_or(String::new(), |p| format!(" and {} still open", names[p]));
+        parts.insert(0, format!("{NAMED} ({} before today, {today}{still}): {}. {} today or later{still}: {}", names[d], told(waits.iter().filter(|r| cell(r, d).get(..10).is_some_and(|x| *x < today[..])).collect()), names[d], told(waits.iter().filter(|r| cell(r, d).get(..10).is_some_and(|x| *x >= today[..])).collect())));
+    }
     let groups: Vec<(usize, bool)> = kinds.iter().take(4).map(|c| (*c, false)).chain(days.iter().take(1).map(|c| (*c, true))).collect();
     for (g, by_month) in groups {
         for &c in numbers.iter().take(3) {
@@ -703,6 +858,17 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_late_is_told_by_todays_date() {
+        let t = "Bill,Customer,Due,Amount,Paid\n401,Hale,2020-11-03,120.00,yes\n402,Okoye,2020-11-19,310.50,no\n403,Brandt,2020-12-02,89.90,no\n404,Silva,2199-02-11,240.00,no\n405,Hale,2020-12-15,75.00,yes\n";
+        let s = sums(t, "Which bills are late and not paid?").unwrap();
+        assert!(s.contains("Paid still open): 2 rows, sum of Amount 400.4: 402 Okoye (2020-11-19), 403 Brandt (2020-12-02).") && s.contains("today or later and Paid still open: 1 rows, sum of Amount 240: 404 Silva"), "{s}");
+        // Nothing about late when nobody asks, and a gap in the dates is no day.
+        assert!(!sums(t, "How much did Hale pay?").unwrap().contains("before today"));
+        let s = sums(&t.replace("403,Brandt,2020-12-02", "403,Brandt,"), "What is overdue?").unwrap();
+        assert!(s.contains("1 rows, sum of Amount 310.5: 402 Okoye"), "{s}");
+    }
 
     #[test]
     fn tables_in_documents_and_on_every_sheet_add_up() {
