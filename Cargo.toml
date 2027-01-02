@@ -18,6 +18,16 @@ libc = "0.2"
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
+# Enough to read where a test stopped, and a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
+
+# The libraries the tests draw and compute with are compiled for speed: the
+# tests then take a quarter of the time. Our own code stays a debug build.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
 [profile.release]
 opt-level = 2
 lto = "thin"
@@ -26,3 +36,10 @@ strip = true
 # or its phone service. Every other program still ends at its first fault
 # (util::end_at_a_fault, first thing in each main).
 panic = "unwind"
+
+# For the thousands of random presses (tests/run-all.sh): the code as released,
+# without the long linking.
+[profile.pressing]
+inherits = "release"
+lto = "off"
+strip = false

@@ -4,7 +4,7 @@ switching to, going back from, pinning, resetting, upgrading and cleaning up
 system versions, and checks that the computer still starts, that a prepared
 update is not lost, that nothing is left behind and that the next update works.
 
-    sudo python3 tests/power-cut.py [PROGRAM] [--only WORD] [--every N]
+    sudo python3 tests/power-cut.py [PROGRAM] [--only WORD] [--every N] [--part 1/3]
 
 Needs root, and a test build of 'discovery' (target/debug): only that has the
 places to stop at (util::step). Everything happens on a scratch Btrfs drive in
@@ -26,8 +26,12 @@ ap = argparse.ArgumentParser()
 ap.add_argument("program", nargs="?", default=os.path.join(here, "../target/debug/discovery"))
 ap.add_argument("--only", help="only the situations with this word in their name")
 ap.add_argument("--every", type=int, default=1, help="only every Nth step (a quick look)")
+ap.add_argument("--part", default="1/1", help="only this share, as 2/3: the shares together are everything, and can run at the same time")
 ap.add_argument("--keep-going", action="store_true", help="list every fault instead of stopping after the first ten")
 args = ap.parse_args()
+PART, PARTS = (int(n) for n in args.part.split("/"))
+if not 1 <= PART <= PARTS:
+    sys.exit(f"--part {args.part}: there is no such share")
 BIN = os.path.realpath(args.program)
 if os.geteuid() != 0:
     sys.exit("needs root")
@@ -456,6 +460,9 @@ def go_on(p):
 def attempt(what, f):
     """One try with a drive of its own."""
     global tried
+    if args.only and args.only not in what and args.only not in "trouble":
+        return
+    random.seed(what)
     tried += 1
     try:
         f()
@@ -471,7 +478,7 @@ def attempt(what, f):
 def trouble():
     """What is not a cut: a drive closed or refusing in the middle, and two
     commands at the same moment."""
-    first = len(faults)
+    first, began = len(faults), time.time()
 
     # The view of the whole drive is closed (at shutdown everything is) while
     # a command is at work. The records, in /var, are still there.
@@ -596,7 +603,7 @@ def trouble():
         need(boot() == new, "an update made while the clock was behind never starts")
 
     attempt("a clock that was set back", clock)
-    print(f"  {'ok   ' if len(faults) == first else 'FAIL '} trouble: {len(faults) - first} faults", flush=True)
+    print(f"  {'ok   ' if len(faults) == first else 'FAIL '} trouble: {len(faults) - first} faults ({time.time() - began:.0f} s)", flush=True)
 
 
 faults, tried = [], 0
@@ -606,8 +613,8 @@ try:
     umount()
     os.rename(IMG, f"{T}/base.img")
     put(ESP, f"{T}/esp-base")
-    for name, (before, cmd, booted, holds) in SITUATIONS.items():
-        if args.only and args.only not in name:
+    for nth, (name, (before, cmd, booted, holds)) in enumerate(SITUATIONS.items()):
+        if nth % PARTS != PART - 1 or args.only and args.only not in name:
             continue
         sh("cp", "--sparse=always", f"{T}/base.img", IMG)
         put(f"{T}/esp-base", ESP)
@@ -623,7 +630,7 @@ try:
         umount()
         os.rename(IMG, f"{T}/ready.img")
         put(ESP, f"{T}/esp-ready")
-        n, at, first = 0, 1, len(faults)
+        n, at, first, began = 0, 1, len(faults), time.time()
         todo = (["pacman"] if "update" in cmd and "--add" not in cmd and "--cancel" not in cmd else ["added"] if "stage-packages" in cmd else ["removed"] if "reset" in cmd else [])
         while True:
             step = todo.pop() if todo else at
@@ -661,10 +668,10 @@ try:
                 at += args.every
             if len(faults) >= 10 and not args.keep_going:
                 break
-        print(f"  {'ok   ' if len(faults) == first else 'FAIL '} {name}: cut short at {n} places, {len(faults) - first} faults", flush=True)
+        print(f"  {'ok   ' if len(faults) == first else 'FAIL '} {name}: cut short at {n} places, {len(faults) - first} faults ({time.time() - began:.0f} s)", flush=True)
         if len(faults) >= 10 and not args.keep_going:
             break
-    if not args.only or args.only in "trouble":
+    if len(SITUATIONS) % PARTS == PART - 1:
         trouble()
 finally:
     subprocess.run(["umount", TOP], capture_output=True)
