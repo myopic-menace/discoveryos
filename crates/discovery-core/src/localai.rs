@@ -4434,7 +4434,7 @@ impl LongJob {
 
     fn what_was_done(&self) -> String {
         let from = self.did.len().saturating_sub(40);
-        let files = crate::localai_computer::files_since(&self.home, self.began);
+        let files = crate::localai_computer::files_since(&self.home, self.began, &[]);
         let files = if files.is_empty() { String::new() } else { format!("\nThese files are there now, made or changed since then (names only): {}", files.join(", ")) };
         format!("{}{files}", self.did[from..].join("\n"))
     }

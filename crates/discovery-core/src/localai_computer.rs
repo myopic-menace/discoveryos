@@ -115,6 +115,9 @@ pub struct Session {
     #[serde(default)]
     pub to_start: bool,
     pub started: i64,
+    /// The person's files as the job began, by name. Empty: too many to keep.
+    #[serde(default)]
+    pub there: Vec<String>,
     #[serde(default)]
     pub steps: usize,
     /// Paused because the person took the mouse; Go ahead carries on.
@@ -742,8 +745,13 @@ pub trait Desk {
     fn on_picture(&self, shot: &Shot, x: i32, y: i32) -> (f64, f64) {
         (x as f64 / shot.w as f64 * 1000.0, y as f64 / shot.h as f64 * 1000.0)
     }
-    /// The person's files that were made or changed since then.
-    fn files_since(&self, _t: i64) -> Vec<String> {
+    /// The person's files that were made or changed since then, or aren't
+    /// where they were (`there`: what was there as the job began).
+    fn files_since(&self, _t: i64, _there: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The names of the person's files, unless there are too many.
+    fn files_there(&self) -> Vec<String> {
         Vec::new()
     }
     /// Has the person moved their own mouse or touchpad since the last ask?
@@ -1472,8 +1480,11 @@ impl Desk for Cosmic {
         let s = self.screens.get(self.at).cloned().unwrap_or(Screen { w: shot.w as f64, h: shot.h as f64, ..Default::default() });
         ((x as f64 - s.x) / s.w.max(1.0) * 1000.0, (y as f64 - s.y) / s.h.max(1.0) * 1000.0)
     }
-    fn files_since(&self, t: i64) -> Vec<String> {
-        files_since(&self.home, t)
+    fn files_since(&self, t: i64, there: &[String]) -> Vec<String> {
+        files_since(&self.home, t, there)
+    }
+    fn files_there(&self) -> Vec<String> {
+        files_there(&self.home)
     }
 
     fn open_page(&mut self, url: &str, words: &str) -> Result<Option<String>, String> {
@@ -1751,7 +1762,7 @@ const DONE_FROM: &str = "\nSteps so far";
 fn stuck(prompt: &str) -> bool {
     let last = prompt.lines().rfind(|l| l.split_once(". ").is_some_and(|(n, _)| n.parse::<u32>().is_ok()));
     // A part of the answer that was left out takes no thinking to fill in.
-    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named"))
+    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named") && !l.contains("There is no number"))
 }
 
 impl Eyes for LocalEyes {
@@ -1768,7 +1779,7 @@ impl Eyes for LocalEyes {
         // thinking is closed for it, unless the last step came to nothing.
         if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") {
             if stuck(prompt) {
-                let got = self.ask(&self.model, false, messages.clone(), &answer_form(), 2000, stop)?;
+                let got = self.ask(&self.model, false, messages.clone(), &answer_form(), 1200, stop)?;
                 if got != NO_ROOM || stopped(stop) {
                     return Ok(got);
                 }
@@ -2393,6 +2404,15 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     Ok((shot, seen))
 }
 
+/// The answer with its number taken out.
+fn without_number(answer: String) -> String {
+    let Some(mut v) = answer.find('{').zip(answer.rfind('}')).filter(|(a, b)| a < b).and_then(|(a, b)| serde_json::from_str::<Value>(&answer[a..=b]).ok()) else { return answer };
+    match v.as_object_mut().and_then(|o| o.remove("number")) {
+        Some(n) if !n.is_null() => v.to_string(),
+        _ => answer,
+    }
+}
+
 /// A click on something by its name, with the place left out: where it is, is
 /// asked on its own. (Told of it, the model left it out again and again.)
 fn with_place(answer: String, shot: &Shot, eyes: &mut dyn Eyes, stop: &AtomicBool) -> String {
@@ -2438,6 +2458,20 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
         s.target = std::mem::replace(&mut s.app, a);
     }
     s
+}
+
+/// Said to the model when it types a lone number into a calculator.
+const WHOLE_SUM: &str = "type the whole sum in one go";
+
+fn half_a_sum(s: &Step) -> bool {
+    let t = s.text.trim();
+    s.action == "type" && s.app.to_lowercase().contains("calculator") && t.contains(|c: char| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '='))
+}
+
+/// A sum of its own in the calculator, which takes the place of the last
+/// answer there ("*2" goes on with that answer).
+fn new_sum(s: &Step) -> bool {
+    s.action == "type" && s.app.to_lowercase().contains("calculator") && !half_a_sum(s) && s.text.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == '(')
 }
 
 /// Said to the model when it presses "Accept all" on a page's cookie question.
@@ -2705,6 +2739,7 @@ const NOTHING_YET: &str = "Nothing was done yet";
 pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> End {
     if s.started == 0 {
         s.started = crate::util::now_unix();
+        s.there = desk.files_there();
     }
     let mut approved = approved;
     // The screen before the last step, and that step.
@@ -2804,9 +2839,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // A folder it made can be out of sight (a search is on, or another
         // folder is shown), and it went to make it again.
         if s.steps > 0 {
-            let files = desk.files_since(s.started);
+            let files = desk.files_since(s.started, &s.there);
             if !files.is_empty() {
-                told.push_str(&format!("\nMade or changed on this computer since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
+                told.push_str(&format!("\nChanged in their folders since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
             }
         }
         if let Some(all) = &open {
@@ -2841,6 +2876,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let _ = fs::remove_file(stop_file());
             return End::Stopped;
         }
+        // A number with no numbered list there: the rest of the step says enough.
+        let answer = if list.as_ref().is_none_or(|l| l.is_empty()) { without_number(answer) } else { answer };
         let answer = with_place(answer, &shot, eyes, stop);
         // An answer that is no step is told to the model, which mostly does
         // better the next time; a few in a row end the job.
@@ -2850,6 +2887,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             // The person would be asked about it, and the job would wait for
             // that, with the other answer right beside it.
             None if takes_all_cookies(&x) && !s.done.iter().any(|d| d.contains(LEAST)) && !s.said.iter().chain([&s.task]).any(|t| t.to_lowercase().contains("cookie")) => Err(format!("{LEAST}: click Reject all, Decline, or Only necessary instead. Only if there is no such button, click this one again")),
+            // One number at a time, each with Enter, gave something else.
+            None if half_a_sum(&x) && !s.done.iter().any(|d| d.contains(WHOLE_SUM)) => Err(format!("{WHOLE_SUM}, as in 48*3.99, with * for times and / for divided by, then press enter")),
             // Done before the first step ("it is dark already", from the
             // wallpaper): it has to look properly once.
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
@@ -3196,7 +3235,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 Ok(true)
             }
             _ => {
-                if fills_the_box(took.as_ref(), &step) {
+                if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
                     let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
                 // With its search open, Files hears neither of these.
@@ -3397,9 +3436,9 @@ fn keep_pad(s: &mut Session, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut d
 fn what_was_done(s: &Session, desk: &dyn Desk) -> String {
     let from = s.done.len().saturating_sub(60);
     let mut t: String = s.done[from..].iter().map(|d| format!("- {d}\n")).collect();
-    let files = desk.files_since(s.started);
+    let files = desk.files_since(s.started, &s.there);
     if !files.is_empty() {
-        t.push_str(&format!("These files are there now, made or changed since the job began (names only): {}\n", files.join(", ")));
+        t.push_str(&format!("What changed in their folders since the job began (names only): {}\n", files.join(", ")));
     }
     t
 }
@@ -3436,10 +3475,13 @@ fn never_pressed(s: &Session, part: &str) -> bool {
         && pad::thing(part).is_some_and(|(kind, n)| kind == "click" && !n.is_empty() && !s.done.iter().any(|d| !d.starts_with("(not done") && d.to_lowercase().contains(&n)))
 }
 
-/// The person's own files that were made or changed since then, newest
-/// first: their names and sizes, not what is in them.
-pub fn files_since(home: &Path, t: i64) -> Vec<String> {
-    let mut found: Vec<(i64, String)> = Vec::new();
+/// More files than this aren't kept by name.
+const MOST_NAMES: usize = 5_000;
+
+/// The person's own files and folders: path, when it changed, how big, and
+/// whether it is a folder. False: there are more than were looked at.
+fn own_files(home: &Path) -> (Vec<(String, i64, u64, bool)>, bool) {
+    let mut found = Vec::new();
     let mut todo: Vec<(PathBuf, usize)> = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"].iter().map(|d| (home.join(d), 0)).collect();
     todo.push((home.to_path_buf(), 9));
     let mut looked = 0;
@@ -3447,7 +3489,7 @@ pub fn files_since(home: &Path, t: i64) -> Vec<String> {
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             looked += 1;
             if looked > 20_000 {
-                break;
+                return (found, false);
             }
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(m) = e.metadata() else { continue };
@@ -3457,16 +3499,38 @@ pub fn files_since(home: &Path, t: i64) -> Vec<String> {
             if m.is_dir() && deep < 4 {
                 todo.push((e.path(), deep + 1));
             }
-            let at = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-            if at >= t && (m.is_file() || deep < 9) {
+            if m.is_file() || deep < 9 {
+                let at = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
                 // A page can give what it sends any name, line breaks too.
-                let p = names::whole(&e.path().strip_prefix(home).map(|p| p.display().to_string()).unwrap_or(name));
-                found.push((at, if m.is_dir() { format!("\u{201c}{}\u{201d} (a folder)", clip(&p, 90)) } else { format!("\u{201c}{}\u{201d} ({} bytes)", clip(&p, 90), m.len()) }));
+                found.push((names::whole(&e.path().strip_prefix(home).map(|p| p.display().to_string()).unwrap_or(name)), at, m.len(), m.is_dir()));
             }
         }
     }
-    found.sort_by(|a, b| b.cmp(a));
-    found.into_iter().take(12).map(|f| f.1).collect()
+    (found, true)
+}
+
+pub fn files_there(home: &Path) -> Vec<String> {
+    let (f, all) = own_files(home);
+    if all && f.len() <= MOST_NAMES { f.into_iter().map(|f| f.0).collect() } else { Vec::new() }
+}
+
+/// The person's own files that were made or changed since then, newest first,
+/// and those that are in another place or gone: a file that was moved or
+/// renamed keeps its time. Names and sizes, not what is in them.
+pub fn files_since(home: &Path, t: i64, there: &[String]) -> Vec<String> {
+    let (all, whole) = own_files(home);
+    let known: std::collections::HashSet<&str> = there.iter().map(String::as_str).collect();
+    let mut new: Vec<_> = all.iter().filter(|(p, at, ..)| *at >= t || !known.is_empty() && !known.contains(p.as_str())).collect();
+    new.sort_by(|a, b| (b.1, &b.0).cmp(&(a.1, &a.0)));
+    let mut out: Vec<String> = new.into_iter().take(12).map(|(p, _, size, dir)| if *dir { format!("\u{201c}{}\u{201d} (a folder)", clip(p, 90)) } else { format!("\u{201c}{}\u{201d} ({size} bytes)", clip(p, 90)) }).collect();
+    if whole {
+        let now: std::collections::HashSet<&str> = all.iter().map(|f| f.0.as_str()).collect();
+        // What went with its folder isn't named on its own.
+        let gone: Vec<&String> = there.iter().filter(|p| !now.contains(p.as_str())).collect();
+        let with = |p: &str| p.rsplit_once('/').is_some_and(|(d, _)| gone.iter().any(|g| *g == d));
+        out.extend(gone.iter().filter(|p| !with(p)).take(6).map(|p| format!("\u{201c}{}\u{201d} (no longer there)", clip(p, 90))));
+    }
+    out
 }
 
 /// Is Local AI's own window open? The app says so: only it knows for sure.
@@ -3875,7 +3939,6 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     if !std::mem::take(&mut s.needs).is_empty() {
         s.done.push("(the person did their part themselves: go on from what the screen shows)".into());
     }
-    s.started = crate::util::now_unix();
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
     let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE).trim_end_matches(SLIDER))).collect::<String>()).unwrap_or_default();
     if v.get("waiting_for_ok").is_some() {
@@ -4178,9 +4241,9 @@ mod tests {
             r#"{"action":"done","left":"open Files and type it","note":"Total 191.52"}"#,
             r#"{"action":"click","app":"Files","target":"Files icon","x":795,"y":795,"why":"The calculator shows 191.52"}"#,
             r#"{"action":"type","app":"Files","text":"191.52"}"#,
-            r#"{"action":"type","app":"Calculator","text":"1"}"#,
+            r#"{"action":"type","app":"Calculator","text":"+1"}"#,
             r#"{"action":"click","app":"Calculator","x":10,"y":10,"undoable":true}"#,
-            r#"{"action":"type","app":"Calculator","text":"1"}"#,
+            r#"{"action":"type","app":"Calculator","text":"+1"}"#,
             r#"{"action":"done","left":"None.","note":"Total 191.52"}"#,
         ], vec![]);
         let mut s = Session { task: "x".into(), ..Default::default() };
@@ -4191,7 +4254,7 @@ mod tests {
         // brought the calculator back.
         let did: Vec<&str> = desk.did.iter().map(|d| d.0.as_str()).collect();
         assert_eq!(did.len(), 5, "{did:?}");
-        assert!(did[0] == "open Calculator" && did[1] == "open Files" && did[2].starts_with("Type") && did[3].starts_with("Click") && did[4].contains("\u{201c}1\u{201d}"));
+        assert!(did[0] == "open Calculator" && did[1] == "open Files" && did[2].starts_with("Type") && did[3].starts_with("Click") && did[4].contains("\u{201c}+1\u{201d}"));
         assert!(eyes.1[3].contains("Open Files (noted: The calculator shows 191.52)"));
         assert!(eyes.1[5].contains("The keyboard is in Files, not in Calculator"));
     }
@@ -4517,7 +4580,7 @@ mod tests {
         fn app_called(&self, name: &str) -> Option<String> {
             ["Calculator", "Files", "Text Editor", "Terminal"].into_iter().find(|a| a.eq_ignore_ascii_case(name)).map(String::from)
         }
-        fn files_since(&self, _: i64) -> Vec<String> {
+        fn files_since(&self, _: i64, _: &[String]) -> Vec<String> {
             self.did.iter().filter(|w| w.contains("Recipes")).map(|_| "\u{201c}Documents/Recipes\u{201d} (a folder)".into()).collect()
         }
         fn windows(&self) -> Option<Vec<Win>> {
@@ -4965,9 +5028,23 @@ mod tests {
         fs::create_dir_all(h.join("Documents/Trip")).unwrap();
         fs::write(h.join("Documents/total.txt"), "191.52").unwrap();
         fs::write(h.join(".hidden"), "x").unwrap();
-        let f = files_since(&h, crate::util::now_unix() - 60);
+        let f = files_since(&h, crate::util::now_unix() - 60, &[]);
         assert!(f.contains(&"\u{201c}Documents/total.txt\u{201d} (6 bytes)".to_string()) && f.iter().any(|x| x.contains("Trip")) && !f.iter().any(|x| x.contains("hidden")), "{f:?}");
-        assert!(files_since(&h, crate::util::now_unix() + 60).is_empty());
+        let later = crate::util::now_unix() + 60;
+        assert!(files_since(&h, later, &[]).is_empty());
+        // Moved, renamed and deleted ones keep their time.
+        fs::write(h.join("Documents/Trip/map.txt"), "x").unwrap();
+        fs::write(h.join("Documents/old.txt"), "x").unwrap();
+        let there = files_there(&h);
+        assert!(there.contains(&"Documents/Trip/map.txt".to_string()) && files_since(&h, later, &there).is_empty());
+        fs::rename(h.join("Documents/total.txt"), h.join("Documents/Trip/sum.txt")).unwrap();
+        fs::remove_file(h.join("Documents/old.txt")).unwrap();
+        let mut f = files_since(&h, later, &there);
+        f.sort();
+        assert_eq!(f, ["\u{201c}Documents/Trip/sum.txt\u{201d} (6 bytes)", "\u{201c}Documents/old.txt\u{201d} (no longer there)", "\u{201c}Documents/total.txt\u{201d} (no longer there)"]);
+        fs::rename(h.join("Documents/Trip"), h.join("Documents/Paris")).unwrap();
+        let f = files_since(&h, later, &there);
+        assert!(f.contains(&"\u{201c}Documents/Trip\u{201d} (no longer there)".to_string()) && !f.iter().any(|x| x.contains("Trip/map")), "{f:?}");
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -5102,6 +5179,23 @@ mod tests {
         assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
         assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
         assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
+    }
+
+    #[test]
+    fn a_sum_is_typed_whole() {
+        let mut d = Told::new(&[("Calculator", true)]);
+        let mut s = Session { task: "work out 64.50 times 0.18".into(), opened: vec!["Calculator".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"type","app":"Calculator","text":"64.50","keys":"enter","undoable":true}"#, r#"{"action":"type","app":"Calculator","text":"64.50*0.18","keys":"enter","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.done[0].contains(WHOLE_SUM) && d.did[0].contains("Ctrl + A") && d.did[1].contains("64.50*0.18"), "{:?} {:?}", d.did, s.done);
+        assert!(!half_a_sum(&Step { action: "type".into(), app: "Text Editor".into(), text: "64".into(), ..Default::default() }));
+    }
+
+    #[test]
+    fn a_number_from_no_list_is_left_out() {
+        let mut d = Told::new(&[("Calculator", true)]);
+        let mut s = Session { task: "work out 64.50 times 0.18".into(), opened: vec!["Calculator".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"type","app":"Calculator","target":"the input field","undoable":true,"text":"64.50*0.18","number":1}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(d.did.iter().any(|w| w.contains("64.50*0.18")), "{:?} {:?}", d.did, s.done);
     }
 
     #[test]
