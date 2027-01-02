@@ -62,6 +62,7 @@ mod localai_tricks;
 mod localai_jobs;
 pub mod localai_addons;
 pub mod localai_turns;
+pub mod localai_aloud;
 pub mod localai_voice;
 pub mod localai_sound;
 pub mod localai_subtitles;

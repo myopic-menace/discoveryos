@@ -357,7 +357,8 @@ pub fn is_echo(heard: &str, said: &str) -> bool {
     if h.len() < 2 {
         return false;
     }
-    let s: std::collections::HashSet<String> = words(said).into_iter().collect();
+    // What is written, and what the voice made of it ("65 mph").
+    let s: std::collections::HashSet<String> = words(said).into_iter().chain(words(&aloud(said))).collect();
     let hits = h.iter().filter(|w| s.contains(*w)).count();
     hits * 10 >= h.len() * 7
 }
@@ -502,7 +503,13 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
 
 // ---------------------------------------------------------------- speaking
 
-/// Answer text as it should sound: no Markdown marks, no code, links as
+/// Answer text as the voice should say it: `speakable`, and signs and short
+/// forms in words.
+pub fn aloud(md: &str) -> String {
+    crate::localai_aloud::said(&speakable(md))
+}
+
+/// Answer text without its looks: no Markdown marks, no code, links as
 /// their words.
 pub fn speakable(md: &str) -> String {
     let md = &crate::localai_math::spoken(md);
@@ -553,7 +560,10 @@ pub fn speakable(md: &str) -> String {
         }
         s.push_str(rest);
         let s = s.split_whitespace().map(site_only).filter(|w| !w.chars().all(picture_sign)).collect::<Vec<_>>().join(" ");
-        let s: String = s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#') && !picture_sign(*c)).collect();
+        // The line in "taxes_2026.pdf" is part of the name.
+        let c: Vec<char> = s.chars().collect();
+        let inside = |i: usize| i > 0 && c[i - 1].is_alphanumeric() && c.get(i + 1).is_some_and(|x| x.is_alphanumeric());
+        let s: String = c.iter().enumerate().filter(|(i, c)| !matches!(c, '*' | '`' | '#') && (**c != '_' || inside(*i)) && !picture_sign(**c)).map(|(_, c)| *c).collect();
         let s = signs_as_words(s.trim());
         let s = s.trim();
         if s.is_empty() {
@@ -670,7 +680,7 @@ pub fn sentences(text: &str) -> (Vec<String>, String) {
         let end = matches!(c, '.' | '!' | '?') && chars.get(i + 1).map(|n| n.is_whitespace()).unwrap_or(false);
         // Not after a lone capital or a number ("Dr. ", "e.g. ", "3. ").
         let before = cur.trim_end_matches(['.', '!', '?']).rsplit(' ').next().unwrap_or("");
-        let abbrev = before.len() <= 2 && before.chars().next().map(|c| c.is_uppercase() || c.is_ascii_digit()).unwrap_or(false) || ["e.g", "i.e", "etc", "Mr", "Mrs", "Dr", "St", "vs"].contains(&before);
+        let abbrev = before.len() <= 2 && before.chars().next().map(|c| c.is_uppercase() || c.is_ascii_digit()).unwrap_or(false) || ["e.g", "i.e", "etc", "Mr", "Mrs", "Dr", "St", "Ave", "approx", "vs"].contains(&before);
         if end && !abbrev && cur.trim().len() > 1 {
             done.push(cur.trim().to_string());
             cur.clear();
@@ -801,6 +811,7 @@ mod tests {
     #[test]
     fn its_own_words_heard_back_are_known() {
         let said = "Tomatoes like warm soil. Start them indoors in late March, then move them out.";
+        assert!(is_echo("the road is sixty five miles an hour", "The road is 65 mph."));
         assert!(is_echo("start them indoors in late march", said));
         assert!(!is_echo("stop", said));
         assert!(!is_echo("what about peppers instead of those", said));

@@ -286,7 +286,7 @@ impl Speaker {
         (Speaker { tx: Some(tx), stop, paused, pending, speaking }, done_rx)
     }
     fn say(&self, t: &str) {
-        let t = voice::speakable(t);
+        let t = voice::aloud(t);
         if !t.is_empty() {
             if let Some(tx) = &self.tx {
                 self.pending.fetch_add(1, Ordering::Relaxed);
