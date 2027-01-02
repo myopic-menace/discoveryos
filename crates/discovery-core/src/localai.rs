@@ -4404,6 +4404,31 @@ fn wait_for_engine(stop: &AtomicBool) {
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
+    // Exact totals of one plain table are already computable by the app.
+    // Do not send the table to a tiny model to repeat the arithmetic.
+    if !req.carry_on && !req.chat.exact && !req.chat.spoken && !req.chat.phone
+        && m.tools && !m.online && ctx.prefs.tool_on("skills") && ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY)
+        && !req.chat.tools_off.iter().any(|g| g == "skills" || g == crate::localai_workflows::LOCAL_ONLY)
+        && !stop.load(Ordering::Relaxed) {
+        if let [msg] = req.chat.msgs.as_slice() {
+            if msg.user && !msg.not_theirs {
+                if let [a] = msg.attachments.as_slice() {
+                    if !a.image && Path::new(&a.name).extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("csv") || x.eq_ignore_ascii_case("tsv")) {
+                        if let Ok(text) = ctx.cache.managed(&req.home, &attachments_dir(&req.home, &req.chat.id), Path::new(&a.path), stop) {
+                            if let Some(words) = crate::localai_read::exact_group_total(&a.name, &text, &msg.text, stop) {
+                                ctx.cache.validate(&req.home, stop)?;
+                                if stop.load(Ordering::Relaxed) { return Ok(()); }
+                                emit(Event::Tool(ToolNote { name: "table_totals".into(), words: "Added the table rows by group".into(), links: vec![], failed: false }));
+                                emit(Event::Source(Source { path: a.path.clone(), page: 0 }));
+                                emit(Event::Text(words));
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let remembered = recall::for_request(req, ctx.prefs, room_for(m), stop);
     // Reserve room for the excerpts, but leave the cached prefix intact.
     // They belong next to the newest question, not in every system prompt.
@@ -7496,6 +7521,42 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn standalone_group_total_reads_the_table_without_a_model_call() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let seen = stand_in(vec![json!({"content":"Wrong total: 100."})]);
+        let h = tmp_home("group-total-direct");
+        let path = h.join("sales.csv");
+        fs::write(&path, "region,amount,category\nEast,1.25,chair\nWest,4,desk\nEast,3.80,desk\nWest,0.90,chair\n").unwrap();
+        let mut chat = Chat::new("", "small", 0);
+        let mut msg = Msg::ask("Which region sold the most in total in this file, and how much was it exactly?");
+        msg.attachments.push(attach(&h, &chat.id, &path).unwrap());
+        chat.msgs.push(msg);
+        let mut req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let (mut answer, mut sources, mut err) = (String::new(), 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => answer.push_str(&t),
+            Event::Source(_) => sources += 1,
+            Event::Done(e) => err = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(err.is_none(), "{err:?}");
+        assert!(answer.contains("East — 5.05") && answer.contains("West: 4.90"), "{answer}");
+        assert_eq!((sources, seen.lock().unwrap().len()), (1, 0));
+        for disabled in [true, false] {
+            req.chat.tools_off = if disabled { vec!["skills".into()] } else { Vec::new() };
+            if !disabled { req.chat.msgs[0].text.push_str(" Explain why."); }
+            let seen = stand_in(vec![json!({"content":"Ordinary answer."})]);
+            let mut answer = String::new();
+            run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Text(t) = e {answer.push_str(&t)});
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            assert_eq!(answer, "Ordinary answer.");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

@@ -462,6 +462,32 @@ const JOBS: &[Job] = &[
         let g = s.ask_with("Which region sold the most in total in this file, and how much was it exactly?", &[f]);
         must(&g.text, &[&best.to_lowercase(), &sum.to_string()])
     }),
+    ("group-heldout-lowest", |s| {
+        // Different vocabulary, explicit measure amid another numeric column,
+        // and signed decimal amounts. The expected sum is independent of the
+        // app's arithmetic; this fixture is not used by the implementation.
+        let names = ["Cedar", "Maple", "Birch"];
+        let mut totals = [0i64; 3];
+        let mut table = String::from("warehouse,net,units\n");
+        for i in 0..180 {
+            let g = (i * 7 + i / 9) % 3;
+            let cents = 100 + (i as i64 * 73 % 690) - if g == 1 { 260 } else { 0 };
+            totals[g] += cents;
+            let sign = if cents < 0 { "-" } else { "" };
+            let n = cents.abs();
+            table.push_str(&format!("{},{sign}{}.{:02},{}\n", names[g], n / 100, n % 100, 1 + i % 5));
+        }
+        let best = (0..3).min_by_key(|&g| totals[g]).unwrap();
+        let expected = format!("{}.{:02}", totals[best] / 100, totals[best].abs() % 100);
+        let f = s.put("warehouse.csv", &table);
+        let g = s.ask_with("Which warehouse has the lowest total net in this file?", &[f]);
+        must(&g.text, &[&names[best].to_lowercase(), &expected])
+    }),
+    ("group-heldout-tie", |s| {
+        let f = s.put("volunteers.csv", "team,hours\nAmber,4.25\nSlate,4\nAmber,0.75\nSlate,1\nIndigo,2\n");
+        let g = s.ask_with("Which team has the highest total hours in this file?", &[f]);
+        must(&g.text, &["tie|equal|both", "amber", "slate", "5"])
+    }),
     // The web
     ("web-price", |s| {
         let g = s.ask("What does the Corvane K2 kettle cost now? Look it up and give me your source.");
