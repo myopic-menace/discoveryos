@@ -196,9 +196,64 @@ pub fn till(ask: &str) -> Option<String> {
     Some(format!("(Worked out by the app, exactly, from {s}{sum:.2}: {}. If that is what they ask, use these numbers and don't work it out again.)", out.join("; ")))
 }
 
+/// "We meet at 6:15 PM, be there 45 minutes before": the time that is. A
+/// small model had the choir come at six. None with many times in it.
+pub fn earlier(text: &str) -> Option<String> {
+    if text.len() > 8_000 {
+        return None;
+    }
+    let low = text.to_lowercase().replace("a.m.", "am").replace("p.m.", "pm");
+    let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '!' | '?' | '-')).map(|w| w.trim_end_matches('.')).filter(|w| !w.is_empty()).collect();
+    let at = |i: usize| w.get(i).copied().unwrap_or("");
+    // Minutes since midnight, and whether it was told with AM or PM.
+    let clock = |i: usize| -> Option<(u32, bool)> {
+        let x = at(i);
+        let (x, half) = match ["am", "pm"].iter().find(|h| x.ends_with(**h) && x.len() > 2) {
+            Some(h) => (&x[..x.len() - 2], *h),
+            None => (x, ["am", "pm"].into_iter().find(|h| at(i + 1) == *h).unwrap_or("")),
+        };
+        let (h, m) = x.split_once(':').unwrap_or((x, if half.is_empty() { "x" } else { "00" }));
+        let (h, m): (u32, u32) = (h.parse().ok()?, Some(m).filter(|m| m.len() == 2)?.parse().ok()?);
+        if m > 59 || h > 23 || !half.is_empty() && !(1..=12).contains(&h) {
+            return None;
+        }
+        Some((match half { "pm" => h % 12 + 12, "am" => h % 12, _ => h } * 60 + m, !half.is_empty()))
+    };
+    let mut times: Vec<(u32, bool)> = (0..w.len()).filter_map(clock).collect();
+    times.sort();
+    times.dedup();
+    let mut gaps: Vec<u32> = (0..w.len()).filter_map(|i| {
+        let n = count(at(i)).or_else(|| (at(i) == "an" || at(i) == "a").then_some(1.0)).or_else(|| (at(i) == "half" && at(i + 1) == "an").then_some(0.5))?;
+        let j = if at(i) == "half" { i + 2 } else { i + 1 };
+        let each = match at(j) { "minutes" | "minute" | "min" | "mins" => 1.0, "hour" | "hours" => 60.0, _ => return None };
+        (["before", "earlier", "beforehand", "ahead", "early"].contains(&at(j + 1)) && at(i.wrapping_sub(1)) != "half").then_some((n * each) as u32)
+    }).collect();
+    gaps.sort();
+    gaps.dedup();
+    if times.is_empty() || times.len() > 3 || gaps.is_empty() || gaps.len() > 2 {
+        return None;
+    }
+    let say = |t: u32, halves: bool| if halves { format!("{}:{:02} {}", (t / 60 + 11) % 12 + 1, t % 60, if t < 720 { "AM" } else { "PM" }) } else { format!("{:02}:{:02}", t / 60, t % 60) };
+    let all: Vec<String> = times.iter().flat_map(|(t, h)| gaps.iter().filter(move |g| *g <= t).map(move |g| (*t, *h, *g))).map(|(t, h, g)| format!("{g} minutes before {} is {}", say(t, h), say(t - g, h))).collect();
+    (!all.is_empty()).then(|| format!("(By the clock: {}.)", all.join("; ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_before_another_is_told() {
+        let e = |t: &str| earlier(t).unwrap_or_default();
+        assert_eq!(e("we now meet on Tuesday 23 March at 6:15 PM in the gym. The choir should be there 45 minutes before. Tickets are free."), "(By the clock: 45 minutes before 6:15 PM is 5:30 PM.)");
+        assert_eq!(e("Boarding at 14:20, come two hours earlier."), "(By the clock: 120 minutes before 14:20 is 12:20.)");
+        assert_eq!(e("Doors at 1pm, be there half an hour early"), "(By the clock: 30 minutes before 1:00 PM is 12:30 PM.)");
+        assert!(e("at 12:30 a.m., an hour before").is_empty(), "the day before isn't told");
+        for no in ["Bake it 20 minutes before the guests come", "It starts at 6:15 PM", "ratio 3:10, 2 minutes before 99:99", "1:00 2:00 3:00 4:00, 5 minutes before"] {
+            assert!(!e(no).contains("99"), "{no}");
+            assert!(no.contains("3:10") || e(no).is_empty(), "{no}: {}", e(no));
+        }
+    }
 
     #[test]
     fn a_recipe_is_scaled_line_by_line() {
@@ -229,11 +284,11 @@ mod tests {
 
     #[test]
     fn odd_words_are_no_trouble() {
-        let bits = ["$", "5%", "1/", "/2", "\u{bd}", "1 ", "for", "4", "recipe", "serves", "\n", "é", "-", "tip", "$9", "0", "999999999999", "three", "ways", " ", "1/0", "%"];
+        let bits = ["$", "5%", "1/", "/2", "\u{bd}", "1 ", "for", "4", "recipe", "serves", "\n", "é", "-", "tip", "$9", "0", "999999999999", "three", "ways", "6:15", "pm", "minutes", "before", "an", "hour", " ", "1/0", "%"];
         let mut x = 11usize;
         for _ in 0..20_000 {
             let t: String = (0..9).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); format!("{} ", bits[(x >> 33) % bits.len()]) }).collect();
-            let _ = (recipe(&format!("recipe {t}"), &t), till(&t));
+            let _ = (recipe(&format!("recipe {t}"), &t), till(&t), earlier(&t));
         }
     }
 }

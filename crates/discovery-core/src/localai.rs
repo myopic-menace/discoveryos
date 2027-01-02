@@ -2811,7 +2811,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if !req.model.online && !c.msgs[i].not_theirs {
         let ask = &c.msgs[i].text;
-        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask)].into_iter().flatten() {
+        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
             t.push_str(&format!("\n\n{s}"));
         }
     }
@@ -2916,7 +2916,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x));
+                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
                 if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
                     tables.push((&a.name, x.clone()));
                 }
