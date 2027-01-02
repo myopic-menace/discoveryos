@@ -1077,6 +1077,48 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
     (hit > 0 || lines.iter().any(|l| l.starts_with("function ") || l.starts_with("async function "))).then(|| t.join("\n") + "\n")
 }
 
+/// One member of a screen (`draw(el) { … },`) in the place of the one of that
+/// name, when the script has just one.
+fn swap_member(file: &str, body: &str) -> Option<String> {
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    // "draw(" or "actions:", at the start of a line.
+    let key = |l: &str| {
+        let l = l.trim_start().trim_start_matches("async ");
+        let n = l.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|n| *n > 0)?;
+        let opens = l[n..].starts_with(':') || l[n..].starts_with('(') && l.trim_end().ends_with('{');
+        (opens && !["if", "for", "while", "switch", "catch", "function"].contains(&&l[..n])).then(|| l[..n].to_string())
+    };
+    let new: Vec<&str> = body.trim_matches('\n').lines().collect();
+    let first = new.first()?;
+    let name = key(first)?;
+    // One member and nothing beside it, closed.
+    let inside = new.iter().skip(1).enumerate().all(|(i, l)| l.trim().is_empty() || indent(l) > indent(first) || i + 2 == new.len() && l.trim_start().starts_with(['}', ']', ')']));
+    if !inside || braces(body).0 != 0 || body.contains("...") && body.to_lowercase().contains("existing") {
+        return None;
+    }
+    let mut old: Vec<String> = file.lines().map(String::from).collect();
+    let at: Vec<usize> = (0..old.len()).filter(|&i| indent(&old[i]) > 0 && key(&old[i]).as_ref() == Some(&name)).collect();
+    let least = at.iter().map(|i| indent(&old[*i])).min()?;
+    let mut top = at.iter().filter(|i| indent(&old[**i]) == least);
+    let (Some(&from), None) = (top.next(), top.next()) else { return None };
+    let mut to = from;
+    if braces(&old[from]).0 > 0 || !old[from].trim_end().ends_with(',') {
+        to = (from + 1..old.len()).find(|&i| !old[i].trim().is_empty() && indent(&old[i]) <= least)?;
+        // The end of what it stands in: it was the last one, on one line.
+        if indent(&old[to]) < least {
+            to = from;
+        }
+    }
+    let comma = old[to].trim_end().ends_with(',');
+    let mut with: Vec<String> = new.iter().map(|l| l.to_string()).collect();
+    let last = with.last_mut()?;
+    let bare = last.trim_end().trim_end_matches(',').to_string();
+    *last = if comma { bare + "," } else { bare };
+    old.splice(from..=to, with);
+    let t = old.join("\n") + "\n";
+    (braces(&t).0 == braces(file).0).then_some(t)
+}
+
 /// A color or words that an Android app has in two files of `res/values`:
 /// Android builds nothing then. What was written just now holds.
 fn said_twice(f: &mut Files, w: &Written) {
@@ -1793,7 +1835,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
             continue;
         };
-        match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)) {
+        match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)).or_else(|| swap_member(&t, body).filter(|_| name.ends_with(".js"))) {
             Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
             // It was said beside it, in marks that fit.
             _ if w.edits.iter().any(|e| e.0 == *name) => {}

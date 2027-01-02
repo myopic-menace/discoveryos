@@ -593,6 +593,19 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn a_screens_own_function_takes_the_old_ones_place() {
+    let file = "const a = 1;\naddScreen({\n  id: 'b',\n  draw(el) {\n    el.append(list([{ draw: 1 }]));\n  },\n  actions: () => []\n});\n";
+    let new = "  draw(el, data) {\n    if (!a) {\n      return;\n    }\n    el.append(button('Add', go));\n  },\n";
+    assert_eq!(swap_member(file, new).unwrap(), "const a = 1;\naddScreen({\n  id: 'b',\n  draw(el, data) {\n    if (!a) {\n      return;\n    }\n    el.append(button('Add', go));\n  },\n  actions: () => []\n});\n");
+    assert_eq!(swap_member(file, "  actions: () => button('Add', go),\n").unwrap(), file.replace("() => []", "() => button('Add', go)"));
+    // Two of that name, one that isn't there, more than one, a beginning only.
+    assert_eq!(swap_member(&format!("{file}{file}"), new), None);
+    assert_eq!(swap_member(file, "  close() {\n  },\n"), None);
+    assert_eq!(swap_member(file, "  draw(el) {\n  },\n  actions: () => []\n"), None);
+    assert_eq!(swap_member(file, "  draw(el) {\n    one();\n"), None);
+}
+
+#[test]
 fn a_new_screen_that_no_test_opens_is_noticed() {
     let f = |t: &[(&str, &str)]| t.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Files>();
     let base = f(&[("a.js", "addScreen({ id: 'a', name: 'List', icon: 'list', draw: () => [] });\n")]);
