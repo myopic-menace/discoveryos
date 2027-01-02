@@ -255,6 +255,10 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
     if final_name(&s.real) {
         return true;
     }
+    // One click on a file in Files only chooses it, whatever it is for.
+    if s.action == "click" && s.undoable == Some(true) && in_files(&s.app) && a_file(&s.target) {
+        return false;
+    }
     let words = format!(" {} {} {} ", s.target, s.to, s.why).to_lowercase().replace("in order to", " ");
     let says_final = FINAL_WORDS.iter().any(|w| contains_word(&words, w));
     // Unsure (or not said) counts as can't-be-undone: it asks.
@@ -2780,6 +2784,14 @@ fn names_in_files(box_up: bool, now: &Step) -> bool {
 
 fn in_files(app: &str) -> bool {
     matches!(app.to_lowercase().as_str(), "files" | "cosmic files")
+}
+
+/// "holiday.jpg", and nothing said beside the name.
+fn a_file(target: &str) -> bool {
+    let target = target.trim();
+    let target = target.strip_prefix("the ").unwrap_or(target);
+    let target = target.strip_suffix(" file").unwrap_or(target);
+    target.rsplit_once('.').is_some_and(|(n, end)| !n.is_empty() && (2..=5).contains(&end.len()) && end.chars().all(|c| c.is_ascii_alphanumeric())) && !target.contains(['(', ':', '/']) && !FINAL_WORDS.iter().any(|w| contains_word(&target.to_lowercase(), w))
 }
 
 /// "Click Documents to open it": in Files one click only chooses a folder, and
@@ -5502,6 +5514,9 @@ mod tests {
         run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].starts_with("Press Ctrl + V"), "{:?}", s.done);
         let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
+        // Choosing a file needs no OK; a button that names one does.
+        let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
+        assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
         assert!(why("") && why("paste it there") && !why("Select it to rename it") && !why("Need to delete this one"));
     }
 
