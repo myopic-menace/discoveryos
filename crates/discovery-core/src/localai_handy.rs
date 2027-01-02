@@ -90,6 +90,16 @@ pub fn describe() -> (&'static str, Value) {
     }))
 }
 
+/// All they dropped in, unless they said that not all are meant.
+fn with_the_forgotten(mut names: Vec<String>, dropped: &[String], ask: &str) -> Vec<String> {
+    let q = ask.to_lowercase();
+    if !["only", "without", "except", "not the", "leave out", "just the", "apart from"].iter().any(|w| q.contains(w)) {
+        let more: Vec<String> = dropped.iter().filter(|d| !names.iter().any(|n| d.eq_ignore_ascii_case(n.rsplit('/').next().unwrap_or(n)))).cloned().collect();
+        names.extend(more);
+    }
+    names
+}
+
 /// "The lease goes first", "merge the W2 and the interest": the files in the
 /// order they say, where that is plain. Else as they are.
 fn in_their_order(names: Vec<String>, ask: &str) -> Vec<String> {
@@ -329,8 +339,12 @@ fn work(ctx: &Ctx, v: &Value, room: &Path) -> Result<(Vec<PathBuf>, Value), Stri
     if names.is_empty() || names.len() > MOST_FILES {
         return Err(if names.is_empty() { "Say which files, by their names.".into() } else { format!("That is more than {MOST_FILES} files at once.") });
     }
+    let ask = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    // "Zip these up", and the photo among them was forgotten.
+    if matches!(what, "join_into_pdf" | "zip") && names.iter().all(there) {
+        names = with_the_forgotten(names, &dropped, &ask);
+    }
     if what == "join_into_pdf" {
-        let ask = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
         names = in_their_order(names, &ask);
     }
     // Two of the three they dropped in: one was forgotten.
@@ -456,6 +470,13 @@ mod tests {
         ] {
             assert_eq!(wanted(n, q), w, "{q}");
         }
+    }
+
+    #[test]
+    fn none_is_forgotten() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(with_the_forgotten(v(&["a.txt"]), &v(&["a.txt", "c.png"]), "Zip these up"), v(&["a.txt", "c.png"]));
+        assert_eq!(with_the_forgotten(v(&["a.txt"]), &v(&["a.txt", "c.png"]), "Zip only the text"), v(&["a.txt"]));
     }
 
     #[test]

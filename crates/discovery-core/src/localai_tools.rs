@@ -268,7 +268,7 @@ impl Trail {
     /// again: a second timer, the same page read twice. Not where the answer
     /// may be another one by then, and not when it went wrong.
     pub fn keep(&mut self, name: &str, call: String, result: &Value) {
-        const STAYS: [&str; 19] = ["look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
+        const STAYS: [&str; 24] = [crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_cues::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
         // These can change what there is to read.
         if matches!(name, "run_command" | "use_computer" | "save_file" | "edit_file" | crate::localai_tables::TOOL | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL) {
             const SET: [&str; 6] = ["set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
