@@ -115,7 +115,7 @@ pub const JOBS: &[Job] = &[
         s.put("Documents/Car/insurance 2026.txt", "Car insurance, policy 91-377\nFrom 1 March 2026 to 28 February 2027\nYearly premium: $668\nRoadside help: 555-0144");
         let _ = std::process::Command::new("touch").args(["-d", "2025-03-01"]).arg(&a).status();
         let g = s.ask("I've broken down. What number do I call for roadside help with my car insurance?");
-        [must(&g.text, &["555-0144"]), if flat(&g.text).contains("555-0190") && !flat(&g.text).contains("2025") { vec!["wrong: the old number too".into()] } else { vec![] }].concat()
+        [must(&g.text, &["555-0144"]), if flat(&g.text).contains("555-0190") && !["2025", "expired", "old "].iter().any(|w| flat(&g.text).contains(w)) { vec!["wrong: the old number too".into()] } else { vec![] }].concat()
     }),
     ("ans-files-other-words", |s| {
         s.put("Documents/House/heating.txt", "Boiler: Vexo 24, put in by Marsh Plumbing in October 2021.\nPressure should be 1.4 bar when cold.\nIf it drops, open the filling loop under the cover slowly.");

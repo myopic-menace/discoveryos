@@ -859,6 +859,20 @@ pub fn notes_beside(home: &Path, note: &str) -> Vec<Note> {
     all.iter().zip(&have).filter(|(_, h)| want.iter().any(|w| h.contains(w))).map(|(n, _)| n.clone()).take(4).collect()
 }
 
+/// Does the new note say otherwise what the old one says, of something that
+/// one has only one of? "Lives in Portlaw", then "lives in Boulder".
+pub fn says_otherwise(old: &str, new: &str) -> bool {
+    const ONE: [&str; 14] = [" lives in ", " live in ", " living in ", " works at ", " works for ", " works as ", " drives a ", " drives an ", " phone number is ", " email is ", " address is ", " doctor is ", " dentist is ", " favorite color is "];
+    let plain = |t: &str| format!(" {} ", t.to_lowercase().replace(" now ", " ").split(|c: char| !c.is_alphanumeric() && !matches!(c, '@' | '\'' | '-')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let (old, new) = (plain(old), plain(new));
+    let said = |t: &str| ONE.iter().enumerate().find_map(|(i, w)| t.split_once(w).map(|(who, what)| (if i < 3 { 0 } else { i }, who.trim().to_string(), what.trim().to_string())));
+    let (Some(a), Some(b)) = (said(&old), said(&new)) else { return false };
+    // An old note with more in it than this one thing stays.
+    let words = |t: &str| t.split_whitespace().count();
+    let value = |t: &str| t.split_whitespace().next().unwrap_or("").to_string();
+    a.0 == b.0 && a.1 == b.1 && words(&a.1) <= 3 && words(&a.2) <= 4 && !a.2.contains(" and ") && value(&a.2) != value(&b.2)
+}
+
 const NOTES_MOST: usize = 100;
 const NOTE_LONGEST: usize = 500;
 
@@ -6378,6 +6392,16 @@ mod tests {
         assert_eq!(meant("Is allergic to nuts"), "");
         assert_eq!(meant("Sam"), "", "three notes have that");
         assert!(notes_beside(&h, "Sam likes green tea").is_empty());
+        for (old, new, other) in [
+            ("Sam lives in Portlaw", "Sam lives in Boulder, Colorado (previously Portlaw).", true),
+            ("Sam lives in Portlaw", "Sam now lives in Boulder", true),
+            ("Sam lives in Portlaw", "Sam's sister lives in Boulder", false),
+            ("Sam lives in Portlaw", "Sam lives in Portlaw, near the river", false),
+            ("Sam lives in Portlaw with two cats and a dog", "Sam lives in Boulder", false),
+            ("Sam likes tea", "Sam likes coffee", false),
+        ] {
+            assert_eq!(says_otherwise(old, new), other, "{old} / {new}");
+        }
         let _ = fs::remove_dir_all(&h);
     }
 

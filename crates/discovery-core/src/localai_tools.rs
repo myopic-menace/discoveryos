@@ -1364,12 +1364,27 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             match localai::remember(ctx.home, &note) {
                 Ok(()) => {
                     let mut result = json!({ "remembered": note });
-                    let beside: Vec<String> = localai::notes_beside(ctx.home, &note).into_iter().map(|n| n.text).collect();
+                    // "We've moved!": small models note the new town and leave
+                    // the old one beside it.
+                    let mut beside = localai::notes_beside(ctx.home, &note);
+                    let changed = !outside(ctx) && asked_for(ctx.chat, &["moved", "move to", " now", "changed", "no longer", "anymore", "any more", "new ", "instead", "actually", "not ", "n't "]);
+                    let old: Vec<localai::Note> = beside.iter().filter(|n| changed && localai::says_otherwise(&n.text, &note)).cloned().collect();
+                    if let ([one], true) = (&old[..], changed) {
+                        if localai::forget_note(ctx.home, one).is_ok() {
+                            beside.retain(|n| n.text != one.text);
+                            result["no_longer_remembered"] = json!(one.text);
+                        }
+                    }
+                    let beside: Vec<String> = beside.into_iter().map(|n| n.text).collect();
                     if !beside.is_empty() {
                         result["also_remembered"] = json!(beside);
                         result["note"] = json!("If one of these can't be true any more beside the new one, call forget with it now. Leave those that still can be.");
                     }
-                    Outcome { result, words: format!("Remembered: {note}"), file: None }
+                    let words = match result["no_longer_remembered"].as_str() {
+                        Some(old) => format!("Remembered: {note} (instead of: {old})"),
+                        None => format!("Remembered: {note}"),
+                    };
+                    Outcome { result, words, file: None }
                 }
                 Err(e) => err(&e.0, "Couldn't save the note"),
             }
