@@ -537,6 +537,10 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
     s
 }
 
+/// Said of a calculator in front, until a sum was worked out there: after that
+/// it had the model type the same sum again.
+const SUM_HERE: &str = " (in front, has the keyboard: type a whole sum in one go here, as 48*3.99, then enter)";
+
 /// The open windows, for the model: which has the keyboard, and which it can't
 /// see because they're minimized.
 fn windows_now(all: &[Win]) -> String {
@@ -546,7 +550,7 @@ fn windows_now(all: &[Win]) -> String {
         .map(|w| {
             let plain: String = w.title.split_whitespace().collect::<Vec<_>>().join(" ");
             let title = if w.title.is_empty() || w.title == w.app { String::new() } else { format!(": {}", clip(&plain, 60)) };
-            format!("- {}{title}{}", w.app, if w.front && w.app.to_lowercase().contains("calculator") { " (in front, has the keyboard: type a whole sum in one go here, as 48*3.99, then enter)" } else if w.front { " (in front, has the keyboard)" } else if w.down { " (minimized)" } else { "" })
+            format!("- {}{title}{}", w.app, if w.front && w.app.to_lowercase().contains("calculator") { SUM_HERE } else if w.front { " (in front, has the keyboard)" } else if w.down { " (minimized)" } else { "" })
         })
         .collect();
     if lines.is_empty() {
@@ -2477,10 +2481,20 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
 const WHOLE_SUM: &str = "type the whole sum in one go";
 
 /// Said when it types the sum that was just worked out once more.
-const SUM_DONE: &str = "that sum is worked out already: the number the calculator shows now is its answer. Your next step is the next part of the job, with that number";
+const SUM_DONE: &str = "that sum is worked out already";
 
 /// Said after a whole sum was typed there.
-const ITS_ANSWER: &str = " (the number the calculator shows now is the answer to that sum: go on with it)";
+const ITS_ANSWER: &str = ", so that sum is done: go on with what comes after it)";
+
+/// What a sum comes to, worked out here too: the model looks at the number in
+/// the calculator and doesn't know it for the answer.
+fn answer_to(sum: &str) -> Option<String> {
+    // "200 + 10%" comes to something else from one calculator to the next.
+    if sum.contains('%') {
+        return None;
+    }
+    crate::localai_tools::calc(sum.trim().trim_end_matches('=')).ok().map(crate::localai_tools::fmt_num)
+}
 
 fn half_a_sum(s: &Step) -> bool {
     let t = s.text.trim();
@@ -2854,6 +2868,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             s.paused = true;
             return End::Paused;
         }
+        if s.done.iter().any(|d| d.ends_with(ITS_ANSWER)) {
+            told = told.replace(SUM_HERE, " (in front, has the keyboard)");
+        }
         told.push_str(&s.pad.told_after(s.steps));
         // A folder it made can be out of sight (a search is on, or another
         // folder is shown), and it went to make it again.
@@ -2908,7 +2925,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None if takes_all_cookies(&x) && !s.done.iter().any(|d| d.contains(LEAST)) && !s.said.iter().chain([&s.task]).any(|t| t.to_lowercase().contains("cookie")) => Err(format!("{LEAST}: click Reject all, Decline, or Only necessary instead. Only if there is no such button, click this one again")),
             // One number at a time, each with Enter, gave something else.
             None if half_a_sum(&x) && !s.done.iter().any(|d| d.contains(WHOLE_SUM)) => Err(format!("{WHOLE_SUM}, as in 48*3.99, with * for times and / for divided by, then press enter")),
-            None if new_sum(&x) && s.done.last().is_some_and(|d| d.ends_with(ITS_ANSWER) && d.contains(&format!("\u{201c}{}\u{201d}", x.text.trim()))) => Err(SUM_DONE.to_string()),
+            None if new_sum(&x) && s.done.iter().rfind(|d| !d.starts_with("(not done")).is_some_and(|d| d.ends_with(ITS_ANSWER) && d.contains(&format!("\u{201c}{}\u{201d}", x.text.trim()))) => Err(format!("{SUM_DONE}{}. Leave the calculator and take the next part of the job, with that answer", answer_to(&x.text).map_or(String::new(), |a| format!(": {a}")))),
             // Done before the first step ("it is dark already", from the
             // wallpaper): it has to look properly once.
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
@@ -3316,7 +3333,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The keys alone don't say what they moved, and it moved it back.
         let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
         // The answer takes the sum's place, and it took that for a wrong number.
-        let w = if new_sum(&step) && step.text.ends_with('\n') { format!("{w}{ITS_ANSWER}") } else { w };
+        let w = if new_sum(&step) && step.text.ends_with('\n') { format!("{w} (the calculator shows the answer now{}{ITS_ANSWER}", answer_to(&step.text).map_or(String::new(), |a| format!(", {a}"))) } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
@@ -5221,13 +5238,15 @@ mod tests {
         let mut d = Told::new(&[("Calculator", true)]);
         let mut s = Session { task: "work out 64.50 times 0.18".into(), opened: vec!["Calculator".into()], ..Default::default() };
         run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"type","app":"Calculator","text":"64.50","keys":"enter","undoable":true}"#, r#"{"action":"type","app":"Calculator","text":"64.50*0.18","keys":"enter","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[0].contains(WHOLE_SUM) && s.done[1].ends_with(ITS_ANSWER) && d.did[0].contains("Ctrl + A") && d.did[1].contains("64.50*0.18"), "{:?} {:?}", d.did, s.done);
+        assert!(s.done[0].contains(WHOLE_SUM) && s.done[1].ends_with(ITS_ANSWER) && s.done[1].contains("now, 11.61, so") && d.did[0].contains("Ctrl + A") && d.did[1].contains("64.50*0.18"), "{:?} {:?}", d.did, s.done);
         // The same sum again isn't typed; another one is, over the last answer.
         let mut d = Told::new(&[("Calculator", true)]);
         let mut s = Session { task: "two sums".into(), opened: vec!["Calculator".into()], ..Default::default() };
+        let mut eyes = Script(vec![], vec![]);
         let sum = r#"{"action":"type","app":"Calculator","text":"64.50*0.18","keys":"enter","undoable":true,"x":500,"y":80}"#;
-        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![sum, sum, r#"{"action":"type","app":"Calculator","text":"2*3","keys":"enter","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[1].contains(SUM_DONE) && d.did.len() == 5 && d.did[0].starts_with("Click") && d.did[1].contains("Ctrl + A") && d.did[4].contains("2*3"), "{:?} {:?}", d.did, s.done);
+        run(&mut s, Rules::default(), None, &mut d, { eyes.0 = vec![sum, sum, r#"{"action":"type","app":"Calculator","text":"2*3","keys":"enter","undoable":true}"#]; &mut eyes }, &AtomicBool::new(false), &mut |_| {});
+        assert!(eyes.1[0].contains(SUM_HERE) && !eyes.1[1].contains(SUM_HERE));
+        assert!(s.done[1].contains(SUM_DONE) && s.done[1].contains(": 11.61.") && d.did.len() == 5 && d.did[0].starts_with("Click") && d.did[1].contains("Ctrl + A") && d.did[4].contains("2*3"), "{:?} {:?}", d.did, s.done);
         assert!(!half_a_sum(&Step { action: "type".into(), app: "Text Editor".into(), text: "64".into(), ..Default::default() }));
     }
 
