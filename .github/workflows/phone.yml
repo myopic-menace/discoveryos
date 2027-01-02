@@ -9,6 +9,7 @@ on:
     paths: ['phone/**', '.github/workflows/phone.yml']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: phone-${{ github.ref }}
   cancel-in-progress: true
@@ -51,15 +52,23 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v5
-      - run: phone/build.sh kernel "$RUNNER_TEMP/phone"
+      # Only when something of the kernel changed.
+      - id: kept
+        uses: actions/cache@v4
+        with:
+          path: kept/kernel-out.tar
+          key: phone-kernel-${{ hashFiles('phone/pins', 'phone/patches/device.patch', 'phone/build.sh') }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          phone/build.sh kernel "$RUNNER_TEMP/phone"
+          mkdir -p kept && mv "$RUNNER_TEMP/phone/kernel-out.tar" kept/
       - uses: actions/upload-artifact@v4
         with:
           name: phone-kernel
-          path: ${{ runner.temp }}/phone/kernel-out.tar
+          path: kept/kernel-out.tar
           retention-days: 30
 
   system:
-    needs: kernel
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
     steps:
@@ -69,8 +78,17 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
           sudo apt-get update -q && sudo apt-get install -qy libarchive-tools gpgv zstd
           df -h /
-      - uses: actions/download-artifact@v4
-        with: { name: phone-kernel, path: in }
+      - run: phone/build.sh packages "$RUNNER_TEMP/phone"
+      # Beside each other, so a package that fails shows in minutes. The
+      # packages can't move to another job: their key is thrown away here.
+      - name: Wait for the kernel
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          until gh run download "$GITHUB_RUN_ID" -n phone-kernel -D in 2>/dev/null; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" -q '.jobs[] | select(.name == "kernel") | .conclusion')
+            case $state in failure|cancelled) echo "The kernel didn't build."; exit 1 ;; esac
+            sleep 60
+          done
       - run: |
           mkdir -p "$RUNNER_TEMP/phone/kernel"
           tar -C "$RUNNER_TEMP/phone/kernel" -xf in/kernel-out.tar

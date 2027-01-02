@@ -1,78 +1,3 @@
-diff --git a/device/tegu/device.conf b/device/tegu/device.conf
-index eb643034..cc2f71f9 100644
---- a/device/tegu/device.conf
-+++ b/device/tegu/device.conf
-@@ -9,13 +9,19 @@ COMPATIBLE="google,zumapro-tegu"
- PACKAGE=omamobile-device-tegu
- 
- DTB=exynos/google/zumapro-tegu.dtb
--# Deliberately no SOC_IDS: this loader uses /soc_compatible matching.
--# Stock IPOP candidates: product_id 0x9875, major 0, minor 0/1, pkg_mode 1
--# (NOTES.md). Shared support is reviewed separately in #27.
--# SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
--# Keep both selector keys unset: #27 accepts either one. Activate only
--# with the public DTB and required AVB footer values in a later PR.
--# Do not use a dummy soc_id or borrow gs201's values to bypass the check.
-+# No SOC_IDS: this loader uses /soc_compatible matching. Stock's own IPOP
-+# pair, product_id 0x9875, major 0, minor 0/1, pkg_mode 1 (NOTES.md, the
-+# table of stock base DTBs).
-+SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
-+# Newer firmware doesn't start slot B without these footers (NOTES.md,
-+# "Public base, oldest headers"). Sizes: zumapro's BoardConfig-common.mk in
-+# Android's public source, 0x04000000 and 0x800000; the installer also
-+# refuses them unless the phone's own partitions are exactly that size.
-+# Index 0 and this patch date are what started a 9a with newer firmware, and
-+# 0 can never lock stock's own images out of slot A.
-+AVB_FOOTERS="boot:0x4000000 init_boot:0x800000"
-+AVB_ROLLBACK_INDEX=0
-+AVB_SECURITY_PATCH=2025-09-05
- 
- # Applied to the base DTB by bin/omamobile images. modem-cpif: the modem
- # interface driver's two nodes, with the modem node under the PCIe link
-diff --git a/packages/omamobile-device-tegu/PKGBUILD b/packages/omamobile-device-tegu/PKGBUILD
-index 357257cb..46920fb7 100644
---- a/packages/omamobile-device-tegu/PKGBUILD
-+++ b/packages/omamobile-device-tegu/PKGBUILD
-@@ -3,6 +3,8 @@
- pkgname=omamobile-device-tegu
- pkgver=$(cat "${startdir:-.}/version")
- pkgrel=1
-+# DiscoveryOS's: an update of Omamobile's must not put its own back.
-+epoch=1
- pkgdesc="Omamobile support for the Google Pixel 9a (tegu): storage guard, USB networking, hang-safe graphics start"
- arch=(aarch64)
- url="https://github.com/omamobile/omamobile"
-diff --git a/packages/omamobile-device-tegu/device.conf b/packages/omamobile-device-tegu/device.conf
-index eb643034..cc2f71f9 100644
---- a/packages/omamobile-device-tegu/device.conf
-+++ b/packages/omamobile-device-tegu/device.conf
-@@ -9,13 +9,19 @@ COMPATIBLE="google,zumapro-tegu"
- PACKAGE=omamobile-device-tegu
- 
- DTB=exynos/google/zumapro-tegu.dtb
--# Deliberately no SOC_IDS: this loader uses /soc_compatible matching.
--# Stock IPOP candidates: product_id 0x9875, major 0, minor 0/1, pkg_mode 1
--# (NOTES.md). Shared support is reviewed separately in #27.
--# SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
--# Keep both selector keys unset: #27 accepts either one. Activate only
--# with the public DTB and required AVB footer values in a later PR.
--# Do not use a dummy soc_id or borrow gs201's values to bypass the check.
-+# No SOC_IDS: this loader uses /soc_compatible matching. Stock's own IPOP
-+# pair, product_id 0x9875, major 0, minor 0/1, pkg_mode 1 (NOTES.md, the
-+# table of stock base DTBs).
-+SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
-+# Newer firmware doesn't start slot B without these footers (NOTES.md,
-+# "Public base, oldest headers"). Sizes: zumapro's BoardConfig-common.mk in
-+# Android's public source, 0x04000000 and 0x800000; the installer also
-+# refuses them unless the phone's own partitions are exactly that size.
-+# Index 0 and this patch date are what started a 9a with newer firmware, and
-+# 0 can never lock stock's own images out of slot A.
-+AVB_FOOTERS="boot:0x4000000 init_boot:0x800000"
-+AVB_ROLLBACK_INDEX=0
-+AVB_SECURITY_PATCH=2025-09-05
- 
- # Applied to the base DTB by bin/omamobile images. modem-cpif: the modem
- # interface driver's two nodes, with the modem node under the PCIe link
 diff --git a/packages/omamobile-omarchy/PKGBUILD b/packages/omamobile-omarchy/PKGBUILD
 index 118b2efc..39431ab3 100644
 --- a/packages/omamobile-omarchy/PKGBUILD
@@ -100,7 +25,7 @@ index bcd553b7..f13168e3 100644
  arch=(any)
  url="https://github.com/omamobile/omamobile"
 diff --git a/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml b/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
-index c3aee76d..3c49057b 100644
+index c3aee76d..6281ac57 100644
 --- a/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
 +++ b/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
 @@ -4,6 +4,7 @@ import Qt.labs.folderlistmodel
@@ -136,8 +61,8 @@ index c3aee76d..3c49057b 100644
 -          anchors.left: callChipPill.visible ? callChipPill.right : clockText.right
 -          anchors.leftMargin: Style.spacing.lg
 +          // No clock on the home screen: the count takes its place.
-+          anchors.left: callChipPill.visible ? callChipPill.right : clockText.visible ? clockText.right : clockText.left
-+          anchors.leftMargin: callChipPill.visible || clockText.visible ? Style.spacing.lg : 0
++          anchors.left: callChipPill.visible ? callChipPill.right : clockText.opacity > 0 ? clockText.right : clockText.left
++          anchors.leftMargin: callChipPill.visible || clockText.opacity > 0 ? Style.spacing.lg : 0
            anchors.verticalCenter: parent.verticalCenter
            height: Math.max(18, Math.round(root.barSize * 0.45))
            width: Math.max(height, unreadText.implicitWidth + Style.spacing.md * 2)
@@ -261,7 +186,7 @@ index ffba77a0..0f27df6e 100644
  }
  
 diff --git a/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml b/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
-index b933dca2..2681c257 100644
+index b933dca2..58c57232 100644
 --- a/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
 +++ b/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
 @@ -81,6 +81,7 @@ Item {
@@ -299,7 +224,43 @@ index b933dca2..2681c257 100644
    onQueryChanged: refreshApps()
    onAppLibraryChanged: refreshApps()
  
-@@ -464,14 +485,30 @@ Item {
+@@ -445,33 +466,58 @@ Item {
+       // after the drawer.
+       WlrLayershell.layer: WlrLayer.Bottom
+ 
+-      // Swipe up on the dock for recent apps (omamobile.switcher), as on
+-      // Android; a tap still opens the drawer.
++      // DiscoveryOS: a swipe up on the dock is the home screen's own, every
++      // app; kept still at its end, the open apps (omamobile.switcher).
+       Item {
+         anchors.fill: parent
+ 
+         DragHandler {
++          id: dockSwipe
+           target: null
+           xAxis.enabled: false
+           property real swipeY: 0
+-          onActiveTranslationChanged: swipeY = activeTranslation.y
++          property bool recents: false
++          onActiveTranslationChanged: {
++            swipeY = activeTranslation.y
++            if (!recents && swipeY < -24) dockHold.restart()
++            else dockHold.stop()
++          }
+           onActiveChanged: {
+-            if (active) swipeY = 0
+-            // Through the CLI, like Omarchy's background does: a plugin may
+-            // only summon panels it owns, and the switcher is its own plugin.
+-            else if (swipeY < -24)
+-              Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])
++            dockHold.stop()
++            if (active) { swipeY = 0; recents = false }
++            else if (!recents && swipeY < -24) root.expand()
++          }
++          property Timer dockHold: Timer {
++            id: dockHold
++            interval: 300
++            onTriggered: { dockSwipe.recents = true; root.showRecents() }
            }
          }
  
@@ -337,7 +298,7 @@ index b933dca2..2681c257 100644
          }
        }
      }
-@@ -809,6 +846,20 @@ Item {
+@@ -809,6 +855,20 @@ Item {
        clip: true
        color: Commons.Color.menu.background
  
@@ -358,12 +319,12 @@ index b933dca2..2681c257 100644
        // After a swipe the sheet has the keyboard focus, not the field (no
        // on-screen keyboard until the field is tapped); typing on a real
        // keyboard still searches, and Escape closes.
-@@ -896,17 +947,42 @@ Item {
+@@ -896,17 +956,42 @@ Item {
          anchors.right: parent.right
          anchors.leftMargin: Style.spacing.panelPadding
          anchors.rightMargin: Style.spacing.panelPadding
 -        height: root.touch + Style.spacing.sm
-+        height: root.hasQuery ? root.touch : handle.height + clockCard.height + Style.spacing.lg
++        height: root.hasQuery ? root.touch : Math.round(root.touch * 0.55) + clockCard.height + Style.spacing.lg
  
 -        Text {
 +        SystemClock { id: drawerClock; precision: SystemClock.Minutes; enabled: root.progress > 0 }
@@ -410,16 +371,22 @@ index b933dca2..2681c257 100644
          }
        }
  
-@@ -921,7 +997,7 @@ Item {
+@@ -921,10 +1006,12 @@ Item {
          anchors.top: parent.top
          anchors.horizontalCenter: parent.horizontalCenter
          width: root.touch * 3
 -        height: header.height
-+        height: Math.round(root.touch * 0.55)
++        // A full target; the clock card under its lower half takes no taps.
++        height: root.touch
  
          Rectangle {
-           anchors.centerIn: parent
-@@ -1099,7 +1175,7 @@ Item {
+-          anchors.centerIn: parent
++          anchors.horizontalCenter: parent.horizontalCenter
++          y: Math.round(root.touch * 0.275 - height / 2)
+           width: Math.max(36, Style.space(40))
+           height: Math.max(4, Style.space(5))
+           radius: height / 2
+@@ -1099,7 +1186,7 @@ Item {
            verticalAlignment: TextInput.AlignVCenter
            font.pixelSize: Style.font.title
            leftPadding: Style.spacing.controlPaddingX + Style.font.iconLarge + Style.spacing.xl
@@ -428,7 +395,7 @@ index b933dca2..2681c257 100644
            foreground: root.foreground
            text: root.query
            onTextEdited: root.query = text
-@@ -1127,6 +1203,46 @@ Item {
+@@ -1127,6 +1214,46 @@ Item {
  
    // ---------------------------------------------------------------- parts
  
@@ -475,7 +442,7 @@ index b933dca2..2681c257 100644
    // The collapsed bar: looks like the input it turns into.
    component SearchPill: BorderSurface {
      id: pill
-@@ -1323,7 +1439,7 @@ Item {
+@@ -1323,7 +1450,7 @@ Item {
        anchors.horizontalCenter: parent.horizontalCenter
        anchors.top: parent.top
        anchors.topMargin: Style.spacing.xl
@@ -1068,6 +1035,294 @@ index 83d188e6..eb5f383a 100644
              font.family: Style.font.family
              font.pixelSize: Style.font.body
              font.bold: bottomButton.armed
+diff --git a/packages/omamobile-shell/test/all b/packages/omamobile-shell/test/all
+index f6afb53b..146cc81c 100755
+--- a/packages/omamobile-shell/test/all
++++ b/packages/omamobile-shell/test/all
+@@ -366,7 +366,7 @@ grep -cF '"/.local/state/omarchy/notifications/history"' plugins/omamobile.bar/B
+ # leftwards with every glyph and its first item ended under the camera cutout.
+ [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'id: status')" = 1 ] || fail "the bar's right-hand row isn't where this test looks"
+ [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'unreadNotifications')" = 0 ] || fail "the unread count is in the bar's right-hand row again (it ends under the camera cutout)"
+-awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip)"
++awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : clockText.opacity > 0 ? clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip)"
+ grep -cF '"/.local/state/omarchy/notifications/history.json"' plugins/omamobile.bar/Bar.qml >/dev/null || fail "the bar counts Omarchy 4.5's history.json"
+ # Omarchy 4.0's files and 4.5's live.json and history.json, chosen by what
+ # exists: test/notifications-store.sh runs the shade's own commands on both.
+diff --git a/packages/omamobile-shell/test/drawer-touch.qml b/packages/omamobile-shell/test/drawer-touch.qml
+index 7c103c7a..8c8059a3 100644
+--- a/packages/omamobile-shell/test/drawer-touch.qml
++++ b/packages/omamobile-shell/test/drawer-touch.qml
+@@ -206,8 +206,9 @@ Item {
+     function test_an_app_still_takes_its_tap() {
+       openSettled()
+       var t = touchEvent(view)
+-      t.press(0, view, 60, 110).commit()
+-      t.release(0, view, 60, 110).commit()
++      var at = grid.mapToItem(view, 60, 40)
++      t.press(0, view, at.x, at.y).commit()
++      t.release(0, view, at.x, at.y).commit()
+       tryCompare(harness, "launched", ["app00"])
+     }
+ 
+diff --git a/packages/omamobile-shell/test/home-model.js b/packages/omamobile-shell/test/home-model.js
+index f1c5a3a5..7e3a0a43 100644
+--- a/packages/omamobile-shell/test/home-model.js
++++ b/packages/omamobile-shell/test/home-model.js
+@@ -48,11 +48,10 @@ test("a drag point maps to a cell on the grid", () => {
+ 
+ // ---------------------------------------------------------------- persistence
+ 
+-test("the default layout uses only installed apps", () => {
++test("the default layout is the clock alone", () => {
+   const l = M.defaultLayout(["foot.desktop", "chromium", "something-else"], grid)
+-  const apps = l.pages[0].items.filter((i) => i.kind === "app").map((i) => i.app)
+-  assert.deepStrictEqual(apps, ["chromium", "foot"])
+-  assert.strictEqual(l.pages.length, 2)
++  assert.deepStrictEqual(l.pages[0].items.map((i) => i.type), ["clock"])
++  assert.strictEqual(l.pages.length, 1)
+   assert.deepStrictEqual(M.parse(M.serialize(l)), l)
+ })
+ 
+diff --git a/packages/omamobile-shell/test/pill-touch b/packages/omamobile-shell/test/pill-touch
+index 494d2d6c..1f01ed40 100755
+--- a/packages/omamobile-shell/test/pill-touch
++++ b/packages/omamobile-shell/test/pill-touch
+@@ -111,8 +111,9 @@ Item {
+   property var voice: null
+   // What the dock's search pill reads, and its tap (the drawer opening,
+   // recorded as a command so the tests can count it).
+-  readonly property bool hasAgent: false
+-  readonly property string agentName: ""
++  readonly property var dockEntries: [{ id: "one", icon: "" }, { id: "two", icon: "" }]
++  readonly property var appLibrary: null
++  function launchApp(entry) { Quickshell.execDetached(["launch", entry.id]) }
+   readonly property color foreground: "#c0caf5"
+   function expand() { Quickshell.execDetached(["expand"]) }
+   function dismiss(speed) { Quickshell.execDetached(["dismiss"]) }
+@@ -171,7 +172,7 @@ Item {
+        zone("omamobile-dock"), zone("omamobile-home-strip"),
+        function("goHome"), function("showRecents"), function("keyboardCall"), function("voiceHold") + "\n\n" + function("voiceCall"),
+        content.replace("root.oskOpen", "false"), window_content("omamobile-dock"), content.replace("root.oskOpen", "true"),
+-       component("SearchPill"), component("HomePill"), component("HomeSwipe"))
++       component("DockButton"), component("HomePill"), component("HomeSwipe"))
+ open(sys.argv[2], "w").write(out)
+ PY
+ cp "$here/pill-touch.qml" "$work/tst_pill_touch.qml"
+diff --git a/packages/omamobile-shell/test/pill-touch.qml b/packages/omamobile-shell/test/pill-touch.qml
+index 6c34f542..ff6c4fef 100644
+--- a/packages/omamobile-shell/test/pill-touch.qml
++++ b/packages/omamobile-shell/test/pill-touch.qml
+@@ -176,17 +176,26 @@ Item {
+       }
+     }
+ 
+-    // The dock's search pill on the home screen: a tap opens the drawer
+-    // (with the keyboard), a hold opens the voice bar, a swipe recent apps.
+-    function test_a_tap_on_the_search_pill_opens_the_drawer() {
++    // The dock on the home screen: every app, then the apps used most. A
++    // hold opens the voice bar, a swipe up every app, one kept still at its
++    // end the open apps.
++    function test_the_docks_first_place_opens_every_app() {
+       var dock = find(harness, "dock")
+-      tap(dock, dock.width / 2, dock.height / 2)
++      tap(dock, 50, dock.height / 2)
+       wait(600)
+       compare(calls("expand"), 1, JSON.stringify(Quickshell.executed))
+       compare(voiceCalls("start"), 0, "a tap is no voice")
+     }
+ 
+-    function test_holding_the_search_pill_opens_the_voice_bar() {
++    function test_an_app_in_the_dock_opens_it() {
++      var dock = find(harness, "dock")
++      tap(dock, dock.width - 50, dock.height / 2)
++      wait(600)
++      compare(calls("launch two"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("expand"), 0)
++    }
++
++    function test_holding_the_dock_opens_the_voice_bar() {
+       var dock = find(harness, "dock")
+       hold(dock, dock.width / 2, dock.height / 2, 700)
+       compare(voiceCalls("start"), 1, JSON.stringify(Quickshell.executed))
+@@ -194,14 +203,27 @@ Item {
+       compare(calls("expand"), 0, "a hold doesn't open the drawer")
+     }
+ 
+-    function test_a_swipe_on_the_dock_opens_recent_apps() {
++    function test_a_swipe_on_the_dock_opens_every_app() {
+       var dock = find(harness, "dock")
+       swipeUp(dock, dock.width / 2, dock.height / 2)
+-      compare(calls("omamobile.switcher"), 1, JSON.stringify(Quickshell.executed))
+-      compare(calls("expand"), 0, "a swipe is no tap")
++      compare(calls("expand"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("omamobile.switcher"), 0, "a quick swipe isn't the open apps")
++      compare(calls("launch"), 0, "a swipe is no tap")
+       compare(voiceCalls("start"), 0)
+     }
+ 
++    function test_a_swipe_kept_still_opens_the_open_apps() {
++      var dock = find(harness, "dock")
++      var t = touchEvent(dock)
++      t.press(0, dock, 200, 40).commit()
++      for (var dy = 6; dy <= 72; dy += 6) { t.move(0, dock, 200, 40 - dy).commit(); wait(5) }
++      wait(450)
++      t.release(0, dock, 200, -32).commit()
++      wait(30)
++      compare(calls("omamobile.switcher"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("expand"), 0)
++    }
++
+     function test_over_an_app_the_strip_reserves_its_height() {
+       var z = zones({ app: true })
+       compare(z.strip, harness.touch, JSON.stringify(z))
+diff --git a/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml b/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
+index 196a46bb..f3846b27 100644
+--- a/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
++++ b/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
+@@ -11,4 +11,5 @@ QtObject {
+     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]
+     return null
+   }
++  function heuristicLookup(id) { return byId(id) }
+ }
+diff --git a/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml b/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
+index 3bf171ae..d7da8a2a 100644
+--- a/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
++++ b/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
+@@ -10,4 +10,5 @@ QtObject {
+   property var envVars: ({})
+   function execDetached(argv) { executed = executed.concat([argv]) }
+   function env(name) { return envVars[name] !== undefined ? String(envVars[name]) : "" }
++  function iconPath(name, check) { return "" }
+ }
+diff --git a/packages/omamobile-shell/test/switcher-touch.qml b/packages/omamobile-shell/test/switcher-touch.qml
+index 6595d8ad..53ab2758 100644
+--- a/packages/omamobile-shell/test/switcher-touch.qml
++++ b/packages/omamobile-shell/test/switcher-touch.qml
+@@ -113,7 +113,7 @@ Item {
+     function test_clear_all_takes_two_taps_and_closes() {
+       var foot = fakeWindow.createObject(top)
+       openWith([foot])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       verify(sw.opened, "the first tap leaves recent apps open")
+       verify(sw.confirmClear, "the first tap arms Clear all")
+@@ -128,7 +128,7 @@ Item {
+     function test_clear_all_closes_every_window() {
+       var a = fakeWindow.createObject(top), b = fakeWindow.createObject(top, { appId: "chromium" })
+       openWith([a, b])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 2 apps?")
+       tap(p.x, p.y)
+@@ -138,7 +138,7 @@ Item {
+ 
+     function test_tap_between_the_buttons_keeps_recents() {
+       openWith([fakeWindow.createObject(top)])
+-      var label = findText(overlay.contentItem, "Clear all")
++      var label = findText(overlay.contentItem, "Close all")
+       var button = label.parent
+       var gap = button.mapToItem(overlay.contentItem, button.width + 12, button.height / 2)
+       tap(gap.x, gap.y)
+@@ -153,21 +153,11 @@ Item {
+       compare(foot.closes, 0)
+     }
+ 
+-    function test_home_goes_home_once() {
+-      var foot = fakeWindow.createObject(top)
+-      openWith([foot])
+-      var p = buttonAt("Home")
+-      tap(p.x, p.y)
+-      verify(dispatched('hl.dsp.focus({ workspace = "empty" })'), "Home focuses an empty workspace")
+-      verify(!sw.opened)
+-      compare(foot.activations, 0, "Home doesn't also switch to the app")
+-    }
+-
+     function test_a_window_that_stays_is_closed_through_hyprland() {
+       var stubborn = fakeWindow.createObject(top, { honoursClose: false })
+       Hyprland.toplevels.values = [{ wayland: stubborn, address: "0xa2", title: "~", lastIpcObject: { "class": "foot" } }]
+       openWith([stubborn])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 1 app?")
+       tap(p.x, p.y)
+@@ -181,7 +171,7 @@ Item {
+       var foot = fakeWindow.createObject(top)
+       Hyprland.toplevels.values = [{ wayland: foot, address: "0xa3", title: "~", lastIpcObject: { "class": "foot" } }]
+       openWith([foot])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 1 app?")
+       tap(p.x, p.y)
+@@ -196,7 +186,7 @@ Item {
+       var a = fakeWindow.createObject(top), b = fakeWindow.createObject(top, { appId: "chromium" })
+       openWith([a, b])
+       tryVerify(function() { return top.copiesOf(a) === 1 && top.copiesOf(b) === 1 }, 2000, "open recents show a live copy of each window")
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 2 apps?")
+       tap(p.x, p.y)
+@@ -305,7 +295,6 @@ Item {
+       var shown = titles(cards).map(function(t) { return t.text })
+       verify(shown.indexOf("A window") >= 0, "the newest card's title reads its name: " + shown)
+       titles(cards).forEach(function(t) {
+-        compare(t.horizontalAlignment, Text.AlignHCenter, "centred over the card")
+         compare(t.elide, Text.ElideRight, "one line, elided")
+         compare(t.lineCount, 1)
+       })
+@@ -409,8 +398,8 @@ Item {
+       verify(card.width <= 1040 * 0.72 - 1, "narrower than 72% of the width: " + card.width)
+       verify(Math.abs(card.width / (card.height - 28) - 1040 / 480) < 0.15, "the screen's shape: " + card.width + "x" + card.height)
+       verify(onScreen(card), "the card is on screen")
+-      var clear = findText(overlay.contentItem, "Clear all"), home = findText(overlay.contentItem, "Home")
+-      verify(onScreen(clear.parent) && onScreen(home.parent), "the bottom actions are on screen")
++      var clear = findText(overlay.contentItem, "Close all")
++      verify(onScreen(clear.parent), "the bottom action is on screen")
+       verify(clear.parent.mapToItem(overlay.contentItem, 0, 0).y >= card.mapToItem(overlay.contentItem, 0, card.height).y, "under the card")
+       var dir = String(top.shotDir)
+       if (dir) {
+diff --git a/packages/omamobile-shell/test/tiles-model.js b/packages/omamobile-shell/test/tiles-model.js
+index 1dd89789..ba6b1e27 100644
+--- a/packages/omamobile-shell/test/tiles-model.js
++++ b/packages/omamobile-shell/test/tiles-model.js
+@@ -25,12 +25,12 @@ test("the sheet has a backend for every catalog tile", () => {
+ test("the default keeps the old ten tiles and leads with the most used", () => {
+   for (const id of ["wifi", "bluetooth", "mobile-data", "rotation-lock", "torch", "dnd", "location", "nfc", "fingerprint", "keyboard"])
+     assert.ok(M.DEFAULT_LAYOUT.includes(id), id)
+-  assert.deepStrictEqual(M.quickRow(M.defaults()), ["wifi", "bluetooth", "dnd", "torch"])
++  assert.deepStrictEqual(M.quickRow(M.defaults()), ["wifi", "bluetooth", "torch", "dnd", "rotation-lock", "battery-saver"])
+ })
+ 
+ test("Clipboard and Dictation close the default's second page, leaving the first as it was", () => {
+   assert.deepStrictEqual(M.pages(M.defaults())[0],
+-    ["wifi", "bluetooth", "dnd", "torch", "mobile-data", "rotation-lock", "airplane", "location"])
++    ["wifi", "bluetooth", "torch", "dnd", "rotation-lock", "battery-saver", "mobile-data", "airplane"])
+   assert.deepStrictEqual(M.DEFAULT_LAYOUT.slice(-2), ["clipboard", "dictation"])
+   assert.strictEqual(M.pages(M.defaults()).length, 2)
+   assert.strictEqual(M.label("clipboard"), "Clipboard")
+@@ -78,7 +78,7 @@ test("parseList takes JSON or space- and comma-separated ids", () => {
+ 
+ test("available lists the hidden tiles in catalog order", () => {
+   const spare = M.available(M.defaults())
+-  assert.deepStrictEqual(spare, ["hotspot", "stay-awake", "mic", "screenshot", "screen-record"])
++  assert.deepStrictEqual(spare, ["hotspot", "dark-theme", "stay-awake", "mic", "screen-record"])
+   assert.strictEqual(M.available([]).length, M.CATALOG.length)
+   assert.deepStrictEqual(M.available(M.CATALOG.map((t) => t.id)), [])
+ })
+@@ -150,7 +150,7 @@ test("status helpers", () => {
+   assert.strictEqual(M.powerStatus("none"), "No power profiles")
+   assert.strictEqual(M.themeName("catppuccin-latte"), "Catppuccin Latte")
+   assert.strictEqual(M.themeName(""), "")
+-  assert.strictEqual(M.label("dnd"), "Do not disturb")
++  assert.strictEqual(M.label("dnd"), "Quiet")
+   assert.strictEqual(M.dictationStatus("on"), "Listening")
+   assert.strictEqual(M.dictationStatus("busy"), "Transcribing…")
+   assert.strictEqual(M.dictationStatus("off"), "Off")
 diff --git a/packages/omaphone/PKGBUILD b/packages/omaphone/PKGBUILD
 index 82aaf166..61c2587f 100644
 --- a/packages/omaphone/PKGBUILD

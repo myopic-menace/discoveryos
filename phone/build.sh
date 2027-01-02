@@ -4,13 +4,14 @@
 #
 #   phone/build.sh tree DIR      Omamobile at the pinned commit, with our changes
 #   phone/build.sh kernel DIR    the kernel and the boot images (x86-64, Docker)
+#   phone/build.sh packages DIR  our packages (arm64, Docker)
 #   phone/build.sh system DIR    the packages and the system (arm64, Docker)
 #
 # kernel leaves DIR/kernel-out.tar; system needs it unpacked in DIR/kernel.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$here/pins"
-what=${1:?tree, kernel or system} dir=$(realpath -m -- "${2:?a directory}")
+what=${1:?tree, kernel, packages or system} dir=$(realpath -m -- "${2:?a directory}")
 tree=$dir/omamobile
 export DEVICE=tegu KERNEL_BASE=$dir KERNEL_DIR=$dir/linux KERNEL_OUT=$dir/kernel WORK=$dir/work
 export JOBS=${JOBS:-$(nproc)}
@@ -30,7 +31,7 @@ fetch() { # URL SHA256 FILE
 make_tree() {
   [[ -f $tree/.discoveryos ]] && return
   clone https://github.com/omamobile/omamobile "$OMAMOBILE_COMMIT" "$tree"
-  git -C "$tree" apply "$here/patches/omamobile.patch"
+  git -C "$tree" apply "$here/patches/device.patch" "$here/patches/omamobile.patch"
   cp "$here/patches/omarchy.patch" "$tree/packages/omamobile-omarchy/patches/0900-discoveryos-look.patch"
   cp "$here/patches/omaphone.patch" "$tree/packages/omaphone/discoveryos.patch"
   local p=$tree/packages/discoveryos-phone
@@ -74,19 +75,24 @@ kernel() {
     "modules-$rel.tar.zst" include/config/kernel.release
 }
 
-system() {
+packages() {
   make_tree
   cd "$tree"
   [[ -d keys/tegu ]] || tools/local-key-init tegu
   tools/fetch-published --channel development out/tegu/published
   tools/build-packages --local tegu --nocheck --import out/tegu/published \
     packages/{omamobile-shell,omamobile-omarchy,omamobile-device-tegu,omaphone,discoveryos-phone}
+}
+
+system() {
+  packages
   tools/build-rootfs --local tegu --version "$(date +%Y.%m.%d)"
 }
 
 case $what in
   tree) make_tree ;;
   kernel) kernel ;;
+  packages) packages ;;
   system) system ;;
-  *) echo "phone/build.sh: tree, kernel or system" >&2; exit 2 ;;
+  *) echo "phone/build.sh: tree, kernel, packages or system" >&2; exit 2 ;;
 esac

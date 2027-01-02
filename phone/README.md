@@ -20,6 +20,6 @@ The "Phone" workflow builds the boot images and the system and keeps them for
   opened to the internet.
 - **Our packages have `epoch=1`**, so an update from Omamobile never puts its
   own look back. Update them here by raising `pins` and building again.
-- **Phone settings** (`device/tegu/device.conf` in `patches/omamobile.patch`)
+- **Phone settings** (`device/tegu/device.conf` in `patches/device.patch`)
   say where each value comes from. Never borrow another phone's.
 - To change a patch: `phone/build.sh tree DIR`, edit, `git diff`.

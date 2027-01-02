@@ -1,0 +1,75 @@
+diff --git a/device/tegu/device.conf b/device/tegu/device.conf
+index eb643034..cc2f71f9 100644
+--- a/device/tegu/device.conf
++++ b/device/tegu/device.conf
+@@ -9,13 +9,19 @@ COMPATIBLE="google,zumapro-tegu"
+ PACKAGE=omamobile-device-tegu
+ 
+ DTB=exynos/google/zumapro-tegu.dtb
+-# Deliberately no SOC_IDS: this loader uses /soc_compatible matching.
+-# Stock IPOP candidates: product_id 0x9875, major 0, minor 0/1, pkg_mode 1
+-# (NOTES.md). Shared support is reviewed separately in #27.
+-# SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
+-# Keep both selector keys unset: #27 accepts either one. Activate only
+-# with the public DTB and required AVB footer values in a later PR.
+-# Do not use a dummy soc_id or borrow gs201's values to bypass the check.
++# No SOC_IDS: this loader uses /soc_compatible matching. Stock's own IPOP
++# pair, product_id 0x9875, major 0, minor 0/1, pkg_mode 1 (NOTES.md, the
++# table of stock base DTBs).
++SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
++# Newer firmware doesn't start slot B without these footers (NOTES.md,
++# "Public base, oldest headers"). Sizes: zumapro's BoardConfig-common.mk in
++# Android's public source, 0x04000000 and 0x800000; the installer also
++# refuses them unless the phone's own partitions are exactly that size.
++# Index 0 and this patch date are what started a 9a with newer firmware, and
++# 0 can never lock stock's own images out of slot A.
++AVB_FOOTERS="boot:0x4000000 init_boot:0x800000"
++AVB_ROLLBACK_INDEX=0
++AVB_SECURITY_PATCH=2025-09-05
+ 
+ # Applied to the base DTB by bin/omamobile images. modem-cpif: the modem
+ # interface driver's two nodes, with the modem node under the PCIe link
+diff --git a/packages/omamobile-device-tegu/PKGBUILD b/packages/omamobile-device-tegu/PKGBUILD
+index 357257cb..46920fb7 100644
+--- a/packages/omamobile-device-tegu/PKGBUILD
++++ b/packages/omamobile-device-tegu/PKGBUILD
+@@ -3,6 +3,8 @@
+ pkgname=omamobile-device-tegu
+ pkgver=$(cat "${startdir:-.}/version")
+ pkgrel=1
++# DiscoveryOS's: an update of Omamobile's must not put its own back.
++epoch=1
+ pkgdesc="Omamobile support for the Google Pixel 9a (tegu): storage guard, USB networking, hang-safe graphics start"
+ arch=(aarch64)
+ url="https://github.com/omamobile/omamobile"
+diff --git a/packages/omamobile-device-tegu/device.conf b/packages/omamobile-device-tegu/device.conf
+index eb643034..cc2f71f9 100644
+--- a/packages/omamobile-device-tegu/device.conf
++++ b/packages/omamobile-device-tegu/device.conf
+@@ -9,13 +9,19 @@ COMPATIBLE="google,zumapro-tegu"
+ PACKAGE=omamobile-device-tegu
+ 
+ DTB=exynos/google/zumapro-tegu.dtb
+-# Deliberately no SOC_IDS: this loader uses /soc_compatible matching.
+-# Stock IPOP candidates: product_id 0x9875, major 0, minor 0/1, pkg_mode 1
+-# (NOTES.md). Shared support is reviewed separately in #27.
+-# SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
+-# Keep both selector keys unset: #27 accepts either one. Activate only
+-# with the public DTB and required AVB footer values in a later PR.
+-# Do not use a dummy soc_id or borrow gs201's values to bypass the check.
++# No SOC_IDS: this loader uses /soc_compatible matching. Stock's own IPOP
++# pair, product_id 0x9875, major 0, minor 0/1, pkg_mode 1 (NOTES.md, the
++# table of stock base DTBs).
++SOC_COMPATIBLE="a0-ipop:0x9875:0:0:1 a1-ipop:0x9875:0:1:1"
++# Newer firmware doesn't start slot B without these footers (NOTES.md,
++# "Public base, oldest headers"). Sizes: zumapro's BoardConfig-common.mk in
++# Android's public source, 0x04000000 and 0x800000; the installer also
++# refuses them unless the phone's own partitions are exactly that size.
++# Index 0 and this patch date are what started a 9a with newer firmware, and
++# 0 can never lock stock's own images out of slot A.
++AVB_FOOTERS="boot:0x4000000 init_boot:0x800000"
++AVB_ROLLBACK_INDEX=0
++AVB_SECURITY_PATCH=2025-09-05
+ 
+ # Applied to the base DTB by bin/omamobile images. modem-cpif: the modem
+ # interface driver's two nodes, with the modem node under the PCIe link
