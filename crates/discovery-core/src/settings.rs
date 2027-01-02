@@ -317,6 +317,7 @@ fn new_copy(l: &Layout, version: &str, live: &Path, why: &str, good: bool) -> Re
         fs::write(tmp.join("why"), why)?;
     }
     if good {
+        util::settle_on(&tmp);
         fs::write(tmp.join("good"), b"")?;
     }
     fs::rename(&tmp, &path).ctx("could not keep the copy of the settings")?;
@@ -366,6 +367,9 @@ fn remove_copy_with(c: &Copy, remove: impl Fn(&Path) -> std::io::Result<()>) {
 pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
     if let Some(p) = util::read_opt(&l.run.join(THIS_START)).map(|s| PathBuf::from(s.trim())) {
         if p.starts_with(dir(l)) && p.join("etc").is_dir() {
+            // On the drive before it is called good: after a power cut its
+            // files could all be there by name, and empty.
+            util::settle_on(&p);
             let _ = fs::write(p.join("good"), b"");
         }
     }
@@ -418,6 +422,7 @@ fn put_one(copy_etc: &Path, live: &Path, c: &Change) -> Result<()> {
                 if let (Ok(then), Ok(now)) = (fs::read_to_string(&src), fs::read_to_string(&dst)) {
                     if let Some(mended) = accounts_mended(&c.rel, &then, &now) {
                         fs::write(&tmp, mended)?;
+                        fs::File::open(&tmp)?.sync_all()?;
                     }
                 }
             }
@@ -475,6 +480,51 @@ mod tests {
         std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", live.join("localtime")).unwrap();
         let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
         (l, live)
+    }
+
+    /// The power goes right after a copy was called good. Its names reached
+    /// the drive before what is in them: every file in it was empty, and it
+    /// was offered to be put back. Needs root, for a drive of its own.
+    #[test]
+    fn a_good_copy_is_whole_after_a_power_cut() {
+        let d = std::env::temp_dir().join(format!("dl-good-copy-{}", std::process::id()));
+        let (img, cut, m) = (d.join("drive"), d.join("drive-after"), d.join("m"));
+        fs::create_dir_all(&m).unwrap();
+        fs::File::create(&img).unwrap().set_len(64 << 20).unwrap();
+        let run = |a: &[&str]| util::run(a).is_ok_and(|o| o.code == 0);
+        let mount = |i: &Path| run(&["mount", "-o", "loop", util::path_str(i), util::path_str(&m)]);
+        if !util::is_root() || !run(&["mkfs.ext4", "-q", util::path_str(&img)]) || !mount(&img) {
+            eprintln!("no drive can be made here: not tested");
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        struct Unmount<'a>(&'a Path);
+        impl Drop for Unmount<'_> {
+            fn drop(&mut self) {
+                let _ = util::run(&["umount", util::path_str(self.0)]);
+            }
+        }
+        let open = Unmount(&m);
+        let live = m.join("etc");
+        fs::create_dir_all(&live).unwrap();
+        for n in 0..50 {
+            fs::write(live.join(format!("setting{n}")), vec![b'a'; 9000]).unwrap();
+        }
+        util::settle_on(&m);
+        let l = Layout { top: m.join("top"), esp: m.join("efi"), state: m.join("state"), logdir: m.join("log"), run: m.join("run") };
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        // Anything else that is settled takes the new names along.
+        util::write_atomic(&m.join("other"), b"x", 0o644).unwrap();
+        fs::copy(&img, &cut).unwrap();
+        drop(open);
+        assert!(mount(&cut));
+        let open = Unmount(&m);
+        for c in list(&l, "v1") {
+            assert_eq!(changes(&c.etc(), &live), vec![]);
+        }
+        drop(open);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

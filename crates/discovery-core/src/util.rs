@@ -756,6 +756,15 @@ pub fn settle_all() {
     unsafe { libc::sync() }
 }
 
+/// The same, for the one drive that `p` is on.
+pub fn settle_on(p: &Path) {
+    use std::os::fd::AsRawFd;
+    if let Ok(f) = File::open(p) {
+        // SAFETY: the descriptor is open for as long as `f` is.
+        unsafe { libc::syncfs(f.as_raw_fd()) };
+    }
+}
+
 pub fn same_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
     if ma.len() != mb.len() {
