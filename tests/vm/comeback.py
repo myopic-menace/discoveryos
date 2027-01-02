@@ -299,17 +299,17 @@ def silent(what):
             if v == old:
                 break
             # Does it restart by itself?
-            if r.m.wait_for("@ASK", "@HELLO", wait=480) is None:
-                held += 1
-                r.m.shot(f"waits-{tries}")
-                print(r.m.run("systemctl list-jobs --no-pager | head; systemctl status --no-pager discovery-health | head -20; ls /efi/EFI/Linux")[1])
-                r.say(f"start {tries}: nothing happens; the power button")
-                r.m.pull_plug()
-                r.m.start()
-            else:
-                # The question was heard above already: answer it there.
-                r.m.pull_plug() if r.m.proc.poll() is not None else None
-                r.m.type(PW + "\n") if r.m.proc else r.m.start()
+            heard = r.m.wait_for("@ASK", "@HELLO", wait=480)
+            if heard:
+                # The next start: "up" hears it once more.
+                r.m.buf = heard.encode() + b"\n" + r.m.buf
+                continue
+            held += 1
+            r.m.shot(f"waits-{tries}")
+            print(r.m.run("systemctl list-jobs --no-pager | head; systemctl status --no-pager discovery-health | head -20; ls /efi/EFI/Linux")[1])
+            r.say(f"start {tries}: nothing happens; the power button")
+            r.m.pull_plug()
+            r.m.start()
         r.settled()
         r.expect(held == 0, f"back on the old version without anyone holding the power button ({held} times, {tries} starts, {time.time() - t:.0f} s): {why}")
         r.files_ok("after a version that did not start")
