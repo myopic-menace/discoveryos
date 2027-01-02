@@ -2,6 +2,7 @@
 # A zip or tar file opened from an app: unpacked beside it, never over anything.
 set -eu
 cd "$(dirname "$0")/.."
+samples=$PWD/tests/vm/samples
 bin=$PWD/iso/airootfs/usr/lib/discovery/bin/open-archive
 command -v bsdtar >/dev/null || { echo "archives: bsdtar not installed, skipped"; exit 0; }
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
@@ -24,6 +25,9 @@ is "$(run set.tar.gz)" "OPEN $d/in/set"
 is "$(run seven.7z)" "OPEN $d/in/seven"
 head -c 60 one.zip >cut.zip
 is "$(run cut.zip)" "NOTE cut.zip could not be unpacked It may be damaged, or not downloaded to the end."
+cp "$samples/locked.zip" "$samples/locked.7z" .
+is "$(run locked.zip)" "NOTE locked.zip needs a password Right-click it in Files and choose Extract to type it."
+is "$(run locked.7z)" "NOTE locked.7z needs a password Get File Roller from the store, and open it again."
 is "$(run gone.zip)" "NOTE The file could not be opened It is no longer there."
 # A second extraction (or another app) can create the chosen folder between
 # the name check and the final move. Reproduce that exact ordering.
