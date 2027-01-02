@@ -331,7 +331,7 @@ def password_asked(r, s):
 
 def office_look(r, s):
     """LibreOffice in the desktop's dark colours: it needs the dark part of its theme."""
-    if [int(n) for n in re.findall(r"\d+", r.version())[:2]] >= [5, 180]:
+    if [int(n) for n in re.findall(r"\d+", r.build())[:2]] >= [5, 180]:
         r.expect(r.m.run("flatpak info --system org.gtk.Gtk3theme.adw-gtk3-dark")[0] == 0, "the dark theme for apps came along")
     launch(r, s, "libreoffice writer", 30)
     sam(r, "flatpak kill org.libreoffice.LibreOffice")
