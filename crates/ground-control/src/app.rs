@@ -430,7 +430,7 @@ pub enum Msg {
     Job(u32, JobMsg),
     Firmware,
     /// Mouse buttons (Settings): pick a mouse; choose for a button (and a
-    /// gesture direction); type a key combo; save; undo the last save.
+    /// gesture direction), which saves it; type a key combo; undo the last.
     MouseSel(MouseModel),
     MousePick(&'static str, Option<usize>, MouseChoice),
     MouseCombo(String),
@@ -478,7 +478,7 @@ pub enum MouseChoice {
 impl std::fmt::Display for MouseChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MouseChoice::Default => write!(f, "What it does normally"),
+            MouseChoice::Default => write!(f, "As usual"),
             MouseChoice::Preset(i) => write!(f, "{}", mouse::PRESETS[*i].0),
             MouseChoice::Dictate => write!(f, "Dictation, press to start and stop"),
             MouseChoice::DictateHold => write!(f, "Dictation, hold to talk"),
@@ -1683,9 +1683,10 @@ impl App {
     }
 
     /// The Pebble's change did not go in (the password prompt was closed,
-    /// say): the settings must not claim it did, and Save offers it again.
+    /// say): the settings must not claim it did.
     fn pebble_not_done(&mut self, before: MouseAction) {
-        self.mouse.saved.set(MouseModel::Pebble, "middle", before);
+        self.mouse.saved.set(MouseModel::Pebble, "middle", before.clone());
+        self.mouse.conf.set(MouseModel::Pebble, "middle", before);
         if let Some(h) = home() {
             let _ = util::write_atomic(&h.join(mouse::CONF), self.mouse.saved.render().as_bytes(), 0o644);
         }
@@ -1994,6 +1995,10 @@ impl App {
                     }
                 };
                 self.mouse.typing = None;
+                if m == MouseModel::Pebble && (!self.free() || self.mouse.busy) {
+                    self.say_not_now(Page::Settings);
+                    return Task::none();
+                }
                 match dir {
                     None => self.mouse.conf.set(m, id, a),
                     Some(d) => {
@@ -2004,6 +2009,9 @@ impl App {
                         }
                     }
                 }
+                // Each choice is saved as it is made; one made while another
+                // is being saved goes in right after it.
+                return self.update(Msg::MouseSave);
             }
             Msg::AndroidPick => return pick_path("A folder Android apps may open", true, Msg::AndroidPicked),
             Msg::AndroidRead(a) => self.android = a,
@@ -2094,6 +2102,9 @@ impl App {
                     Ok(t) => (Page::Settings, t, true),
                     Err(t) => (Page::Settings, t, false),
                 });
+                if self.mouse.conf != self.mouse.saved {
+                    return self.update(Msg::MouseSave);
+                }
             }
             Msg::MouseCombo(t) => self.mouse.combo = t,
             Msg::MouseComboDone => {
@@ -2150,6 +2161,9 @@ impl App {
                     self.busy = Some((Page::Settings, "Changing the Pebble's wheel click\u{2026}".into()));
                     self.note = None;
                     return work(move || { as_admin(args) }, move |r| Msg::PebbleSaved(r, before.clone()));
+                }
+                if self.mouse.conf != self.mouse.saved {
+                    return self.update(Msg::MouseSave);
                 }
             }
             Msg::PebbleSaved(r, before) => {
@@ -2628,9 +2642,17 @@ impl App {
             }
             Msg::BackupFolder(f, on) => {
                 let p = &mut self.backup_pick;
-                p.folders.retain(|x| x != &f);
-                if on {
-                    p.folders.push(f);
+                // A folder unticked stays in sight, in the list below.
+                match p.folders.iter().position(|x| x == &f) {
+                    _ if on => {
+                        p.folders.retain(|x| x != &f);
+                        p.folders.push(f);
+                    }
+                    Some(i) => {
+                        p.folders.remove(i);
+                        self.open.insert("more-folders".into());
+                    }
+                    None => {}
                 }
                 p.everything = false;
                 self.save_backup_pick();

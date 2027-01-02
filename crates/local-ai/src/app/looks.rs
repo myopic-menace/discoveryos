@@ -285,6 +285,35 @@ fn every_part_looks_right() {
     looks::none(out);
 }
 
+/// The same pages with every "i" and every line that opens shown, and the
+/// menus their dots and pluses open.
+#[test]
+fn what_opens_in_settings_looks_right() {
+    let mut out = Vec::new();
+    let all = [
+        "about-you", "keys", "servers", "lacking", "never", "kits", "code", "Morning brief", "Help with words in any app", "Drop folder", "Recordings into notes", "Answer messages from my phone", "Add a folder", "Find by meaning", "Scans and photos", "Model that sees the screen", "A bigger model for long jobs", "Listen while it works",
+        "Icon in the panel", "See the screen", "Stop it",
+    ];
+    for (tab, page) in [(Tab::General, None), (Tab::Drop, None), (Tab::Phone, None), (Tab::Forge, None), (Tab::Tools, Some("files")), (Tab::Tools, Some("computer"))] {
+        let mut a = used("look-opens");
+        let _ = a.update(Msg::OpenSettingsAt(tab));
+        if page.is_some() {
+            let _ = a.update(Msg::ToolPage(page));
+        }
+        a.unfolded.extend(all);
+        look(&format!("Settings {tab:?} {page:?}, all open"), a, &mut out);
+    }
+    for (tab, page, id) in [(Tab::Tools, Some("files"), "add-folder"), (Tab::Skills, None, "skill:compare-and-choose")] {
+        let mut a = used("look-opens");
+        let _ = a.update(Msg::OpenSettingsAt(tab));
+        if page.is_some() {
+            let _ = a.update(Msg::ToolPage(page));
+        }
+        look_after(&format!("Settings menu {id}"), a, Msg::RowMenu(Popup::Line, 0, id.into()), &mut out);
+    }
+    looks::none(out);
+}
+
 /// With a model over the internet, what can be shared with it comes first.
 #[test]
 fn the_tools_menu_online_looks_right() {

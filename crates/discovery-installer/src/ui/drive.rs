@@ -539,11 +539,12 @@ impl App {
     }
 
     /// The drive part of the review step: before, after, and what changes.
-    pub(super) fn drive_review(&self) -> Element<'_, Msg> {
+    /// The drive's name is left out under a line that has it.
+    pub(super) fn drive_review(&self, named: bool) -> Element<'_, Msg> {
         let title = self.drive.and_then(|i| self.drives.get(i)).map(|d| d.title.clone()).unwrap_or_default();
         let plan = self.plan().unwrap_or_else(DiskPlan::erase);
         let change = button(text("Change").size(14)).padding(0).style(style::link).on_press(Msg::Goto(super::Step::Drive));
-        let mut col = Column::new().spacing(12).push(row![text(title).font(DISPLAY).size(18), horizontal_space(), change].align_y(Alignment::Center));
+        let mut col = Column::new().spacing(12).push(row![text(if named { title } else { String::new() }).font(DISPLAY).size(18), horizontal_space(), change].align_y(Alignment::Center));
         let made_up;
         let d = match self.disk() {
             Some(d) => d,
