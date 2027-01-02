@@ -1160,6 +1160,47 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// `const today = today();`: the name of a function for what it gives back.
+/// Every drawing then breaks with "can't access 'today' before
+/// initialization". Small models do it in file after file, and it can only
+/// mean one thing, so the value gets a name of its own.
+fn told_apart(js: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut out = js.to_string();
+    let mut from = 0;
+    while let Some(eq) = out[from..].find(" = ").map(|i| from + i) {
+        from = eq + 3;
+        let start = out[..eq].rfind(|c| !word(c)).map_or(0, |i| i + 1);
+        let name = out[start..eq].to_string();
+        if name.is_empty() || !["const ", "let ", "var "].iter().any(|k| out[..start].ends_with(k)) || !out[from..].starts_with(&format!("{name}(")) {
+            continue;
+        }
+        let new = format!("{name}Now");
+        let mut made = String::with_capacity(out.len() + 32);
+        let mut at = 0;
+        let mut plain = !out.contains(&new);
+        for (i, _) in out.match_indices(&name) {
+            let (before, after) = (&out[..i], &out[i + name.len()..]);
+            let (b, a) = (before.chars().next_back().unwrap_or(' '), after.chars().next().unwrap_or(' '));
+            let next = after.trim_start().chars().next().unwrap_or(' ');
+            // A call, a field, a key or a word in quotes isn't the value.
+            if i < at || word(b) || word(a) || b == '.' && !before.ends_with("...") || a == '(' || next == ':' && !before.trim_end().ends_with('?') || ['\'', '"'].contains(&b) || ['\'', '"'].contains(&a) {
+                continue;
+            }
+            // `{ today }` is a name and a value in one.
+            plain &= !(before.trim_end().ends_with(['{', ',']) && !before.trim_end().ends_with("${") && (next == '}' || before.trim_end().ends_with('{') && next == ','));
+            made.push_str(&out[at..i]);
+            made.push_str(&new);
+            at = i + name.len();
+        }
+        made.push_str(&out[at..]);
+        if plain {
+            out = made;
+        }
+    }
+    out
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -1274,6 +1315,11 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     if kind == Kind::Cosmic {
         for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".rs") && *n != "src/main.rs" && f.get(*n) != Some(t)) {
             *t = native::grows(t);
+        }
+    }
+    if kind.web() {
+        for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".js") && f.get(*n) != Some(*t)) {
+            *t = told_apart(t);
         }
     }
     (out, wrong)

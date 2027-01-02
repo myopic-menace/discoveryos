@@ -450,6 +450,20 @@ fn a_last_look_that_finds_nothing_adds_nothing() {
 }
 
 #[test]
+fn a_value_named_like_its_function_gets_its_own_name() {
+    let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
+    let now = told_apart(js);
+    assert!(now.contains("const todayNow = today();") && now.contains("daysBetween(d, todayNow) > 0 ? `since ${todayNow}` : x.today;"), "{now}");
+    assert!(now.contains("{ today: todayNow, day: today(), at: 'today' }"), "{now}");
+    for same in ["const now = today();\nsee(now);", "const l = load('l', []), today2 = today();", "const id = id(); put({ name, id });"] {
+        assert_eq!(told_apart(same), same);
+    }
+    // In use: the files of an answer are put in so.
+    let w = read_answer("### FILE: a.js\n```js\nconst today = today();\nshow(today);\n```\n", true);
+    assert_eq!(put_in(Kind::Desktop, &Files::new(), &w, "tests-01.js", &|_| None).0["a.js"].trim(), "const todayNow = today();\nshow(todayNow);");
+}
+
+#[test]
 fn a_thought_that_turns_round_is_enough() {
     let calm = "First the list, then the form. The test awaits a press, and waiting is fine. Actually, both fit in one piece.";
     assert_eq!(turns(calm), 0);
