@@ -3855,13 +3855,16 @@ fn helper_up() -> bool {
 
 /// What the chat is told when a run ends, and the words for the person.
 pub fn report(e: &End, s: &Session) -> (Value, String) {
+    // What it was held back from isn't something it did: "(not done: ...)" came
+    // out as done in the chat's own report.
+    let done: Vec<&String> = s.done.iter().filter(|d| !d.starts_with("(not done")).collect();
     match e {
-        End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
-        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
-        End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
-        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": s.done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
-        End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
-        End::Failed(why) => (json!({ "finished": false, "steps": s.done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
+        End::Done(t) => (json!({ "finished": true, "steps": done, "result": t }), t.clone()),
+        End::Ask(st) => (json!({ "waiting_for_ok": words_to_ok(st), "steps_so_far": done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words_to_ok(st))),
+        End::Stopped => (json!({ "stopped": true, "steps": done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
+        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
+        End::Paused => (json!({ "paused": true, "steps_so_far": done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
+        End::Failed(why) => (json!({ "finished": false, "steps": done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
     }
 }
 

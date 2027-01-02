@@ -359,6 +359,12 @@ fn bare_wish(p: &str) -> String {
 }
 
 fn one_of(d: &Desk, p: &str) -> Option<Act> {
+    // "Switch to the light theme in Settings": where it is set doesn't matter.
+    if let Some(x) = [" in settings", " in the settings", " in my settings", " in the settings app"].iter().find_map(|e| p.strip_suffix(e)) {
+        if let Some(a) = one_of(d, x).filter(|a| matches!(a, Act::Set { .. })) {
+            return Some(a);
+        }
+    }
     let after = |verbs: &[&str]| verbs.iter().find_map(|v| p.strip_prefix(v)).map(str::trim);
     let set = |what: &str, to: &str| {
         let s = settings::named(what)?;
@@ -915,6 +921,7 @@ pub(crate) mod tests {
                 ("Open settings", "Opening Settings."),
                 ("open the backup page in Ground Control", "Opening Ground Control at Backup."),
                 ("switch to light mode", "The light look is on."),
+                ("Switch to the light theme in Settings", "The light look is on."),
                 ("turn dark mode off", "The light look is on."),
                 ("change the theme to light", "The light look is on."),
                 ("mute", "The sound is muted."),
