@@ -864,6 +864,33 @@ fn full_marks(text: &str) -> String {
         }
         i += 1;
     }
+    // A code block's end in the middle of a change that had no beginning:
+    // all that followed, files and tests, was taken for code of that change.
+    // And a change that another file follows without its last mark.
+    let fence = |l: &str| l.trim_start().starts_with("```");
+    let mut i = 0;
+    while i < l.len() {
+        if l[i].starts_with("<<<<<<<") {
+            let end = (i + 1..l.len()).find(|k| l[*k].starts_with(">>>>>>>") || l[*k].starts_with("<<<<<<<") || l[*k].starts_with("### "));
+            if let Some(end) = end.filter(|e| !l[*e].starts_with("<<<<<<<") && l[i..*e].iter().any(|x| x.starts_with("=======")) && l[i..*e].iter().any(|x| fence(x))) {
+                let inside = i > 0 && fence(&l[i - 1]);
+                let cut = l[end].starts_with("### ");
+                let mut part: Vec<String> = l[i..end].iter().filter(|x| !fence(x)).cloned().collect();
+                if cut {
+                    while part.last().is_some_and(|x| x.trim().is_empty()) {
+                        part.pop();
+                    }
+                    part.push(">>>>>>> REPLACE".into());
+                    part.extend(inside.then(|| "```".to_string()));
+                }
+                let n = part.len();
+                l.splice(i..end, part);
+                i += n;
+                continue;
+            }
+        }
+        i += 1;
+    }
     l.join("\n") + "\n"
 }
 
@@ -1406,6 +1433,52 @@ fn closed_right(js: &str) -> Option<String> {
     None
 }
 
+/// What a script declares at its top: the name and the whole of it, where its
+/// end is plain.
+fn declared(js: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = js.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let name = ["const ", "let ", "function ", "async function "].iter().find_map(|k| lines[i].strip_prefix(k)).map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect::<String>()).filter(|n| !n.is_empty());
+        let Some(name) = name else { i += 1; continue };
+        let mut open = 0;
+        let end = (i..lines.len()).find(|&n| {
+            open += lines[n].chars().map(|c| match c { '(' | '{' | '[' => 1, ')' | '}' | ']' => -1, _ => 0 }).sum::<i32>();
+            open <= 0 && !lines[n].trim_end().ends_with(['=', '>', ',', '?', ':'])
+        });
+        let Some(end) = end else { i += 1; continue };
+        out.push((name, lines[i..=end].join("\n")));
+        i = end + 1;
+    }
+    out
+}
+
+/// A function that a file written just now has word for word from another:
+/// all files share one place for names, and nothing opens over it.
+fn said_once(was: &Files, f: &mut Files) {
+    let scripts: Vec<String> = f.keys().filter(|n| n.ends_with(".js") && !is_test(n)).cloned().collect();
+    for n in &scripts {
+        if was.get(n) == f.get(n) {
+            continue;
+        }
+        let others: Vec<(String, String)> = scripts.iter().filter(|o| *o != n).flat_map(|o| declared(&f[o])).collect();
+        let mut t = format!("\n{}", f[n]);
+        for (_, whole) in declared(&f[n]).iter().filter(|d| others.contains(d)) {
+            t = t.replacen(&format!("\n{whole}\n"), "\n", 1);
+        }
+        f.insert(n.clone(), t[1..].to_string());
+    }
+}
+
+/// The files that declare what the browser says is there twice: its words
+/// name none.
+fn in_two_files(said: &str, f: &Files) -> Option<String> {
+    let name = said.split("redeclaration of ").nth(1)?.split_whitespace().nth(1)?;
+    let l: Vec<&str> = f.iter().filter(|(n, t)| n.ends_with(".js") && declared(t).iter().any(|d| d.0 == name)).map(|(n, _)| n.as_str()).collect();
+    (l.len() > 1).then(|| l.join(" and "))
+}
+
 /// A file without functions the kit has under the same name and with as many
 /// values: a small model writes them out again, and then the app keeps its
 /// things apart from the copy to bring back, and counts days by the hour.
@@ -1652,6 +1725,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
             *t = told_apart(t);
         }
+        said_once(f, &mut out);
     }
     (out, wrong)
 }
@@ -2278,6 +2352,11 @@ impl Work<'_> {
                         if let Some(f) = self.beat(|home, stop| native::put_right(home, p, &now, stop))? {
                             now = f;
                             t = self.tried(p, &now)?.without(&known);
+                        }
+                    }
+                    for b in t.broken.iter_mut() {
+                        if let Some(two) = in_two_files(b, &now) {
+                            b.push_str(&format!(" (it is in {two}; all files share their names, so it stays in one of them)"));
                         }
                     }
                     // A bracket too many or too few, where the browser says so.

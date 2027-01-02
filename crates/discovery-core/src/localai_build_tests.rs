@@ -567,6 +567,32 @@ fn only_the_tests_that_change_are_written_again() {
 }
 
 #[test]
+fn a_change_with_a_stray_end_of_code_loses_nothing() {
+    let said = |open: &str| format!("### EDIT: a.js\n{open}<<<<<<< SEARCH\none\n```\n=======\ntwo\n```\n\n### FILE: b.js\n```js\nconst b = 1;\n```\n\n### TESTS\n```js\ntest('b', async t => {{}});\n```\n");
+    for open in ["", "```js\n"] {
+        let w = read_answer(&said(open), true);
+        assert!(w.edits == [("a.js".to_string(), vec![("one\n".to_string(), "two\n".to_string())])] && w.whole.len() == 1 && w.tests.is_some(), "{w:?}");
+    }
+}
+
+#[test]
+fn a_function_in_two_files_is_there_once() {
+    let f = |t: &[(&str, &str)]| t.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Files>();
+    let was = f(&[("data.js", "const all = () => load('a', []);\nfunction put(x) {\n  save('a', x);\n}\n")]);
+    let mut now = was.clone();
+    now.insert("a-screen.js".into(), "const all = () => load('a', []);\nfunction put(x) {\n  save('a', x);\n}\nconst one = 1;\n".into());
+    said_once(&was, &mut now);
+    assert_eq!(now["a-screen.js"], "const one = 1;\n");
+    assert_eq!(now["data.js"], was["data.js"]);
+    // Two that differ are for the model to settle, who is told where they are.
+    now.insert("a-screen.js".into(), "const all = () => load('b', []);\n".into());
+    let had = now.clone();
+    said_once(&was, &mut now);
+    assert_eq!(now, had);
+    assert_eq!(in_two_files("SyntaxError: redeclaration of const all", &now).as_deref(), Some("a-screen.js and data.js"));
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);
