@@ -4749,7 +4749,7 @@ impl App {
                                     return Task::none();
                                 }
                             }
-                            let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press Do it here, or ask for it in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
+                            let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press its arrow, or ask in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
                             let from = f.from.clone();
                             self.skill_form = None;
                             if let Some(chat) = from {
