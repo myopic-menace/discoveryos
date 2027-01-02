@@ -593,6 +593,19 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn steps_in_the_wrong_order_are_put_right_without_the_model() {
+    let was = "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Item', 'Shoes');\n  await t.tap('Save');\n  await t.tap('Delete');\n  await t.gone('Shoes');\n});\ntest('it asks', async t => {\n  await t.tap('Add');\n  await t.tap('Save'); // closes\n  await t.see('Category');\n});\n";
+    let gone = "Test \u{201c}it goes\u{201d}: \u{201c}Delete\u{201d} comes up only once the line \u{201c}Shoes\u{201d} is pressed: the test needs await t.tap(\u{201c}Shoes\u{201d}) before it, nothing else.";
+    let shut = "Test \u{201c}it asks\u{201d}: \u{201c}Category\u{201d} should be on the screen and is not. The screen says: \u{201c}List\u{201d} It was in the window that closed when \u{201c}Save\u{201d} was pressed, so nothing was missing there.";
+    let now = steps_righted(was, &[gone, shut]).unwrap();
+    assert!(now.contains("  await t.tap('Save');\n  await t.tap('Shoes');\n  await t.tap('Delete');"), "{now}");
+    assert!(now.contains("  await t.tap('Add');\n  await t.see('Category');\n  await t.tap('Save'); // closes\n});"), "{now}");
+    // What isn't about the order is left to the model.
+    assert_eq!(steps_righted(was, &["Test \u{201c}it goes\u{201d}: \u{201c}Shoes\u{201d} should be gone from the screen and is still there, in \u{201c}Shoes\u{201d}."]), None);
+    assert_eq!(steps_righted(&was.replace("  await t.gone", "  await t.tap('Delete');\n  await t.gone"), &[gone]), None);
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);

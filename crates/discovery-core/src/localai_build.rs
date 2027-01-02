@@ -1526,6 +1526,45 @@ fn without_kit_parts(js: &str) -> String {
     if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
 }
 
+/// Tests whose only mistake is the order of their steps, as the browser found
+/// them: a button behind a line that wasn't pressed first, or a look for
+/// something in a window that was closed just before. Nothing is taken out.
+fn steps_righted(tests: &str, failed: &[&str]) -> Option<String> {
+    let between = |s: &str, a: &str, b: &str| s.split_once(a).and_then(|x| x.1.split_once(b)).map(|x| x.0.to_string());
+    let does = |l: &str, what: &str, with: &str| {
+        let l = l.trim();
+        ['\'', '"', '`'].iter().any(|q| l.strip_prefix(&format!("await t.{what}({q}{with}{q}")).is_some_and(|r| r.trim_start().starts_with(')')))
+    };
+    let mut lines: Vec<String> = tests.lines().map(String::from).collect();
+    let mut any = false;
+    for f in failed {
+        let Some(name) = between(f, "Test \u{201c}", "\u{201d}: ") else { continue };
+        let said = &f[f.find("\u{201d}: ").unwrap() + "\u{201d}: ".len()..];
+        let Some(from) = lines.iter().position(|l| ['\'', '"', '`'].iter().any(|q| l.starts_with(&format!("test({q}{name}{q}")))) else { continue };
+        let to = lines[from + 1..].iter().position(|l| l.starts_with("test(") || l.starts_with("});")).map_or(lines.len(), |n| from + 1 + n);
+        let Some(what) = between(said, "\u{201c}", "\u{201d}") else { continue };
+        let at = |w: &str, with: &str, lines: &[String]| (from + 1..to).filter(|&n| does(&lines[n], w, with)).collect::<Vec<_>>();
+        if let Some(line) = between(said, "comes up only once the line \u{201c}", "\u{201d} is pressed") {
+            // Which of two it was isn't said.
+            if let ([n], false) = (at("tap", &what, &lines)[..].as_ref(), line.contains(['\'', '\\'])) {
+                let pad: String = lines[*n].chars().take_while(|c| c.is_whitespace()).collect();
+                lines.insert(*n, format!("{pad}await t.tap('{line}');"));
+                any = true;
+            }
+        } else if let Some(by) = between(said, "the window that closed when \u{201c}", "\u{201d} was pressed") {
+            let see = at("see", &what, &lines);
+            if let [n] = see[..] {
+                if let Some(&k) = at("tap", &by, &lines).iter().rfind(|k| **k < n) {
+                    let l = lines.remove(n);
+                    lines.insert(k, l);
+                    any = true;
+                }
+            }
+        }
+    }
+    any.then(|| lines.join("\n") + "\n")
+}
+
 /// A piece's tests with the ones written anew in the place of those of the
 /// same name. Fewer than before means that only these change; none of a known
 /// name means that they are all new.
@@ -2373,6 +2412,18 @@ impl Work<'_> {
                             if !u.broken.iter().any(|b| hurt.iter().any(|n| b.starts_with(&format!("{n}, line ")))) {
                                 (now, t) = (f, u);
                             }
+                        }
+                    }
+                    // Steps of a test in the wrong order, where the browser says which.
+                    let mut f = now.clone();
+                    let mut u = t.clone();
+                    for _ in 0..3 {
+                        let wrong: Vec<&str> = u.failed.iter().filter(|x| x.0 == own).map(|x| x.1.as_str()).collect();
+                        let Some(x) = f.get(&own).filter(|_| p.kind.web()).and_then(|t| steps_righted(t, &wrong)) else { break };
+                        f.insert(own.clone(), x);
+                        u = self.tried(p, &f)?.without(&known);
+                        if u.score() < t.score() {
+                            (now, t) = (f.clone(), u.clone());
                         }
                     }
                     // Too much on a screen is told once: it works all the same.
