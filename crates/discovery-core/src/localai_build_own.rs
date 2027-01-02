@@ -6,7 +6,8 @@
 //! it plans the change and makes it with small edits. What it changed lies
 //! over the saved code (the project's files hold only that) until the app
 //! builds and passes its own tests as before. Nothing of it is run outside
-//! the sealed box, and nothing is ever sent to GitHub.
+//! the sealed box but its page, opened in a browser that shuts it off from the
+//! internet, as with the apps Forge makes. Nothing is ever sent to GitHub.
 
 use super::*;
 use crate::localai_box::take;
@@ -469,7 +470,7 @@ impl Code {
 
 pub(super) fn rules(p: &Project) -> String {
     let own = if p.web { "It is an Android app whose screens are web pages in assets/ (JavaScript and CSS without any library), with Java in src/ for what a page can't do." } else { "It is an Android app in Java with Android's own classes only." };
-    format!("You change an app that is there already and is used every day by its owner, who isn't a programmer. {own} There is no Gradle and no library to add. You never see all of it, only the lines that are open. Write the way the code round it is written: the same names, the same helpers, the same style, also when it isn't yours. Change as little as does the job. What the person has saved in the app must still be read: never rename or drop what is kept. Words in the app are short, plain and friendly.")
+    format!("You change an app that is there already and is used every day by its owner, who isn't a programmer. {own} There is no Gradle and no library to add. You never see all of it, only the lines that are open. Write the way the code round it is written: the same names, the same helpers, the same style, also when it isn't yours. Change as little as does the job. What the person has saved in the app must still be read: never rename or drop what is kept. Words in the app are short, plain and friendly. Where you add something to see: {}", page::CALM)
 }
 
 pub(super) fn about(p: &Project) -> String {
@@ -487,10 +488,61 @@ pub(super) fn tests_like(p: &Project, code: &Code) -> String {
     if !p.web {
         return format!("{}\n", native::steps());
     }
+    if let Some(h) = Presser::of(code) {
+        return format!("`### TESTS` is one JavaScript file for Node, run in the app's folder as {} and beside its own tests. Test it the way the person uses it: {} runs the whole app over a made-up screen. Start it with the made-up data the change needs, press the buttons by the names the code gives them, and check with A.text() or what was kept that the right thing came of it. No library, no clock or network of its own. It can do: {}\n{}\nA function without a screen can be loaded with require('../assets/\u{2026}') and asked directly. Print a line for each check; a wrong one ends with process.exit(1). One of the app's own, {}, to copy the way of:\n```\n{}\n```\n", p.test_file(99), h.file, h.can, if h.says.is_empty() { String::new() } else { format!("Its own words on starting it: {}", h.says) }, h.like.0, h.like.1);
+    }
     let mut v: Vec<&(String, usize, String)> = code.names.iter().filter(|x| x.0.starts_with("test/") && x.0.ends_with(".test.js")).collect();
     v.sort_by_key(|x| (x.1 < 8, x.1));
     let one = v.first().and_then(|x| fs::read_to_string(code.root.join(&x.0)).ok().map(|t| format!("One of the app's own, {}, to copy the way of:\n```\n{}\n```\n", x.0, t.chars().take(2200).collect::<String>()))).unwrap_or_default();
     format!("`### TESTS` is one JavaScript file for Node, run in the app's folder as {} and beside its own tests: `const assert = require('assert')`, load what you changed with require('../assets/\u{2026}'), end with a console.log. No library. What can't be loaded without a screen is tested by reading the file and checking with includes() that a few short words you wrote are there, such as `stepsChart(`: never a long pattern of how a line is written.\n{one}", p.test_file(99))
+}
+
+/// How an app's own tests use it: a file in test/ that runs the real page over
+/// a made-up screen and can press what is on it, and the shortest test that does.
+struct Presser {
+    file: String,
+    /// What it can do: "click(act, id), tab(t)".
+    can: String,
+    says: String,
+    like: (String, String),
+}
+
+impl Presser {
+    fn of(code: &Code) -> Option<Presser> {
+        let read = |n: &str| fs::read_to_string(code.root.join(n)).ok();
+        let tests: Vec<&String> = code.names.iter().map(|x| &x.0).filter(|n| n.starts_with("test/") && n.ends_with(".js")).collect();
+        let runs = |n: &str| n.ends_with(".test.js") || n.ends_with(".smoke.js");
+        tests.iter().filter(|n| !runs(n)).find_map(|n| {
+            let t = read(n)?;
+            if !t.contains("module.exports") {
+                return None;
+            }
+            // The one that has click: "A" of `A.click = function (act, id) {`.
+            let it = t.lines().find_map(|l| l.trim_start().split_once(".click = ").map(|x| x.0))?;
+            let mut can: Vec<String> = Vec::new();
+            for l in t.lines() {
+                let Some((left, right)) = l.trim_start().split_once(" = ") else { continue };
+                let Some((_, name)) = left.split_once('.').filter(|(o, n)| *o == it && n.chars().all(|c| c.is_alphanumeric())) else { continue };
+                let right = right.strip_prefix("async ").unwrap_or(right);
+                let Some(args) = right.strip_prefix("function (").or(right.strip_prefix("function(")).or(right.strip_prefix('(')).and_then(|r| r.split_once(')')).map(|x| x.0) else { continue };
+                can.push(format!("{name}({args})"));
+            }
+            if !can.iter().any(|c| c.starts_with("click(")) {
+                return None;
+            }
+            let name = n.strip_prefix("test/")?;
+            let mut like: Vec<(String, String)> = tests.iter().filter(|x| runs(x) && !x.contains("forge-")).filter_map(|x| Some((x.to_string(), read(x)?))).filter(|(_, t)| (t.contains(&format!("'./{name}'")) || t.contains(&format!("'./{}'", name.trim_end_matches(".js")))) && t.contains(".click(")).collect();
+            like.sort_by_key(|x| x.1.len());
+            let like = like.into_iter().next().filter(|x| x.1.len() < 6000)?;
+            // The words over what it exports say what it is started with.
+            let main = t.rsplit_once("module.exports = ").map_or("", |x| x.1).trim_end_matches([';', '\n', ' ']);
+            let lines: Vec<&str> = t.lines().collect();
+            let at = lines.iter().position(|l| l.starts_with(&format!("function {main}("))).unwrap_or(0);
+            let from = lines[..at].iter().rposition(|l| l.starts_with("/*") || l.trim().is_empty() || l.ends_with('}')).unwrap_or(at);
+            let says: String = lines.get(from..at).filter(|l| l.first().is_some_and(|x| x.starts_with("/*"))).unwrap_or_default().join(" ").trim_matches(['/', '*', ' ']).chars().take(700).collect();
+            Some(Presser { file: n.to_string(), can: can.join(", "), says, like })
+        })
+    }
 }
 
 impl Work<'_> {
@@ -587,6 +639,7 @@ impl Work<'_> {
         self.say(format!("Running {}'s own tests as it is now\u{2026}", p.name));
         // A big app has minutes of these.
         let was = p.clone();
+        let code = Code::open(self.home, p)?;
         let (failing, opens) = self.beat(|home, stop| -> Result<_, String> {
             let (app, out) = lay_out(home, &was, f)?;
             let r = native::android(home, &app, &out, &["check", "/app", "--out", "/out"], 600, stop)?;
@@ -594,8 +647,11 @@ impl Work<'_> {
                 return Err(format!("{} can't be built with the Android kit as it is, so it wasn't changed: {}", was.name, clean(&r.words(), 300)));
             }
             let failing = failing(&native::android(home, &app, &out, &["test", "/app", "--out", "/out"], 1500, stop)?.printed).into_iter().map(|x| x.0).collect();
-            let mut opens = was.opens;
-            if !was.web {
+            let opens;
+            if was.web {
+                // With an error in it already, a new one couldn't be told apart.
+                opens = matches!(open_page(&code, f), Some(Ok(e)) if e.is_empty());
+            } else {
                 let mut t = Tried::default();
                 native::run_steps(home, &app, &out, &Files::new(), stop, &mut t)?;
                 opens = t.broken.is_empty();
@@ -827,6 +883,19 @@ fn calls(l: &str) -> Vec<&str> {
     l.match_indices('(').filter_map(|(i, _)| l[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next()).filter(|n| !n.is_empty() && !["if", "for", "while", "switch", "function", "return", "catch", "test", "indexOf", "startsWith"].contains(n)).collect()
 }
 
+/// The new names a button sends that a line asks for.
+fn asked_for<'a>(l: &'a str, was: &str, now: &str) -> Vec<&'a str> {
+    l.match_indices("=== '").filter_map(|(k, _)| l[k + 5..].split_once('\'').map(|x| x.0)).filter(|n| n.len() > 2 && !was.contains(&format!("'{n}'")) && now.contains(&format!("=\"{n}\""))).collect()
+}
+
+/// New buttons that no test presses, though this app's tests can.
+fn not_pressed(was: &str, now: &str, tests: &str) -> Vec<String> {
+    let mut v: Vec<&str> = now.lines().flat_map(|l| asked_for(l, was, now)).filter(|n| !['\'', '"', '`'].iter().any(|q| tests.contains(&format!("{q}{n}{q}")))).collect();
+    v.sort();
+    v.dedup();
+    v.into_iter().map(|n| format!("No test presses \"{n}\", so nobody knows yet that it works: press it with click('{n}') and check what came of it.")).take(3).collect()
+}
+
 /// A press that never gets to what the change does for it: a line that was
 /// there before takes every name that starts like it, and sends it elsewhere.
 /// Reading the change alone doesn't show that, and tests that look for words do neither.
@@ -836,11 +905,8 @@ fn caught(was: &str, now: &str) -> Vec<String> {
     // Each new name a button sends, and the functions that do something for it.
     let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (i, l) in lines.iter().enumerate().filter(|(_, l)| !old.contains(*l)) {
-        for (k, _) in l.match_indices("=== '") {
-            let Some((name, _)) = l[k + 5..].split_once('\'') else { continue };
-            if name.len() > 2 && !was.contains(&format!("'{name}'")) && now.contains(&format!("=\"{name}\"")) {
-                names.entry(name).or_default().extend(inside(&lines, i));
-            }
+        for name in asked_for(l, was, now) {
+            names.entry(name).or_default().extend(inside(&lines, i));
         }
     }
     if names.is_empty() {
@@ -878,6 +944,11 @@ impl Work<'_> {
             all.push_str(&format!("### {n}\n{}\n", changes(&code.text(base, n).unwrap_or_default(), t)));
         }
         let dead: Vec<String> = now.iter().filter(|(n, t)| n.ends_with(".js") && base.get(*n) != Some(*t) && !is_test(n) && !n.starts_with("test/")).flat_map(|(n, t)| caught(&code.text(base, n).unwrap_or_default(), t)).collect();
+        let mut dead = dead;
+        if dead.is_empty() && p.web && Presser::of(&code).is_some() {
+            let tests = now.get(&p.test_file(it.n)).map_or("", String::as_str);
+            dead = now.iter().filter(|(n, t)| n.ends_with(".js") && base.get(*n) != Some(*t) && !n.starts_with("test/")).flat_map(|(n, t)| not_pressed(&code.text(base, n).unwrap_or_default(), t, tests)).collect();
+        }
         if !dead.is_empty() || all.is_empty() || localai::tokens_of(&all) > 6000 {
             return Ok(dead);
         }
@@ -889,6 +960,64 @@ impl Work<'_> {
         let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
         Ok(v["wrong"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| clean(x, 240)).filter(|x| x.len() > 12).map(|x| format!("Reading the change again: {x}")).collect())
     }
+}
+
+/// The app's page with its styles and scripts in it, as it would open in a
+/// browser, and which lines came from which file.
+fn page_of_own(code: &Code, f: &Files) -> Option<(String, Lines)> {
+    let main = code.names.iter().map(|x| &x.0).filter(|n| n.starts_with("assets/") && n.ends_with("index.html")).min_by_key(|n| n.len())?;
+    let dir = main.trim_end_matches("index.html");
+    let value = |tag: &str, k: &str| -> Option<String> {
+        let r = tag.split_once(&format!("{k}=\""))?.1;
+        Some(r.split('"').next()?.split(['?', '#']).next()?.trim_start_matches("./").to_string())
+    };
+    let html = code.text(f, main)?;
+    let mut out = format!("<!DOCTYPE html>{}", crate::localai_make::SEALED);
+    let (mut lines, mut rest) = (Lines::new(), html.as_str());
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find('>').map_or(rest.len(), |e| e + 1);
+        let tag = &rest[..end];
+        let low = tag.to_ascii_lowercase();
+        if low.starts_with("<meta") && low.contains("content-security-policy") || low.starts_with("<!doctype") {
+            // Ours stands before it, and lets through what is put in here.
+        } else if let Some(t) = value(tag, "src").filter(|_| low.starts_with("<script")).and_then(|n| Some((n.clone(), code.text(f, &format!("{dir}{n}"))?))) {
+            out.push_str(&format!("<script data-file=\"{}\">\n", t.0.replace('"', "")));
+            lines.push((out.matches('\n').count(), t.1.matches('\n').count() + 1, format!("{dir}{}", t.0)));
+            out.push_str(&t.1.replace("</script", "<\\/script").replace("<!--", "<\\!--"));
+            out.push('\n');
+        } else if let Some(t) = value(tag, "href").filter(|_| low.starts_with("<link") && low.contains("stylesheet")).and_then(|n| code.text(f, &format!("{dir}{n}"))) {
+            out.push_str(&format!("<style>\n{}\n</style>", t.replace("</", "<\\/")));
+        } else {
+            out.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Some((out, lines))
+}
+
+/// Open the app's page as somebody would who just installed it: what went
+/// wrong then. None: it has no such page, or there's nothing to open it with.
+fn open_page(code: &Code, f: &Files) -> Option<Result<Vec<String>, String>> {
+    if !page::available() {
+        return None;
+    }
+    let (html, lines) = page_of_own(code, f)?;
+    let t = match page::opens(&html) {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut v: Vec<String> = t.unread;
+    v.extend(t.errors.into_iter().map(|(e, at)| match at.and_then(|l| super::place(&html, &lines, l)) {
+        Some(w) => format!("{e} ({w})"),
+        None => e,
+    }));
+    v.extend(t.stuck);
+    v.dedup();
+    v.truncate(4);
+    Some(Ok(v))
 }
 
 /// Does what was changed still build, and do all tests pass that did before?
@@ -930,6 +1059,12 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
     t.passed = r.printed.lines().rev().find_map(|l| l.strip_suffix(" tests passed")?.split(' ').next()?.parse().ok()).unwrap_or(0);
     if r.timed_out {
         t.broken.push("The app's tests didn't end: something never stops now.".into());
+    }
+    if p.web && p.opens && !stop.load(Ordering::Relaxed) {
+        // Its tests can all pass while the page itself stays empty.
+        if let Some(Ok(wrong)) = open_page(&code, f) {
+            t.broken.extend(wrong.into_iter().map(|w| format!("The app was opened, which went well before your change: {w}")));
+        }
     }
     if !p.web && p.opens {
         let had = t.passed;
@@ -1098,6 +1233,8 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("line 2 takes") && said[0].contains("before flowAct") && said[0].contains("call the press \"fcopy\""), "{said:?}");
         assert!(caught(was, &with(fd, "lzcopy")).is_empty() && caught(was, &with(flow, "fcopy")).is_empty() && caught(was, &with(flow, "lz2")).is_empty());
         assert!(caught(was, was).is_empty());
+        let (now, test) = (with(flow, "fcopy"), "A.click('fcopy'); ");
+        assert!(not_pressed(was, &now, "t.includes('copy')")[0].contains("click('fcopy')") && not_pressed(was, &now, test).is_empty() && not_pressed(was, was, "").is_empty());
     }
 
     fn rig(tag: &str) -> (PathBuf, Project) {
@@ -1112,6 +1249,55 @@ mod tests {
         fs::write(code::dir(&h).join(".forge/vitals.json"), "{}").unwrap();
         let p = begin(&h, "Vitals").expect("found");
         (h, p)
+    }
+
+    /// With DISCOVERY_PAGE_BROWSER, and for a real app DISCOVERY_TRY_OUT and
+    /// DISCOVERY_TRY_OWN: it opens as it is, and not with something broken in it.
+    #[test]
+    #[ignore = "needs a browser"]
+    fn a_page_that_no_longer_opens_is_told() {
+        let h = PathBuf::from(std::env::var("DISCOVERY_TRY_OUT").unwrap());
+        let p = begin(&h, &std::env::var("DISCOVERY_TRY_OWN").unwrap()).unwrap();
+        let c = Code::open(&h, &p).unwrap();
+        let t = std::time::Instant::now();
+        eprintln!("as it is: {:?} [{:?}]", open_page(&c, &Files::new()), t.elapsed());
+        let js = c.names.iter().map(|x| x.0.clone()).filter(|n| n.starts_with("assets/") && n.ends_with("js/app.js")).next().unwrap();
+        for bad in ["\nnoSuchThing();\n", "\nfunction (\n", "\ndocument.body.innerHTML = '';\nsetInterval(() => { document.body.innerHTML = ''; }, 10);\n"] {
+            let f = Files::from([(js.clone(), c.text(&Files::new(), &js).unwrap() + bad)]);
+            let said = open_page(&c, &f).unwrap().unwrap();
+            eprintln!("{said:?}");
+            assert!(!said.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_page_is_put_together_from_its_files() {
+        let (h, p) = rig("page");
+        let d = code::dir(&h).join("vitals/assets/web");
+        fs::write(d.join("index.html"), "<!doctype html>\n<head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self'\"><link rel=\"stylesheet\" href=\"app.css\"></head>\n<body><script src=\"js/app.js?v=2\"></script><script src=\"js/gone.js\"></script></body>").unwrap();
+        fs::write(d.join("app.css"), "b{color:red}").unwrap();
+        let c = Code::open(&h, &p).unwrap();
+        let f = Files::from([("assets/web/js/app.js".to_string(), "one();\ntwo('</script>');".to_string())]);
+        let (html, lines) = page_of_own(&c, &f).unwrap();
+        assert!(html.contains("b{color:red}") && !html.contains("script-src 'self'\"") && html.starts_with(&format!("<!DOCTYPE html>{}", crate::localai_make::SEALED)) && html.contains("js/gone.js"), "{html}");
+        let at = html.lines().position(|l| l.starts_with("two(")).unwrap();
+        assert_eq!(super::super::place(&html, &lines, at).unwrap(), "assets/web/js/app.js, line 2: two('<\\/script>');");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_screen_to_press_on_is_used() {
+        let (h, mut p) = rig("press");
+        p.web = true;
+        let d = code::dir(&h).join("vitals");
+        let like = |p: &Project| tests_like(p, &Code::open(&h, p).unwrap());
+        assert!(like(&p).contains("with includes()"));
+        fs::write(d.join("test/page.fixture.js"), "function el() { return 1; }\n\n/* One running copy.\n   o.clock: { now }. */\nfunction app(state, o) {\n  A.click = function (act, id) { };\n  A.cb = async function (id) { };\n}\nmodule.exports = app;\n").unwrap();
+        assert!(like(&p).contains("with includes()"), "nothing shows how it is used");
+        fs::write(d.join("test/b.smoke.js"), "const app = require('./page.fixture.js');\nA.click('go');\n").unwrap();
+        let t = like(&p);
+        assert!(t.contains("click(act, id), cb(id)") && t.contains("One running copy. ") && t.contains("o.clock: { now }.") && t.contains("test/b.smoke.js, to copy") && !t.contains("with includes()"), "{t}");
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

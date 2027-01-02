@@ -236,6 +236,28 @@ pub fn header(path: &Path) -> Result<Header> {
     Ok(Header { uuid, checksum_pos })
 }
 
+/// Can Kiwix open it? One that it can't (still being copied, or cut short)
+/// ends it, and with it every other book.
+fn opens(path: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    // The Kiwix app's own download, not done yet.
+    if PathBuf::from(format!("{}.aria2", path.display())).exists() {
+        return false;
+    }
+    let Ok(h) = header(path) else { return false };
+    let mut at = [0u8; 8];
+    let Ok(len) = fs::File::open(path).and_then(|f| f.read_exact_at(&mut at, 56).and_then(|()| f.metadata())).map(|m| m.len()) else { return false };
+    // Very old ones carry no checksum: the list of kinds begins where it would be told.
+    u64::from_le_bytes(at) < 80 || h.checksum_pos.checked_add(16) == Some(len)
+}
+
+/// The books to serve: an update that isn't whole yet leaves the edition
+/// before it in use.
+fn to_serve(places: &[(PathBuf, usize)]) -> Vec<PathBuf> {
+    let found: Vec<Zim> = find_in(places).into_iter().filter(|z| opens(&z.path)).collect();
+    newest_only(&found).into_iter().map(|z| z.path).collect()
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -282,6 +304,16 @@ pub struct State {
 impl State {
     pub fn load(p: &Path) -> State {
         util::read_opt(p).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    fn to_swap(&mut self, old: &Path, new: &Path) {
+        self.replace.insert(old.to_string_lossy().to_string(), new.to_string_lossy().to_string());
+    }
+    /// `old` is gone. One before it, still waiting to give way to it, gives
+    /// way to the new one instead: two months of a 100 GB book were left.
+    fn swapped(&mut self, old: &Path, new: &Path) {
+        let (old, new) = (old.to_string_lossy(), new.to_string_lossy());
+        self.replace.remove(old.as_ref());
+        self.replace.values_mut().filter(|v| **v == old).for_each(|v| *v = new.to_string());
     }
     pub fn save(&self, p: &Path) {
         if let Some(d) = p.parent() {
@@ -430,7 +462,7 @@ pub fn update(state_path: &Path, quiet_for_hotspot: bool) -> Result<Report> {
             continue;
         }
         if finish(Path::new(&old), Path::new(&new), &homes) {
-            st.replace.remove(&old);
+            st.swapped(Path::new(&old), Path::new(&new));
             r.replaced.push(new);
         } else {
             r.waiting.push(new);
@@ -478,9 +510,10 @@ pub fn update_files(st: &mut State, state_path: &Path, zims: &[Zim], homes: &[Pa
             Ok(true) => {
                 st.tries.remove(&file);
                 if finish(&z.path, &new, homes) {
+                    st.swapped(&z.path, &new);
                     r.replaced.push(file);
                 } else {
-                    st.replace.insert(z.path.to_string_lossy().to_string(), new.to_string_lossy().to_string());
+                    st.to_swap(&z.path, &new);
                     r.waiting.push(file);
                 }
             }
@@ -590,6 +623,12 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
         if !fs::symlink_metadata(&part).map(|m| m.is_file()).unwrap_or(false) {
             crate::bail!("{} is not a plain file; left as it is", part.display());
         }
+        // Written down first: switched off right after the new one has its
+        // name, nothing would know that the old one is to go.
+        st.to_swap(&z.path, &done);
+        drop(_as);
+        st.save(state_path);
+        let _as = as_owner()?;
         // On the drive before the old edition goes: after a power cut only
         // the new one would be left, short, and nothing would fetch it again.
         crate::setup::finish_download(&part, &done)?;
@@ -1367,7 +1406,12 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", TOOL_PORT))?;
     let tok = token.to_string();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in listener.incoming() {
+            // Too many callers at once: wait a moment rather than spin.
+            let Ok(stream) = stream else {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            };
             let tok = tok.clone();
             crate::ai::spawn_limited(stream, move |stream| {
                 crate::ai::serve_request(stream, &tok, &|| openapi(&books().iter().map(|b| b.title.clone()).collect::<Vec<_>>()), &handle)
@@ -1385,7 +1429,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
         let now_mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
         let gone = zims.iter().any(|p| !p.exists());
         if now_mounts != mounts || gone || util::now_unix() - scanned >= 3600 {
-            zims = newest_only(&find_in(&ai_places(home))).into_iter().map(|z| z.path).filter(|p| fs::File::open(p).is_ok()).collect();
+            zims = to_serve(&ai_places(home));
             mounts = now_mounts;
             scanned = util::now_unix();
         }
@@ -1438,8 +1482,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
 pub fn share(home: &Path, address: &str, port: u16) {
     use std::process::{Command, Stdio};
     loop {
-        // One that can't be read would keep all the others from being served.
-        let zims: Vec<PathBuf> = newest_only(&find_in(&ai_places(home))).into_iter().map(|z| z.path).filter(|p| header(p).is_ok()).collect();
+        let zims = to_serve(&ai_places(home));
         let mut child = None;
         if !zims.is_empty() && Path::new(KIWIX_SERVE).exists() {
             let mut cmd = Command::new(KIWIX_SERVE);
@@ -1479,6 +1522,32 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_book_still_being_copied_does_not_take_the_others_along() {
+        let d = scratch("whole");
+        let zim = |kinds: u64, len: usize| {
+            let mut b = vec![0u8; len];
+            b[..4].copy_from_slice(&0x044D_495Au32.to_le_bytes());
+            b[4] = 6;
+            b[56..64].copy_from_slice(&kinds.to_le_bytes());
+            b[72..80].copy_from_slice(&1000u64.to_le_bytes());
+            b
+        };
+        let docs = d.join("Kiwix");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("wikipedia_en_all_2024-01.zim"), zim(80, 1016)).unwrap();
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim"), zim(80, 700)).unwrap();
+        fs::write(docs.join("ifixit_en_all_2025-01.zim"), "nothing of the kind").unwrap();
+        fs::write(docs.join("old_en_all_2012-01.zim"), zim(72, 90)).unwrap();
+        let names = || to_serve(&[(docs.clone(), 3)]).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2024-01.zim"]);
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim"), zim(80, 1016)).unwrap();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2026-01.zim"]);
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim.aria2"), "").unwrap();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2024-01.zim"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1900,6 +1969,60 @@ mod tests {
         update_files(&mut st, &d.join("library.json"), &[z], &[], "http://127.0.0.1:1", &mut r);
         assert!(r.newer.is_empty() && !r.problems.is_empty(), "{r:?}");
         assert_eq!(st.last_check, 0, "it didn't get to look");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A site with one edition: its list, and the file itself.
+    fn small_site(file: String, zim: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let ask = String::from_utf8_lossy(&b[..n]).into_owned();
+                let body = if ask.contains(&file) { zim.clone() } else { format!("<a href=\"{file}\">x</a>").into_bytes() };
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                if !ask.starts_with("HEAD") {
+                    let _ = c.write_all(&body);
+                }
+            }
+        });
+        site
+    }
+
+    /// An edition is tens of GB: an older one nothing knows of any more
+    /// stays on the drive for good, and Kiwix goes on opening it.
+    #[test]
+    fn an_older_edition_is_never_forgotten() {
+        let d = scratch("forgotten");
+        let name = |m: u32| d.join(format!("wikipedia_en_all_maxi_2026-{m:02}.zim"));
+        let (a, b, c) = (name(7), name(8), name(9));
+        for f in [&a, &b, &c] {
+            fake_zim(f, false);
+        }
+        let site = small_site("wikipedia_en_all_maxi_2026-09.zim".into(), fs::read(&c).unwrap());
+        fs::remove_file(&c).unwrap();
+        let state = d.join("library.json");
+        let text = |p: &Path| p.to_string_lossy().to_string();
+        // July waits for Kiwix to be closed, to give way to August. Then
+        // September comes, Kiwix is closed, and August goes.
+        let mut st = State::default();
+        st.replace.insert(text(&a), text(&b));
+        let zims = newest_only(&find_in(&[(d.clone(), 1)]));
+        let mut r = Report::default();
+        update_files(&mut st, &state, &zims, &[], &site, &mut r);
+        assert!(c.is_file() && !b.exists(), "{r:?}");
+        assert_eq!(State::load(&state).replace, BTreeMap::from([(text(&a), text(&c))]));
+        // Switched off right after September got its name: known already.
+        let _ = fs::remove_file(&c);
+        let mut st = State::default();
+        let z = Zim { path: a.clone(), prefix: "wikipedia_en_all_maxi".into(), date: "2026-07".into() };
+        assert!(bring_in(&z, &site, "wikipedia", "wikipedia_en_all_maxi_2026-09.zim", &d, &mut st, &state).unwrap());
+        assert!(c.is_file() && a.is_file());
+        assert_eq!(State::load(&state).replace, BTreeMap::from([(text(&a), text(&c))]));
         let _ = fs::remove_dir_all(&d);
     }
 

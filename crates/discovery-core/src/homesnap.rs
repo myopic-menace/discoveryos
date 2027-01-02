@@ -52,8 +52,18 @@ pub fn to_drop(mut times: Vec<i64>, now: i64) -> Vec<i64> {
 
 /// The snapshots `to_drop` lets go of, by where they are. Never the one a
 /// backup is copying from.
-fn paths_to_drop(have: &[(i64, PathBuf)], now: i64, in_use: Option<&Path>) -> Vec<PathBuf> {
-    let drop = to_drop(have.iter().map(|x| x.0).collect(), now);
+fn paths_to_drop(have: &[(i64, PathBuf)], now: i64, checked: bool, in_use: Option<&Path>) -> Vec<PathBuf> {
+    // Named by a clock that was far ahead: they never grew old, and held on
+    // to their room for years. They go once a week of others is there.
+    let (ahead, mut times): (Vec<i64>, Vec<i64>) = have.iter().map(|x| x.0).partition(|t| *t > now + 86_400);
+    let days = times.iter().map(|t| t.div_euclid(86_400)).collect::<std::collections::BTreeSet<_>>().len() as i64;
+    let mut drop = Vec::new();
+    if checked && days >= KEEP_DAILY_DAYS {
+        drop = ahead;
+    } else {
+        times.extend(ahead);
+    }
+    drop.extend(to_drop(times, now));
     have.iter().filter(|(t, p)| drop.contains(t) && Some(p.as_path()) != in_use).map(|(_, p)| p.clone()).collect()
 }
 
@@ -128,7 +138,7 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
     // A backup to another drive may be copying from one of them right now
     // (for hours, the first time): that one stays until it is done.
     let in_use = crate::backup::copying_from(l);
-    for p in paths_to_drop(&have, now, in_use.as_deref()) {
+    for p in paths_to_drop(&have, now, util::clock_checked(), in_use.as_deref()) {
         delete(&p);
     }
     match room(free_fraction(&home)) {
@@ -300,12 +310,23 @@ mod tests {
         // one of then, and is still copying (or slept through the night).
         let have: Vec<(i64, PathBuf)> = (0..24).rev().map(|i| (now - i * h, PathBuf::from(format!("/top/@home-history/{}", snapshot_name(now - i * h))))).collect();
         let source = have.iter().find(|x| x.0 == now - 14 * h).unwrap().1.clone();
-        let usual = paths_to_drop(&have, now, None);
+        let usual = paths_to_drop(&have, now, true, None);
         assert!(usual.contains(&source), "with no backup running it would go: {usual:?}");
-        let during = paths_to_drop(&have, now, Some(&source));
+        let during = paths_to_drop(&have, now, true, Some(&source));
         assert!(!during.contains(&source));
         assert_eq!(during.len(), usual.len() - 1, "everything else is thinned out as always");
         assert_eq!(usual.len(), to_drop(have.iter().map(|x| x.0).collect(), now).len());
+    }
+
+    #[test]
+    fn copies_from_a_clock_far_ahead_do_not_stay_for_years() {
+        let now = 1_796_307_302;
+        let at = |t: i64| (t, PathBuf::from(snapshot_name(t)));
+        let ahead = at(now + 5 * 365 * 86_400);
+        let with = |days: i64| (0..days).map(|d| at(now - d * 86_400)).chain([ahead.clone()]).collect::<Vec<_>>();
+        assert_eq!(paths_to_drop(&with(7), now, true, None), vec![ahead.1.clone()]);
+        assert!(paths_to_drop(&with(3), now, true, None).is_empty(), "little else is there");
+        assert!(paths_to_drop(&with(7), now, false, None).is_empty(), "or is it the clock of now?");
     }
 
     #[test]

@@ -978,6 +978,7 @@ impl Desk {
         let had_plan = act::pending(home, &chat.id).map(|p| p.made);
         let mut a = Msg { user: false, by: format!("{}{SIGN}", model.label()), at: q.at, ..Default::default() };
         let mut wrong = None;
+        let (mut corrected, reader) = (ask.clone(), model.clone());
         localai::run(&localai::Request { home: home.clone(), chat: ask, model, carry_on: false }, stop, &mut |e| match e {
             Event::Text(t) => a.text.push_str(&t),
             Event::TakeBack(t) => a.take_back(&t),
@@ -1005,6 +1006,7 @@ impl Desk {
 
         // The chat may have been carried on at the computer meanwhile, or deleted.
         let files: Vec<PathBuf> = a.files.iter().map(PathBuf::from).filter(|f| f.is_file()).collect();
+        corrected.msgs.push(a.clone());
         let mut kept = true;
         if before.is_some() {
             let joined = self.join(&chat.id, told.into_iter().chain([q, a]).collect(), Some((chat.summary.clone(), chat.summary_upto)));
@@ -1032,6 +1034,10 @@ impl Desk {
         });
         self.say(id, said.trim());
         files.iter().for_each(|f| self.hand_over(id, f));
+        // They put the answer before this one right: that is for next time too.
+        if let Ok(Some(c)) = crate::localai_corrections::learn(home, &prefs, &corrected, Some(&reader), stop) {
+            self.say(id, &format!("Noted: {}", crate::localai_corrections::to_them(&c.rule)));
+        }
     }
 
     /// Put these at the end of a saved chat. None when it is gone, else

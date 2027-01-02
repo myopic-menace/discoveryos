@@ -582,7 +582,7 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
     let _turn = queue_turn(home);
     let jobs = extras::jobs(home);
     // Or is it the clock of now that is wrong (an empty clock battery)?
-    let right = cfg!(test) || Path::new("/run/systemd/timesync/synchronized").exists();
+    let right = cfg!(test) || util::clock_checked();
     let came = |s: &mut Schedule, slot: i64| {
         s.ran_for = slot;
         if !s.when.date.is_empty() {

@@ -711,6 +711,34 @@ fn removing_the_last_calendar_sticks_and_stops_checkins_only_when_empty() {
 }
 
 #[test]
+fn undo_stands_under_what_was_done_until_something_else_is_asked() {
+    use discovery_core::localai_undo as undo;
+    let mut a = app("undo");
+    let folder = a.home.join("Documents/New");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = discovery_core::util::now_unix();
+    a.chat.msgs = vec![Turn { user: true, text: "make a folder".into(), at: now - 5, ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }];
+    let id = a.chat.id.clone();
+    undo::note(&a.home, &id, vec!["Make the folder New".into()], vec![undo::Change::Folder { path: folder.clone() }]);
+    let _ = a.update(Msg::PlanDone(id.clone(), vec![("Make the folder New".into(), true, String::new())]));
+    let change = a.can_undo.clone().unwrap();
+    // The press itself runs beside the window; this is what it does.
+    let _ = a.update(Msg::Undo);
+    assert!(a.can_undo.is_none());
+    let words = undo::report(&undo::undo(&a.home, &change));
+    let _ = a.update(Msg::Undone(id.clone(), words));
+    assert!(!folder.exists() && a.chat.msgs.last().unwrap().text.starts_with("Undone.") && a.can_undo.is_none());
+    // Done earlier, and something else asked for since: not under that.
+    undo::note(&a.home, &id, vec![], vec![undo::Change::Folder { path: folder }]);
+    a.look_at_helpers();
+    assert!(a.can_undo.is_some());
+    a.chat.msgs.push(Turn { user: true, text: "a poem".into(), at: now + 60, ..Default::default() });
+    a.look_at_helpers();
+    assert!(a.can_undo.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_report_never_lands_in_the_answer_being_written() {
     let mut a = app("report");
     a.chat.msgs = vec![Turn { user: true, text: "tidy".into(), ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }, Turn { user: true, text: "and?".into(), ..Default::default() }, Turn::default()];
@@ -2251,5 +2279,93 @@ fn what_is_shared_online_goes_with_one_question_only() {
     let _ = a.update(Msg::ShareAbout(true));
     let _ = a.update(Msg::NewChat);
     assert!(!a.share_about);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+/// "Overnight" on: the question waits for the night as it is, the next one is
+/// answered at once without it, and it can be taken back.
+#[test]
+fn a_question_is_left_for_the_night() {
+    let mut a = app("overnight");
+    let _ = a.update(Msg::Overnight);
+    assert!(a.overnight);
+    a.draft = text_editor::Content::with_text("Compare my three insurance offers");
+    a.pending = vec![ai::Attachment { name: "offers.pdf".into(), path: "/tmp/offers.pdf".into(), ..Default::default() }];
+    let _ = a.update(Msg::Send);
+    assert!(a.busy.is_none() && !a.overnight && a.draft.text().trim().is_empty());
+    assert_eq!(a.chat.msgs.len(), 1);
+    assert_eq!(a.chat.msgs[0].attachments.len(), 1);
+    assert!(!a.chat.title.is_empty());
+    assert!(a.tonight.len() == 1 && a.tonight[0].is_for(&a.chat.msgs[0]));
+    let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    assert!(a.tonight[0].is_for(&kept.msgs[0]), "the runner finds it in the saved chat");
+    // Done while the window is open: the answer shows by itself.
+    let mut done = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    done.msgs.push(Turn { text: "The second one.".into(), by: "M \u{b7} overnight".into(), at: 5, ..Default::default() });
+    ai::save_chat(&a.home, &done).unwrap();
+    a.chat_stamp = None;
+    a.now = 8;
+    let _ = a.update(Msg::Tick);
+    assert_eq!(a.chat.msgs.last().unwrap().text, "The second one.");
+    let _ = a.update(Msg::CancelJob(a.tonight[0].id.clone()));
+    assert!(a.tonight.is_empty() && extras::jobs(&a.home).is_empty());
+    // A private chat leaves nothing behind, so nothing for the night either.
+    a.chat = Chat { temporary: true, ..Chat::new("", "m:7b", 1) };
+    let _ = a.update(Msg::Overnight);
+    a.models[0].online = true;
+    a.draft = text_editor::Content::with_text("Anything");
+    let _ = a.update(Msg::Send);
+    assert!(extras::jobs(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_correction_is_read_once_the_answer_is_there_and_waits_for_questions() {
+    use corrections::Do;
+    use discovery_core::localai_corrections::{self as fix, Correction};
+    let mut a = app("corrected");
+    a.chat.msgs = vec![Turn::ask("How warm will it get?"), Turn { text: "24 degrees Celsius.".into(), ..Default::default() }, Turn::ask("No, I use Fahrenheit"), Turn::default()];
+    a.reparse();
+    let n = a.chat.msgs.len();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::Engine(Event::Text("75 degrees Fahrenheit.".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(a.notebook.reading.is_some() && a.at_work(), "read, and the window may close meanwhile");
+    // Another question comes first; it is read after that one.
+    let stop = a.notebook.reading.as_ref().unwrap().0.clone();
+    a.learn_later();
+    assert!(stop.load(Ordering::Relaxed) && a.notebook.reading.is_none() && a.notebook.waiting.len() == 1);
+    let id = a.chat.id.clone();
+    let _ = a.update(Msg::Fix(Do::Learned(id.clone(), n, Err(()), vec![])));
+    assert!(a.notebook.reading.is_some() && a.notebook.noted.is_none(), "begun again");
+    let c = Correction { rule: "Give temperatures in Fahrenheit.".into(), about: "the weather".into(), made: 1, ..Default::default() };
+    fix::add(&a.home, c.clone()).unwrap();
+    let _ = a.update(Msg::Fix(Do::Learned(id.clone(), n, Ok(Some(c.clone())), vec![])));
+    assert!(a.notebook.reading.is_none() && a.notebook.waiting.is_empty() && a.noted_line().is_some());
+    let _ = a.update(Msg::Fix(Do::Undo));
+    assert!(a.noted_line().is_none() && fix::all(&a.home).is_empty());
+    // Changed and removed in Settings.
+    fix::add(&a.home, c.clone()).unwrap();
+    let _ = a.update(Msg::Fix(Do::Open(Box::new(c.clone()))));
+    assert!(a.sheet == Sheet::Settings && a.notebook.form.is_some());
+    let _ = a.update(Msg::Fix(Do::Rule("".into())));
+    let _ = a.update(Msg::Fix(Do::Save));
+    assert!(a.notebook.form.is_some() && fix::all(&a.home) == [c.clone()], "nothing isn't saved");
+    let _ = a.update(Msg::Fix(Do::Rule("Use both scales.".into())));
+    let _ = a.update(Msg::Fix(Do::Save));
+    let now = fix::all(&a.home);
+    assert!(a.notebook.form.is_none() && now.len() == 1 && now[0].rule == "Use both scales.");
+    let _ = a.update(Msg::Fix(Do::Remove(Box::new(now[0].clone()))));
+    assert!(fix::all(&a.home).is_empty());
+    // Switched off: no answer is read.
+    let _ = a.update(Msg::Fix(Do::Switch(false)));
+    let chat = a.chat.clone();
+    let _ = a.learn_from(chat.clone());
+    assert!(a.notebook.reading.is_none());
+    let _ = a.update(Msg::Fix(Do::Switch(true)));
+    let _ = a.learn_from(chat);
+    assert!(a.notebook.reading.is_some());
+    a.forget_to_learn(&id);
+    assert!(a.notebook.reading.is_none() && !a.at_work());
     let _ = std::fs::remove_dir_all(&a.home);
 }

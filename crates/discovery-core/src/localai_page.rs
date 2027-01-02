@@ -356,6 +356,45 @@ const SYNTAX: &str = r#"(() => {
   return JSON.stringify(out);
 })()"#;
 
+/// Is the screen a quiet one? It counts what there is at once: bright
+/// buttons, buttons on a line, boxes, sentences the app itself wrote, words
+/// said twice (docs/QUIET-SCREENS.md). Where the kit puts it right by itself
+/// there is nothing to tell.
+const QUIET: &str = r#"(() => {
+  const out = [], D = document, main = D.getElementById('screen') || D.body;
+  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
+  const words = e => (e.innerText || e.getAttribute('aria-label') || e.value || '').trim().replace(/\s+/g, ' '), q = s => '“' + (s.length > 60 ? s.slice(0, 58) + '…' : s) + '”';
+  const all = (s, of) => [...(of || main).querySelectorAll(s)].filter(seen), some = l => [...new Set(l)].slice(0, 6).map(q).join(', ');
+  const kit = !!window.addScreen; if (!kit && (all('input,select,textarea,button', D.body).length < 4 || words(D.body).split(' ').length > 400)) return '[]'; const out1 = (kitWay, other) => kit ? kitWay : other;
+  const inside = '.item,li,tr,.list,.chips,.fold,nav,header,footer,[role=alert],.empty,.field,fieldset,dialog', code = [...D.scripts].filter(s => !s.src).map(s => s.textContent).join('\n');
+  const bright = [...new Set(all('.btn.main').filter(b => !b.closest('.empty,dialog')).map(words))];
+  if (bright.length > 1) out.push(bright.length + ' bright buttons at once (' + some(bright) + '). Keep \'main\' for the one that matters most, the others plain.');
+  const loose = all('button,[role=button],a.button,a.btn,input[type=button]').filter(b => !b.closest(inside) && words(b).length > 2).map(words);
+  if (new Set(loose).size > 5) out.push(loose.length + ' buttons at once (' + some(loose) + '). Keep the ones used every day, ' + out1('the others go in a menu([...]) in actions, or in a fold(...).', 'the others go behind one button with three dots, or in a <details>.'));
+  for (const r of all('.item,li,tr')) { const b = all('button,a.btn,input[type=button]', r).filter(b => b.closest('.item,li,tr') === r && !b.matches('.why,.dots,.item')); if (b.length > 2) { out.push(b.length + ' buttons on one line (' + some(b.map(b => b.getAttribute('aria-label') || words(b))) + '). Keep one, the others go in ' + out1('more:[...].', 'a menu behind three dots.')); break; } }
+  const cards = all('.card,.stats,section,article').filter(c => !c.parentElement.closest('.card,section,article') && !c.querySelector('canvas,img,video'));
+  if (cards.length > 4) out.push(cards.length + ' boxes on one screen (' + some(cards.map(c => words(c.querySelector('h2,h3') || c).slice(0, 30))) + '). Show what matters now; ' + out1('put the others in one list, a fold(...) for each.', 'put the others in one list, a <details> for each.'));
+  // Long sentences that stand in the code: explanations, not what the person wrote.
+  const flat = code.replace(/\s+/g, ' '), told = [];
+  for (const e of all('p,div,span,small,li,label,h2,h3')) {
+    if (e.closest('[role=alert],.wrong,dialog,details,article') || [...e.children].some(c => !/^(B|I|EM|STRONG|A|CODE|SPAN|BR)$/.test(c.tagName))) continue;
+    const t = words(e), w = t.split(' '); if (w.length < 13 || told.some(x => x.includes(t) || t.includes(x))) continue;
+    if (w.some((_, i) => i + 7 <= w.length && flat.includes(w.slice(i, i + 7).join(' ')))) told.push(t);
+  }
+  if (told.length) out.push('An explanation stands on the screen: ' + some(told) + '. Leave it out, use a clearer name, or ' + out1('put it in info(...).', 'put it behind a small i.') + ' A warning about losing something may stay.');
+  const heads = all('h1,h2,h3', D.body).filter(h => !h.closest('dialog')).map(words), twice = heads.filter((h, i) => h && heads.findIndex(x => x.toLowerCase() === h.toLowerCase()) < i);
+  if (twice.length) out.push('Said twice: ' + some(twice) + '. Once is enough.');
+  const boxes = all('input,select,textarea').filter(e => !e.closest('.rows,table') && !['checkbox', 'radio', 'range'].includes(e.type)); if (kit && boxes.length > 6) out.push(boxes.length + ' boxes to fill in stand on the screen. Ask in a form(...) that opens from a button.');
+  return JSON.stringify(out.slice(0, 3));
+})()"#;
+
+/// How a screen is laid out, in a few words: for everything that is made
+/// without the ready parts of Forge (docs/QUIET-SCREENS.md).
+pub const CALM: &str = "Keep its screens quiet. One line for each thing, its name on the left and one short value on the right; things of a kind in one list, no card for each. One bright button on a screen and at most one button on a line; edit, delete and other rare things behind three dots. No sentences that explain the app, and nothing said twice. Details, history and settings are lines that open when pressed. A form asks for at most 5 things, the others wait under \u{201c}More details\u{201d}. What is late, missing or wrong is never hidden. Names of 1 to 3 words; an empty screen is one line and one button.";
+
+/// What a quiet screen would do differently begins so, after the screen's name.
+pub const TOO_MUCH: &str = "Too much at once: ";
+
 /// Wider than a phone's screen?
 const PHONE: &str = r#"(() => {
   const w = document.documentElement.clientWidth;
@@ -429,9 +468,11 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
             l.problems = s.list(READ)?;
             l.small = s.shot(false).unwrap_or_default();
             l.picture = l.small.clone();
+            let much = s.list(QUIET).unwrap_or_default();
             s.view(390, 780, 1.0)?;
             std::thread::sleep(Duration::from_millis(150));
             l.problems.extend(s.list(PHONE)?);
+            l.problems.extend(much.into_iter().map(|x| format!("{TOO_MUCH}{x}")));
             // A button that never comes back would hold this up to the limit.
             s.until = s.until.min(Instant::now() + Duration::from_secs(12));
             if matches!(s.list(PRESS), Err(e) if e == "took too long") {
@@ -451,6 +492,9 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
     l.problems.splice(0..0, errs);
     Ok(l)
 }
+
+/// The name of the check in which an app is used in no order at all.
+pub const AT_RANDOM: &str = "used at random";
 
 /// What came of trying an app out (see `try_out`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -488,6 +532,22 @@ const UNREAD: &str = r#"(() => {
 /// Go to the next main screen of an app made with the kit: its name.
 fn to_screen(n: usize) -> String {
     format!("(() => {{ for (const d of document.querySelectorAll('dialog[open]')) d.close(); const b = document.querySelectorAll('#nav button')[{n}]; if (!b) return '[]'; b.click(); return JSON.stringify([b.innerText.trim()]); }})()")
+}
+
+/// Only open a page: scripts that can't be read, errors, or nothing on it.
+pub fn opens(html: &str) -> Result<Tried, String> {
+    let mut s = Session::start(html)?;
+    s.view(412, 860, 1.0)?;
+    s.open()?;
+    let mut t = Tried { unread: s.list(UNREAD)?, ..Default::default() };
+    if t.unread.is_empty() {
+        t.errors = std::mem::take(&mut s.errors);
+        // A font that lies in a file of its own isn't here.
+        t.errors.retain(|e| !e.0.starts_with("downloadable font"));
+        let empty = "JSON.stringify(document.body && (document.body.innerText.trim() || document.querySelector('canvas,input,button,video')) ? [] : ['The page is empty: nothing shows on it.'])";
+        t.stuck = s.list(empty)?.pop();
+    }
+    Ok(t)
 }
 
 /// Try an app out the way a person would: every test on a fresh page with
@@ -549,6 +609,7 @@ pub fn try_out(html: &str, phone: bool, stop: &std::sync::atomic::AtomicBool) ->
         std::thread::sleep(Duration::from_millis(250));
         let on = name.first().map(|x| format!("On the screen \u{201c}{x}\u{201d}: ")).unwrap_or_default();
         let mut l = s.list(READ)?;
+        l.extend(s.list(QUIET)?.into_iter().map(|x| format!("{TOO_MUCH}{x}")));
         t.pictures.push(s.shot(false).unwrap_or_default());
         s.view(390, 780, 1.0)?;
         std::thread::sleep(Duration::from_millis(120));
@@ -559,6 +620,30 @@ pub fn try_out(html: &str, phone: bool, stop: &std::sync::atomic::AtomicBool) ->
             break;
         }
         n += 1;
+    }
+    if t.errors.is_empty() {
+        for seed in [7, 1234] {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            s.until = Instant::now() + Duration::from_secs(20);
+            s.list(clear)?;
+            s.open()?;
+            match s.list(&format!("window.TRY ? TRY.play({seed}, 2500) : '[]'")) {
+                Ok(f) if f.len() == 3 => {
+                    let lines = f[2].split(' ').filter_map(|l| l.parse::<usize>().ok()).map(|l| l.saturating_sub(1)).collect();
+                    t.failed.push((AT_RANDOM.into(), f[1].clone(), lines));
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e == "took too long" => {
+                    t.stuck = Some("When it was used at random for a while, the page stopped answering (a loop that never ends).".into());
+                    return Ok(t);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        s.errors.clear();
     }
     for k in 0..n.max(1) {
         s.until = Instant::now() + Duration::from_secs(12);

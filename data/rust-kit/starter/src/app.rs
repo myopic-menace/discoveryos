@@ -17,8 +17,10 @@ pub const TITLE: &str = "Starter";
 
 // ---------------------------------------------------------------- STATE
 
-/// One thing on the list. What is saved needs Serialize and Deserialize.
+/// One thing on the list. What is saved needs Serialize, Deserialize and
+/// Default; `serde(default)` lets it gain a field later and still be read.
 #[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub struct Thing {
     pub name: String,
     pub price: f64,

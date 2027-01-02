@@ -29,7 +29,7 @@ pub struct Look {
 pub const USUAL: Look = Look { every: Duration::from_secs(4), quiet: 5, worked: worked_so_far };
 
 /// The time what runs the models has worked, in ticks of a hundredth of a
-/// second. None: there is none, or it can't be seen.
+/// second, and how often it had to fetch something from the drive. None: there is none, or it can't be seen.
 fn worked_so_far() -> Option<u64> {
     worked_in(Path::new("/proc"))
 }
@@ -51,7 +51,9 @@ fn worked_in(proc: &Path) -> Option<u64> {
         // Its name stands in brackets and may hold spaces.
         let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
         let n = |i: usize| rest.split(' ').nth(i).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
-        *all.get_or_insert(0) += n(11) + n(12);
+        // A model partly read from the drive waits for that without working:
+        // each such wait (a page it had to fetch) counts as a tick.
+        *all.get_or_insert(0) += n(11) + n(12) + n(9);
     }
     all
 }
@@ -136,6 +138,8 @@ mod tests {
         put("12", "/usr/lib/ollama/llama-server --model x", "12 (llama) server) S 1 1 1 0 -1 0 0 0 0 0 70 5 0 0 20 0");
         put("13", "/usr/bin/ollama runner --port 1", "13 (ollama) S 1 1 1 0 -1 0 0 0 0 0 20 1 0 0 20 0");
         assert_eq!(worked_in(&d), Some(96));
+        put("13", "/usr/bin/ollama runner --port 1", "13 (ollama) S 1 1 1 0 -1 0 0 0 7 0 20 1 0 0 20 0");
+        assert_eq!(worked_in(&d), Some(103), "it waits for the drive, which is no jam");
         let _ = fs::remove_dir_all(d);
     }
 

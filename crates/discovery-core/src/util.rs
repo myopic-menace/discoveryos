@@ -329,6 +329,21 @@ pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     Ok(st.code().unwrap_or(-1))
 }
 
+/// What a program says, line by line, up to its end. One letter that isn't
+/// valid text (an old file's name) must not end the reading: the program
+/// would stop at its next word, with nobody there to hear it.
+pub fn lines_of(from: impl Read) -> impl Iterator<Item = String> {
+    use std::io::BufRead;
+    io::BufReader::new(from).split(b'\n').map_while(|l| l.ok()).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string())
+}
+
+/// All a program says, whatever letters are in it.
+pub fn all_of(mut from: impl Read) -> String {
+    let mut all = Vec::new();
+    let _ = from.read_to_end(&mut all);
+    String::from_utf8_lossy(&all).into_owned()
+}
+
 /// Start a program that then goes its own way (opening a link, a notice). It
 /// is waited for on the side: without that, each one stays in the list of
 /// processes until this program ends, and a window can be open for weeks.
@@ -393,7 +408,8 @@ pub fn end_at_a_fault(main_only: bool) {
 pub fn copy_over(src: &Path, dst: &Path) -> std::io::Result<()> {
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dst.with_file_name(format!(".copying-{}-{seq}.part", std::process::id()));
-    let r = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, dst));
+    // On the drive before it has its name: see copy_whole.
+    let r = fs::copy(src, &tmp).and_then(|_| File::open(&tmp)?.sync_all()).and_then(|_| fs::rename(&tmp, dst));
     if r.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -445,6 +461,27 @@ pub fn now_unix() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Was the time fetched from the internet since the computer started?
+pub fn clock_checked() -> bool {
+    Path::new("/run/systemd/timesync/synchronized").exists()
+}
+
+/// May things be thrown away for their age? A clock that woke up years ahead
+/// (an empty clock battery) finds everything too old. `times` are those of
+/// the things themselves.
+pub fn may_age(now: i64, times: &[i64]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Touched only when the time was fetched.
+    let known = fs::metadata("/var/lib/systemd/timesync/clock").ok().map(|m| m.mtime());
+    may_age_when(now, times, clock_checked(), known)
+}
+
+/// `known`: when the time was last known to be right.
+pub fn may_age_when(now: i64, times: &[i64], checked: bool, known: Option<i64>) -> bool {
+    let near = |t: &i64| (now - t).abs() < 60 * 86_400;
+    checked || known.as_ref().map_or_else(|| times.iter().any(near), near)
 }
 
 /// Milliseconds since 1970, for names that must not clash within a second.
@@ -754,6 +791,15 @@ pub fn copy_whole(src: &Path, dst: &Path) -> Result<()> {
 pub fn settle_all() {
     // SAFETY: takes nothing, returns nothing.
     unsafe { libc::sync() }
+}
+
+/// The same, for the one drive that `p` is on.
+pub fn settle_on(p: &Path) {
+    use std::os::fd::AsRawFd;
+    if let Ok(f) = File::open(p) {
+        // SAFETY: the descriptor is open for as long as `f` is.
+        unsafe { libc::syncfs(f.as_raw_fd()) };
+    }
 }
 
 pub fn same_bytes(a: &Path, b: &Path) -> bool {
@@ -1171,9 +1217,61 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
     base.join(rel.trim_start_matches('/'))
 }
 
+/// What is left after the power goes, on a drive of the test's own.
+#[cfg(test)]
+pub(crate) mod power {
+    use super::*;
+
+    struct Open<'a>(&'a Path);
+    impl Drop for Open<'_> {
+        fn drop(&mut self) {
+            let _ = run(&["umount", path_str(self.0)]);
+        }
+    }
+
+    /// `before` is settled, then `work` is done, and something unrelated is
+    /// put on the drive for good, which takes the new names along. Then the
+    /// power goes, and `after` looks at what is there. Needs root, and is
+    /// left out where no drive can be made.
+    pub fn cut(name: &str, before: impl FnOnce(&Path), work: impl FnOnce(&Path), after: impl FnOnce(&Path)) {
+        let d = std::env::temp_dir().join(format!("dl-power-{name}-{}", std::process::id()));
+        let (img, left, m) = (d.join("drive"), d.join("drive-after"), d.join("m"));
+        fs::create_dir_all(&m).unwrap();
+        File::create(&img).unwrap().set_len(64 << 20).unwrap();
+        let ok = |a: &[&str]| run(a).is_ok_and(|o| o.code == 0);
+        let mount = |i: &Path| ok(&["mount", "-o", "loop", path_str(i), path_str(&m)]);
+        if !is_root() || !ok(&["mkfs.ext4", "-q", path_str(&img)]) || !mount(&img) {
+            eprintln!("no drive can be made here: not tested");
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        {
+            let _open = Open(&m);
+            before(&m);
+            settle_on(&m);
+            work(&m);
+            write_atomic(&m.join("unrelated"), b"x", 0o644).unwrap();
+            fs::copy(&img, &left).unwrap();
+        }
+        assert!(mount(&left));
+        {
+            let _open = Open(&m);
+            after(&m);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn one_odd_letter_does_not_end_the_reading() {
+        let said = b"one\r\nt\xe9xt.pdf\nthree";
+        assert_eq!(lines_of(&said[..]).collect::<Vec<_>>(), ["one", "t\u{fffd}xt.pdf", "three"]);
+        assert!(all_of(&said[..]).ends_with("three"));
+    }
 
     #[test]
     fn a_lock_let_go_is_free_at_once() {
@@ -1646,5 +1744,15 @@ pub(crate) mod tests {
         let (gone, stays) = (a.try_wait().unwrap().is_some(), b.try_wait().unwrap().is_none());
         let _ = (a.kill(), b.kill(), a.wait(), b.wait());
         assert!(gone && stays);
+    }
+
+    #[test]
+    fn a_copy_is_whole_after_a_power_cut() {
+        power::cut(
+            "copy",
+            |m| fs::write(m.join("photo"), vec![b'a'; 90_000]).unwrap(),
+            |m| copy_over(&m.join("photo"), &m.join("copy")).unwrap(),
+            |m| assert!(!m.join("copy").exists() || fs::metadata(m.join("copy")).unwrap().len() == 90_000),
+        );
     }
 }

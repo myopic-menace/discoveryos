@@ -142,6 +142,22 @@ aur
 test -e "$HOME/made"
 grep -q 'distrobox-export --app /usr/share/applications/Typed.desktop' "$HOME/boxlog"
 if grep -q 'export --app /usr/share/applications/Base.desktop' "$HOME/boxlog"; then exit 1; fi
+# Cut short before its helper was in (Ctrl-C, a power cut): the next time adds it,
+# and the box that is there isn't made twice. A whole one isn't asked again.
+rm "$state/arch.apps"
+: > "$HOME/boxlog"
+aur
+grep -q 'paru-bin' "$HOME/boxlog"
+if grep -q '^create' "$HOME/boxlog"; then exit 1; fi
+if grep -q 'export --app /usr/share/applications/Base.desktop' "$HOME/boxlog"; then exit 1; fi
+: > "$HOME/boxlog"
+aur
+if grep -q 'paru-bin' "$HOME/boxlog"; then exit 1; fi
+# A box made by hand with the same name is left as it is.
+rm "$state/arch.apps" "$state/arch.used"
+: > "$HOME/boxlog"
+aur
+if grep -q 'paru-bin' "$HOME/boxlog"; then exit 1; fi
 # A home/data directory with spaces is ordinary; recognise a system-only
 # package from its complete archive path rather than fragments of the path.
 export XDG_DATA_HOME="$t/data with spaces"
@@ -167,6 +183,11 @@ if [ "$1" = -tf ]; then echo usr/lib/systemd/system/test.service; fi
 STUB
 chmod +x "$t/bin/bsdtar"
 aur install test < /dev/null > "$t/path-result" 2>&1 || { cat "$t/path-result"; exit 1; }
-grep -Fqx "$state/arch/.built/test-1-1-any.pkg.tar.zst" "$HOME/archive-paths"
+grep -Eqx "$state/arch/.built/[A-Za-z0-9]+/test-1-1-any.pkg.tar.zst" "$HOME/archive-paths"
+# What it built is gone again, and another terminal's build is left alone.
+test -z "$(ls "$state/arch/.built")"
+mkdir "$state/arch/.built/other"; touch "$state/arch/.built/other/theirs.pkg.tar.zst"
+aur install test < /dev/null > "$t/path-result" 2>&1
+test -f "$state/arch/.built/other/theirs.pkg.tar.zst"
 grep -Fq 'has parts that only work on the system itself' "$t/path-result"
 echo 'Dev-box regression checks passed (including AUR archive paths with spaces)'

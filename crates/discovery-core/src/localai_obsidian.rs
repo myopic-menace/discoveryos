@@ -429,9 +429,11 @@ pub fn appended(old: &str, add: &str) -> String {
 }
 
 /// Add to a note (made if it's new) through the guard: earlier contents kept for undo.
-pub fn add_to(home: &Path, path: &Path, add: &str, start: Option<&Path>) -> Result<(), String> {
+pub fn add_to(home: &Path, path: &Path, add: &str, start: Option<&Path>) -> Result<Vec<crate::localai_undo::Change>, String> {
     let s = ai::Settings::for_user(home);
     let g = ai::Guard::new(&s, home);
+    let mut changes: Vec<crate::localai_undo::Change> = path.ancestors().skip(1).take_while(|p| !p.exists()).map(|p| crate::localai_undo::Change::Folder { path: p.into() }).collect();
+    changes.reverse();
     if let Some(dir) = path.parent() {
         if !dir.exists() {
             let d = g.writable(&dir.display().to_string(), home)?;
@@ -441,7 +443,8 @@ pub fn add_to(home: &Path, path: &Path, add: &str, start: Option<&Path>) -> Resu
     let old = if path.is_file() { fs::read_to_string(path).map_err(|e| e.to_string())? } else { start.and_then(|t| fs::read_to_string(t).ok()).map(|t| fill_template(&t, &note_name(path), crate::util::now_unix())).unwrap_or_default() };
     let (code, v) = ai::handle(&g, home, "/write", &json!({ "path": path.display().to_string(), "content": appended(&old, add) }));
     if code == 200 {
-        Ok(())
+        changes.push(crate::localai_undo::wrote(path, v["earlier_copy"].as_str().unwrap_or("")));
+        Ok(changes)
     } else {
         Err(v["error"].as_str().unwrap_or("it couldn't be saved").to_string())
     }
