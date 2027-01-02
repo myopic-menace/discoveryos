@@ -8,7 +8,7 @@
 //!   projects/ID/project.json a project; its files beside it in files/
 //!   attachments/CHAT/        files and pictures dropped into a chat
 //!   made/CHAT/               files the model made (Save as a file)
-//!   memory.json, prefs.json
+//!   memory.json, corrections.json, prefs.json
 
 use crate::localai_lesson::{Learn, Lesson};
 use crate::localai_check as check;
@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 #[path = "localai_recall.rs"]
 mod recall;
+pub(crate) use recall::terms;
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
@@ -944,6 +945,9 @@ pub struct Prefs {
     /// Don't offer to save a skill after a hard job (5.151).
     #[serde(default, skip_serializing_if = "is_false")]
     pub skill_offers_off: bool,
+    /// Don't learn from being corrected, nor use what was learned (Jan 2 2027).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub corrections_off: bool,
     /// Using the computer and running commands (5.136): both off until the
     /// person turns them on; they check before what can't be undone, or
     /// before every step.
@@ -1026,7 +1030,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), night_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, corrections_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), night_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -2864,6 +2868,8 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             }
         }
     }
+    // Last, so that they count over everything before them.
+    t.push_str(&crate::localai_corrections::told(&crate::localai_corrections::for_question(req, &load_prefs(&req.home))));
     t
 }
 
@@ -4010,6 +4016,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut told_undone = false;
+    let corrected = crate::localai_corrections::for_question(req, ctx.prefs);
+    let mut slipped = req.carry_on;
     let mut fixing = false;
     // A job for the person's apps that nothing was done about yet.
     let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
@@ -4298,6 +4306,17 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 emit(Event::TakeBack(text.clone()));
                 text.clear();
                 calls.push(json!({ "function": { "name": "timers", "arguments": args } }));
+            }
+        }
+        // The mistake they corrected before, all the same: once more.
+        if calls.is_empty() && !made_file && !cut && !slipped && !stop.load(Ordering::Relaxed) {
+            let ask = req.chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| m.text.as_str());
+            if let Some(c) = crate::localai_corrections::slip(&corrected, ask, &text) {
+                slipped = true;
+                emit(Event::TakeBack(text.clone()));
+                msgs.push(json!({ "role": "assistant", "content": text }));
+                msgs.push(json!({ "role": "user", "content": crate::localai_corrections::again(c) }));
+                continue;
             }
         }
         // Small models also write the whole file into the answer (seen with
@@ -7145,6 +7164,38 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         let seen = seen.lock().unwrap().clone();
         (a.text.trim().to_string(), end, seen)
+    }
+
+    #[test]
+    fn a_mistake_corrected_before_is_put_right_before_the_answer_stands() {
+        use crate::localai_corrections::{add, Correction};
+        let h = std::env::temp_dir().join(new_id("corrected-before"));
+        add(&h, Correction { rule: "Give temperatures in Fahrenheit.".into(), about: "the weather".into(), wrong: "Celsius".into(), right: "Fahrenheit".into(), ..Default::default() }).unwrap();
+        let ask = |answers: Vec<Value>, q: &str, temporary: bool| {
+            let seen = stand_in(answers);
+            let chat = Chat { id: "t".into(), temporary, msgs: vec![Msg { user: true, text: q.into(), ..Default::default() }], ..Default::default() };
+            let mut a = Msg::default();
+            run(&Request { home: h.clone(), chat, model: Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() }, carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                Event::Text(t) => a.text.push_str(&t),
+                Event::TakeBack(t) => a.take_back(&t),
+                _ => {}
+            });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let seen = seen.lock().unwrap().clone();
+            (a.text, seen)
+        };
+        let (wrong, right) = (json!({ "content": "24 degrees Celsius." }), json!({ "content": "75 degrees Fahrenheit." }));
+        let (text, seen) = ask(vec![wrong.clone(), right.clone()], "How is the weather?", false);
+        assert_eq!((text.as_str(), seen.len()), ("75 degrees Fahrenheit.", 2));
+        assert!(seen[0]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("Give temperatures in Fahrenheit."));
+        // Asked once more, never for ever.
+        assert_eq!(ask(vec![wrong.clone(), wrong.clone(), wrong.clone()], "How is the weather?", false).1.len(), 2);
+        // Another subject, and a private chat, hear nothing of it.
+        for (q, private) in [("What boils at 100?", false), ("How is the weather?", true)] {
+            let (text, seen) = ask(vec![wrong.clone(), right.clone()], q, private);
+            assert!(text.contains("Celsius") && seen.len() == 1 && !seen[0].to_string().contains("Fahrenheit"), "{q}");
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     /// The stand-in itself, for this test's thread: what it was sent.

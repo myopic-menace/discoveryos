@@ -632,7 +632,7 @@ impl App {
             top += h + 18.0;
         }
         drop(heights);
-        for card in [self.lesson_card(), self.helpers_card(), self.plan_card(), self.computer_card(), self.offer_card(), self.skill_card()].into_iter().flatten() {
+        for card in [self.noted_line(), self.lesson_card(), self.helpers_card(), self.plan_card(), self.computer_card(), self.offer_card(), self.skill_card()].into_iter().flatten() {
             c = c.push(card);
         }
         scrollable(container(c).center_x(Length::Fill)).id(Id::new("chat")).height(Length::Fill)

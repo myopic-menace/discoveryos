@@ -461,7 +461,7 @@ impl Trail {
 
 /// Is this note about the person made of their own words? A note goes into
 /// every later chat, so text from a page or a file must not write one.
-fn in_their_words(chat: &localai::Chat, note: &str) -> bool {
+pub(crate) fn in_their_words(chat: &localai::Chat, note: &str) -> bool {
     let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let theirs: Vec<String> = own_words(chat).flat_map(words).collect();
     let has = |w: &String| theirs.iter().any(|t| t == w || w.chars().count() >= 4 && t.chars().count() >= 4 && t.chars().zip(w.chars()).take_while(|(a, b)| a == b).count() * 4 >= w.chars().count().max(t.chars().count()) * 3);

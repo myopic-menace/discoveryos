@@ -6,6 +6,7 @@
 //! in discovery_core::localai.
 
 mod chat;
+mod corrections;
 mod keys;
 mod lesson;
 mod marks;
@@ -712,6 +713,7 @@ pub enum Msg {
     Overnight,
     NightModel(String),
     ForgetTaste,
+    Fix(corrections::Do),
     /// A few words for the notice line.
     Note(String),
     /// Esc: close what's open, else leave an edit, else stop the answer.
@@ -973,6 +975,7 @@ pub struct App {
     plan_form: Option<PlanForm>,
     plan_note: Option<String>,
     skill_note: Option<String>,
+    notebook: corrections::Notebook,
     tool_url: String,
     tool_name: String,
     mcp: McpForm,
@@ -1210,6 +1213,7 @@ impl App {
             plan_form: None,
             plan_note: None,
             skill_note: None,
+            notebook: Default::default(),
             tool_url: String::new(),
             tool_name: String::new(),
             mcp: McpForm::default(),
@@ -1817,9 +1821,10 @@ impl App {
                 m.error = err.unwrap_or_default();
                 let failed = stopped || !m.error.is_empty();
                 there.chat.skill_offer = sk::worth_saving(&there.chat, &self.prefs);
-                let (gone, title) = (there.gone, there.chat.title.clone());
+                let (gone, title, corrected) = (there.gone, there.chat.title.clone(), there.chat.clone());
                 self.with_elsewhere(|a| a.save());
                 self.elsewhere = None;
+                let learn = if gone { Task::none() } else { self.learn_from(corrected) };
                 self.checkpoint_dirty = false;
                 // What the person stopped themselves needs no word.
                 if !gone && !stopped {
@@ -1834,7 +1839,7 @@ impl App {
                 if let Some(chat) = self.recorded.take() {
                     return self.sum_up_recording(*chat);
                 }
-                return self.models_gone(failed && !stopped);
+                return Task::batch([learn, self.models_gone(failed && !stopped)]);
             }
         }
         if self.checkpoint_dirty && self.kept_at.is_none_or(|t| t.elapsed().as_secs() >= KEEP_EVERY) {
@@ -1921,6 +1926,7 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
+        self.learn_later();
         // The question itself comes first now: reading ahead for it stops.
         if let Some(r) = self.ready.take() {
             r.2.store(true, Ordering::Relaxed);
@@ -2265,7 +2271,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.elsewhere.is_some() && !self.gone_quiet()) || (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.pull_dropping.is_some() || self.moving.is_some() || self.movies.busy() || self.forge.busy() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || self.notebook.reading.is_some() || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -3068,10 +3074,11 @@ impl App {
                         if let Some(u) = &mut self.in_use {
                             u.1 = std::time::Instant::now();
                         }
-                        if !failed && !stopped {
+                        let learn = self.learn_from(self.chat.clone());
+                        if !failed && !stopped && self.notebook.reading.is_none() {
                             self.sum_up_ahead();
                         }
-                        return Task::batch([back, look, self.follow_end(), self.stay_ready()]);
+                        return Task::batch([back, look, learn, self.follow_end(), self.stay_ready()]);
                     }
                 }
             }
@@ -5060,6 +5067,7 @@ impl App {
                 // What is half written waits for the way back.
                 self.skill_form.take_if(|f| !f.touched);
                 self.skill_note = None;
+                self.notebook.form = None;
                 if t == Tab::Phone {
                     self.phone.error = None;
                     self.look_at_phone();
@@ -5096,6 +5104,7 @@ impl App {
                 self.notice = Some("Working on them now, one at a time. Each answer goes into its chat, with a notice; you can close Local AI.".into());
                 self.look_at_helpers();
             }
+            Msg::Fix(d) => return self.fix_update(d),
             Msg::ForgetTaste => extras::forget_taste(&self.home),
 
             // ------------------------------------------------ the chat list's ⋯ menu
@@ -5191,6 +5200,7 @@ impl App {
                     self.notice = Some(format!("This chat couldn't be deleted ({e}). Nothing in it was removed."));
                     return Task::none();
                 }
+                self.forget_to_learn(&id);
                 if id == self.chat.id {
                     let p = self.chat.project.clone();
                     self.refresh_lists();
