@@ -1680,7 +1680,9 @@ pub fn open_one(t: &Today, want: &str) -> std::result::Result<Option<Item>, Vec<
     }
     let close: Vec<&Item> = t.open().filter(|i| {
         let title = completion_words(&i.title);
-        terms.iter().all(|w| title.contains(w))
+        // "Paid the electricity bill" is the item "Electricity bill" too.
+        let acts = title.iter().any(|w| completion_action(w));
+        terms.iter().all(|w| title.contains(w) || !acts && completion_action(w))
     }).collect();
     match close.as_slice() {
         [] => Ok(None),
@@ -1715,6 +1717,8 @@ fn a_finished_to_do_is_known_by_its_words() {
     assert_eq!(one("milk"), Ok(Some("buy milk".into())));
     assert_eq!(one("the water bill is paid"), Ok(Some("pay the water bill".into())));
     assert_eq!(one("bill").unwrap_err().len(), 2);
+    add_todo(&home, "Electricity bill").unwrap();
+    assert_eq!(one("paid the electricity bill"), Ok(Some("Electricity bill".into())));
     assert_eq!((one("the car"), one("")), (Ok(None), Ok(None)));
     let _ = fs::remove_dir_all(&home);
 }
