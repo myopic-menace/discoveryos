@@ -479,6 +479,6 @@ fn the_right_place_by_meaning() {
     let one = std::time::Instant::now();
     let wrong: Vec<&str> = PLACES.iter().filter(|(q, p)| !crate::localai_read::fitting(&h, q, 8_192, Some("handbook.txt")).contains(p)).map(|q| q.0).collect();
     let later: Vec<&str> = PLACES.iter().filter(|(q, p)| !crate::localai_read::about(&h, q, 4_000).contains(p)).map(|q| q.0).collect();
-    println!("{:.2} s a question; later on not found: {later:#?}", one.elapsed().as_secs_f64() / PLACES.len() as f64);
+    println!("wrong {wrong:?}; {:.2} s a question; later on not found: {later:#?}", one.elapsed().as_secs_f64() / PLACES.len() as f64);
     assert!(wrong.len() <= 1, "{} of {}: {wrong:#?}", wrong.len(), PLACES.len());
 }

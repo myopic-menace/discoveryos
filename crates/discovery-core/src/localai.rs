@@ -824,6 +824,40 @@ pub fn forget_note(home: &Path, note: &Note) -> Result<()> {
     Ok(())
 }
 
+/// The note that `said` means: the same words, else the one that shares most
+/// of them, when no other comes as close.
+pub fn note_meant(home: &Path, said: &str) -> Option<Note> {
+    let all = memory(home);
+    let same = |n: &&Note| n.text.trim().trim_end_matches('.').eq_ignore_ascii_case(said.trim().trim_end_matches('.'));
+    if let Some(n) = all.iter().find(same) {
+        return Some(n.clone());
+    }
+    let want = note_words(said);
+    let mut close: Vec<(usize, &Note)> = all.iter().map(|n| (note_words(&n.text).intersection(&want).count(), n)).filter(|c| c.0 > 0 && c.0 * 2 >= want.len()).collect();
+    close.sort_by_key(|c| std::cmp::Reverse(c.0));
+    match close[..] {
+        [a] => Some(a.1.clone()),
+        [a, b, ..] if a.0 > b.0 => Some(a.1.clone()),
+        _ => None,
+    }
+}
+
+/// What a note is about, each word by its beginning ("lives", "living").
+fn note_words(t: &str) -> std::collections::BTreeSet<String> {
+    const PLAIN: [&str; 22] = ["person", "user", "their", "they", "them", "that", "this", "with", "from", "have", "about", "when", "which", "called", "named", "name", "has", "the", "and", "his", "her", "who"];
+    t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 && !PLAIN.contains(w)).map(|w| w.chars().take(4).collect()).collect()
+}
+
+/// Notes that are about the same thing as this one, which may make them
+/// untrue: "lives in Portlaw" beside "lives in Boulder now". A word that
+/// most notes have, like the person's name, doesn't count.
+pub fn notes_beside(home: &Path, note: &str) -> Vec<Note> {
+    let all = memory(home);
+    let have: Vec<_> = all.iter().map(|n| note_words(&n.text)).collect();
+    let want: Vec<String> = note_words(note).into_iter().filter(|w| { let n = have.iter().filter(|h| h.contains(w)).count(); n > 0 && (n == 1 || n * 3 <= all.len()) }).collect();
+    all.iter().zip(&have).filter(|(n, h)| !n.text.eq_ignore_ascii_case(note.trim()) && want.iter().any(|w| h.contains(w))).map(|(n, _)| n.clone()).take(4).collect()
+}
+
 const NOTES_MOST: usize = 100;
 const NOTE_LONGEST: usize = 500;
 
@@ -1705,6 +1739,12 @@ fn named_size(tag: &str) -> Option<String> {
     })
 }
 
+/// A size in the middle of a name: "NemoChonk-Nano-95B-A7B-Preview-GGUF" ->
+/// "95B-A7B".
+fn size_inside(base: &str) -> Option<String> {
+    base.match_indices('-').find_map(|(i, _)| named_size(&base[i + 1..])).filter(|s| !s.starts_with('E'))
+}
+
 /// "qwen4:35b-a3b-q4_K_M" -> ("Qwen4", "35B-A3B"). The name it was given
 /// counts before the number Ollama counted (`param_size`), which has
 /// everything in the file in it: Qwen4 35B-A3B comes with a look-up table and
@@ -1712,9 +1752,11 @@ fn named_size(tag: &str) -> Option<String> {
 pub fn friendly(id: &str, param_size: &str) -> (String, String) {
     let (base, tag) = id.split_once(':').unwrap_or((id, ""));
     let base = base.rsplit('/').next().unwrap_or(base);
+    // Files from Hugging Face have their size in the name, not behind it.
+    let inside = if id.contains('/') { size_inside(base) } else { None };
     let name: String = base
         .split(['-', '_'])
-        .filter(|w| !w.is_empty())
+        .filter(|w| !w.is_empty() && !(inside.is_some() && (w.eq_ignore_ascii_case("gguf") || inside.as_ref().is_some_and(|s| s.split('-').any(|p| p.eq_ignore_ascii_case(w))))))
         .map(|w| {
             let mut c = w.chars();
             match c.next() {
@@ -1725,7 +1767,7 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let mut size = named_size(tag).unwrap_or_else(|| param_size.trim().to_uppercase());
+    let mut size = named_size(tag).or(inside).unwrap_or_else(|| param_size.trim().to_uppercase());
     if size.is_empty() {
         size = tag.split('-').next().unwrap_or("").to_uppercase();
         if size == "LATEST" {
@@ -2179,7 +2221,42 @@ pub fn looks_hard(text: &str, effort: u8) -> bool {
 /// words a second. Auto never picks one; the person does, for hard work.
 pub const BIG_BRAIN: u64 = 55_000_000_000;
 
+/// About how many bytes of a model are read for each word, which is what
+/// makes it quick or slow: all of them, or for one made of small experts only
+/// the few at work, counted double because the rest hardly ever fits on the
+/// card. Muse Glimmer 30B is half the size of Qwen4 35B-A3B and far slower.
+fn at_work(m: &Model) -> u64 {
+    if !m.experts {
+        return m.bytes;
+    }
+    let size = named_size(&m.size).or_else(|| m.id.split(['/', ':']).rev().find_map(size_inside));
+    let parts = size.as_deref().and_then(|s| s.split_once("B-A")).and_then(|(all, few)| Some((all.parse::<f64>().ok()?, few.strip_suffix('B')?.parse::<f64>().ok()?)));
+    match parts {
+        Some((all, few)) if few < all => (m.bytes as f64 * (2.0 * few / all).min(1.0)) as u64,
+        _ => m.bytes / 3,
+    }
+}
+
+/// How good a model's answers are, about as Artificial Analysis' Intelligence
+/// Index has it (v5.1, looked at on Jan 2 2027) for the ones it was looked up
+/// for, and by size for all others. The file's size says little between them:
+/// Muse Glimmer 1.5 at 17 GB is well ahead of Qwen4 at 37.
+pub fn capable(m: &Model) -> u32 {
+    let id = m.id.to_lowercase();
+    const KNOWN: [(&str, u32); 4] = [("nemochonk", 33), ("mistral-5-nano", 33), ("muse-glimmer", 31), ("qwen4", 24)];
+    if let Some(k) = KNOWN.iter().find(|k| id.contains(k.0)) {
+        return k.1;
+    }
+    let gb = m.bytes as f64 / (1u64 << 30) as f64;
+    (5.0 * (gb + 1.0).log2()).clamp(1.0, 23.0) as u32
+}
+
 pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64) -> Option<Model> {
+    auto_pick_on(models, text, effort, pictures, room, 0)
+}
+
+/// `card`: the graphics card's memory, 0 when it isn't known.
+fn auto_pick_on(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64, card: u64) -> Option<Model> {
     let mut local: Vec<&Model> = models.iter().filter(|m| !m.online && (room == 0 || m.bytes <= room) && m.bytes < BIG_BRAIN).collect();
     if local.is_empty() {
         local = models.iter().filter(|m| !m.online).collect();
@@ -2195,7 +2272,17 @@ pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room:
         pool.retain(|m| !m.id.starts_with("qwen3-vl"));
     }
     // Quick, but not one too small to be right, when there is a choice.
-    let pick = if looks_hard(text, effort) { pool.first() } else { pool.iter().rfind(|m| m.bytes >= 2_500_000_000).or(pool.last()) };
+    let pick = if looks_hard(text, effort) {
+        fn most<'a>(p: &[&'a Model]) -> Option<&'a Model> {
+            p.iter().copied().max_by_key(|m| (capable(m), m.bytes))
+        }
+        let best = most(&pool)?;
+        // One that hardly fits the card takes many minutes; when one that
+        // does is nearly as good, that one answers.
+        let quick: Vec<&Model> = pool.iter().copied().filter(|m| card > 0 && at_work(m) <= card).collect();
+        let near = most(&quick).filter(|m| at_work(best) > card && capable(m) * 4 >= capable(best) * 3);
+        return Some(near.unwrap_or(best).clone());
+    } else { pool.iter().filter(|m| m.bytes >= 2_500_000_000).min_by_key(|m| at_work(m)).or(pool.last()) };
     pick.map(|m| (*m).clone())
 }
 
@@ -2204,12 +2291,12 @@ pub const AUTO_SIGN: &str = "Auto \u{00b7} ";
 
 /// Auto within a chat (5.143): a quick question goes to the bigger model that
 /// gave the last answer, as long as that one fits the graphics card (`card`,
-/// in bytes). Changing models would mean loading the other one and having it
+/// in bytes), or is made of small experts and quick without. Changing models would mean loading the other one and having it
 /// read the whole chat, which takes far longer than the answer.
 pub fn auto_for(models: &[Model], chat: &Chat, room: u64, card: u64) -> Option<Model> {
     let q = chat.msgs.iter().rev().find(|m| m.user);
     let pics = q.is_some_and(|m| m.attachments.iter().any(|a| a.image));
-    let pick = auto_pick(models, q.map(|m| m.text.as_str()).unwrap_or(""), chat.effort, pics, room)?;
+    let pick = auto_pick_on(models, q.map(|m| m.text.as_str()).unwrap_or(""), chat.effort, pics, room, card)?;
     let last = chat.msgs.iter().rev().find(|m| !m.user && !m.by.is_empty()).and_then(|a| {
         // The window signs these "Auto \u{00b7} Qwen4 35B-A3B": compared whole, Auto
         // never found the model again and changed it for every short question.
@@ -2217,7 +2304,7 @@ pub fn auto_for(models: &[Model], chat: &Chat, room: u64, card: u64) -> Option<M
         models.iter().find(|m| !m.online && m.label() == by)
     });
     match last {
-        Some(l) if l.bytes > pick.bytes && l.bytes <= card.min(BIG_BRAIN) && (l.tools || !pick.tools) && (l.vision || !pics) => Some(l.clone()),
+        Some(l) if l.bytes > pick.bytes && at_work(l) <= card && l.bytes <= BIG_BRAIN && (l.tools || !pick.tools) && (l.vision || !pics) => Some(l.clone()),
         _ => Some(pick),
     }
 }
@@ -6048,6 +6135,43 @@ mod tests {
         let more = vec![m("big", 20, false), m("small", 3, true), m("qwen3-vl:4b", 3, true), m("tiny", 1, true)];
         assert_eq!(auto_pick(&more, "What's the capital of Peru?", 1, false, 0).unwrap().id, "small");
         assert_eq!(auto_pick(&more[2..3], "hi", 1, false, 0).unwrap().id, "qwen3-vl:4b");
+    }
+
+    #[test]
+    fn auto_goes_by_what_is_at_work_not_by_size() {
+        let m = |id: &str, gb: u64, experts: bool| { let (name, size) = friendly(id, ""); Model { id: id.into(), name, size, bytes: gb << 30, tools: true, experts, ..Default::default() } };
+        let nemo = m("hf.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:Q4_K_M", 51, true);
+        assert_eq!(nemo.label(), "NemoChonk Nano Preview 95B-A7B");
+        let all = vec![nemo.clone(), m("qwen4:35b-a3b", 37, true), m("muse-glimmer:1.5-30b", 17, false)];
+        let room = 80 << 30;
+        assert_eq!(auto_pick(&all, "What's the capital of Peru?", 1, false, room).unwrap().id, "qwen4:35b-a3b");
+        assert_eq!(auto_pick(&all, "Compare these two offers", 1, false, room).unwrap().id, nemo.id);
+        // Glimmer is the cleverer one, but crawls when it doesn't fit the card.
+        let hard = |card: u64| auto_pick_on(&all[1..], "Compare these two offers", 1, false, room, card).unwrap().id;
+        assert_eq!((hard(16 << 30), hard(24 << 30)), ("qwen4:35b-a3b".to_string(), "muse-glimmer:1.5-30b".to_string()));
+        // It knows the chat and is quick enough to go on with it.
+        let mut c = Chat::new("", "auto", 1);
+        c.msgs = vec![Msg::ask("Compare these two offers"), Msg { by: format!("{AUTO_SIGN}{}", nemo.label()), text: "...".into(), ..Default::default() }, Msg::ask("Which is cheaper?")];
+        assert_eq!(auto_for(&all, &c, room, 16 << 30).unwrap().id, nemo.id);
+        // A small one stays the quick one.
+        let two = vec![m("qwen4:35b-a3b", 37, true), m("qwen3.5:4b", 3, false)];
+        assert_eq!(auto_pick(&two, "What's the capital of Peru?", 1, false, room).unwrap().id, "qwen3.5:4b");
+    }
+
+    #[test]
+    fn a_note_is_found_by_what_it_says() {
+        let h = std::env::temp_dir().join(new_id("notes-meant"));
+        for n in ["Sam lives in Portlaw", "Sam plays the viola", "Sam's sister Nadia lives by the sea"] {
+            remember(&h, n).unwrap();
+        }
+        let meant = |t: &str| note_meant(&h, t).map(|n| n.text).unwrap_or_default();
+        assert_eq!(meant("sam plays the viola."), "Sam plays the viola");
+        assert_eq!(meant("The person plays viola"), "Sam plays the viola");
+        assert_eq!(meant("Lives in Portlaw"), "Sam lives in Portlaw");
+        assert_eq!(meant("Is allergic to nuts"), "");
+        assert_eq!(meant("Sam"), "", "three notes have that");
+        assert!(notes_beside(&h, "Sam likes green tea").is_empty());
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
