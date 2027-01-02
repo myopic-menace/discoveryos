@@ -2002,9 +2002,8 @@ impl App {
             quiet::lines(shown.into_iter().map(|a| self.app_line(a)).collect())
         };
 
-        // What's picked so far, and setup codes.
+        // What's picked so far (the count is beside Continue), and setup codes.
         let picked = self.picked();
-        let words = format!("{} app{} picked", picked.len(), if picked.len() == 1 { "" } else { "s" });
         let when = if picked.iter().any(|a| !self.have.contains(&a.id) && self.on_drive(a)) {
             "Leave the USB drive plugged in"
         } else if self.apps_only || picked.is_empty() {
@@ -2012,7 +2011,7 @@ impl App {
         } else {
             "They download after you restart"
         };
-        let mut rows = vec![self.press(words, when, MUTED, vec![quiet::plus(self.show_picks)], Msg::TogglePicks)];
+        let mut rows = vec![self.press("Your picks", when, MUTED, vec![quiet::plus(self.show_picks)], Msg::TogglePicks)];
         if self.show_picks {
             let mut chips = Row::new().spacing(6);
             for a in self.catalog.apps().filter(|a| a.fixed) {
