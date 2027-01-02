@@ -64,13 +64,22 @@ pub(crate) fn begin(home: &Path, p: &mut Project) -> Result<(), String> {
     put(home, p, g.files("look"))
 }
 
+fn picked(g: &Guides, kind: Kind, words: &str) -> Vec<guides::Topic> {
+    let mut l = g.pick(words, EXAMPLES);
+    // From before `form` had lines to add and boxes that come and go: 40 lines
+    // by hand for what is one line now. It was also picked for any list with
+    // "items", and a small model then drew every form itself.
+    l.retain(|t| !(kind.web() && t.name == "many-rows"));
+    l
+}
+
 /// The examples for a piece, for the question that asks for it, and their
 /// ready files put into the app.
 pub(crate) fn examples(home: &Path, p: &mut Project, i: usize) -> Result<String, String> {
     let Some(g) = p.guided.then(|| of(home, p.kind)).flatten() else { return Ok(String::new()) };
     let it = &p.pieces[i];
     let words = format!("{}\n{}", it.title, it.does.join("\n"));
-    let topics = g.pick(&words, EXAMPLES);
+    let topics = picked(&g, p.kind, &words);
     let mut s = String::new();
     for t in &topics {
         put(home, p, g.files(&t.name))?;
@@ -128,6 +137,17 @@ pub(crate) fn lay(home: &Path, p: &Project, f: &Files, to: &Path) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packing list: "items" in every sentence, and nothing with lines
+    /// to add in it.
+    #[test]
+    fn a_plain_list_gets_no_form_by_hand() {
+        let web = Guides::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/forge/web"));
+        let piece = "Core List\nOpens with the main list of items.\nShows items sorted by newest first.\nButton 'Add' opens a form to add a new item.\nButton 'Delete' removes an item.";
+        assert!(web.pick(piece, EXAMPLES).iter().any(|t| t.name == "many-rows"), "then the filter can go");
+        let left = picked(&web, Kind::Desktop, piece);
+        assert!(!left.iter().any(|t| t.name == "many-rows"), "{:?}", left.iter().map(|t| &t.name).collect::<Vec<_>>());
+    }
 
     #[test]
     fn ready_files_are_whole_after_a_power_cut() {

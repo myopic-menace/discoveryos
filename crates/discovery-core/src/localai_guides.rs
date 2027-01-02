@@ -88,7 +88,7 @@ pub fn ready(home: &Path, guide: Guide) -> Option<Guides> {
 }
 
 impl Guides {
-    fn open(root: &Path) -> Guides {
+    pub(crate) fn open(root: &Path) -> Guides {
         let mut topics: Vec<(Topic, HashMap<String, f32>)> = fs::read_dir(root.join("topics"))
             .into_iter()
             .flatten()
