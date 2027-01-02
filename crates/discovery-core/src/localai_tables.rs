@@ -788,11 +788,36 @@ pub fn tool(ctx: &Ctx, v: &Value) -> Outcome {
     }
 }
 
+/// A new column of "SUM(Hours)": a formula works on one row, so what is meant
+/// is the sum of each group, or a total at the bottom (then true). A small
+/// model asked for it five times over and then wrote a wrong table itself.
+fn sum_meant(v: &Value) -> (Value, bool) {
+    let f = v["new_column"]["formula"].as_str().unwrap_or("").trim().trim_start_matches('=');
+    let of = f.split_once('(').filter(|(w, r)| matches!(w.trim().to_lowercase().as_str(), "sum" | "total") && r.ends_with(')') && !r.contains(['(', ',', '+', '*', '/', ':'])).map(|(_, r)| r.trim_end_matches(')').trim().trim_matches(['"', '\'', '[', ']']).to_string());
+    let Some(of) = of.filter(|x| !x.is_empty()) else { return (v.clone(), false) };
+    let (mut v, new) = (v.clone(), v["new_column"]["name"].as_str().unwrap_or("").to_string());
+    let groups = v["one_row_for_each"].as_str().is_some_and(|x| !x.trim().is_empty());
+    if let Some(o) = v.as_object_mut() {
+        o.remove("new_column");
+        if groups && o.get("add_up").is_none_or(|a| list(a).is_empty()) {
+            o.insert("add_up".into(), json!([of]));
+        }
+        if let Some(c) = o.get("columns").map(list).filter(|c| !c.is_empty()) {
+            let mut left: Vec<Value> = c.into_iter().filter(|c| !c.as_str().is_some_and(|c| c.trim().eq_ignore_ascii_case(&new))).collect();
+            if !left.iter().any(|c| c.as_str().is_some_and(|c| c.trim().eq_ignore_ascii_case(&of))) {
+                left.push(json!(of));
+            }
+            o.insert("columns".into(), json!(left));
+        }
+    }
+    (v, !groups)
+}
+
 /// "And the grand total at the bottom": a row under the others.
 fn total_asked(ask: &str) -> bool {
     let q = ask.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
-    has(&["total row", "row with the total", "row for the total", "grand total"]) || has(&["total", "sum", "add up", "added up"]) && has(&["at the bottom", "at the end", "underneath", "last row", "in the bottom"])
+    has(&["total row", "row with the total", "row for the total", "grand total"]) || has(&["total", "sum", "add up", "added up"]) && has(&["at the bottom", "at the end", "underneath", "last row", "in the bottom"]) || !q.contains("column") && has(&["and a total", "with a total", "plus a total", "and the total", "with the total", "and totals"]) && !q.trim_end().ends_with("total?")
 }
 
 /// The sums under the columns where a sum says something: not under what one
@@ -848,7 +873,8 @@ fn asked_only(v: &Value, asked: &str) -> Value {
 
 fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let asked: Vec<&str> = ctx.chat.msgs.iter().rev().filter(|m| m.user).take(3).map(|m| m.text.as_str()).collect();
-    let v = &asked_only(v, &asked.join(" "));
+    let (v, sum_wanted) = sum_meant(&asked_only(v, &asked.join(" ")));
+    let v = &v;
     let mut names: Vec<String> = list(&v["files"]).iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
     if names.is_empty() {
         names.push(v["file"].as_str().unwrap_or("").to_string());
@@ -878,7 +904,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
         r => r?,
     };
     let (mut parts, mut did) = (parts, did);
-    if asked.first().is_some_and(|a| total_asked(a)) {
+    if sum_wanted || asked.first().is_some_and(|a| total_asked(a)) {
         let new = v["new_column"]["name"].as_str().unwrap_or("").trim().to_string();
         if parts.iter_mut().map(|p| add_total(&mut p.1, &new)).filter(|x| *x).count() > 0 {
             did = format!("{did}{}a total row at the bottom", if did.is_empty() { "" } else { "; " });
@@ -942,6 +968,16 @@ mod tests {
     }
 
     #[test]
+    fn a_sum_as_a_new_column_is_the_sum_of_each_group() {
+        let (v, total) = sum_meant(&json!({"columns": ["Team", "Total Hours"], "one_row_for_each": "Team", "new_column": {"name": "Total Hours", "formula": "SUM(Hours)"}}));
+        assert!(!total);
+        assert_eq!(go("Date,Team,Hours\n1,North,6\n1,South,4\n2,North,7.5\n", v).unwrap(), "Team,Hours\nNorth,13.5\nSouth,4\n");
+        assert!(sum_meant(&json!({"new_column": {"name": "Total", "formula": "=sum(Amount)"}})).1);
+        let same = json!({"new_column": {"name": "Total", "formula": "Quantity * Price"}});
+        assert_eq!(sum_meant(&same), (same.clone(), false));
+    }
+
+    #[test]
     fn a_total_at_the_bottom() {
         let t = || read("Item,Quantity,Price each,Total\nPens,24,1.15,27.60\nStapler,1,14.5,14.50\n", "").unwrap();
         let mut a = t();
@@ -952,6 +988,8 @@ mod tests {
         assert!(!add_total(&mut read("Name,Year\nAna,1990\n", "").unwrap(), ""));
         assert!(total_asked("Add a column with the total for each line, and the grand total at the bottom."));
         assert!(!total_asked("What is the total for each town?"));
+        assert!(total_asked("How many hours did each team work? Put it in a spreadsheet with one row per team and a total."));
+        assert!(!total_asked("Add a column with the total for each line"));
     }
 
     #[test]
