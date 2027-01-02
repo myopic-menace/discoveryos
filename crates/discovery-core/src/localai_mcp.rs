@@ -128,6 +128,8 @@ pub fn forget(home: &Path, slug: &str) {
 pub fn call(target: &str, token: &str, tool: &str, args: &Value, stop: &AtomicBool) -> Value {
     match session(target, token, &[("tools/call", json!({ "name": tool, "arguments": args }))], stop) {
         Ok(mut r) => result_of(&r.pop().unwrap_or(Value::Null)),
+        // Asked, and no answer: a second try could do it twice.
+        Err(e) if e.starts_with("It didn't answer") || e.starts_with("It stopped") => json!({ "error": format!("{e} It may have done it all the same: look first, or tell the person, before doing it again.") }),
         Err(e) => json!({ "error": e }),
     }
 }
@@ -296,7 +298,7 @@ fn post(url: &str, token: &str, session: &str, body: &Value, stop: &AtomicBool) 
         return Err(e.to_string());
     }
     let mut ch = Command::new("curl")
-        .args(["-sS", "--max-time", &CALL_SECS.to_string(), "--proto", "=http,https", "-X", "POST", "-H", "@-", "-D"])
+        .args(["-sS", "--connect-timeout", "20", "--max-time", &CALL_SECS.to_string(), "--proto", "=http,https", "-X", "POST", "-H", "@-", "-D"])
         .arg(&head)
         .args(["--data-binary", &format!("@{}", ask.display()), "-w", "\n%{http_code}", url])
         .stdin(Stdio::piped())
@@ -312,6 +314,10 @@ fn post(url: &str, token: &str, session: &str, body: &Value, stop: &AtomicBool) 
     let _ = std::fs::remove_dir_all(&dir);
     let o = o?;
     if !o.status.success() {
+        // Reached, and then silent or cut off.
+        if matches!(o.status.code(), Some(28 | 52 | 56)) {
+            return Err("It didn't answer in time.".into());
+        }
         return Err("It couldn't be reached. Check the address and the internet connection.".into());
     }
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -382,6 +388,36 @@ mod tests {
         let r = json!({ "content": [{ "type": "text", "text": "12:00 in Tokyo" }, { "type": "image", "data": "..." }] });
         assert_eq!(result_of(&r)["result"], "12:00 in Tokyo\n(a picture, not shown)");
         assert_eq!(result_of(&json!({ "content": [{ "type": "text", "text": "no such zone" }], "isError": true }))["error"], "no such zone");
+    }
+
+    #[test]
+    fn a_call_without_an_answer_is_not_called_unreached() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(s);
+                let (mut head, mut long) = (String::new(), 0);
+                while r.read_line(&mut head).unwrap_or(0) > 2 {
+                    let h = head.to_lowercase();
+                    long = h.strip_prefix("content-length:").and_then(|n| n.trim().parse().ok()).unwrap_or(long);
+                    head.clear();
+                }
+                let mut body = vec![0; long];
+                let _ = std::io::Read::read_exact(&mut r, &mut body);
+                let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+                // It does the job, and the connection ends before the answer.
+                if v["method"] == "tools/call" {
+                    continue;
+                }
+                let a = json!({ "jsonrpc": "2.0", "id": v["id"], "result": {} }).to_string();
+                let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len());
+            }
+        });
+        let e = call(&url, "", "book", &json!({}), &AtomicBool::new(false));
+        assert!(e["error"].as_str().unwrap().contains("may have done it"), "{e}");
+        let e = call("http://127.0.0.1:1/mcp", "", "book", &json!({}), &AtomicBool::new(false));
+        assert!(e["error"].as_str().unwrap().contains("couldn't be reached"), "{e}");
     }
 
     /// A stand-in server program: says hello, lists one tool, answers a call.

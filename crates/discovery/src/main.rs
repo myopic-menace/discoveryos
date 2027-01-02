@@ -1254,7 +1254,11 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             }
             // Quietly: flatpak's own lines are IDs, and as root it adds a note about
             // XDG_DATA_DIRS that does not apply to the desktop.
-            let _ = util::run(&["env", "XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", "flatpak", "update", "--system", "--noninteractive"]);
+            let o = util::run(&["env", "XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", "flatpak", "update", "--system", "--noninteractive"]);
+            if !matches!(&o, Ok(o) if o.code == 0) {
+                util::log(&format!("apps were not all updated: {}", o.map(|o| o.err.trim().to_string()).unwrap_or_else(|e| e.to_string())));
+                println!("Not every app could be updated. The rest is tried again with the next update.");
+            }
         }
     }
     progress::finish(true);
@@ -3558,6 +3562,10 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     window::doing(&format!("copying \u{201c}{name}\u{201d}"));
     let into = format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), dest.file_name().and_then(|n| n.to_str()).ok_or("odd file name")?);
     let r = util::run_ok(&["cp", "-a", "--reflink=auto", "--no-target-directory", "--", util::path_str(src), &into]);
+    if r.is_err() {
+        // Half a copy (a full drive) would pass for the whole one later.
+        let _ = util::run(&["rm", "-rf", "--one-file-system", "--", &into]);
+    }
     drop(dir);
     r?;
     println!("Restored as {}", dest.display());
