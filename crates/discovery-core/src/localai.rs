@@ -5445,7 +5445,10 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if told_all && !chat.msgs.iter().any(|m| !m.attachments.is_empty()) {
         return Some(NotDone::File);
     }
-    if (wants_file || promised) && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+    // "I'll edit the file now to add the column. Would you like me to
+    // proceed?" They asked for it already. "A or B?" is a question.
+    let only_an_ok = asks_back && !last.contains(" or ") && ["go ahead", "proceed", "me to do that", "me to do this", "me to do it", "should i do", "shall i do", "these changes", "this change", "the changes", "the change", "me to update", "me to change", "me to save", "me to add", "me to create", "me to make"].iter().any(|w| last.contains(w));
+    if (wants_file || promised) && !acted && (!asks_back || only_an_ok && !planned) && !has(&["can't", "couldn't", "cannot", "unable"]) {
         return Some(NotDone::File);
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
@@ -5456,6 +5459,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // "What should I change?" and "tell me what it says" want words, no change:
     // the answer's "the fee was added" is about what the file says.
     let wants_words = ws.first().is_some_and(|w| ["what", "which", "how", "why", "who", "when", "where", "is", "are", "was", "were", "does", "do", "did", "should"].contains(w)) || q_has(&["tell", "explain", "summarize", "summary", "translate"]) || ["simpler", "plain words", "other words", "own words"].iter().any(|w| q.contains(w));
+    if just_now && only_an_ok && !acted && !planned && !wants_words && !q.trim_end().ends_with('?') && tools::asks_for_change(&q) && !has(&["can't", "couldn't", "cannot", "unable"]) && ["i'll ", "i will ", "i need to ", "let me ", "i can "].iter().any(|w| t.contains(w)) {
+        return Some(NotDone::Change);
+    }
     let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed", "done", "gone", "moved", "renamed", "shortened", "rewritten"].contains(&w) || start.contains("there's now ") || start.contains("now has ") || start.contains("taken out"))
         // "The slide about what didn't go well is gone" says no such thing.
         && !has(&["can't", "couldn't", "wasn't", "won't", "haven't", "isn't possible", "don't have", "don't see", "didn't change", "didn't find", "cannot", "could not", "not able", "not changed", "not possible", "not find", "unable"]);
@@ -8529,6 +8535,14 @@ mod tests {
         assert!(change_it_now(&bills, true).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail, true).is_none());
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        // Asked for, and asked back for an OK to do it.
+        let share = ask("Add a column that says how many percent of everything each one is.", &["spending.csv"]);
+        let ok = "The total is 2000: Rent 60%, Food 20%.\n\nI'll edit the file now to add this new column. Would you like me to proceed?";
+        assert_eq!(not_done(ok, &share, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done(ok, &share, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("I can add it as 60% or as 0.6. Would you like me to do it as percent or as a number?", &share, &[], false), None);
+        assert_eq!(not_done("Which column do you mean?", &share, &[], false), None);
+        assert_eq!(not_done("I'll create the spreadsheet with the four bills. Shall I go ahead?", &ask("Make me a spreadsheet of my bills: rent 900, phone 45.", &[]), &[], false), Some(NotDone::File));
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Done \u{2014} added Internet at 45. New total is $1,496.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("I haven't added it: which month is it for?", &bills, &[], false), None);
