@@ -39,6 +39,8 @@
       if (!l.length) l = behind(w, false);
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
+    // The wrong three dots were opened: closed again, and looked for on the screen.
+    if (l.length <= (n || 0) && top().matches('.near')) { top().close(); return find(what, n); }
     if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
     return l[n || 0];
   };
@@ -70,13 +72,15 @@
   const picked = w => { if (/^[#.\[]|^[a-z]+[.#\[:]\S/i.test(w)) try { return [...D.querySelectorAll(w)].filter(shown); } catch { /* words, then */ } return []; };
   // A button that is only a sign is on the screen by its whole name.
   const sign = w => [...top().querySelectorAll('button[aria-label]')].find(e => shown(e) && e.getAttribute('aria-label').trim().toLowerCase() === w);
+  // What a test itself put in is drawn before it looks; what a press changed is the app's own work.
+  let pressed = 0; const fresh = () => { const k = window.KEPT; if (k && k.saves > pressed && k.drawn < k.saves && top() === D.body && D.getElementById('screen') && !D.querySelector('#screen :is(input:not([type=checkbox]),select,textarea)')) redraw(); };
   const T = {
-    async tap(what, n) { const e = await soon(() => find(what, n)); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
+    async tap(what, n) { fresh(); const e = await soon(() => find(what, n)); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); pressed = window.KEPT?.saves || 0; },
     async fill(what, value) { const e = await soon(() => field(what)); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { const w = String(text).toLowerCase(), t = D.body.innerText.toLowerCase(), one = s => s.replace(/\s+/g, ' ').trim(); return t.includes(w) || one(t).includes(one(w)) || picked(String(text)).length > 0 || !!sign(w) || filled().some(v => v.toLowerCase().includes(w)); },
-    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says()) + folded()); },
+    async see(text) { fresh(); for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says()) + folded()); },
     // "Water" is gone when only "Watered today" is left, and "Fern deleted" says so for a moment.
-    async gone(text) { const w = String(text).toLowerCase(), left = () => { const e = picked(String(text))[0] || sign(w); if (e) return words(e) || e.tagName; const said = (D.getElementById('toast')?.innerText || '').split('\n'); return [...D.body.innerText.split('\n').filter(l => l.trim() && !said.includes(l)), ...filled()].find(l => has(l.toLowerCase(), w)); }; let l; for (let i = 0; i < 15; i++) { if (!(l = left())) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there, in ' + quote(l.trim().slice(0, 80)) + '.'); },
+    async gone(text) { fresh(); const w = String(text).toLowerCase(), left = () => { const e = picked(String(text))[0] || sign(w); if (e) return words(e) || e.tagName; const said = (D.getElementById('toast')?.innerText || '').split('\n'); return [...D.body.innerText.split('\n').filter(l => l.trim() && !said.includes(l)), ...filled()].find(l => has(l.toLowerCase(), w)); }; let l; for (let i = 0; i < 15; i++) { if (!(l = left())) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there, in ' + quote(l.trim().slice(0, 80)) + '.'); },
 // In what order things stand, as it is read.
     async before(a, b) { const at = w => says(1e6).toLowerCase().indexOf(String(w).toLowerCase()); await T.see(a); await T.see(b); for (let i = 0; i < 15; i++) { if (at(a) < at(b)) return; await wait(60); } throw new Error(quote(a) + ' should come before ' + quote(b) + '. The screen says: ' + quote(says())); },
     check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },

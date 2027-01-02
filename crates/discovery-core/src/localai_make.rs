@@ -14,6 +14,7 @@ use crate::localai_doc as doc;
 use crate::localai_page as page;
 use crate::localai_poster as poster;
 use crate::localai_slides as slides;
+use crate::localai_sums as sums;
 use crate::localai_tools::{safe_name, unique, Ctx};
 use crate::util;
 use std::fs;
@@ -60,9 +61,9 @@ pub fn asked_for(text: &str) -> Option<Kind> {
         Some(Kind::Infographic)
     } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
         Some(Kind::Slides)
-    } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard"]) {
+    } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard", "converter"]) || has(&[" a page to ", " a page that ", " a page where ", " a page for ", " a page with ", " a small page", " a little page", " a simple page"]) && !has(&[" write", " document", " pdf", " word "]) {
         Some(Kind::Page)
-    } else if has(&["word document", "word doc", "word letter", "word file", "docx", " a document", "a letter", " letter to ", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
+    } else if has(&["word document", "word doc", "word letter", "word file", "docx", " a document", "page document", "short document", "page letter", "page report", "page guide", "page summary", "page handout", " a handout", "a letter", " letter to ", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
         Some(Kind::Document)
     } else {
         None
@@ -289,7 +290,10 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Document => "a document",
         Kind::Android => "an Android app",
     };
-    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {}", page::CALM) } else { String::new() };
+    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
+    // Only this: with the way to write a whole page after it, a small model
+    // mixed the two.
+    let (how, calm) = if k == Kind::Page && asked_for(&last.text).is_some() && chat.msgs.iter().all(|m| m.files.is_empty()) && sums::asked_for(&last.text) { (sums::HOW.trim_end(), String::new()) } else { (how, calm) };
     Some(format!("\n\nIf this asks for {what}: {how}{calm} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
 
@@ -1679,7 +1683,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "html" | "htm" => {
-            let mut html = full_page(&stem, content);
+            let mut html = sums::page(content).unwrap_or_else(|| full_page(&stem, content));
             if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
@@ -1850,6 +1854,17 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_works_something_out_gets_one_to_follow() {
+        let ask = |t: &str| {
+            let mut c = Chat::new("", "m", 1);
+            c.msgs.push(localai::Msg { user: true, text: t.into(), ..Default::default() });
+            guide(&c).unwrap_or_default().contains("Fuel cost")
+        };
+        assert!(ask("Make me a page to work out how much paint I need for a room."));
+        assert!(!ask("Make me a web page about my bakery.") && !ask("Write me a one page document on how much sleep a cat needs."));
+    }
+
+    #[test]
     fn what_stays_wrong_is_said_plainly() {
         let say = |p: &str| still_wrong("a.html", &[p.to_string()]);
         assert_eq!(say("On a phone the page is wider than the screen, so it scrolls sideways (div sticks out). Make it fit 390 pixels.").unwrap(), "a.html isn't right yet: On a phone the page is wider than the screen, so it scrolls sideways.");
@@ -1913,6 +1928,10 @@ mod tests {
         assert_eq!(asked_for("Write a cover letter as a PDF"), Some(Kind::Document));
         assert_eq!(asked_for("Update my HTML presentation"), Some(Kind::Page));
         assert_eq!(asked_for("Make an Android app that times my tea"), Some(Kind::Android));
+        // Went without any guidance: nothing in them was on the lists.
+        assert_eq!(asked_for("Make me a page to work out how much paint I need for a room, with windows and doors."), Some(Kind::Page));
+        assert_eq!(asked_for("Write me a one page document on looking after a cast iron pan."), Some(Kind::Document));
+        assert_eq!(asked_for("Write a page that explains our plan"), None);
         assert_eq!(asked_for("What's the capital of Peru?"), None);
     }
 

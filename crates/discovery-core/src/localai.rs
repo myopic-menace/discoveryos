@@ -4748,7 +4748,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             continue;
         }
-        let mut look = None;
+        let (mut look, mut wrong) = (None, false);
         for c in &calls {
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
             let args = read_args(&c["function"]["arguments"]);
@@ -4769,6 +4769,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             made_file |= by_an_app(&name, &result);
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
+                wrong = result["problems"].as_array().is_some_and(|l| !l.is_empty());
             }
             msgs.push(json!({ "role": "tool", "tool_name": name, "content": result.to_string() }));
         }
@@ -4779,7 +4780,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         // A model that sees looks at what it made, once, as a person would.
         if let Some(png) = look.filter(|_| m.vision).and_then(|p| fs::read(p).ok()) {
-            msgs.push(json!({ "role": "user", "content": LOOK, "images": [base64(&png)] }));
+            msgs.push(json!({ "role": "user", "content": if wrong { format!("{LOOK}{FIRST}") } else { LOOK.into() }, "images": [base64(&png)] }));
         }
         if !aside && !text.is_empty() {
             emit(Event::Text("\n\n".into()));
@@ -4927,6 +4928,10 @@ fn admits(text: &str) -> bool {
 
 /// Goes with the picture of a page the model just made.
 const LOOK: &str = "(This is how the file looks now, for you to check; the person hasn't written anything new.) If something is cut off, overlapping, crowded, uneven or hard to read, put it right with edit_file. If it looks good, answer the person in a sentence or two without mentioning this check.";
+
+/// And when the check found something too: with the picture last, a small model
+/// saw a page that looked fine and forgot the list above it.
+const FIRST: &str = " First put right every one of the \u{201c}problems\u{201d} that came with the file, whatever the picture looks like: with edit_file, or save_file again under the same name if much of it changes.";
 
 /// The picture that came with a made file, out of what the model reads.
 fn take_look(result: &mut Value) -> Option<PathBuf> {
