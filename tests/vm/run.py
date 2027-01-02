@@ -2424,6 +2424,8 @@ def main():
     import stress  # it uses this file
     import first_day
     SCENARIOS.update(stress.SCENARIOS)
+    import week  # so does this one
+    SCENARIOS.update(week.SCENARIOS)
     SCENARIOS.update(first_day.SCENARIOS)
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
