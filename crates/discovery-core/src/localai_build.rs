@@ -1505,6 +1505,36 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
     (!out.is_empty()).then_some((v, out))
 }
 
+/// A piece that only says that there is none to make: a model fills in the
+/// list though it found nothing.
+fn nothing_wrong(x: &Piece) -> bool {
+    let t = x.title.to_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| t.contains(w));
+    let none = ["no ", "none", "nothing", "n/a"].iter().any(|w| t.starts_with(w)) && (t.len() < 8 || has(&["found", "missing", "broken", "needed", "wrong", "issue", "problem", "piece", "to fix", "to do", "required"]));
+    let all = (t.starts_with("all ") || t.starts_with("everything ")) && has(&["work", "done", "complete", "fine", "in place"]);
+    let fine = |d: &String| ["this works.", "both work.", "works correctly.", "this is correct.", "no change needed."].iter().any(|w| d.trim().to_lowercase().ends_with(w));
+    none || all || !x.does.is_empty() && x.does.iter().all(fine)
+}
+
+/// What tests first expected, and what they were made to expect instead: the
+/// quick way out for a model whose app counts wrong.
+fn bent(first: &str, last: &str) -> Vec<String> {
+    let checks = |t: &str| t.split([';', '\n']).map(str::trim).filter(|l| l.contains("t.same(") || l.contains("t.see(")).map(|l| l.trim_start_matches("await ").to_string()).collect::<Vec<_>>();
+    let (a, mut b) = (checks(first), checks(last));
+    let gone: Vec<&String> = a.iter().filter(|x| !b.contains(x)).collect();
+    b.retain(|x| !a.contains(x));
+    let mut out = Vec::new();
+    for g in gone {
+        // The same thing looked at, with another number in it.
+        let bare = |x: &str| x.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+        if let Some(i) = b.iter().position(|x| bare(x) == bare(g)) {
+            out.push(format!("`{}` became `{}`", clean(g, 160), clean(&b.remove(i), 160)));
+        }
+    }
+    out.truncate(4);
+    out
+}
+
 /// A question as the person reads it: one that ran into its limit in the
 /// middle of its likely answers keeps the whole ones.
 fn question(s: &str, ask: &str) -> String {
@@ -1558,6 +1588,8 @@ struct Work<'a> {
     emit: &'a mut dyn FnMut(Event),
     /// Pictures of the app the model has looked at.
     seen: Vec<Vec<u8>>,
+    /// What tests first expected and were then made to expect instead.
+    bent: Vec<String>,
     /// What it was last said to be at.
     said: String,
 }
@@ -1683,8 +1715,9 @@ impl Work<'_> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
         let room = room_of(&self.model) * 45 / 100;
+        let bent = if self.bent.is_empty() { String::new() } else { format!("\nWhile it was made, these tests were changed to fit what the app did:\n{}Work each out by hand from what was asked for. Where the first was right, the app is wrong: that is one of the pieces.", self.bent.iter().map(|x| format!("- {x}\n")).collect::<String>()) };
         let own = if p.kind.web() { " (What `leaving` was given runs before every redraw.)" } else { "" };
-        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). First of each, \"a_person\": what somebody does in the app, step by step, and what they then see or lose. What nobody would notice isn't one: how tidy the code is, a listener too many, two places that do the same, an old value nothing reads any more.{own} No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). First of each, \"a_person\": what somebody does in the app, step by step, and what they then see or lose. What nobody would notice isn't one: how tidy the code is, a listener too many, two places that do the same, an old value nothing reads any more.{own} No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}{bent}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
@@ -1699,7 +1732,7 @@ impl Work<'_> {
         shape["properties"] = json!({ "asked": asked, "pieces": pieces });
         shape["required"] = json!(["asked", "pieces"]);
         let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], false, Some(&shape), "Checking that nothing you asked for is missing")?;
-        Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default())
+        Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default().into_iter().filter(|x| !nothing_wrong(x)).collect())
     }
 
     /// What a picky person would say about how it looks. Only for a model
@@ -1759,6 +1792,7 @@ impl Work<'_> {
             let mut polished = false;
             let mut looked = 0;
             let mut stuck = false;
+            let mut first_tests: Option<String> = None;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
@@ -1810,6 +1844,9 @@ impl Work<'_> {
                     if !now.contains_key(&own) {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
                     }
+                    if first_tests.is_none() {
+                        first_tests = now.get(&own).cloned();
+                    }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
                     let mut t = self.tried(p, &now)?.without(&known);
                     if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
@@ -1835,6 +1872,9 @@ impl Work<'_> {
                         if t.looks.is_empty() || polished {
                             if !t.aside.is_empty() {
                                 self.note(format!("{}, which taps at random, tripped over something in {} that was there before this change", t.aside.join(" and "), p.name));
+                            }
+                            if let (Some(a), Some(b)) = (&first_tests, now.get(&own)) {
+                                self.bent.extend(bent(a, b).into_iter().map(|x| format!("{}: {x}", it.title)));
                             }
                             return Ok((State::Done, String::new(), Some(now)));
                         }
@@ -2427,7 +2467,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     if !outside && !what.is_empty() && own.len() > 1 && !ask.contains(&what) {
         ask.push_str(&format!("\n\n(In short: {})", what.chars().take(2000).collect::<String>()));
     }
-    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new(), said: String::new() };
+    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new(), bent: Vec::new(), said: String::new() };
     let done = |p: &mut Project, r: Result<(), String>, change: u32, w: &mut Work| -> Outcome {
         if let Err(e) = r {
             return Outcome { result: json!({ "error": e, "note": "What was done so far is kept. The person can say carry on building." }), words: "The build ended early".into(), file: None };

@@ -326,7 +326,7 @@ fn a_real_model_builds_it() {
             eprintln!("[{:>5}s] {}", t.elapsed().as_secs(), n.words);
         }
     };
-    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
+    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new(), bent: Vec::new(), said: String::new() };
     for ask in asks.split('|').map(str::trim) {
         let there = projects(&home).pop();
         let mut p = match there {
@@ -415,7 +415,7 @@ fn a_real_app_is_changed() {
         crate::localai_code::give_key(&home, &app, Path::new(file), word).unwrap();
     }
     let mut emit = |_: Event| {};
-    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
+    let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), bent: Vec::new(), said: String::new() };
     let t = std::time::Instant::now();
     w.before_own(&mut p, &Files::new()).unwrap();
     eprintln!("[{:?}] web {} opens {} failing {:?}\n{}", t.elapsed(), p.web, p.opens, p.failing, p.summary);
@@ -435,6 +435,26 @@ fn a_real_app_is_changed() {
     keep(&home, &mut p, Some(&Files::new())).unwrap();
     hand_over(&home, &mut p).unwrap();
     eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
+}
+
+#[test]
+fn a_last_look_that_finds_nothing_adds_nothing() {
+    let p = |t: &str, d: &[&str]| Piece { title: t.into(), does: d.iter().map(|x| x.to_string()).collect(), ..Default::default() };
+    for t in ["No broken pieces found", "Nothing missing", "None", "All pieces work", "Everything is in place", "No changes needed"] {
+        assert!(nothing_wrong(&p(t, &["x"])), "{t}");
+    }
+    assert!(nothing_wrong(&p("Change in history", &["It calls editBook. This works.", "Both work."])));
+    for t in ["No book twice in the list", "Nothing is lost when two books share a title", "All books on one page", "Show days late"] {
+        assert!(!nothing_wrong(&p(t, &["The list shows each book once."])), "{t}");
+    }
+}
+
+#[test]
+fn a_test_bent_to_fit_the_app_is_remembered() {
+    let first = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 14);\nawait t.see('Dune');";
+    let last = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 19);\nawait t.see('Dune'); await t.see('Emma');";
+    assert_eq!(bent(first, last), ["`t.same(daysBetween(b.borrowed, b.due), 14)` became `t.same(daysBetween(b.borrowed, b.due), 19)`"]);
+    assert!(bent(first, first).is_empty());
 }
 
 /// With DISCOVERY_PAGE_BROWSER. First: a page that is only opened from another
@@ -1020,7 +1040,7 @@ fn long_work_says_that_it_goes_on() {
     let stop = AtomicBool::new(false);
     let mut said = Vec::new();
     let mut emit = |e: Event| if let Event::Status(s) = e { said.push(s) };
-    let mut w = Work { home: Path::new("/nowhere"), model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), said: String::new() };
+    let mut w = Work { home: Path::new("/nowhere"), model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new(), bent: Vec::new(), said: String::new() };
     w.say("Trying it out\u{2026}");
     let r = w.beat(|_, _| {
         std::thread::sleep(BEAT * 5 / 2);
