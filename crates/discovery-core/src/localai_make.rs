@@ -159,6 +159,16 @@ fn a_new_column_gets_its_heading() {
 }
 
 #[test]
+fn headings_within_bars_are_parts() {
+    let t = "style: warm\n\n# Garden 2026\n58 members\n\n---\n\n# Money\nIn and out\n\n## Income\n- Fees: $2,320\n\n### Total income: $3,465\n\n## Expenses\n- Water: $612\n\n---\n\n# Plans\n## For 2027\n- A rain barrel\n";
+    assert_eq!(slides::read(t).slides.len(), 5);
+    let u = parts_within(t).unwrap();
+    assert!(slides::read(&u).slides.len() == 3 && u.contains("### Income\n- Fees: $2,320\n\n- **Total income: $3,465**\n\n### Expenses") && u.contains("# Plans\n## For 2027"), "{u}");
+    assert!(one_slide_less(t)[0] == u && parts_within(&u).is_none());
+    assert!(parts_within("# A\nx\n\n## B\ny\n\n## C\nz\n").is_none());
+}
+
+#[test]
 fn a_sheet_has_one_total() {
     let t = "Item,Cost\nRent,1250\nPower,96\nTotal,1346\n";
     assert_eq!(at_the_end(t, "Gym,35\nTotal,1886", true), "Item,Cost\nRent,1250\nPower,96\nGym,35\nTotal,1346\n");
@@ -1560,6 +1570,36 @@ fn slide_places(text: &str) -> Vec<(usize, usize, String)> {
     all
 }
 
+/// A deck with bars between its slides, and headings within them: "##" there
+/// is a part of its slide, where it otherwise begins one of its own. Six
+/// slides counted as nine were sent back three times over.
+fn parts_within(text: &str) -> Option<String> {
+    let mut slides: Vec<Vec<&str>> = vec![vec![]];
+    let mut fence = false;
+    for l in text.lines() {
+        fence ^= l.trim_start().starts_with("```");
+        if !fence && l.trim().len() > 2 && l.trim().bytes().all(|b| b == b'-') { slides.push(vec![]) } else { slides.last_mut()?.push(l) }
+    }
+    if slides.len() < 3 {
+        return None;
+    }
+    let mut any = false;
+    let out: Vec<String> = slides.iter().map(|s| {
+        let of = |w: &str| s.iter().filter(|l| l.trim_start().starts_with(w)).count();
+        let under = |i: usize| s[..i].iter().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with("# "));
+        let parts: Vec<usize> = (0..s.len()).filter(|i| s[*i].trim_start().starts_with("## ") && !under(*i)).collect();
+        if of("# ") != 1 || of("```") > 0 || parts.is_empty() || parts.len() > 4 {
+            return s.join("\n");
+        }
+        any = true;
+        s.iter().enumerate().map(|(i, l)| {
+            let t = l.trim_start();
+            if parts.contains(&i) { format!("#{t}") } else if let Some(r) = t.strip_prefix("### ") { format!("- **{}**", r.trim().trim_matches('*')) } else { l.to_string() }
+        }).collect::<Vec<_>>().join("\n")
+    }).collect();
+    any.then(|| out.iter().map(|s| s.trim_matches('\n')).collect::<Vec<_>>().join("\n\n---\n\n") + "\n")
+}
+
 /// The deck with one slide less, the best ways first: without a last "Any
 /// questions?", else with two short slides beside each other on one.
 fn one_slide_less(text: &str) -> Vec<String> {
@@ -1572,7 +1612,7 @@ fn one_slide_less(text: &str) -> Vec<String> {
         let rest = parts[1..].iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join("\n\n---\n\n");
         format!("{}{}{rest}\n", parts[0], if parts[0].is_empty() || rest.is_empty() { "" } else if style { "\n\n" } else { "\n\n---\n\n" })
     };
-    let mut out = Vec::new();
+    let mut out: Vec<String> = parts_within(text).into_iter().collect();
     if let Some((a, b, name)) = all.last().filter(|_| all.len() > 2) {
         let n = name.to_lowercase();
         if ["question", "thank", "the end", "q&a"].iter().any(|w| n.contains(w)) && text[*a..*b].len() < name.len() + 120 {
