@@ -530,6 +530,7 @@ pub fn save_unsent(home: &Path, all: &AllUnsent) -> Result<()> {
 pub fn forget_waiting(home: &Path, id: &str) {
     crate::localai_actions::drop_plan(home, id);
     crate::localai_fix::forget(home, id);
+    crate::localai_undo::forget(home, id);
     crate::localai_computer::forget(home, id);
 }
 
@@ -2741,7 +2742,24 @@ const JOB_NUDGE: &str = "(From the app, not the person.) Nothing has happened on
 
 /// Tools that do a job for the person's apps, or set it up for their OK.
 fn does_the_job(tool: &str) -> bool {
-    matches!(tool, "use_computer" | "run_command" | "propose_plan")
+    matches!(tool, "use_computer" | "run_command" | "propose_plan" | crate::localai_direct::TOOL | crate::localai_undo::TOOL)
+}
+
+/// "Undo that", and "open Firefox and turn on dark mode": done by the app
+/// itself, whichever model the chat has. None: a model answers as ever.
+fn done_at_once(req: &Request, prefs: &Prefs) -> Option<String> {
+    // Undo in Forge is about the app that is being made.
+    if crate::localai_build::at_once(&req.home, &req.chat).is_some() {
+        return None;
+    }
+    if !no_screen(&req.chat) {
+        if let Some(b) = crate::localai_undo::plainly(&req.home, &req.chat) {
+            return Some(crate::localai_undo::report(&crate::localai_undo::undo(&req.home, &b.id)));
+        }
+    }
+    Some(match crate::localai_direct::at_once(&req.home, prefs, &req.chat)? {
+        crate::localai_direct::Came::Done(w) | crate::localai_direct::Came::Asks(w) => w,
+    })
 }
 
 /// Is using the computer off for this chat, whatever Settings says?
@@ -2801,6 +2819,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }
+    }
+    if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
+        t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
     }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.
@@ -2916,7 +2937,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
-        t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
+        t.push_str(if no_screen { JOB_NOT_HERE } else if !load_prefs(home).computer { JOB_OFF } else if tools && crate::localai_direct::only_a_setting(&m.text) { "" } else { JOB_ON });
     }
     if m.user && !m.not_theirs && tools && crate::localai_fix::troubled(&m.text) && crate::localai_build::nudge(home, chat_id, &m.text).is_none() && load_prefs(home).tool_on("fix") {
         t.push_str(crate::localai_fix::LOOK_FIRST);
@@ -3156,6 +3177,14 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let project = project.filter(|_| !req.model.online || req.chat.share_project);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
     ctx.trail.borrow_mut().model = Some(req.model.clone());
+    // Plainly one thing that needs no model to be understood (5.179).
+    if !req.carry_on && !stop.load(Ordering::Relaxed) {
+        if let Some(words) = done_at_once(req, &prefs) {
+            drop(ctx);
+            emit(Event::Text(words));
+            return emit(Event::Done(None));
+        }
+    }
     let mut wanted = wanted_tools(&req.home, &req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
@@ -3690,7 +3719,15 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         o
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
-        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), args["skill"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+        let (task, skill) = (args["task"].as_str().unwrap_or(""), args["skill"].as_str().unwrap_or(""));
+        tools::refusal(ctx, name).or_else(|| skill.is_empty().then(|| crate::localai_direct::instead_of_clicking(ctx, task)).flatten()).unwrap_or_else(|| {
+            let before = crate::localai_direct::settings_now(ctx.home);
+            let o = crate::localai_computer::computer_tool(ctx, task, skill, &mut |w| emit(Event::Status(w.to_string())));
+            if o.result["waiting_for_ok"].is_null() {
+                crate::localai_direct::note_settings(ctx.home, ctx.chat_id, &before);
+            }
+            o
+        })
     } else if name == "build_app" {
         // Hours of work, told step by step.
         tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_build::tool(ctx, args, emit))
@@ -4841,13 +4878,13 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
-    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file"]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file", crate::localai_direct::TOOL]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
         return Some(NotDone::Plan);
     }
     let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
-    let acted = used(&["propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }

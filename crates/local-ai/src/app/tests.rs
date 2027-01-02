@@ -711,6 +711,34 @@ fn removing_the_last_calendar_sticks_and_stops_checkins_only_when_empty() {
 }
 
 #[test]
+fn undo_stands_under_what_was_done_until_something_else_is_asked() {
+    use discovery_core::localai_undo as undo;
+    let mut a = app("undo");
+    let folder = a.home.join("Documents/New");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = discovery_core::util::now_unix();
+    a.chat.msgs = vec![Turn { user: true, text: "make a folder".into(), at: now - 5, ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }];
+    let id = a.chat.id.clone();
+    undo::note(&a.home, &id, vec!["Make the folder New".into()], vec![undo::Change::Folder { path: folder.clone() }]);
+    let _ = a.update(Msg::PlanDone(id.clone(), vec![("Make the folder New".into(), true, String::new())]));
+    let change = a.can_undo.clone().unwrap();
+    // The press itself runs beside the window; this is what it does.
+    let _ = a.update(Msg::Undo);
+    assert!(a.can_undo.is_none());
+    let words = undo::report(&undo::undo(&a.home, &change));
+    let _ = a.update(Msg::Undone(id.clone(), words));
+    assert!(!folder.exists() && a.chat.msgs.last().unwrap().text.starts_with("Undone.") && a.can_undo.is_none());
+    // Done earlier, and something else asked for since: not under that.
+    undo::note(&a.home, &id, vec![], vec![undo::Change::Folder { path: folder }]);
+    a.look_at_helpers();
+    assert!(a.can_undo.is_some());
+    a.chat.msgs.push(Turn { user: true, text: "a poem".into(), at: now + 60, ..Default::default() });
+    a.look_at_helpers();
+    assert!(a.can_undo.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_report_never_lands_in_the_answer_being_written() {
     let mut a = app("report");
     a.chat.msgs = vec![Turn { user: true, text: "tidy".into(), ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }, Turn { user: true, text: "and?".into(), ..Default::default() }, Turn::default()];

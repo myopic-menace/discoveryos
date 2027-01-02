@@ -1575,7 +1575,17 @@ pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
     Ok(i)
 }
 
-/// Mark done (or not done again).
+/// Take a to-do off again: Undo, after Local AI added it.
+pub(crate) fn take_off(home: &Path, id: &str) -> std::result::Result<(), String> {
+    let mut there = false;
+    edit_list(home, |t| {
+        there = t.items.iter().any(|i| i.id == id && i.done == 0);
+        t.items.retain(|i| i.id != id || i.done > 0);
+    })
+    .map_err(|e| e.to_string())?;
+    if there { Ok(()) } else { Err("it isn't on the list any more".into()) }
+}
+
 /// The to-dos of their own that these words may be about: "I've called the
 /// dentist, so that's done", with "call the dentist" still open.
 pub fn told_done(home: &Path, said: &str) -> Vec<String> {

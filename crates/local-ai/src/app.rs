@@ -37,6 +37,7 @@ use discovery_core::localai_lesson::Learn;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_undo as undo;
 use discovery_core::localai_drop as drop;
 use discovery_core::localai_schedule as jobs;
 use discovery_core::localai_show as show;
@@ -543,6 +544,9 @@ pub enum Msg {
     PlanDo,
     PlanDone(String, Vec<(String, bool, String)>),
     PlanSkip,
+    /// Put back what was last changed from this chat.
+    Undo,
+    Undone(String, String),
     /// The question box gets the keyboard again.
     Keyboard,
     /// The window it closed to step aside is gone from the screen.
@@ -1018,6 +1022,8 @@ pub struct App {
     today: td::Today,
     /// The plan in this chat waiting for Do it (5.131), and whether it is being carried out.
     plan: Option<act::Plan>,
+    /// The change under the last answer that Undo takes back.
+    can_undo: Option<String>,
     plan_running: bool,
     /// A computer job waiting for an OK in this chat, and whether one is running.
     computer: Option<pc::Session>,
@@ -1241,6 +1247,7 @@ impl App {
             unfolded: Default::default(),
             today: td::Today::default(),
             plan: None,
+            can_undo: None,
             plan_running: false,
             computer: None,
             computer_running: false,
@@ -1382,6 +1389,7 @@ impl App {
             let h = a.home.clone();
             std::thread::spawn(move || discovery_core::localai_apps::apps(&h));
         }
+        a.let_browsers_tell();
         a.first_icon();
         a.today = td::load(&a.home);
         a.account = td::account(&a.home);
@@ -4104,7 +4112,23 @@ impl App {
                 let mine = self.chat.id == id;
                 self.in_chat(&id, |c, writing| Self::add_report(c, writing, words, "Done after your OK"));
                 if mine {
+                    self.look_at_helpers();
                     self.today = td::load(&self.home);
+                    return self.follow_end();
+                }
+            }
+            Msg::Undo => {
+                if let Some(change) = self.can_undo.take().filter(|_| self.busy.is_none()) {
+                    let (h, id) = (self.home.clone(), self.chat.id.clone());
+                    return Task::perform(async move { std::thread::spawn(move || (id, undo::report(&undo::undo(&h, &change)))).join().unwrap_or_default() }, |(id, w)| Msg::Undone(id, w));
+                }
+            }
+            Msg::Undone(id, words) => {
+                let mine = self.chat.id == id;
+                self.in_chat(&id, |c, writing| Self::add_report(c, writing, words, ""));
+                if mine {
+                    self.today = td::load(&self.home);
+                    self.look_at_helpers();
                     return self.follow_end();
                 }
             }
@@ -5237,10 +5261,14 @@ impl App {
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                     self.notice = None;
+                    if !on && k == "computer" {
+                        self.let_browsers_tell();
+                    }
                     if on && matches!(k, "computer" | "terminal") {
                         // The stop key works for both; the pointer setting makes clicks land.
                         let _ = discovery_core::setup::add_shortcut(&self.home, &["Super"], "Escape", "discovery ai stop");
                         if k == "computer" {
+                            self.let_browsers_tell();
                             let _ = pc::steady_pointer(&self.home);
                             self.first_icon();
                             if !cfg!(test) && self.sheet == Sheet::Settings {
@@ -5729,6 +5757,14 @@ impl App {
     }
 
 
+    /// Browsers tell their buttons' names while Use the computer is on.
+    fn let_browsers_tell(&self) {
+        if !cfg!(test) {
+            let (h, on) = (self.home.clone(), self.prefs.computer);
+            std::thread::spawn(move || discovery_core::localai_apps::keep_telling(&h, on));
+        }
+    }
+
     /// This chat's helpers and wrap-up, from the jobs list (a small file).
     fn look_at_helpers(&mut self) {
         let id = self.chat.id.clone();
@@ -5737,6 +5773,7 @@ impl App {
         if !self.plan_running {
             self.plan = act::pending(&self.home, &id);
         }
+        self.can_undo = undo::fresh(&self.home, &self.chat).map(|b| b.id);
         if !self.computer_running {
             self.computer = pc::waiting(&self.home, &id);
         }
