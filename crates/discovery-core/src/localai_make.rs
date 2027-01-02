@@ -645,7 +645,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     if let Some(e) = their_kind(&asked, &ext_of(&name)) {
         name = name_of(&Path::new(&name).with_extension(e));
     }
-    let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)));
+    let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)).or_else(|| one_cell(t)));
     let content = columns.as_deref().unwrap_or(content);
     let placed = Some(&name).filter(|n| matches!(ext_of(n).as_str(), "csv" | "xlsx")).and_then(|_| total_in_place(content));
     let content = placed.as_deref().unwrap_or(content);
@@ -684,6 +684,38 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         Some(l) => Made { now: format!("The app put the last row under it: {l}"), ..m },
         None => m,
     })
+}
+
+/// "1,Ana,floors, dusting, kitchen" under Week, Who and Tasks: commas with a
+/// space behind them belong to the words of a cell, when every row then has
+/// as many cells as the heading.
+fn one_cell(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.trim().lines().filter(|l| !l.trim().is_empty()).collect();
+    let (head, body) = lines.split_first()?;
+    let wide = head.split(',').count();
+    if text.contains('"') || head.contains(", ") || wide < 2 || body.len() < 2 || body.iter().all(|l| l.split(',').count() <= wide) {
+        return None;
+    }
+    let mut out = format!("{head}\n");
+    for l in body {
+        // The place of ", " is kept by a sign no table has.
+        let cells: Vec<String> = l.replace(", ", "\u{1}").split(',').map(|c| c.replace('\u{1}', ", ")).collect();
+        if cells.len() != wide {
+            return None;
+        }
+        out += &cells.iter().map(|c| if c.contains(',') { format!("\"{c}\"") } else { c.clone() }).collect::<Vec<_>>().join(",");
+        out.push('\n');
+    }
+    Some(out)
+}
+
+#[test]
+fn commas_in_a_cell_dont_push_the_columns() {
+    let t = "Week,Date,Who,Tasks\n1,2027-01-04,Ana,Floors, dusting, kitchen\n2,2027-01-11,Ben,Bathroom\n";
+    assert_eq!(one_cell(t).unwrap(), "Week,Date,Who,Tasks\n1,2027-01-04,Ana,\"Floors, dusting, kitchen\"\n2,2027-01-11,Ben,Bathroom\n");
+    for no in ["Name,Phone\nAziz,Omar,555\nPark,Lena,556\n", "Name, Phone\nA, 1, x\nB, 2, y\n", "Name,Phone\nA,1\nB,2\n", "A,B\n\"x, y\",1\nz, w,2\n", "A,B,C\n1, 2, 3, 4\n1,2,3\n"] {
+        assert!(one_cell(no).is_none(), "{no}");
+    }
 }
 
 /// A table typed with spaces or bars between its cells, as commas have it.
@@ -1560,8 +1592,9 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // An invoice that added up, or was sent back for it.
     let bill = if matches!(ext_of(&name_of(&from)).as_str(), "docx" | "pdf" | "md" | "odt") { wrong_bill_in(&text).filter(|_| !first || wrong_bill_in(&before).is_none()) } else { None };
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
-    // A total that was right and isn't any more.
-    let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
+    // Cells that no longer stand under their headings, or a total that was
+    // right and isn't any more.
+    let off = wider_rows(&text).filter(|_| wider_rows(&before).is_none() || !first).or_else(|| wrong_total(&text).filter(|_| wrong_total(&before).is_none())).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
     // The change that puts a word right may miss it, so the word that was
     // still in is looked for again.
     let mut all = changes.to_vec();
