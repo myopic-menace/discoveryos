@@ -1,102 +1,58 @@
-# Installs DiscoveryOS from the newest released ISO in virtual computers,
-# brings in this branch's build, and tries bad updates, power cuts and
-# repairs (tests/vm). Nothing is published.
+# TEMPORARY, this branch only: DiscoveryOS as a new person uses it (tests/vm/first_day.py), built from this branch and the ones in tests/vm/with. Never merged like this.
 name: Virtual computers
-
 on:
-  workflow_dispatch:
-    inputs:
-      scenarios:
-        description: Only these scenarios (names with spaces between), or empty for all
-        default: ''
   push:
     branches: ['claude/**']
-    paths: ['tests/vm/**', '.github/workflows/vm.yml']
-  schedule:
-    - cron: "41 8 * * 0"
-
+    paths: ['tests/vm/only', '.github/workflows/vm.yml']
 permissions:
   contents: read
-
+  actions: read
 concurrency:
-  group: vm-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: first-day-${{ github.sha }}
 jobs:
-  build:
+  pick:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      list: ${{ steps.pick.outputs.list }}
+    outputs: { list: '${{ steps.p.outputs.list }}' }
     steps:
       - uses: actions/checkout@v4
-      - id: pick
-        env: { ONLY: '${{ inputs.scenarios }}' }
-        run: |
-          set -euo pipefail
-          all="tv everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 newcomer newcomer-small newcomer-windows"
-          # The long ones (tests/vm/stress.py): on Sundays, or when named.
-          [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands sys-cuts"
-          # A push can name the ones it is about in tests/vm/only.
-          only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
-          list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2
-      - name: Compile this branch and make its upgrade file
-        run: |
-          # Ground Control's toolkit asks for it (build.sh has the same).
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev >/dev/null
-          cargo build --release --locked
-          bash tools/make-upgrade.sh
-          cp target/release/discovery-installer out/
-      - uses: actions/upload-artifact@v4
-        with: { name: build, path: out/*, compression-level: 0, retention-days: 3 }
-
+      - id: p
+        run: echo "list=$(jq -Rsc '[splits("\\s+")] | map(select(. != ""))' tests/vm/only)" >> "$GITHUB_OUTPUT"
   vm:
-    needs: build
+    needs: [pick]
     runs-on: ubuntu-24.04
-    # NAME@MINUTES: one that goes on for hours (tests/vm/stress.py).
-    timeout-minutes: ${{ contains(matrix.scenario, '@') && 355 || 90 }}
+    timeout-minutes: 100
     strategy:
       fail-fast: false
-      matrix:
-        scenario: ${{ fromJson(needs.build.outputs.list) }}
+      matrix: { scenario: '${{ fromJson(needs.pick.outputs.list) }}' }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: build, path: build }
-      - name: A virtual computer's parts, and the newest released ISO
+      - name: Parts, and the ISO (NAME-5.NN takes that release, NAME-new the one made here)
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng ntfs-3g dosfstools xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri libegl1 >/dev/null
-          # Ubuntu only lets swtpm (the security chip) write in a few places.
           sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
-          # released-5.111 and newcomer-update-5.111 start from that release instead.
-          name='${{ matrix.scenario }}'; tag=; case "$name" in released-*|newcomer*-5.*) tag="v5.${name##*-5.}" ;; esac
-          # The connection breaks off now and then.
-          for n in 1 2 3; do gh release download $tag --clobber --pattern '*.iso' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 3 ]; sleep 20; done
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > /mnt/vm/latest.json
-          (cd /mnt/vm && sha256sum --ignore-missing -c SHA256SUMS && mv ./*.iso discovery.iso)
+          cd /mnt/vm
+          name='${{ matrix.scenario }}'
+          get() { for n in 1 2 3; do "$@" && return; sleep 20; done; return 1; }
+          get gh run download 53240761647 -R "$GITHUB_REPOSITORY" -n upgrade -D .
+          case "$name" in
+              *-new) get gh run download 53240761647 -R "$GITHUB_REPOSITORY" -n iso -D . ;;
+              *) get gh release download "v5.${name##*-5.}" -R "$GITHUB_REPOSITORY" --clobber --pattern '*.iso' -D .; mv discovery-os-*.iso discovery.iso ;;
+          esac
+          ls -la
       - name: ${{ matrix.scenario }}
         run: |
-          set -euo pipefail
           name='${{ matrix.scenario }}'
-          xvfb-run -a -s '-screen 0 1600x1200x24' python3 tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade build/discovery-upgrade-build*.tar.gz \
-              --installer build/discovery-installer --latest /mnt/vm/latest.json --work /mnt/vm/work "${name%%-5.*}"
+          python3 -u tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade /mnt/vm/discovery-upgrade-build*.tar.gz --work /mnt/vm/work "$(echo "${name%%-5.*}" | sed s/-new//)"
       - name: Pictures
         if: always()
         run: |
-          mkdir -p shots; cp /mnt/vm/work/*/*.png /mnt/vm/work/*/console.log shots/ 2>/dev/null || true
-          # Small copies in the log too, for where artifacts can't be downloaded.
-          for f in shots/*.png; do
-            [ -f "$f" ] || continue
-            convert "$f" -resize 900x -quality 60 /tmp/s.jpg || continue
+          for f in /mnt/vm/work/*/*.png; do
+            case "$f" in *-look.png) continue ;; esac
+            convert "$f" -resize '1000x>' -quality 45 /tmp/s.jpg || continue
             echo "BEGIN-JPG $(basename "$f")"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG
           done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: 'pictures-${{ matrix.scenario }}', path: shots, retention-days: 7 }
