@@ -22,9 +22,10 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
 ## Each release
 
 1. **Bump the version.** Add the new entry at the top of `data/release.json`
-   and update the guide, `data/guide.html` (`bash tools/make-guide-html.sh
-   GUIDE.md RULES.json`, made from the private guide with the private rules
-   file) and the roadmap, as for every build.
+   and the version line at the top of the guide, `data/guide.html`. The guide
+   is edited right there: say how things are now, in place of what was there
+   before, and leave what changed to `data/release.json`. `tests/guide.py`
+   checks its commands, links and the places it names on the screens.
    When this build takes care of a step that Arch's news asks for by hand
    (`news.rs`), add that note's link to the entry's `"news"` list: computers
    running or upgrading to the build are then not held by it.

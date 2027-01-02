@@ -4289,7 +4289,7 @@ pub fn missing(home: &Path) -> Vec<String> {
         m.push("COSMIC's screenshot tool".to_string());
     }
     if !crate::util::have("ydotool") {
-        m.push("the key and mouse helper (it comes with Dictation, in Ground Control \u{203a} Change your apps)".to_string());
+        m.push("the key and mouse helper (it comes with Dictation, in Ground Control \u{203a} Your apps)".to_string());
     }
     if eyes_model(home).is_none() {
         m.push(format!("a model that sees pictures: get {} in Settings \u{203a} Tools \u{203a} Use the computer", suited_here().0));

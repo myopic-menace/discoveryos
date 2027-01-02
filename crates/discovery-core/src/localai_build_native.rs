@@ -93,7 +93,7 @@ pub fn begin(home: &Path, p: &Project) -> Result<Files, String> {
         f.insert("app.properties".into(), about_it(p));
         return Ok(f);
     }
-    let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer.")?;
+    let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer. Get it in Settings \u{203a} Forge.")?;
     let mut f = Files::new();
     let read = |n: &str| fs::read_to_string(kit.starter().join(n)).map_err(|e| format!("The kit's starter app couldn't be read: {e}"));
     f.insert("Cargo.toml".into(), read("Cargo.toml")?.replacen("name = \"starter\"", &format!("name = \"{}\"", package(p)), 1));

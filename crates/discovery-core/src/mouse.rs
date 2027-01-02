@@ -1068,7 +1068,7 @@ pub fn apply_solaar(home: &Path, c: &Conf, found: &Found) -> Result<String> {
         return Ok(String::new());
     }
     if !solaar_installed() {
-        crate::bail!("Solaar isn't installed. Add it in Ground Control: Change your apps, Solaar");
+        crate::bail!("Solaar isn't installed. Add it in Ground Control \u{203a} Your apps");
     }
     let file = home.join(RULES);
     let old = match std::fs::read_to_string(&file) {
@@ -1692,7 +1692,7 @@ pub fn restart_solaar_since(only_if_missing: bool, since: Option<std::time::Syst
     }
     let st = cmd.status()?;
     if !st.success() {
-        crate::bail!("Solaar could not be started");
+        crate::bail!("Solaar could not be started. Sign out and in again, then press Reconnect mice");
     }
     say("Solaar started over");
     Ok(())

@@ -373,7 +373,7 @@ fn prepare(mount: &Path) -> Result<Repo> {
         fs::create_dir_all(dir.parent().unwrap_or(mount))?;
         util::run_ok(&["ostree", &format!("--repo={}", dir.display()), "init", "--mode=archive"])?;
     }
-    let Some(r) = Repo::on(mount) else { crate::bail!("the drive already has something in the way of the apps (its .ostree folder)") };
+    let Some(r) = Repo::on(mount) else { crate::bail!("the drive already has something in the way of the apps (its .ostree folder). Use another drive") };
     // By itself ostree stops with 3% of the drive still free (15 GB of a
     // large one); the room is counted before each app here. Written once
     // only, and whole: a drive pulled out while this file is being written

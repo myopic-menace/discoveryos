@@ -89,6 +89,8 @@ for u in $(grep -o 'discovery-[a-z-]*\.\(service\|timer\)' iso/airootfs/usr/shar
     [ -f "iso/airootfs/usr/lib/systemd/system/$u" ] || { echo "  $u is enabled but has no unit file"; exit 1; }
 done
 echo "  ok"
+echo "== the guide, the messages and the screens use the same words"
+python3 tests/guide.py
 echo "== shell scripts"
 if command -v shellcheck >/dev/null; then
     shellcheck build.sh tests/*.sh tools/jellyfin-holyarrs/*.sh iso/profiledef.sh iso/airootfs/usr/lib/discovery/bin/* \

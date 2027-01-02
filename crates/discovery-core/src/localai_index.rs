@@ -415,7 +415,7 @@ fn embed_at(texts: &[String], stop: &AtomicBool, endpoint: &str) -> std::result:
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "Local AI's engine couldn't be reached.".to_string())?;
+        .map_err(|_| "Local AI's engine couldn't be reached. Restart the computer, then try again.".to_string())?;
     // A large request can fill the input pipe as well as waiting for the
     // model to reply. Let the wait check Stop while curl reads the body.
     if let Some(mut i) = child.stdin.take() {
@@ -425,12 +425,12 @@ fn embed_at(texts: &[String], stop: &AtomicBool, endpoint: &str) -> std::result:
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::Interrupted => "Stopped.".to_string(),
             std::io::ErrorKind::TimedOut => "The search model took too long, so it was stopped.".to_string(),
-            _ => "Local AI's engine couldn't be reached.".to_string(),
+            _ => "Local AI's engine couldn't be reached. Restart the computer, then try again.".to_string(),
         })?;
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped.".into());
     }
-    let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| "Local AI's engine didn't answer. Is it running?".to_string())?;
+    let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| "Local AI's engine didn't answer. Restart the computer, then try again.".to_string())?;
     if let Some(e) = v["error"].as_str() {
         return Err(if e.contains("not found") { format!("The search model ({MODEL}) isn't downloaded yet.") } else { e.to_string() });
     }

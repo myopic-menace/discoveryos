@@ -7,5 +7,5 @@ Exec=ground-control
 Icon=org.discoveryos.Welcome
 Terminal=false
 Categories=System;Settings;
-Keywords=Guide;Help;Manual;Tour;Welcome;Discovery;Health;Updates;Settings;Rollback;Boxes;
+Keywords=Guide;Help;Manual;Tour;Welcome;Discovery;Health;Check;Updates;Upgrade;Firmware;Settings;Rollback;Undo;Restore;Backup;Repair;Fix;Problem;Disk space;Clean up;Fingerprint;PIN;Secure Boot;Mouse buttons;Microphone;Hotspot;Permissions;Unlock screen;Icons;Android;Boxes;Remote help;Bug;
 StartupWMClass=org.discoveryos.Welcome

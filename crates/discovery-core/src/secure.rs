@@ -141,7 +141,7 @@ pub fn unsigned(l: &Layout) -> Vec<PathBuf> {
 /// with Microsoft's, and sign everything. The firmware must be in setup mode.
 pub fn enroll(l: &Layout, say: &mut dyn FnMut(&str)) -> Result<usize> {
     if setup_mode() != Some(true) {
-        bail!("the computer's firmware is not in Secure Boot setup mode");
+        bail!("the computer's firmware is not in Secure Boot setup mode. Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it");
     }
     if !keys_exist() {
         say("Creating this computer's Secure Boot keys");

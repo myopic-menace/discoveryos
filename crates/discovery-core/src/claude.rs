@@ -445,8 +445,8 @@ Facts about DiscoveryOS:\n\
 - The system is kept in versions: `discovery update` prepares a new version that starts at the next restart, `discovery back` returns to the one before. The running system is never changed in place by an update.\n\
 - System files can be read-only; apps come from Flathub (COSMIC Store, `flatpak`). Packages from Ubuntu, Fedora, Debian or the AUR go in dev boxes (Distrobox), never straight onto the system.\n\
 - Ground Control is the app for health checks, updates, switches and these AI helpers.\n\
-- Ground Control pages: Home, Updates, Fix a problem, Personalization, Settings (incl. Mouse buttons), Your apps (Change your apps: apps and use cases; Android and Dev boxes open from it), AI helpers, Back up your files, Help and guide (remote help, Report a bug, the owner's guide, what's new). Explanations are behind the small i on a row, and rarer actions in its three dots. Point people who avoid the terminal to the page that does the same thing.\n\
-- Dictation is an optional extra (Handy, worked out on this computer): Super + H starts and stops it, and so does `discovery dictate`. When it misbehaves (the microphone stays on, nothing is typed), `discovery dictate status` says what it is doing and did last. It is added under Change your apps \u{203a} Use cases \u{203a} AI assistants \u{203a} Dictation.\n\
+- Ground Control pages: Home, Updates, Fix a problem, Personalization, Settings (incl. Mouse buttons), Your apps (Change your apps adds any; Android, Dev boxes and Apps on a USB drive are there too), AI helpers, Back up your files, Help and guide (remote help, Report a bug, the owner's guide, what's new). Explanations are behind the small i on a row, and rarer actions in its three dots. Point people who avoid the terminal to the page that does the same thing.\n\
+- Dictation is an optional extra (Handy, worked out on this computer): Super + H starts and stops it, and so does `discovery dictate`. When it misbehaves (the microphone stays on, nothing is typed), `discovery dictate status` says what it is doing and did last. It is added in Ground Control \u{203a} Your apps, under AI assistants.\n\
 - Mouse buttons (Logitech MX Master 3 = mx3, MX Master 4 = mx4, Pebble = pebble) are set in Ground Control \u{203a} Settings \u{203a} Mouse buttons, or with `discovery mouse` (shows them) and `discovery mouse set MOUSE BUTTON ACTION`. Buttons: middle (wheel click), shift (SmartShift), fwd, back, gesture; the Pebble has only middle. ACTION is default, dictate (press to start and stop dictation), dictate-hold (talk while held, MX only), or keys such as Ctrl+Insert. For dictation on a button always use dictate or dictate-hold, never the keys Super+H. `discovery mouse restart` starts the button helper over; `discovery fix mouse` reconnects a mouse that lost its buttons.\n\
 - Its own `discovery` command has these subcommands:\n{commands}\n\n\
 How to answer:\n\
@@ -563,7 +563,10 @@ pub fn computer_facts(home: &Path) -> String {
 /// Ask, and keep the answer for a follow-up.
 pub fn answer(home: &Path, q: &Question, commands: &str) -> Result<Answer> {
     let mut s = Settings::load(home);
-    let system = format!("{}\n\nThis computer now:\n{}", system_prompt(q.kind, commands), computer_facts(home));
+    let mut system = format!("{}\n\nThis computer now:\n{}", system_prompt(q.kind, commands), computer_facts(home));
+    if let Some(g) = q.turns.iter().rev().find(|t| t.user).filter(|_| q.kind != Kind::Explain).and_then(|t| crate::localai_help::for_ask(&t.text)) {
+        system.push_str(&format!("\n\nFrom the guide of DiscoveryOS, for this question. Where it fits, answer from it, with its names of pages, buttons and commands:\n{g}"));
+    }
     // A Local AI model picked by name answers straight away.
     if let Some(m) = q.pick.as_deref().and_then(|p| p.strip_prefix("local:")) {
         let a = ask_local(m, &system, &q.turns)?;

@@ -1182,7 +1182,7 @@ fn internet_back(secs: u64) -> bool {
 /// person can do something about. Its own words say neither plainly.
 fn known_reason(l: &Layout) -> Option<String> {
     if drive_full(l) {
-        Some("The drive is full. Nothing was changed. Delete some files, or use Free up space in Ground Control, then update again.".into())
+        Some("The drive is full. Nothing was changed. Delete some files, or use Ground Control \u{203a} Fix a problem \u{203a} Free up space, then update again.".into())
     } else if !archive_answers() {
         Some("The internet connection stopped. Nothing was changed. Update again once it is back; what had arrived is kept.".into())
     } else {
@@ -1229,7 +1229,7 @@ fn make_room(l: &Layout) -> Result<()> {
         bail!("The startup partition has no room for another version. Nothing was changed. Another system's files there take it, or versions kept for good: 'sudo discovery unpin' lets go of one.");
     }
     if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
-        bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
+        bail!("less than 5 GB is free on the system drive. Ground Control \u{203a} Fix a problem \u{203a} Free up space makes room; then try again.");
     }
     Ok(())
 }
@@ -1606,7 +1606,7 @@ fn place_waiting_image(l: &Layout, id: &str, root: &Path, say: &mut dyn FnMut(&s
     util::copy_flush_rename(&uki, &staged).ctx("could not put the startup image on the boot partition")?;
     if !util::same_bytes(&uki, &staged) {
         let _ = fs::remove_file(&staged);
-        bail!("the startup image did not copy to the boot partition correctly");
+        bail!("the startup image did not copy to the boot partition correctly. Nothing was changed; try again");
     }
     // With Secure Boot keys on this computer, an unsigned image would not
     // start, so a version that cannot be signed is not kept.
@@ -1873,7 +1873,7 @@ fn add_pin(pins: &mut Vec<Pin>, id: &str, kind: &str, label: &str, time: i64) {
 /// Let a pinned version be cleaned up like any other. Returns what it was.
 pub fn unpin(l: &Layout, id: &str) -> Result<Pin> {
     let mut st = State::read(l)?;
-    let Some(i) = st.pins.iter().position(|p| p.id == id) else { bail!("that version is not pinned") };
+    let Some(i) = st.pins.iter().position(|p| p.id == id) else { bail!("that version is not pinned. 'discovery unpin' lists the ones that are") };
     let p = st.pins.remove(i);
     st.save(l)?;
     Ok(p)
@@ -2163,7 +2163,7 @@ pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
             }
             // The same rule as going back without a name, and as keeping a version.
             if ents.iter().any(|e| e.id == t && e.failed()) {
-                bail!("the version from {} did not start when it was last tried, so it cannot be gone back to", id_when(t));
+                bail!("the version from {} did not start when it was last tried, so it cannot be gone back to. 'discovery' lists the others", id_when(t));
             }
             t.to_string()
         }

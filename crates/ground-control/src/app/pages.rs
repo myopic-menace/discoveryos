@@ -820,7 +820,7 @@ impl App {
     fn perm_rows(&self) -> Vec<Item<'_>> {
         use discovery_core::perms::{self, Kind, Mode, KINDS};
         if self.perms.is_empty() {
-            return vec![Item::Row(small("No App Store app asks for the internet, camera, microphone or your files.").into())];
+            return vec![Item::Row(small("No store app asks for the internet, camera, microphone or your files.").into())];
         }
         let name = |k: Kind| match k {
             Kind::Net => "Internet",
@@ -900,7 +900,7 @@ impl App {
             return rows;
         };
         if m.solaar() && !mouse::solaar_installed() {
-            rows.push(self.item("Solaar is needed", "The MX Master's extra buttons are changed through Solaar. Add it in Change your apps, then come back.", Some(plain("Change your apps", Some(Msg::Apps)))));
+            rows.push(self.item("Solaar is needed", "The MX Master's extra buttons are changed through Solaar. Add it, then come back.", Some(plain("Add it", Some(Msg::Apps)))));
         }
         let picture = Path::new(MICE_PICTURES).join(format!("{}.png", m.id()));
         if picture.exists() {
@@ -1462,7 +1462,7 @@ impl App {
             (Some(_), _) => Item::Row(line(n, "Local AI", "Free and private", Tone::Plain, vec![plain("Open", Some(Msg::AiOpen))])),
             (None, Some(j)) if j.failed => self.item("Local AI", format!("Could not be set up{}. Press Set up and add it again to try once more.", why(j)), Some(plain("Set up", Some(Msg::Apps)))),
             (None, Some(j)) if !j.done => self.item("Local AI", "Downloading in the background. It is a large download, so it can take a while; an Open button appears here when it is ready.", None),
-            _ => self.item("Local AI", "Not set up. It is one of the use cases in Change your apps.", Some(plain("Set up", Some(Msg::Apps)))),
+            _ => self.item("Local AI", "Not set up. It comes with AI assistants.", Some(plain("Set up", Some(Msg::Apps)))),
         };
         let mut helpers = vec![local];
         if c.has_key {
@@ -1585,7 +1585,7 @@ impl App {
     fn apps_page(&self) -> Col<'_> {
         let n = self.narrow();
         let first = vec![
-            Item::Row(line(n, "Apps and use cases", "", Tone::Plain, vec![primary("Change", Some(Msg::Apps))])),
+            Item::Row(line(n, "Change your apps", "", Tone::Plain, vec![primary("Open", Some(Msg::Apps))])),
             self.goes("COSMIC Store", "Thousands more", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))),
         ];
         // Pages of their own, reached from here.

@@ -1005,7 +1005,7 @@ fn rsync_system(ctx: &Ctx) -> Result<()> {
             util::log(&format!("rsync: {}", err.trim()));
             let last: Vec<&str> = err.trim().lines().rev().take(3).collect();
             let code = code.map(|c| c.to_string()).unwrap_or_else(|| "stopped".into());
-            bail!("copying the system failed (rsync code {code}): {}", last.join(" | "))
+            bail!("copying the system failed. The USB stick or the drive may be damaged: make the stick again, or try another drive (rsync code {code}): {}", last.join(" | "))
         }
     }
 }

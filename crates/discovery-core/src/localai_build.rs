@@ -3179,7 +3179,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
         return no("Apps are only built in a chat at the computer. Tell the person to ask there.", "Apps are built at the computer");
     }
     if !page::available() {
-        return no("Trying the app out needs a web browser (Zen, Firefox or LibreWolf), and none is here. Tell the person to add one in Ground Control \u{203a} Change your apps.", "No browser to try it with");
+        return no("Trying the app out needs a web browser (Zen, Firefox or LibreWolf), and none is here. Tell the person to add one in Ground Control \u{203a} Your apps.", "No browser to try it with");
     }
     let (own_model, outside) = {
         let t = ctx.trail.borrow();

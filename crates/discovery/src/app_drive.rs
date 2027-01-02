@@ -315,7 +315,7 @@ fn ended(l: &Layout, m: Mounted, r: Result<Outcome>, off: usize) -> Result<u8> {
         println!("{n} is not on it: {why}.");
     }
     if !o.done.is_empty() {
-        println!("Plug it into any DiscoveryOS computer and open Change your apps there: no internet needed.");
+        println!("Plug it into any DiscoveryOS computer and open Ground Control \u{203a} Your apps there: no internet needed.");
     }
     println!("{}", if unplug { "It can be unplugged." } else { "Eject it in Files before you unplug it." });
     Ok(if o.done.is_empty() && !o.left.is_empty() { 1 } else { 0 })
