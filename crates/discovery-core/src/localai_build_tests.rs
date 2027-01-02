@@ -881,16 +881,19 @@ fn a_test_bent_to_fit_the_app_is_remembered() {
 fn small_things_go_as_a_person_means_them() {
     let home = std::env::temp_dir().join(format!("forge-menu-{}", std::process::id()));
     let p = Project { id: "app-menu".into(), name: "Songs".into(), ..Default::default() };
-    let app = |title: &str| {
+    let app = |title: &str, to: &str| {
         let mut f = Files::new();
-        f.insert("a-screen.js".into(), "addScreen({ id: 'albums', name: 'Albums', icon: 'folder', draw: () => list(['Hits'], a => ({ title: a, onclick: () => go('album', { album: a }) })) });\naddScreen({ id: 'b', name: 'More', icon: 'music', draw: () => empty('x') });\n".into());
+        f.insert("a-screen.js".into(), "addScreen({ id: 'albums', name: 'Albums', icon: 'folder', draw: () => list(['Hits'], a => ({ title: a, onclick: () => go('album', { album: a }) })) });\naddScreen({ id: 'b', name: 'More', icon: 'music', draw: () => empty('x') });\n".replace("'album',", to));
         f.insert("b-screen.js".into(), format!("addScreen({{ id: 'album', name: 'Album', icon: 'music', {title} draw(el, d) {{ el.append(d.album + ' is open'); }} }});\n"));
         f.insert("tests-01.js".into(), "test('opens', async t => { await t.tap('Hits'); await t.see('Hits is open'); await t.tap('Back'); await t.see('Albums'); });\n".into());
         try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap()
     };
-    let t = app("title: d => d.album,");
+    let t = app("title: d => d.album,", "'album',");
     assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
-    let t = app("");
+    // Seen by itself where it is opened by name, told where it isn't.
+    let t = app("", "'album',");
+    assert!(t.broken.is_empty() && t.failed.is_empty(), "{t:?}");
+    let t = app("", "['album'][0],");
     assert!(t.broken.iter().any(|b| b.contains("needs under:")), "{t:?}");
     // A row goes by its words, whatever button is inside it.
     let mut f = Files::new();
