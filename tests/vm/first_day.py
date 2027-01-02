@@ -190,8 +190,11 @@ def account(r, s):
 
 
 def begin(s):
-    """The first page's big button. Its words are in the window's title too, so it is found by the one beside it."""
-    s.click("Keep Exploring", dx=-int(int(s.size[0]) * 0.36))
+    """The first page's big button. The reader often misses its words among the stars; it doesn't move."""
+    if not s.click("About 10 minutes", must=False, wait=2):
+        s.r.say("press the first page's big button")
+        s.press(400, 233)
+        s.away()
 
 
 def install(r, s, picks=(), look=True):
