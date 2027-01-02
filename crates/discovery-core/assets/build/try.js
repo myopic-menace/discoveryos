@@ -77,6 +77,15 @@
   let pressed = 0; const fresh = () => { const k = window.KEPT; if (k && k.saves > pressed && k.drawn < k.saves && top() === D.body && D.getElementById('screen') && !D.querySelector('#screen :is(input:not([type=checkbox]),select,textarea)')) redraw(); };
   // Not there, but behind a line that opens: the test is over anyway, so the first line is pressed to see, and the model is told the way.
   const behindLine = async (what, no) => {
+    // Behind a window that the test opened and never closed.
+    const win = top();
+    if (typeof what === 'string' && win.matches('dialog')) {
+      const shutter = [...win.querySelectorAll('button')].find(b => /^(cancel|close|ok)$/i.test(words(b)));
+      if (!shutter) return no;
+      shutter.click(); await wait(80); if (top() !== D.body) return no;
+      try { find(what); no.message = quote(what) + ' is behind the window that stands open: the test needs await t.tap(' + quote(words(shutter)) + ') before it, nothing else.'; } catch { /* not there either */ }
+      return no;
+    }
     // A screen the test itself opened and that has no such button lacks it, whatever other screens have.
     if (typeof what === 'string' && top() === D.body && D.querySelector('#nav button')?.getAttribute('aria-current')) {
       const tabs = [...D.querySelectorAll('#nav button')], on = []; let was = tabs.find(b => b.getAttribute('aria-current'));

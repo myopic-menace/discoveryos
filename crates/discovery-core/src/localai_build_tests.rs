@@ -620,6 +620,21 @@ fn a_new_screen_that_no_test_opens_is_noticed() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn a_button_behind_an_open_window_is_found() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat', onclick: () => form('Change', [{ name: 'name', label: 'Name' }], { name: 'Hat' }, () => {}) }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\n".into());
+    let (home, stop) = (std::env::temp_dir().join("forge-behind"), AtomicBool::new(false));
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.failed.len() == 1 && t.failed[0].1.contains("is behind the window that stands open"), "{t:?}");
+    let x = steps_righted(&f["tests-01.js"], &[t.failed[0].1.as_str()]).unwrap();
+    f.insert("tests-01.js".into(), x);
+    assert!(try_page(&home, &p, &f, &stop).unwrap().passed == 1);
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_button_on_another_screen_is_found() {
     let (p, mut f) = plants();
     f.clear();

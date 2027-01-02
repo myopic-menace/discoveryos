@@ -1652,7 +1652,7 @@ fn steps_righted(tests: &str, failed: &[&str]) -> Option<String> {
         let to = lines[from + 1..].iter().position(|l| l.starts_with("test(") || l.starts_with("});")).map_or(lines.len(), |n| from + 1 + n);
         let Some(what) = between(said, "\u{201c}", "\u{201d}") else { continue };
         let at = |w: &str, with: &str, lines: &[String]| (from + 1..to).filter(|&n| does(&lines[n], w, with)).collect::<Vec<_>>();
-        if let Some(line) = between(said, "comes up only once the line \u{201c}", "\u{201d} is pressed").or_else(|| between(said, "\u{201d} is on the screen \u{201c}", "\u{201d}: the test needs")) {
+        if let Some(line) = between(said, "comes up only once the line \u{201c}", "\u{201d} is pressed").or_else(|| between(said, "\u{201d} is on the screen \u{201c}", "\u{201d}: the test needs")).or_else(|| between(said, " is behind the window that stands open: the test needs await t.tap(\u{201c}", "\u{201d})")) {
             // Which of two it was isn't said.
             if let ([n], false) = (at("tap", &what, &lines)[..].as_ref(), line.contains(['\'', '\\'])) {
                 let pad: String = lines[*n].chars().take_while(|c| c.is_whitespace()).collect();
