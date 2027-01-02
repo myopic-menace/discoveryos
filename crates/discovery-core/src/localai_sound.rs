@@ -68,9 +68,39 @@ fn sides_of(p: &Path) -> [PathBuf; 2] {
 /// What is kept beside a sound file goes when the file does.
 pub fn forget(p: &Path) {
     let [a, b] = sides_of(p);
-    for f in [words_file(p), a, b] {
+    for f in [words_file(p), a, b, heard_file(p), parts_file(p)] {
         let _ = fs::remove_file(f);
     }
+}
+
+/// How far the hearing of it got, until all of it is heard: an hour takes
+/// minutes, and the computer may go off in the middle.
+fn heard_file(p: &Path) -> PathBuf {
+    beside(p, ".heard.json")
+}
+
+/// The notes on its parts, until the notes on the whole are written.
+fn parts_file(p: &Path) -> PathBuf {
+    beside(p, ".parts.json")
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Heard {
+    /// The length of all its pieces together: the same sound, cut the same way.
+    whole: usize,
+    /// The pieces that are done.
+    pieces: usize,
+    /// What was given to `got`: what the engine printed, from when, which side.
+    said: Vec<(serde_json::Value, f32, usize)>,
+}
+
+fn kept<T: Default + serde::de::DeserializeOwned>(f: &Path) -> T {
+    fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// On a full drive only the way back is lost.
+fn write(f: &Path, what: &impl serde::Serialize) {
+    let _ = util::write_atomic(f, &serde_json::to_vec(what).unwrap_or_default(), 0o600);
 }
 
 // ---------------------------------------------------------------- recording
@@ -780,13 +810,22 @@ pub(crate) fn filled_in(out: &str, missed: &[Missed], found: &str) -> String {
 }
 
 /// Hear whole tracks, piece by piece. `got` takes what the engine printed
-/// for each: when it began, in seconds, and in which track.
-fn hear_tracks(home: &Path, tracks: &[Vec<i16>], stop: &AtomicBool, each: &mut dyn FnMut(u32), got: &mut dyn FnMut(&serde_json::Value, f32, usize)) -> Res<()> {
+/// for each: when it began, in seconds, and in which track. How far it is
+/// stands in `note`, and from there it goes on.
+fn hear_tracks(home: &Path, tracks: &[Vec<i16>], note: Option<&Path>, stop: &AtomicBool, each: &mut dyn FnMut(u32), got: &mut dyn FnMut(&serde_json::Value, f32, usize)) -> Res<()> {
     let todo: Vec<(usize, usize, usize)> = tracks.iter().enumerate().flat_map(|(i, t)| pieces(t).into_iter().map(move |(a, b)| (i, a, b))).collect();
     let whole: usize = todo.iter().map(|t| t.2 - t.1).sum();
     let dir = util::runtime_dir().join(localai::new_id("discovery-local-ai-hearing-"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let (mut done, mut rest) = (0usize, &todo[..]);
+    let mut heard = note.map(kept::<Heard>).filter(|h| h.whole == whole && h.pieces <= todo.len()).unwrap_or(Heard { whole, ..Default::default() });
+    heard.said.iter().for_each(|(v, from, side)| got(v, *from, *side));
+    let (before, mut rest) = todo.split_at(heard.pieces);
+    let mut done: usize = before.iter().map(|t| t.2 - t.1).sum();
+    let now = std::cell::RefCell::new(Vec::new());
+    let mut got = |v: &serde_json::Value, from: f32, side: usize| {
+        got(v, from, side);
+        now.borrow_mut().push((v.clone(), from, side));
+    };
     let mut wrong = None;
     while !rest.is_empty() && !stop.load(Ordering::Relaxed) {
         // A few minutes at a time: often enough to say how far it is, and
@@ -835,6 +874,12 @@ fn hear_tracks(home: &Path, tracks: &[Vec<i16>], stop: &AtomicBool, each: &mut d
         }
         done += sum;
         rest = &rest[n..];
+        // Stopped while a hole was heard again: these count next time anew.
+        if let Some(f) = note.filter(|_| !stop.load(Ordering::Relaxed)) {
+            heard.pieces += n;
+            heard.said.append(&mut now.borrow_mut());
+            write(f, &heard);
+        }
         each((done * 100 / whole.max(1)) as u32);
     }
     let _ = fs::remove_dir_all(&dir);
@@ -857,7 +902,7 @@ pub(crate) fn words_in(home: &Path, file: &Path, track: usize, stop: &AtomicBool
     let sound: Vec<i16> = o.stdout.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     drop(o);
     let mut words = Vec::new();
-    hear_tracks(home, &[sound], stop, each, &mut |v, from, _| words_of_piece(v, from, &mut words))?;
+    hear_tracks(home, &[sound], None, stop, each, &mut |v, from, _| words_of_piece(v, from, &mut words))?;
     words.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(words)
 }
@@ -896,7 +941,7 @@ pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn Fn
         return Ok(String::new());
     }
     let mut lines = Vec::new();
-    hear_tracks(home, &tracks, stop, each, &mut |v, from, side| lines.extend(sentences_of(v, from, side)))?;
+    hear_tracks(home, &tracks, Some(&heard_file(file)), stop, each, &mut |v, from, side| lines.extend(sentences_of(v, from, side)))?;
     if stop.load(Ordering::Relaxed) {
         return Ok(String::new());
     }
@@ -906,7 +951,7 @@ pub fn write_down(home: &Path, file: &Path, stop: &AtomicBool, each: &mut dyn Fn
     }
     util::write_atomic(&words_file(file), text.as_bytes(), 0o600).map_err(|e| format!("What was said couldn't be kept ({e})."))?;
     // The two sides are only for this; the recording itself stays.
-    for s in sides {
+    for s in sides.into_iter().chain([heard_file(file)]) {
         let _ = fs::remove_file(s);
     }
     Ok(text)
@@ -1004,13 +1049,14 @@ const NEEDS_VOICE: &str = "To hear what is said in a recording, Local AI needs i
 /// and turn a plain "sum it up" into what the notes are written from.
 pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Ready {
     let sounds: Vec<&Attachment> = req.chat.msgs.iter().filter(|m| m.user).flat_map(|m| &m.attachments).filter(|a| !a.image && is_sound(Path::new(&a.path))).collect();
-    if sounds.is_empty() || req.carry_on {
+    if sounds.is_empty() {
         return Ready::AsItIs;
     }
     let home = &req.home;
     let Some(last) = req.chat.msgs.iter().rposition(|m| m.user) else { return Ready::AsItIs };
     let files = req.chat.msgs.iter().enumerate().filter(|(_, m)| m.user).flat_map(|(i, m)| m.attachments.iter().map(move |a| (i, a)));
-    for (i, a) in files.filter(|(_, a)| !a.image && is_sound(Path::new(&a.path))) {
+    // Carried on, the words are there already, and the notes go on from them.
+    for (i, a) in files.filter(|(_, a)| !req.carry_on && !a.image && is_sound(Path::new(&a.path))) {
         let p = Path::new(&a.path);
         if words_of(p).is_some() || !p.exists() {
             continue;
@@ -1049,13 +1095,13 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
     let room = (localai::room_for(&req.model) * 2).clamp(2_000, 60_000);
     let question = req.chat.msgs[last].text.clone();
     if let [a] = here[..] {
-        if wants_notes(&question) && req.chat.msgs[last].attachments.len() == 1 {
+        if wants_notes(&question) && !(req.carry_on && words_of(Path::new(&a.path)).is_none()) && req.chat.msgs[last].attachments.len() == 1 {
             let text = words_of(Path::new(&a.path)).unwrap_or_default();
             let sides = text.contains("] You: ") && text.contains("] Others: ");
             let mut body = text.clone();
             let mut parts = false;
             if text.len() > room {
-                match notes_in_parts(req, &text, room, stop, emit) {
+                match notes_in_parts(req, Path::new(&a.path), &text, room, stop, emit) {
                     Ok(b) => (body, parts) = (b, true),
                     Err(e) => return Ready::Ends(e),
                 }
@@ -1099,18 +1145,28 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
     Ready::Instead(Box::new(chat))
 }
 
-fn notes_in_parts(req: &Request, text: &str, room: usize, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> std::result::Result<String, Option<String>> {
+fn notes_in_parts(req: &Request, file: &Path, text: &str, room: usize, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> std::result::Result<String, Option<String>> {
     let mut parts = in_parts(text, room * 3 / 4);
+    // Each part's ask and its notes: cut off, it goes on with the next one.
+    let note = parts_file(file);
+    let mut there: Vec<(String, String)> = kept(&note);
     // Notes on many parts can be too long again, once or twice over.
     for _ in 0..3 {
         let mut notes = Vec::new();
         for (i, p) in parts.iter().enumerate() {
             emit(Event::Status(format!("Reading part {} of {}\u{2026}", i + 1, parts.len())));
-            let n = localai::one_answer(&req.home, &req.model, &format!("{}\n\n---\n{p}", part_ask(i + 1, parts.len())), stop).map_err(Some)?;
+            let ask = format!("{}\n\n---\n{p}", part_ask(i + 1, parts.len()));
+            if let Some((_, n)) = there.iter().find(|t| t.0 == ask) {
+                notes.push(format!("Part {}:\n{}", i + 1, n.trim()));
+                continue;
+            }
+            let n = localai::one_answer(&req.home, &req.model, &ask, stop).map_err(Some)?;
             if stop.load(Ordering::Relaxed) {
                 return Err(None);
             }
             notes.push(format!("Part {}:\n{}", i + 1, n.trim()));
+            there.push((ask, n));
+            write(&note, &there);
         }
         let all = notes.join("\n\n");
         if all.len() <= room || parts.len() == 1 {
@@ -1119,6 +1175,13 @@ fn notes_in_parts(req: &Request, text: &str, room: usize, stop: &AtomicBool, emi
         parts = in_parts(&all, room * 3 / 4);
     }
     Ok(crate::library::clip(&parts.join("\n"), room).0)
+}
+
+/// The notes are whole: another try begins from the words again.
+pub fn parts_done(chat: &Chat) {
+    for a in chat.msgs.iter().flat_map(|m| &m.attachments).filter(|a| !a.image && is_sound(Path::new(&a.path))) {
+        let _ = fs::remove_file(parts_file(Path::new(&a.path)));
+    }
 }
 
 fn with_commas(n: usize) -> String {
@@ -1333,6 +1396,35 @@ mod tests {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_cut_short(&d, &r, 1766600000, "c3", &mut |a| { chat("c3", a).unwrap(); made = a.path.clone().into(); panic!("off") })));
         assert!(cut_short(&d).is_empty() && !r.exists());
         assert!(made.is_file() && sides_of(&made).iter().all(|s| s.is_file()));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// The computer goes off in the middle of an hour: the next try hears
+    /// only what wasn't heard, and the notes only read the parts not read.
+    #[test]
+    fn a_long_recording_goes_on_where_it_was_cut_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("goes-on");
+        let stt = addons::voice_files(&d).stt;
+        fs::create_dir_all(stt.parent().unwrap()).unwrap();
+        // Once it has heard something, it falls over, one time.
+        let calls = d.join("calls");
+        let line = r#"{"text":"Well, hello.","tokens":[" Well",","," hello","."],"timestamps":[0.1,0.3,0.5,0.8]}"#;
+        fs::write(&stt, format!("#!/bin/sh\ncase \"$*\" in *again-*) ;; *) if [ -s {0} ] && [ ! -e {0}.fell ]; then touch {0}.fell; exit 3; fi;; esac\nfor a; do case $a in *again-*) echo '{{}}';; *.wav) echo x >> {0}; echo '{line}';; esac; done\n", calls.display())).unwrap();
+        fs::set_permissions(&stt, fs::Permissions::from_mode(0o755)).unwrap();
+        // Ten stretches of sound, half a minute each, with quiet between.
+        let sound: Vec<i16> = (0..10).flat_map(|_| (0..16_000 * 20).map(|i| if i / 80 % 2 == 0 { 3000 } else { -3000 }).chain((0..16_000 * 2).map(|_| 0))).collect();
+        let f = d.join("talk.wav");
+        fs::write(sides_of(&f)[0].clone(), sound.iter().flat_map(|s| i16::to_le_bytes(*s)).collect::<Vec<u8>>()).unwrap();
+        let heard = || fs::read_to_string(&calls).unwrap().lines().count();
+        let go = || write_down(&d, &f, &AtomicBool::new(false), &mut |_| {});
+        assert!(go().is_err() && heard_file(&f).exists());
+        let first = heard();
+        let all = pieces(&sound).len();
+        assert!(first > 0 && first < all, "{first} of {all}");
+        let text = go().unwrap();
+        assert_eq!((heard(), text.matches("hello").count()), (all, all), "{text}");
+        assert!(!heard_file(&f).exists() && text.starts_with("[0:0"), "{text}");
         let _ = fs::remove_dir_all(d);
     }
 

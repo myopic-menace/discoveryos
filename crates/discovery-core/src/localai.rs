@@ -3459,8 +3459,16 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         crate::localai_sound::Ready::AsItIs => {}
         crate::localai_sound::Ready::Ends(why) => return emit(Event::Done(why)),
         crate::localai_sound::Ready::Instead(chat) => {
-            let again = Request { home: req.home.clone(), chat: *chat, model: req.model.clone(), carry_on: false };
-            return answer(&again, stop, prefs, images, emit);
+            let again = Request { home: req.home.clone(), chat: *chat, model: req.model.clone(), carry_on: req.carry_on };
+            let mut whole = true;
+            answer(&again, stop, prefs, images, &mut |e| {
+                whole &= !matches!(e, Event::CutShort | Event::Done(Some(_)));
+                emit(e)
+            });
+            if whole && !stop.load(Ordering::Relaxed) {
+                crate::localai_sound::parts_done(&req.chat);
+            }
+            return;
         }
     }
     answer(req, stop, prefs, images, emit)
@@ -8088,6 +8096,37 @@ mod tests {
         let (_, seen) = go(&chat, " is made from the leaves of a shrub that grows in warm and rainy hills.");
         let sent = seen[0]["messages"].as_array().unwrap();
         assert!(sent.last().unwrap()["role"] == "assistant" && sent[sent.len() - 2]["content"].as_str().unwrap().contains("Set a timer."));
+        // Notes on a recording go on from its words, with the same ask.
+        let wav = h.join("talk.wav");
+        fs::write(&wav, "x").unwrap();
+        fs::write(crate::localai_sound::words_file(&wav), "[0:01] You: The boiler man comes on Tuesday.").unwrap();
+        let sound = Attachment { name: "talk.wav".into(), path: wav.display().to_string(), image: false };
+        let ask = Msg { attachments: vec![sound], ..Msg::ask(crate::localai_sound::SUM_UP) };
+        let chat = Chat { id: "s1".into(), msgs: vec![ask.clone(), Msg { text: "## In short\nThe boiler".into(), ..Default::default() }], ..Default::default() };
+        let (a, seen) = go(&chat, " man comes on Tuesday, and somebody has to be at home to let him in.");
+        let sent = seen[0]["messages"].as_array().unwrap();
+        let q = sent[sent.len() - 2]["content"].as_str().unwrap();
+        assert!(a.text.contains("The boiler man comes") && q.contains("## Decided") && q.contains("You: The boiler man"), "{a:?} {q}");
+        // A long one is read in parts: those that were read aren't read again.
+        let long: String = (0..room_for(&model) / 8).map(|i| format!("[{}:{:02}] You: The boiler man comes on Tuesday.\n", i / 60, i % 60)).collect();
+        fs::write(crate::localai_sound::words_file(&wav), long).unwrap();
+        let chat = Chat { msgs: vec![ask], ..chat };
+        let parts = |answers: Vec<Value>| {
+            let seen = stand_in(answers);
+            let mut err = None;
+            run(&Request { home: h.clone(), chat: chat.clone(), model: model.clone(), carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Done(e) = e { err = e });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let n = seen.lock().unwrap().iter().filter(|b| b.to_string().contains("Below is part ")).count();
+            (n, err)
+        };
+        let note = json!({ "content": "- [0:01] The boiler man comes." });
+        let (_, err) = parts(vec![note.clone(), note.clone(), json!({ "error": "gone" })]);
+        assert!(err.is_some());
+        let (left, err) = parts(vec![note.clone()]);
+        assert!(err.is_none(), "{err:?}");
+        // Whole: another try reads all of it.
+        let (all, _) = parts(vec![note]);
+        assert!(left > 0 && all == left + 2, "{left} of {all}");
         let _ = fs::remove_dir_all(&h);
     }
 
