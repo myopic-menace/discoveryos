@@ -283,6 +283,16 @@ impl State {
     pub fn load(p: &Path) -> State {
         util::read_opt(p).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
+    fn to_swap(&mut self, old: &Path, new: &Path) {
+        self.replace.insert(old.to_string_lossy().to_string(), new.to_string_lossy().to_string());
+    }
+    /// `old` is gone. One before it, still waiting to give way to it, gives
+    /// way to the new one instead: two months of a 100 GB book were left.
+    fn swapped(&mut self, old: &Path, new: &Path) {
+        let (old, new) = (old.to_string_lossy(), new.to_string_lossy());
+        self.replace.remove(old.as_ref());
+        self.replace.values_mut().filter(|v| **v == old).for_each(|v| *v = new.to_string());
+    }
     pub fn save(&self, p: &Path) {
         if let Some(d) = p.parent() {
             let _ = fs::create_dir_all(d);
@@ -430,7 +440,7 @@ pub fn update(state_path: &Path, quiet_for_hotspot: bool) -> Result<Report> {
             continue;
         }
         if finish(Path::new(&old), Path::new(&new), &homes) {
-            st.replace.remove(&old);
+            st.swapped(Path::new(&old), Path::new(&new));
             r.replaced.push(new);
         } else {
             r.waiting.push(new);
@@ -478,9 +488,10 @@ pub fn update_files(st: &mut State, state_path: &Path, zims: &[Zim], homes: &[Pa
             Ok(true) => {
                 st.tries.remove(&file);
                 if finish(&z.path, &new, homes) {
+                    st.swapped(&z.path, &new);
                     r.replaced.push(file);
                 } else {
-                    st.replace.insert(z.path.to_string_lossy().to_string(), new.to_string_lossy().to_string());
+                    st.to_swap(&z.path, &new);
                     r.waiting.push(file);
                 }
             }
@@ -590,6 +601,12 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
         if !fs::symlink_metadata(&part).map(|m| m.is_file()).unwrap_or(false) {
             crate::bail!("{} is not a plain file; left as it is", part.display());
         }
+        // Written down first: switched off right after the new one has its
+        // name, nothing would know that the old one is to go.
+        st.to_swap(&z.path, &done);
+        drop(_as);
+        st.save(state_path);
+        let _as = as_owner()?;
         // On the drive before the old edition goes: after a power cut only
         // the new one would be left, short, and nothing would fetch it again.
         crate::setup::finish_download(&part, &done)?;
@@ -1900,6 +1917,60 @@ mod tests {
         update_files(&mut st, &d.join("library.json"), &[z], &[], "http://127.0.0.1:1", &mut r);
         assert!(r.newer.is_empty() && !r.problems.is_empty(), "{r:?}");
         assert_eq!(st.last_check, 0, "it didn't get to look");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A site with one edition: its list, and the file itself.
+    fn small_site(file: String, zim: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let ask = String::from_utf8_lossy(&b[..n]).into_owned();
+                let body = if ask.contains(&file) { zim.clone() } else { format!("<a href=\"{file}\">x</a>").into_bytes() };
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                if !ask.starts_with("HEAD") {
+                    let _ = c.write_all(&body);
+                }
+            }
+        });
+        site
+    }
+
+    /// An edition is tens of GB: an older one nothing knows of any more
+    /// stays on the drive for good, and Kiwix goes on opening it.
+    #[test]
+    fn an_older_edition_is_never_forgotten() {
+        let d = scratch("forgotten");
+        let name = |m: u32| d.join(format!("wikipedia_en_all_maxi_2026-{m:02}.zim"));
+        let (a, b, c) = (name(7), name(8), name(9));
+        for f in [&a, &b, &c] {
+            fake_zim(f, false);
+        }
+        let site = small_site("wikipedia_en_all_maxi_2026-09.zim".into(), fs::read(&c).unwrap());
+        fs::remove_file(&c).unwrap();
+        let state = d.join("library.json");
+        let text = |p: &Path| p.to_string_lossy().to_string();
+        // July waits for Kiwix to be closed, to give way to August. Then
+        // September comes, Kiwix is closed, and August goes.
+        let mut st = State::default();
+        st.replace.insert(text(&a), text(&b));
+        let zims = newest_only(&find_in(&[(d.clone(), 1)]));
+        let mut r = Report::default();
+        update_files(&mut st, &state, &zims, &[], &site, &mut r);
+        assert!(c.is_file() && !b.exists(), "{r:?}");
+        assert_eq!(State::load(&state).replace, BTreeMap::from([(text(&a), text(&c))]));
+        // Switched off right after September got its name: known already.
+        let _ = fs::remove_file(&c);
+        let mut st = State::default();
+        let z = Zim { path: a.clone(), prefix: "wikipedia_en_all_maxi".into(), date: "2026-07".into() };
+        assert!(bring_in(&z, &site, "wikipedia", "wikipedia_en_all_maxi_2026-09.zim", &d, &mut st, &state).unwrap());
+        assert!(c.is_file() && a.is_file());
+        assert_eq!(State::load(&state).replace, BTreeMap::from([(text(&a), text(&c))]));
         let _ = fs::remove_dir_all(&d);
     }
 
