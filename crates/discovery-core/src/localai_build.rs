@@ -1261,6 +1261,29 @@ fn given_too_much(f: &Files) -> Vec<String> {
     out
 }
 
+/// "Newest first" that sorts nothing: days are text, and text less text is no
+/// number. `b.date - a.date` becomes a comparison, right for both.
+fn days_sorted(js: &str) -> String {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = js.to_string();
+    let mut from = 0;
+    while let Some(i) = out[from..].find(".sort((").map(|i| from + i + 7) {
+        from = i;
+        let Some((two, body)) = out[i..].split_once(") => ") else { continue };
+        let Some((a, b)) = two.split_once(',').map(|(a, b)| (a.trim(), b.trim())).filter(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).chars().all(ident)) else { continue };
+        let Some((x, y)) = body.split_once(')').and_then(|e| e.0.split_once(" - ")).map(|(x, y)| (x.trim(), y.trim())) else { continue };
+        let (Some((p, n)), Some((q, o))) = (x.split_once('.'), y.split_once('.')) else { continue };
+        let day = ["date", "day", "due", "when"].iter().any(|w| n.to_lowercase().ends_with(w));
+        if n != o || !day || !n.chars().all(ident) || !((p, q) == (a, b) || (p, q) == (b, a)) {
+            continue;
+        }
+        let at = i + two.len() + 5;
+        let new = format!("({x} > {y} ? 1 : {x} < {y} ? -1 : 0)");
+        out.replace_range(at..at + body.find(y).map_or(0, |k| k + y.len()), &new);
+    }
+    out
+}
+
 /// "Overdue" that is true for the days still to come, daysBetween(due,
 /// today()) < 0, the right way round. No test shows it, and a small model
 /// writes it often.
@@ -1429,6 +1452,17 @@ fn without_styling(pieces: &mut Vec<Piece>) {
     }
     for p in pieces.iter_mut().filter(|p| !only(p)) {
         p.files.retain(|f| !f.ends_with(".css"));
+        // "Add Form and Style": what is left of it is the form.
+        for end in [" and Style", " and Styles", " and Styling", " & Style", " & Styles", " & Styling"] {
+            p.title = p.title.strip_suffix(end).unwrap_or(&p.title).to_string();
+        }
+        let look = |d: &String| {
+            let d = d.to_lowercase();
+            ["theme", "styles", "styling", "css"].iter().any(|w| d.split(|c: char| !c.is_alphabetic()).any(|x| x == *w)) && !["choose", "switch", "pick", "button"].iter().any(|w| d.contains(w))
+        };
+        if !p.does.iter().all(look) {
+            p.does.retain(|d| !look(d));
+        }
     }
 }
 
@@ -1733,7 +1767,9 @@ fn without_kit_parts(js: &str) -> String {
 fn only_seen(what: &str) -> bool {
     let t = what.to_lowercase();
     let word = |w: &str| t.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
-    ["undefined", "nan", "null", "html", "code", "chart", "graph", "axis", "picture", "diagram", "drawing", "map", "negative", "impossible", "number", "numbers", "total", "date"].iter().any(|w| word(w))
+    ["undefined", "nan", "null", "html", "code", "chart", "graph", "axis", "picture", "diagram", "drawing", "map", "negative", "impossible", "number", "numbers", "total"].iter().any(|w| word(w))
+        // How a date box writes its date is the browser's own.
+        || word("date") && !t.contains("format")
 }
 
 /// A screen that this piece brings and none of its tests opens: what they
@@ -1839,7 +1875,7 @@ fn part_again(f: &Files, file: &str, name: &str, body: &str, answer: &str) -> Op
     for (n, a, b) in parts(&code) {
         if let Some((file, ..)) = may.iter().find(|x| x.1 == n) {
             let new = swap_parts(&now[file], &(l[a..b].join("\n").trim_end().to_string() + "\n"))?;
-            now.insert(file.clone(), late_right(&told_apart(&new)));
+            now.insert(file.clone(), days_sorted(&late_right(&told_apart(&new))));
         }
     }
     (now != *f).then_some(now)
@@ -2125,7 +2161,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             if f.values().all(|was| without_kit_parts(was) == *was) {
                 *t = without_kit_parts(t);
             }
-            *t = late_right(&told_apart(t));
+            *t = days_sorted(&late_right(&told_apart(t)));
         }
         said_once(f, &mut out);
     }

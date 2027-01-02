@@ -249,7 +249,10 @@
     const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'rows' ? b.read()[0] || [] : f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
     // While it is tried out: a box that is filled in, and what is in it is never looked at.
     const from = K.TRYING ? at() : '', reads = out => {
-      const left = new Set(Object.keys(boxes).filter(n => !whole[n].hidden));
+      // Handed on whole, or used only now and then: then it is used.
+      const src = String(onsave), v = /^(?:async\s*)?(?:function\s*\w*\s*)?\(?\s*([\w$]+)/.exec(src)?.[1], rest = src.slice(src.search(/=>|\{/) + 1);
+      if (!v || new RegExp('(^|[^\\w$.])' + v.replace(/\$/g, '\\$&') + '(?![\\w$.?]|\\s*=>)').test(rest)) return () => {};
+      const left = new Set(Object.keys(boxes).filter(n => !whole[n].hidden && !new RegExp('\\b' + n + '\\b').test(rest)));
       for (const n of [...left]) { let v = out[n]; Object.defineProperty(out, n, { enumerable: true, configurable: true, get() { left.delete(n); return v; }, set(x) { v = x; } }); }
       return () => { if (left.size) throw new Error(`The form “${title}” asks for ${[...left].map(n => '“' + (boxes[n][0].label || n) + '”').join(' and ')}, and what is filled in there is never used: ${[...left].map(n => 'v.' + n).join(', ')} is missing where it is saved.` + from); };
     };
@@ -286,7 +289,7 @@
     const t = h('h1', null, typeof s.title === 'function' ? s.title(given) : s.title || s.name); head.append(t);
     let ways = [];
     if (s.actions) {
-      let l = [s.actions(given)].flat().filter(Boolean); const mine = l.filter(b => b.ways); l = l.filter(b => !b.ways); ways = mine.flatMap(b => b.ways); const sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
+      let l = [s.actions(given)].flat().filter(Boolean); if (past.length) l = l.filter(b => b.dataset?.sign !== 'back'); const mine = l.filter(b => b.ways); l = l.filter(b => !b.ways); ways = mine.flatMap(b => b.ways); const sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
       head.append(...l.filter(b => !same(b)));
       // Several with one sign can't be told apart: those get their words, in a row below.
       const alike = l.filter(same); for (const b of alike) { b.className = 'btn'; b.replaceChildren(b.title); }
@@ -315,6 +318,14 @@
   const start = first => {
     const name = D.title;
     D.getElementById('app')?.remove();
+    // A page about one thing (draw(el, car)) that another page opens with it, and that has no answer to nothing given, is empty in the menu: it stays out, and gets a back button.
+    const text = [...D.scripts].filter(x => !['kit.js', 'try.js'].includes(x.dataset.file)).map(x => x.textContent).join('\n'), plain = s => s.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&');
+    const aboutOne = (s, i) => {
+      const src = String(s.draw), given = s.draw.length > 1 && /^(?:async\s+)?(?:function\s*)?\w*\s*\(\s*[\w$]+\s*,\s*([\w$]+)\s*\)/.exec(src)?.[1]; if (!i || !given) return false;
+      const rest = src.slice(src.indexOf(')') + 1), g = plain(given);
+      return new RegExp('\\b' + g + '\\b').test(rest) && !new RegExp('\\b' + g + '\\s*(\\?|\\|\\||&&|\\)\\s*(return|\\{)|[!=]==?)|!' + g + '\\b').test(rest) && new RegExp('\\bgo\\(\\s*[\'"`]' + plain(s.id) + '[\'"`]\\s*,').test(text);
+    };
+    all.forEach((s, i) => { if (!s.hidden && !s.under && aboutOne(s, i)) s.under = (all.find(x => !x.hidden && !x.under) || all[0]).id; });
     const tabs = all.filter(s => !s.hidden && !s.under);
     const nav = h('nav', { id: 'nav' }, h('div', { class: 'name' }, name), tabs.map(s => h('button', { type: 'button', dataset: { id: s.id }, onclick: () => { go(s.id); came = null; } }, icon(s.icon), h('span', null, s.name))));
     D.body.prepend(h('div', { id: 'app' }, tabs.length > 1 ? nav : null, h('main', { id: 'main' }, h('header', { id: 'head' }), h('div', { id: 'screen' }))));

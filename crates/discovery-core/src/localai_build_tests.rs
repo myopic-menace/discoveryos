@@ -533,6 +533,9 @@ fn style_nobody_asked_for_is_not_planned() {
     assert_eq!(p.iter().map(|p| p.files.clone()).collect::<Vec<_>>(), [["travel.js"], ["defaults.js"]]);
     let said = r#"{"pieces":[{"title":"List","does":["Shows what to pack.","File: travel.js"],"files":["travel.js"]}]}"#;
     assert_eq!(read_plan(said, 3, Kind::Desktop).unwrap().1[0].does, ["Shows what to pack."]);
+    let mut p = vec![Piece { title: "Add Form and Style".into(), does: vec!["Applies the dark blue theme and styles.".into(), "Lets them choose a theme.".into(), "Saves a record.".into()], ..piece(&["add.js", "style.css"]) }];
+    without_styling(&mut p);
+    assert_eq!((p[0].title.as_str(), p[0].does.join(" ")), ("Add Form", "Lets them choose a theme. Saves a record.".to_string()));
     let mut p = vec![piece(&["a.css"])];
     without_styling(&mut p);
     assert_eq!(p[0].files, ["a.css"]);
@@ -686,6 +689,20 @@ fn a_name_where_an_id_belongs_is_named() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn a_page_about_one_thing_stays_out_of_the_menu() {
+    let (p, mut f) = plants();
+    f.clear();
+    let js = |one: &str| format!("addScreen({{ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{{ title: 'Hat', onclick: () => go('b', 'Hat') }}]) }});\naddScreen({{ id: 'b', name: 'Past', icon: 'clock', title: 'History', actions: () => iconButton('back', 'Back', () => go('a')), draw(el, hat) {{ el.append(h('p', null, {one})); }} }});\n");
+    for (one, out) in [("'Of ' + hat", true), ("'Of ' + (hat || 'all')", false)] {
+        f.insert("a.js".into(), js(one));
+        f.insert("tests-01.js".into(), format!("test('it goes', async t => {{\n  t.same(!document.querySelector('#nav'), {out});\n  await t.tap('Hat');\n  await t.see('Of Hat');\n  t.same(document.querySelectorAll('[aria-label=Back]').length, 1);\n  await t.tap('Back');\n  await t.see('Hat');\n  await t.gone('Of Hat');\n}});\n"));
+        let t = try_page(&std::env::temp_dir().join("forge-one"), &p, &f, &AtomicBool::new(false)).unwrap();
+        assert!(t.passed == 1 && t.fine(), "{one}: {t:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_button_behind_an_open_window_is_found() {
     let (p, mut f) = plants();
     f.clear();
@@ -767,6 +784,15 @@ fn overdue_the_wrong_way_round_is_turned() {
 }
 
 #[test]
+fn newest_first_is_sorted() {
+    assert_eq!(days_sorted("logs.sort((a, b) => b.date - a.date);\nx();"), "logs.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));\nx();");
+    assert_eq!(days_sorted("[...l].sort((x, y) => x.nextDue - y.nextDue).map(f)"), "[...l].sort((x, y) => (x.nextDue > y.nextDue ? 1 : x.nextDue < y.nextDue ? -1 : 0)).map(f)");
+    for fine in ["l.sort((a, b) => b.size - a.size)", "l.sort((a, b) => b.date - a.day)", "l.sort((a, b) => b.date.localeCompare(a.date))", "l.sort((a, b) => b.date - a.date || 1)", "l.sort((", "l.sort((a, b) => f(a.date) - f(b.date))"] {
+        assert_eq!(days_sorted(fine), fine);
+    }
+}
+
+#[test]
 fn a_new_app_opens_on_its_home() {
     let mut p = Project { pieces: vec![Piece { files: vec!["z-data.js".into()], ..Default::default() }], ..Default::default() };
     let f: Files = [("form.js", "addScreen({ id: 'form' });"), ("home.js", "addScreen({\n  id: 'home' });"), ("z-data.js", "const a = 1;"), ("tests-01.js", "")].iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
@@ -802,6 +828,7 @@ fn a_picture_is_asked_only_what_nothing_measures() {
     for no in ["The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable", "The 'Unchecked' label has no visual indicator (e.g., checkbox or icon) to show its state.", "The 'Check' button is plain text with no icon or visual cue to indicate it's an interactive action button."] {
         assert!(!only_seen(no), "{no}");
     }
+    assert!(!only_seen("The 'Date' field shows '01 / 02 / 2027', which is an invalid date format.") && only_seen("The date of the last check is missing."));
     assert!(only_seen("The labels under the chart are cut off.") && only_seen("The price says \u{201c}NaN\u{201d}."));
 }
 
