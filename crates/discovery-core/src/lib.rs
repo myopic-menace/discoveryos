@@ -71,6 +71,7 @@ pub mod localai_engine;
 pub mod localai_voice;
 pub mod localai_sound;
 pub mod localai_subtitles;
+pub mod localai_sums;
 pub mod localai_words;
 pub mod localai_days;
 pub mod localai_doc;

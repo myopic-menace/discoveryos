@@ -317,8 +317,10 @@ const READ: &str = r#"(() => {
     }
     if (cut < 3 && (s.overflowX === 'hidden' || s.overflowX === 'clip') && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 3 && e.clientWidth > 20) { cut++; out.push('The text ' + say(e) + ' is cut off: it is wider than its box.'); }
     const fill = rgb(s.webkitTextFillColor || s.color), b = behind(e);
-    if (pale < 4 && b && !(fill.length > 3 && fill[3] < 0.5)) {
-      const x = lum(fill), y = lum(b), c = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    // Half see-through words are as pale as what shows through them; words
+    // that aren't painted at all have a picture or a gradient in them.
+    if (pale < 4 && b && !(fill.length > 3 && fill[3] === 0)) {
+      const o = fill.length > 3 ? fill[3] : 1, x = lum([0, 1, 2].map(i => fill[i] * o + b[i] * (1 - o))), y = lum(b), c = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
       if (c < 2.2) { pale++; out.push('The text ' + say(e) + ' can hardly be read: its color is too close to its background.'); }
     }
   }

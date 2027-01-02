@@ -14,6 +14,7 @@ use crate::localai_doc as doc;
 use crate::localai_page as page;
 use crate::localai_poster as poster;
 use crate::localai_slides as slides;
+use crate::localai_sums as sums;
 use crate::localai_tools::{safe_name, unique, Ctx};
 use crate::util;
 use std::fs;
@@ -49,38 +50,6 @@ pub enum Kind {
 
 const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
 const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Say the point first and everything once: no opening about what follows, no end that repeats it. Things of a kind go in one list or table, a line each. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer. Quotes, sources and figures only from the person or what you know for certain: never make one up.";
-
-/// A page that works something out, quiet and whole: a small model follows an
-/// example where it reads past the rules (docs/QUIET-SCREENS.md).
-const WORKS_OUT: &str = r#" If it works something out, build it like this one, with its own title, names, sums and two colors, and the boxes it needs:
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fuel cost</title><style>
-:root{color-scheme:light dark;--accent:light-dark(#23695a,#8fd8c3);--line:light-dark(#0002,#fff3);--fill:light-dark(#0000000d,#ffffff14)}
-body{font:17px/1.5 system-ui;max-width:420px;margin:0 auto;padding:28px 20px}
-h1{font-size:20px;margin:0}
-output{display:block;font-size:54px;font-weight:300;color:var(--accent);margin:4px 0 16px}
-label,summary{display:flex;justify-content:space-between;align-items:center;min-height:56px;border-top:1px solid var(--line)}
-summary{cursor:pointer}summary::after{content:"\203a"}
-input{font:inherit;width:6em;padding:8px 10px;text-align:right;border:0;border-radius:8px;background:var(--fill);color:inherit}
-</style></head><body><h1>Fuel cost</h1><output id="out"></output>
-<form id="f"><label>Miles <input name="miles" type="number" min="0" step="any" value="120"></label>
-<details><summary>More details</summary><label>Miles per gallon <input name="mpg" type="number" min="1" step="any" value="30"></label><label>Price per gallon <input name="price" type="number" min="0" step="any" value="3.50"></label></details></form>
-<script>
-const f = document.getElementById('f'), out = document.getElementById('out'), kept = JSON.parse(localStorage.getItem('fuel') || '{}');
-for (const k in kept) if (f.elements[k]) f.elements[k].value = kept[k];
-function draw() {
-  const v = {}; for (const e of f.elements) if (e.name) v[e.name] = Number(e.value) || 0;
-  out.textContent = v.mpg ? '$' + (v.miles / v.mpg * v.price).toFixed(2) : '\u2013';
-  localStorage.setItem('fuel', JSON.stringify(v));
-}
-f.addEventListener('input', draw); f.addEventListener('submit', e => e.preventDefault()); draw();
-</script></body></html>
-"#;
-
-/// "Work out how much paint I need", "a tip calculator".
-fn works_out(text: &str) -> bool {
-    let t = text.to_lowercase();
-    ["work out", "works out", "calculat", "convert", "figure out how", "how much", "how many"].iter().any(|w| t.contains(w))
-}
 
 /// What the person's message asks to have made, if anything.
 pub fn asked_for(text: &str) -> Option<Kind> {
@@ -321,9 +290,9 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Document => "a document",
         Kind::Android => "an Android app",
     };
-    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What it works out stands large on one line and changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
-    let like = if k == Kind::Page && asked_for(&last.text).is_some() && works_out(&last.text) { WORKS_OUT } else { "" };
-    Some(format!("\n\nIf this asks for {what}: {how}{calm}{like} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
+    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
+    let first = if k == Kind::Page && asked_for(&last.text).is_some() && sums::asked_for(&last.text) { sums::HOW } else { "" };
+    Some(format!("\n\nIf this asks for {what}: {first}{how}{calm} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
 
 fn ext_of(name: &str) -> String {
@@ -1712,7 +1681,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "html" | "htm" => {
-            let mut html = full_page(&stem, content);
+            let mut html = sums::page(content).unwrap_or_else(|| full_page(&stem, content));
             if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
@@ -1891,14 +1860,6 @@ mod tests {
         };
         assert!(ask("Make me a page to work out how much paint I need for a room."));
         assert!(!ask("Make me a web page about my bakery.") && !ask("Write me a one page document on how much sleep a cat needs."));
-        // The example is a page that would pass its own check.
-        if page::available() {
-            let l = page::look(&WORKS_OUT[WORKS_OUT.find("<!DOCTYPE").unwrap()..], page::Size::Screen).unwrap();
-            assert!(l.problems.is_empty(), "{:?}", l.problems);
-            if let Some(d) = std::env::var_os("LOOKS_DIR") {
-                fs::write(Path::new(&d).join("works-out.png"), &l.picture).unwrap();
-            }
-        }
     }
 
     #[test]
