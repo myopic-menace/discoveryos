@@ -338,6 +338,10 @@ pub fn read_entries(l: &Layout) -> Result<Vec<Entry>> {
         let e = e.map_err(|e| Error(format!("could not fully list the startup entries in {}: {e}", dir.display())))?;
         let Ok(name) = e.file_name().into_string() else { continue };
         let Some((id, tries_left, staged)) = parse_entry_name(&name) else { continue };
+        // A verified directory may obstruct an update, but is not a boot
+        // image. Don't let it masquerade as a startable recovery version.
+        let kind = e.file_type().map_err(|e| Error(format!("could not inspect a startup entry in {}: {e}", dir.display())))?;
+        if kind.is_dir() { continue; }
         v.push(Entry { id, file: e.path(), tries_left, staged });
     }
     v.sort_by(|a, b| a.id.cmp(&b.id));
@@ -419,8 +423,6 @@ fn remove_entries(l: &Layout, id: &str) -> Result<()> {
         match fs::remove_file(&e.file) {
             Ok(()) => util::step(&format!("startup entry removed: {}", e.file.display())),
             Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-            // A folder in the way starts nothing.
-            Err(_) if e.file.is_dir() => {}
             Err(why) => bail!("the startup entry of the version from {} could not be removed: {why}", id_when(id)),
         }
     }
@@ -2529,10 +2531,35 @@ mod tests {
         // No startup manager starts a folder: an update that can't be
         // switched to because of one is still set aside (tests/versions.sh).
         fs::create_dir_all(&path).unwrap();
+        assert!(!startable(&read_entries(&l).unwrap(), id), "a directory is not a bootable startup entry");
         remove_entries(&l, id).unwrap();
         assert!(path.is_dir());
         fs::remove_dir(&path).unwrap();
         fs::write(&path, "image").unwrap();
+        assert!(startable(&read_entries(&l).unwrap(), id));
+        remove_entries(&l, id).unwrap();
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_real_entry_that_cannot_be_removed_keeps_the_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let l = scratch_layout("held-startup");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let id = "20261208.100000";
+        let path = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi"));
+        fs::write(&path, "image").unwrap();
+        let mut st = State { unfinished: Some(id.into()), ..Default::default() };
+        fs::set_permissions(l.entries_dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        {
+            let _as = if util::is_root() { Some(util::AsUser::enter(65534, 65534).unwrap()) } else { None };
+            assert!(startable(&read_entries(&l).unwrap(), id));
+            assert!(drop_version(&l, &mut st, id).is_err());
+        }
+        assert_eq!(st.unfinished.as_deref(), Some(id));
+        assert!(path.is_file());
+        fs::set_permissions(l.entries_dir(), fs::Permissions::from_mode(0o755)).unwrap();
         remove_entries(&l, id).unwrap();
         assert!(!path.exists());
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
