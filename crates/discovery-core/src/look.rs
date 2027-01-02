@@ -168,6 +168,25 @@ fn shipped_elsewhere(share: &Path, rel: &str, data: &[u8]) -> bool {
     siblings(share).iter().any(|s| std::fs::read(s.join("config").join(rel)).ok().as_deref() == Some(data))
 }
 
+/// Changes the panel's settings with `f`, and lets COSMIC start the panel anew
+/// when its shape changed. A running panel that changes its shape while a
+/// window covers it left every see-through window undrawn until the next
+/// sign-in (COSMIC 1.12, seen in 5.187's tests).
+fn reshape<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+    let here = std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == home);
+    if !here {
+        return f();
+    }
+    let shape = || ["anchor_gap", "margin", "border_radius_override", "expand_to_edges"].map(|k| read(&cosmic(home).join(PANEL_DIR).join(k)).trim().to_string());
+    let before = shape();
+    let held = crate::icons::HeldPanel::hold();
+    let done = f();
+    if shape() != before {
+        held.start_again();
+    }
+    done
+}
+
 fn files_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().into_string().ok()).collect())
@@ -219,9 +238,7 @@ pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>
     }
     done.push("theme");
     if panel {
-        for k in PANEL_KEYS {
-            put(home, share, PANEL_DIR, k)?;
-        }
+        reshape(home, || PANEL_KEYS.iter().try_for_each(|k| put(home, share, PANEL_DIR, k)))?;
         done.push("panel");
     }
     Ok(done)
@@ -429,7 +446,7 @@ const DOCK_2: [(&str, &str); 4] = [("anchor_gap", "true"), ("margin", "14"), ("b
 /// anything changed.
 pub fn panel_edges_once(home: &Path, share: &Path) -> bool {
     let p = cosmic(home).join(PANEL_DIR);
-    DOCK_2.iter().all(|(k, v)| read(&p.join(k)).trim() == *v) && DOCK_2.iter().all(|(k, _)| put(home, share, PANEL_DIR, k).is_ok())
+    DOCK_2.iter().all(|(k, v)| read(&p.join(k)).trim() == *v) && reshape(home, || DOCK_2.iter().all(|(k, _)| put(home, share, PANEL_DIR, k).is_ok()))
 }
 
 /// Once per account: the light theme had COSMIC's own font while the dark one
@@ -515,6 +532,10 @@ const SETTLE_KEYS: [&str; 5] = ["accent", "background", "window_hint", "icon_the
 /// Puts back the theme and panel the account had before Frostline.
 /// Returns false when there is nothing to put back.
 pub fn restore(home: &Path) -> Result<bool> {
+    reshape(home, || restore_files(home))
+}
+
+fn restore_files(home: &Path) -> Result<bool> {
     let b = backup_dir(home);
     if !b.exists() {
         return Ok(false);
