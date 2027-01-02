@@ -3653,8 +3653,13 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if ctx.stop.load(Ordering::Relaxed) {
         return json!({ "error": "The person stopped this answer." });
     }
-    if args.is_string() {
-        return json!({ "error": "What you sent with this tool isn't readable JSON, so nothing was done. Send it again as one JSON object." });
+    // Some models send valid JSON that is not an argument object. The tools
+    // expect named arguments (and some add a field before doing anything).
+    // Keep an omitted/null argument list compatible with no-argument tools.
+    let empty = json!({});
+    let args = if args.is_null() { &empty } else { args };
+    if !args.is_object() {
+        return json!({ "error": "What you sent with this tool isn't a readable JSON object, so nothing was done. Send it again as one JSON object." });
     }
     // The same thing asked for again: done once, answered from memory.
     let key = format!("{name} {args}");
@@ -7451,6 +7456,38 @@ mod tests {
         // Not JSON: the model hears of it, and nothing is done.
         let (_, _, seen) = with_answers("text", vec![json!({ "content": "", "tool_calls": [{ "function": { "name": "calculate", "arguments": "6 times 7" } }] }), json!({ "content": "Yes." })]);
         assert!(seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("readable JSON"));
+    }
+
+    #[test]
+    fn non_object_tool_arguments_do_not_reach_the_tool() {
+        let home = std::env::temp_dir().join(format!("localai-bad-arguments-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let chat = Chat { id: "t".into(), msgs: vec![Msg::ask("Look up mountains in my offline library.")], ..Default::default() };
+        let prefs = Prefs { books_off: vec!["one-book".into()], offline: true, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: "t", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let mut wanted = Vec::new();
+        for invalid in [json!(["mountains"]), json!(42), json!(true), json!("[1,2]"), json!("not JSON")] {
+            let args = read_args(&invalid);
+            let result = run_tool(&ctx, "look_up_offline", &args, &mut wanted, &mut |_| {});
+            assert!(result["error"].as_str().is_some_and(|e| e.contains("JSON object")), "{result}");
+        }
+        let args = read_args(&json!("{\"expression\":\"6*7\"}"));
+        let result = run_tool(&ctx, "calculate", &args, &mut wanted, &mut |_| {});
+        assert_eq!(result["result"], "42");
+        assert!(read_args(&Value::Null).is_object());
+        let _ = fs::remove_dir_all(&home);
+
+        // The actual answer loop sends the error back to the model and
+        // lets it retry with an object, rather than losing the answer.
+        let bad = json!({ "content": "", "tool_calls": [{ "function": { "name": "calculate", "arguments": [6, 7] } }] });
+        let good = json!({ "content": "", "tool_calls": [{ "function": { "name": "calculate", "arguments": { "expression": "6*7" } } }] });
+        let (text, end, seen) = with_answers("non-object", vec![bad, good, json!({ "content": "42" })]);
+        assert_eq!((text.as_str(), end), ("42", None));
+        assert!(seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("JSON object"));
+        assert!(seen[2]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("42"));
     }
 
     #[test]
