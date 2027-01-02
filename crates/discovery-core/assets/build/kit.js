@@ -47,7 +47,7 @@
   // Pages opened from a folder can share one store in a browser, so each app
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
-  const load = (key, fallback) => {
+  const stored = (key, fallback) => {
     try {
       const v = localStorage.getItem(PRE + key);
       if (v !== null) return JSON.parse(v);
@@ -57,7 +57,12 @@
     return structuredClone(fallback);
   };
   let saves = 0, draws = 0, drawn = 0;
-  const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
+  // One list saved over something with several lists in it: the rest is gone, and every screen breaks somewhere else.
+  const shape = {}; let lost = '';
+  const parts = v => v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).some(Array.isArray) ? Object.keys(v) : null;
+  const gives = (key, was) => { lost = `save('${key}', …) was given a list, and what is kept there is an object with ${was.join(', ')}: all of that is gone then. Save the whole: save('${key}', { ...load('${key}', {}), ${was[0]}: the new list })`; };
+  const load = (key, fallback) => { const v = stored(key, fallback); shape[key] = parts(v); if (Array.isArray(v) && parts(fallback)) gives(key, parts(fallback)); return v; };
+  const save = (key, value) => { saves++; if (shape[key] && Array.isArray(value)) gives(key, shape[key]); try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -177,7 +182,11 @@
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
   // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
   const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
+  // A form in draw() is the screen itself: a window there stood in front of everything and came up again with each change.
+  const inPlace = f => { const d = h('div', { class: 'card' }, f); d.place = true; d.close = () => { if (d.isConnected) redraw(); }; D.getElementById('screen').append(d); return d; };
   const form = (title, fields, values, onsave, more) => {
+    // `form('New', fields, v => …)`: nothing filled in yet, left out.
+    if (typeof values === 'function') [values, onsave, more] = [{}, values, onsave];
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
       : f.type === 'textarea' ? h('textarea', { ...p, value: v })
@@ -235,11 +244,11 @@
         if (no) { wrong.textContent = no; if (rest && rest.contains(at)) unfold(true); at.focus(); return; }
         out[n] = v;
       }
-      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
+      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close(); if (d.place && !D.getElementById('toast')) toast('Saved');
     };
     const rest = later.length ? h('div', { class: 'later', hidden: true }, later.map(make)) : null, opener = rest ? h('button', { type: 'button', class: 'item tap opener', onclick: () => unfold(rest.hidden) }, h('div', { class: 'words' }, 'More details'), h('div', { class: 'value' }, later.map(f => f.label).join(', ')), icon('down')) : null;
     const unfold = on => { rest.hidden = !on; opener.setAttribute('aria-expanded', String(on)); };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    const d = (drawing ? inPlace : dialog)(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, drawing && !D.getElementById('screen').hasChildNodes() ? null : h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
     sort(); return d;
   };
 
@@ -247,8 +256,10 @@
   let all = [], now = null, given, past = [], after = [];
   const say = e => { console.error(e); throw e; };
   // A page meant to be given something, opened by its button in the menu.
-  const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
-  const draw = () => {
+  const bare = (s, e) => { if (lost && e instanceof TypeError) e.message += ' (' + lost + ')'; else if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
+  let drawing = false;
+  const draw = () => { drawing = true; try { paint(); } finally { drawing = false; } };
+  const paint = () => {
     draws++; drawn = saves;
     for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
     const s = all.find(x => x.id === now); if (!s) return;
