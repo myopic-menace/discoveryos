@@ -2994,6 +2994,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
         t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
     }
+    if let Some(s) = tools::about_their_file(c).filter(|_| i + 1 == c.msgs.len()) {
+        t.push_str(&format!("\n\n{s}"));
+    }
     // The playbook: how this kind of job is done well.
     if let Some(k) = crate::localai_playbook::with(req) {
         t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
