@@ -280,8 +280,8 @@ mod tests {
 
     #[test]
     fn how_long_a_stay_is() {
-        assert_eq!(stay("From Friday 6 PM until Sunday 8 PM, is that too long?").unwrap(), "(By the clock: from Friday to Sunday is 50 hours.)");
-        assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes.)");
+        assert_eq!(stay("From Friday 6 PM until Sunday 8 PM, is that too long?").unwrap(), "(By the clock: from Friday to Sunday is 50 hours. Say that number, and compare it with any limit before you say whether it is too long.)");
+        assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes. Say that number, and compare it with any limit before you say whether it is too long.)");
         for no in ["Friday and Sunday", "We meet Friday 6 PM", "Friday 6 PM or Sunday 8 PM?", ""] {
             assert_eq!(stay(no), None, "{no}");
         }
