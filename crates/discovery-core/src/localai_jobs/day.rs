@@ -244,7 +244,9 @@ pub(super) const JOBS: &[Job] = &[
         let a = s.ask_with("Turn these notes into a proper one-page Word document I can send to my sister, and work out what the down payment is.", &[f]);
         let b = s.ask("Call it \"Our new kitchen\" and add that she can stay with us the whole of March.");
         let facts = ["15 feb|february 15|feb 15|15th of feb", "six|6", "18400", "5520", "oak", "fridge|refrigerator", "cabinets"];
-        [in_made(&a, "docx", &facts, &["[your", "[name"]), in_made(&b, "docx", &[&facts[..], &["our new kitchen", "march"]].concat(), &[])].concat()
+        [in_made(&a, "docx", &facts, &["[your", "[name"]), in_made(&b, "docx", &[&facts[..], &["march"]].concat(), &[]),
+            // As its name or its heading.
+            if b.files.iter().any(|f| f.to_string_lossy().to_lowercase().contains("our new kitchen")) { vec![] } else { in_made(&b, "docx", &["our new kitchen"], &[]) }].concat()
     }),
     ("day-write-page", |s| {
         let a = s.ask("Make me a small web page that turns Celsius into Fahrenheit and back.");

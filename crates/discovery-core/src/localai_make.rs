@@ -131,8 +131,16 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
     let asked = chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase();
     let k = asked_for(&asked)?;
     let named = |w: &[&str]| w.iter().any(|w| asked.contains(w));
-    let as_pdf = named(&["as a pdf", "make a pdf", "make me a pdf", "create a pdf", "into a pdf"]);
-    let as_file = as_pdf || named(&["as a word", "as a docx", "as a .docx", "into a word", "in a word doc", "make a word", "make me a word", "create a word", "write a word", "give me a word"]);
+    // "Turn these notes into a proper one-page Word document", not "what
+    // does the Word document say".
+    let ws: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let to_be = |kind: &dyn Fn(usize) -> bool| (0..ws.len()).any(|i| {
+        kind(i) && ws[i.saturating_sub(6)..i].iter().rposition(|w| ["as", "into", "make", "create", "write", "give", "build", "prepare"].contains(w)).is_some_and(|k| {
+            !ws[i.saturating_sub(6) + k..i].iter().any(|w| ["this", "the", "my", "attached", "from", "of", "about", "that"].contains(w))
+        })
+    });
+    let as_pdf = to_be(&|i| ws[i] == "pdf");
+    let as_file = as_pdf || to_be(&|i| ws[i] == "docx" || ws[i] == "word" && ws.get(i + 1).is_some_and(|w| ["doc", "document", "file", "letter"].contains(w)));
     let spoken = Some(text).filter(|_| k == Kind::Slides).and_then(spoken_slides);
     let text = spoken.as_deref().unwrap_or(text);
     let low = text.to_ascii_lowercase();
@@ -1680,6 +1688,8 @@ mod tests {
         assert!(written_out(&with("What does the lamp cost?"), bars).is_none() && written_out(&with("Sort it, and give me the file back"), "```csv\nItem,Pieces,Each\nRug,1,189.00\n```").is_none());
         let _ = fs::remove_dir_all(dir);
         assert_eq!(written_out(&ask("Make me a packing list as a PDF."), list).unwrap().1, "packing-list.pdf");
+        assert!(written_out(&ask("Turn these notes into a proper one-page Word document I can send to my sister."), list).is_some());
+        assert!(written_out(&ask("What does the Word document say about it? Make a list."), list).is_none());
         let long = format!("# Summary\n\n{}", "The lease runs a year. ".repeat(40));
         assert!(written_out(&ask("Summarize this Word document"), &long).is_none());
         assert!(written_out(&ask("Write a letter to my landlord"), &long).is_some());
