@@ -960,12 +960,15 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
     }
     let exe = std::env::current_exe()?;
     // sudo only ever takes an administrator's own password. Anyone else is
-    // asked for an administrator's, as Ground Control does it.
-    let mut argv: Vec<&str> = if util::have("pkexec") && !administrator() {
-        println!("This needs an administrator of this computer. Type their password when asked.");
-        vec!["pkexec", "--keep-cwd", util::path_str(&exe)]
-    } else {
+    // asked for an administrator's by the desktop, as Ground Control does it.
+    // (pkexec's own prompt, without a desktop, refuses even the right one.)
+    let mut argv: Vec<&str> = if administrator() {
         vec!["sudo", util::path_str(&exe)]
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() && util::have("pkexec") {
+        println!("This needs an administrator of this computer. A window asks for their password.");
+        vec!["pkexec", "--disable-internal-agent", "--keep-cwd", util::path_str(&exe)]
+    } else {
+        bail!("this needs an administrator of this computer: sign in as one, or use Ground Control, which asks for their password");
     };
     argv.extend(args.iter().map(|s| s.as_str()));
     Ok(child_code(util::run_tty(&argv, &[])?))

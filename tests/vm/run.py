@@ -1867,16 +1867,16 @@ def s_second(r):
         got, said = desk(r, f"timeout 60 discovery {cmd} < /dev/null 2>&1", 90)
         print(f"$ discovery {cmd} -> {got}\n{said[-900:]}")
         r.expect("panicked" not in said and got != 124, f"discovery {cmd} ends without a fault")
-    # In a terminal of their own, an administrator's password opens what needs one.
-    got, said = desk(r, f"(sleep 6; echo {shlex.quote(PW)}; sleep 25) | timeout 60 script -qec 'discovery space' /dev/null", 90)
+    # In their own desktop, an administrator's password opens what needs one.
+    desk(r, "rm -f /tmp/space.out; systemd-run --user --collect -q sh -c 'discovery space > /tmp/space.out 2>&1; echo \"ended $?\" >> /tmp/space.out'; sleep 8")
+    r.m.shot("second-password")
+    r.m.type(PW + "\n")
+    said = r.m.run("for n in $(seq 40); do grep -q ^ended /tmp/space.out && break; sleep 1; done; cat /tmp/space.out")[1]
     print(said[-1500:])
-    if got:
-        print(r.m.run("stat -c '%a %U %n' /etc/shadow /etc/passwd; systemctl cat polkit-agent-helper@.service; cat /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1 /etc/pam.d/system-auth; faillock; "
-                      "journalctl -b --no-pager -o short | grep -iE 'polkit|pam_|faillock|unix_chkpwd|audit' | tail -60")[1])
-        who, r.person = r.person, ("test", 1000)
-        print(r.m.run(f"(sleep 6; echo {shlex.quote(PW)}; sleep 25) | runuser -u test -- timeout 60 script -qec 'pkexec id' /dev/null; journalctl -b --no-pager -o short -n 30", 90)[1])
-        r.person = who
-    r.expect(got == 0 and "administrator of this computer" in said and "FAILED" not in said, "an administrator's password lets a second person see what takes up space")
+    r.m.shot("second-password-typed")
+    r.expect("administrator of this computer" in said and "ended 0" in said, "an administrator's password lets a second person see what takes up space")
+    if "ended 0" not in said:
+        print(r.m.run("journalctl -b --no-pager -o short | grep -iE 'polkit|pkexec|faillock' | tail -20")[1])
     print(r.m.run("journalctl -b --no-pager -o cat -p warning _UID=$(id -u megan) | sort | uniq -c | sort -rn | head -60")[1])
     dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
     r.expect(not dumps, f"nothing crashed {dumps}")
