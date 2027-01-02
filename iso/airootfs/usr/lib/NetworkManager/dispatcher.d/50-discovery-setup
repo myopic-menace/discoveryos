@@ -16,7 +16,7 @@ esac
 # but never while a kill switch (a connection of the kind "dummy") is there,
 # also one that is off right now: looking would let traffic past it.
 # A choice in /etc/NetworkManager is left alone.
-if sed -n '/^\[connectivity\]/,/^\[/p' "$R/var/lib/NetworkManager/NetworkManager-intern.conf" 2>/dev/null | grep -qx 'enabled=false' &&
+if sed -n '/^\[connectivity\]/,/^\[/p' "$R/var/lib/NetworkManager/NetworkManager-intern.conf" 2>/dev/null | grep -qx '\.set\.enabled=false' &&
     kinds=$(nmcli -t -f TYPE connection show 2>/dev/null) && ! printf '%s\n' "$kinds" | grep -qx dummy; then
     busctl set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager ConnectivityCheckEnabled b true
 fi

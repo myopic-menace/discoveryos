@@ -208,7 +208,7 @@ check "once everything is set up, waking or changing Wi-Fi starts nothing" '[ ! 
 printf '{"state":"attention","current":"","done":4,"total":5,"failed":["x"],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook connectivity-change
 check "nor when what is left needs a person" '[ ! -e "$T/systemctl.log" ]'
 # 5.187: looking for the internet again after Proton VPN's kill switch.
-mkdir -p "$NR/var/lib/NetworkManager"; printf '[connectivity]\n.was.enabled=\nenabled=false\n' > "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"
+mkdir -p "$NR/var/lib/NetworkManager"; printf '[connectivity]\n.set.enabled=false\n' > "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"
 printf '#!/bin/sh\ncat "%s/kinds"\n' "$T" > "$B/nmcli"; printf '#!/bin/sh\necho "$*" >> "%s/busctl.log"\n' "$T" > "$B/busctl"; chmod +x "$B/nmcli" "$B/busctl"
 printf '802-11-wireless\ndummy\n' > "$T/kinds"; nmhook up; nmhook down
 check "while a kill switch is there, NetworkManager keeps from looking" '[ ! -e "$T/busctl.log" ]'
