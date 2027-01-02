@@ -564,6 +564,143 @@ pub fn worked_twice(req: &Request, code_on: bool) -> bool {
     code_on && !req.model.online && takes_time(req) && question(req).is_some_and(|q| asks_math(&q))
 }
 
+/// What the program that works out a spoken question can use. Written anew
+/// each time, telling the time took longer than the question, and went wrong.
+const CLOCK: &str = r#"def am(h, m=0):
+    return h % 12 * 60 + m
+def pm(h, m=0):
+    return am(h, m) + 720
+def clock(t):
+    t = int(round(t)) % 1440
+    return f"{(t // 60 - 1) % 12 + 1}:{t % 60:02d} {'AM' if t < 720 else 'PM'}"
+def span(t):
+    h, m = divmod(int(round(t)) % 1440 if t < 0 else int(round(t)), 60)
+    return " and ".join(f"{n} {w}{'s' * (n != 1)}" for n, w in ((h, "hour"), (m, "minute")) if n) or "no time"
+def between(a, b):
+    return (b - a) % 1440
+"#;
+
+/// Asked before the question itself: examples keep the program to a few lines.
+const BY_PROGRAM: &str = r#"Answer with a few lines of Python only, which print the answer as one short sentence. The functions am(hour, minute), pm(hour, minute), clock(time), span(minutes), which writes "2 hours and 5 minutes", and between(start, end) are there already. Every time and every length is in minutes. Breakfast is am, dinner and bedtime are pm. Three examples:
+
+"The film starts at 7:20 in the evening and runs 2 hours, and the walk home is 10 minutes. When am I home?"
+```python
+start = pm(7, 20)
+film = 2 * 60
+walk = 10
+print(f"You're home at {clock(start + film + walk)}.")
+```
+"We drive 120 miles at 40 miles an hour and want to be there for dinner at 7. When do we leave?"
+```python
+dinner = pm(7)
+drive = 120 / 40 * 60
+print(f"You should leave at {clock(dinner - drive)}.")
+```
+"My night shift goes from 10 to 6, with three breaks of 15 minutes, at $21 an hour. What do I make?"
+```python
+shift = between(pm(10), am(6))
+breaks = 3 * 15
+pay = (shift - breaks) / 60 * 21
+print(f"You make ${pay:,.2f} for {span(shift - breaks)} of work.")
+```
+If the question isn't one to work out, or a number it takes isn't known, write only print("NONE"). Now the question, in one ```python block:"#;
+
+/// Several numbers and something to find out: "the flight is at 6:15, I want
+/// to be there two hours before and the drive is 50 minutes, when do I leave".
+fn several_steps(q: &str) -> bool {
+    if q.len() > 500 || !q.contains('?') {
+        return false;
+    }
+    let low = q.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| low.contains(w));
+    // A year or a place's clock is for the model to know.
+    if has(&["time is it", "world cup", "who won", "in history", "recipe", "invented", "was born"]) {
+        return false;
+    }
+    let number = |w: &&str| NUMBER_WORDS.contains(w) || w.starts_with(|c: char| c.is_ascii_digit()) && !(w.len() == 4 && (w.starts_with("19") || w.starts_with("20")));
+    let numbers = low.split(|c: char| c.is_whitespace() || c == '-').map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(number).count();
+    let time = has(&["when ", "what time", "how early", "how late", "how long"]) && has(&["minute", "hour", " at ", "a.m", "p.m", " am", " pm", ":"]);
+    let money = has(&[" each", " pay", " owe", " cost", "altogether", " total", " left", "per hour", "an hour", "how much"]) && (low.contains(['$', '%', '\u{20ac}', '\u{a3}']) || has(&["dollar", "euro", "percent", "cents", "each", "left"]));
+    numbers >= 2 && time || numbers >= 3 && money
+}
+
+/// "340.0 minutes" as people say it, "5 hours and 40 minutes".
+fn in_hours(line: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for w in line.split(' ') {
+        let long = out.last().and_then(|n| n.parse::<f64>().ok()).filter(|n| (120.0..6000.0).contains(n) && w.starts_with("minutes"));
+        if let Some(n) = long {
+            let (h, m) = (n.round() as u32 / 60, n.round() as u32 % 60);
+            let end = w.trim_start_matches("minutes");
+            out.pop();
+            out.push(if m == 0 { format!("{h} hours{end}") } else { format!("{h} hours and {m} minute{}{end}", if m == 1 { "" } else { "s" }) });
+        } else {
+            // "40.0 hours"
+            out.push(w.strip_suffix(".0").filter(|n| n.chars().all(|c| c.is_ascii_digit())).unwrap_or(w).to_string());
+        }
+    }
+    out.join(" ")
+}
+
+fn localai_now(what: &str) -> i64 {
+    crate::util::fmt_time(crate::util::now_unix(), what, true).parse().unwrap_or(1)
+}
+
+/// Talking, a model on this computer answers without thinking first, and then
+/// got questions of several steps wrong two times in three. So it writes a
+/// small program instead, and what that prints is the answer (5.181).
+pub fn worked_out_loud(req: &Request, code_on: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Option<String> {
+    if req.chat.spoken && !req.carry_on {
+        let asked = req.chat.msgs.iter().rfind(|m| m.user).filter(|m| m.attachments.is_empty())?;
+        let (y, m, d) = (localai_now("%Y"), localai_now("%m"), localai_now("%d"));
+        if let Some(t) = crate::localai_days::told(&asked.text, crate::localai_today::days_from_civil(y, m as _, d as _)) {
+            return Some(t);
+        }
+    }
+    if !req.chat.spoken || req.chat.effort != 1 || !code_on || req.model.online || req.carry_on || !cfg!(test) && !tools::sandbox_ready() {
+        return None;
+    }
+    let m = req.chat.msgs.iter().rfind(|m| m.user)?;
+    if !m.attachments.is_empty() || !several_steps(&m.text) {
+        return None;
+    }
+    status("Working it out\u{2026}");
+    let ask = format!("{BY_PROGRAM}\n{}", m.text);
+    let look = Look { req, stop, prompt: Vec::new(), tools: Value::Null, code_on, used: Vec::new() };
+    // Said when two programs come to the same: one alone was wrong one time in
+    // five, and a wrong time said for certain is worse than none.
+    let mut came: Vec<(Vec<f64>, String)> = Vec::new();
+    for heat in [0.2, 0.5, 0.7, 0.7] {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Some(code) = look.say(vec![json!({ "role": "user", "content": ask })], false, heat, 350, Some("sum")).map(|said| program_in(&said)) else { continue };
+        // One that only prints words has worked nothing out.
+        if !code.contains(" = ") {
+            return None;
+        }
+        let r = run_code(&format!("{CLOCK}{code}"), &[], &[], stop);
+        let line = r.printed.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().replace("minutes minutes", "minutes").replace("hours hours", "hours");
+        let line = in_hours(&line);
+        if line.contains("NONE") {
+            return None;
+        }
+        let a_sentence = line.len() < 200 && line.split_whitespace().count() > 3 && line.starts_with(char::is_uppercase) && !line.contains(['{', '}', '\\']) && !line.contains(" -");
+        if r.state != "fine" || !a_sentence {
+            continue;
+        }
+        let said: Vec<f64> = numbers(&line).iter().map(|n| n.value).collect();
+        if said.is_empty() {
+            continue;
+        }
+        if came.iter().any(|c| c.0.len() == said.len() && c.0.iter().zip(&said).all(|(a, b)| close(*a, *b))) {
+            return Some(if line.ends_with(['.', '!', '?']) { line } else { line + "." });
+        }
+        came.push((said, line));
+    }
+    None
+}
+
 /// "Quick" asks for speed: then only what takes no time is checked.
 fn takes_time(req: &Request) -> bool {
     req.chat.effort > 0 || cfg!(test) && std::env::var_os("CHECK_QUICK").is_some()
@@ -607,7 +744,10 @@ impl Look<'_> {
         }
         let mut v = self.sums(&q, text, status);
         v.done = v.done.or(ran);
-        if self.stopped() || v.note.is_some() || !self.twice_too(&q) || !text.contains(|c: char| c.is_ascii_digit()) {
+        // Talking, people wait for the first word: one sum of two numbers, the
+        // kind the calculator does, isn't worked out again (5.181).
+        let small = self.req.chat.spoken && numbers(&q).len() <= 2 && q.len() < 120;
+        if self.stopped() || v.note.is_some() || small || !self.twice_too(&q) || !text.contains(|c: char| c.is_ascii_digit()) {
             return v;
         }
         let now = v.instead.clone().unwrap_or_else(|| text.to_string());
@@ -770,6 +910,11 @@ impl Look<'_> {
         }
     }
 
+    /// The answer once more, with what a bigger model found wrong in it.
+    pub(crate) fn with_these(&self, text: &str, wrong: &str) -> Option<String> {
+        self.again(text, &format!("{FROM}The person hasn't got your answer yet. Someone who read it over found this wrong:\n{wrong}\nHold each of these against the question. {AGAIN} If none of them is right, write only KEEP."), false)
+    }
+
     /// The answer once more, with what was found. Only "KEEP" when it stands.
     fn again(&self, text: &str, ask: &str, think: bool) -> Option<String> {
         let new = if self.req.model.online {
@@ -913,7 +1058,7 @@ fn holds(r: &Ran) -> bool {
     r.state == "fine" && r.failed.is_empty() && r.off.is_empty()
 }
 
-fn works(text: &str, stop: &AtomicBool) -> bool {
+pub(crate) fn works(text: &str, stop: &AtomicBool) -> bool {
     let parts = python_in(text);
     if parts.is_empty() {
         return false;
@@ -967,6 +1112,37 @@ mod tests {
         for (q, a) in [("How are you?", "Fine, thanks!"), ("When was the moon landing?", "On 20 July 1969, with 3 men aboard."), ("How do I update?", "Run this:\n```bash\nsudo pacman -Syu\n```")] {
             assert_eq!(look(q, a, &[]), (Verdict::default(), Vec::new()));
         }
+    }
+
+    #[test]
+    fn spoken_questions_of_several_steps_are_worked_out_first() {
+        for q in ["I need to be at the airport two hours before my flight at 6:15 a.m. and the drive is 50 minutes. When should I leave?", "I go to bed at 11.30 and my alarm is at 6.45. How long do I sleep?", "Three of us split an $84 bill plus 20% tip. What does each of us pay?", "My shift starts at 9. It takes me 25 minutes to get ready, 15 to eat and 35 to drive. When do I have to get up?"] {
+            assert!(several_steps(q), "{q}");
+        }
+        for q in ["When did the war end, in 1944 or 1945?", "What's 23 times 17?", "What time is it in Tokyo when it is 9 pm in Chicago?", "Set a timer for 10 minutes and one for 25.", "Who won the world cup at 3 goals to 0, and how long was it?", "How are you?", "Remind me at 9:30 tomorrow?", "Wake me when it is 7?"] {
+            assert!(!several_steps(q), "{q}");
+        }
+        for (line, said) in [("It takes 340.0 minutes.", "It takes 5 hours and 40 minutes."), ("You need 45 minutes.", "You need 45 minutes."), ("You work 40.0 hours a week.", "You work 40 hours a week."), ("That's 240 minutes, or so.", "That's 4 hours, or so.")] {
+            assert_eq!(in_hours(line), said);
+        }
+        let run = |spoken: bool, says: &[&'static str]| {
+            SAYS.set(Some((says.to_vec(), Vec::new())));
+            let mut chat = localai::Chat { spoken, ..localai::Chat::new("", "m", 1) };
+            chat.msgs.push(localai::Msg::ask("My flight is at 6:15 and the drive is 50 minutes. When do I leave?"));
+            let req = Request { home: std::path::PathBuf::from("/nonexistent"), chat, model: localai::Model { id: "m".into(), tools: true, ..Default::default() }, carry_on: false };
+            worked_out_loud(&req, true, &AtomicBool::new(false), &mut |_| {})
+        };
+        assert!(run(false, &["print('You leave at 5:25 AM')"]).is_none(), "typed: it thinks for itself");
+        if !tools::sandbox_ready() {
+            return;
+        }
+        let Some(said) = run(true, &["```python\nflight = am(6, 15)\nprint(f'You leave at {clock(flight - 50)}, {span(between(pm(11, 30), flight + 30))} on')\n```", "x = oops", "```python\nf = am(6, 15)\nprint(f'You should leave at {clock(f - 50)}, {span(f + 30 + 30)} on.')\n```"]) else { return };
+        assert_eq!(said, "You should leave at 5:25 AM, 7 hours and 15 minutes on.");
+        for no in ["x = 1\nprint('NONE')", "print(5)", "oops(", "print('You leave at 5 as always')"] {
+            assert!(run(true, &[no; 4]).is_none(), "{no}");
+        }
+        // Each time something else: nothing is said for certain.
+        assert!(run(true, &["x = 1\nprint('You leave at 1:10 AM')", "x = 1\nprint('You leave at 2:10 AM')", "x = 1\nprint('You leave at 3:10 AM')"]).is_none());
     }
 
     const EGGS: &str = "3 boxes hold 24 eggs each. 17 are sold. How many are left?";

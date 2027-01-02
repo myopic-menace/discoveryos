@@ -1524,6 +1524,9 @@ impl Desk for Cosmic {
     }
 
     fn open_file(&mut self, app: &str, file: &str) -> bool {
+        if in_files(app) && self.home.join(file).is_dir() {
+            return apps::find(&self.all, app).is_some_and(|a| apps::open_with(a, &self.home.join(file).display().to_string()).is_ok());
+        }
         let Some(a) = apps::find(&self.all, app).filter(|a| !apps::is_terminal(a) && !apps::is_own(a) && apps::is_for(a, file)) else { return false };
         apps::open_with(a, &self.home.join(file).display().to_string()).is_ok()
     }
@@ -2651,13 +2654,16 @@ fn moved(files: &[String]) -> Option<String> {
     let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| f.ends_with(GONE));
     let ([gone], [new]) = (gone.as_slice(), new.as_slice()) else { return None };
     let (gone, new) = (path(gone)?, path(new)?);
-    let ((from, old), (to, now)) = (gone.rsplit_once('/')?, new.rsplit_once('/')?);
+    let parts = |p: &str| p.rsplit_once('/').map_or(("Home".to_string(), p.to_string()), |(d, n)| (d.to_string(), n.to_string()));
+    let ((from, old), (to, now)) = (parts(&gone), parts(&new));
     let what = match (from == to, old == now) {
         (false, true) => format!("\u{201c}{old}\u{201d} was moved: it is in {to} now and no longer in {from}"),
         (true, false) => format!("In {to}, \u{201c}{old}\u{201d} is called \u{201c}{now}\u{201d} now"),
         _ => return None,
     };
-    Some(format!("{what}. If that is all the job asked for, your next step is done.\n"))
+    // The home folder is where a paste lands that went wrong.
+    let next = if to == "Home" && from != to { "If it belongs in another folder, move it on" } else { "If that is all the job asked for, your next step is done" };
+    Some(format!("{what}. {next}.\n"))
 }
 
 /// The folder a window of Files shows, from its title.
@@ -2671,11 +2677,13 @@ const NOT_THERE: &str = "Nothing was pasted yet, the folder that is open is ";
 /// be right ("put it where my invoices are"), and then it does it again.
 fn wrong_folder(s: &Session, x: &Step, w: Option<&Win>) -> Option<String> {
     let w = w.filter(|w| in_files(&w.app) && in_files(&x.app))?;
-    if x.action != "key" || key_codes(&x.keys).as_deref() != Some(&[29, 47]) || s.done.iter().any(|d| d.contains(NOT_THERE)) {
-        return None;
-    }
     let folder = folder_of(w);
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    // "Move it to Pictures" is plain: there it isn't done on a second word.
+    let plain = ["to", "into"].iter().any(|to| ["documents", "downloads", "pictures", "music", "videos"].iter().any(|f| [" ", " my ", " the "].iter().any(|m| contains_word(&asked, &format!("{to}{m}{f}")))));
+    if x.action != "key" || key_codes(&x.keys).as_deref() != Some(&[29, 47]) || s.done.iter().filter(|d| d.contains(NOT_THERE)).count() > plain as usize {
+        return None;
+    }
     (!folder.is_empty() && !contains_word(&asked, &folder.to_lowercase())).then(|| format!("{NOT_THERE}{}. If it belongs in another folder, double_click that folder first. If this is the right one, press ctrl+v again", clip(&folder, 80)))
 }
 
@@ -2714,6 +2722,22 @@ fn their_file(s: &Session) -> Option<String> {
         named.retain(|(p, _)| p.rsplit('/').nth(1).is_some_and(|d| contains_word(&asked, &d.to_lowercase())));
     }
     if let [(p, _)] = named[..] { Some(p.clone()) } else { None }
+}
+
+/// Where Files opens for this job: the folder of the one file they named, or
+/// the folder of their own they said. Finding the way there took it two or
+/// three looks at the screen.
+fn their_folder(s: &Session) -> Option<String> {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    if let Some((folder, _)) = their_file(s).as_deref().and_then(|f| f.rsplit_once('/')) {
+        return Some(folder.to_string());
+    }
+    let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty() && !matches!(*w, "my" | "the" | "your")).collect();
+    let named = |i: usize| ["Documents", "Downloads", "Pictures", "Music", "Videos", "Desktop"].into_iter().find(|f| w[i] == f.to_lowercase());
+    // "Copy the letters to Documents from Downloads": it begins where they are.
+    (1..w.len()).find(|i| w[i - 1] == "from" && named(*i).is_some())
+        .or_else(|| (1..w.len()).find(|i| matches!(w[i - 1], "in" | "inside" | "open" | "to" | "into") && named(*i).is_some()))
+        .and_then(named).map(String::from)
 }
 
 /// May it open this web page? Only one the person named, by its address or,
@@ -2872,7 +2896,10 @@ fn opens_in_files(s: &Step) -> bool {
     let into = a_folder(s) && !["select", "choose", "rename", "delete", "remove", "trash", "copy", "cut", "compress", "properties", "move the", "right"].iter().any(|w| contains_word(&why, w));
     s.action == "click" && held(s).is_none() && (in_files(&s.app) || s.app == FILE_DIALOG)
         && (into || ["to open", "open the", "open it", "opens", "go into", "go to the", "enter the", "navigate"].iter().any(|w| why.contains(w)))
-        && !["menu", "button", "icon", "sidebar", "side bar", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+        && !["menu", "button", "icon", "tab", "dock", "panel", "box", "field", "bar"].iter().any(|w| contains_word(&t, w))
+        // It says sidebar of folders in the list too, and two clicks on one
+        // that is in the sidebar open it just as well.
+        && (into || !["sidebar", "side bar"].iter().any(|w| contains_word(&t, w)))
 }
 
 /// "Click the Settings icon in the dock": the app is what is meant, and its
@@ -2892,7 +2919,7 @@ fn from_the_dock(s: &Step, desk: &dyn Desk) -> Option<String> {
 fn a_folder(s: &Step) -> bool {
     let t = s.target.to_lowercase();
     s.action == "click" && held(s).is_none() && contains_word(&t, "folder")
-        && !["new", "create", "menu", "button", "icon", "sidebar", "side bar", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
+        && !["new", "create", "menu", "button", "icon", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
 }
 
 /// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
@@ -3244,6 +3271,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // only if it isn't they are typed.
         let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
         if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && written.iter().any(same_words)) {
+            // "576" and ctrl+s in one step, with the 576 there already: the
+            // keys are what is left of it.
+            if let Some((n, _)) = second.as_mut() {
+                *n = s.steps.saturating_sub(1);
+                before = None;
+                s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
+                continue;
+            }
             again += 1;
             if again == 1 {
                 before = None;
@@ -3478,7 +3513,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let mut browser = None;
         let fresh = step.action == "open" && !desk.app_called(&step.app).is_some_and(|a| s.opened.contains(&a));
         let pressed = crate::util::now_unix();
-        let (theirs, mut with) = (if fresh { their_file(s) } else { None }, None);
+        let theirs = if !fresh { None } else if in_files(&step.app) { their_folder(s) } else { their_file(s) };
+        let mut with = None;
         let did = match step.action.as_str() {
             "open" if step.app.contains("://") => {
                 // The last one named counts: the model's own word for it only
@@ -3599,6 +3635,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             w
         };
         let w = match &with {
+            Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
             Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
             None => w,
         };
@@ -5536,6 +5573,20 @@ mod tests {
     }
 
     #[test]
+    fn files_opens_where_the_job_is() {
+        let of = |task: &str| their_folder(&Session { task: task.into(), there: ["Documents/notes.txt", "Downloads/holiday.jpg", "Documents/Trips/map.png"].map(String::from).to_vec(), ..Default::default() });
+        for (task, at) in [
+            ("Rename notes.txt in my Documents to week plan.txt with the Files app", "Documents"), ("Move holiday.jpg to Pictures", "Downloads"), ("open map.png", "Documents/Trips"),
+            ("Make a folder called Trips in my Pictures", "Pictures"), ("Copy all letters to Documents from Downloads", "Downloads"), ("Open Downloads", "Downloads"),
+        ] {
+            assert_eq!(of(task).as_deref(), Some(at), "{task}");
+        }
+        for task in ["Play some music", "Open Files", "Find the videos I made"] {
+            assert_eq!(of(task), None, "{task}");
+        }
+    }
+
+    #[test]
     fn an_app_comes_up_with_the_file_they_named() {
         let s = |task: &str| Session { task: task.into(), there: ["Documents/shopping.txt", "Documents/plan.txt", "Documents/week plan.txt", "Documents/rent.txt", "Downloads/rent.txt", "Downloads/run.sh", "Documents"].map(String::from).to_vec(), ..Default::default() };
         let of = |task: &str| their_file(&s(task));
@@ -5611,16 +5662,17 @@ mod tests {
         assert_eq!(told, [false, false, false, true, false], "{}", eyes.1[3]);
         // In a folder nobody named it isn't pasted, until it says so again.
         let paste = r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#;
-        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder","x":200,"y":500,"undoable":true}"#, paste, paste], vec![]);
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder in sidebar","x":200,"y":500,"undoable":true}"#, paste, paste, paste], vec![]);
         let mut s = Session { task: "move holiday.jpg from Downloads to Pictures".into(), opened: vec!["Files".into()], ..Default::default() };
         run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].starts_with("Press Ctrl + V"), "{:?}", s.done);
+        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].contains(NOT_THERE) && s.done[5].starts_with("Press Ctrl + V"), "{:?}", s.done);
         let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
         let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
         assert!(f(&["\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().starts_with("\u{201c}holiday.jpg\u{201d} was moved: it is in Pictures now and no longer in Downloads."));
         assert!(f(&["\u{201c}Downloads/sea.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("is called \u{201c}sea.jpg\u{201d} now"));
         assert!(f(&["\u{201c}Pictures/sea.jpg\u{201d} (174 bytes)", gone]).is_none() && f(&[gone]).is_none() && f(&[gone, gone]).is_none());
+        assert!(f(&["\u{201c}holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("it is in Home now and no longer in Downloads. If it belongs in another folder"));
         // Choosing a file needs no OK; a button that names one does.
         let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
         assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
@@ -5692,6 +5744,10 @@ mod tests {
         // Another box ("your address", "your address again") is another matter.
         let c = r#"{"action":"type","app":"Text Editor","target":"the second field","text":"11.61","x":650,"y":400,"undoable":true}"#;
         assert_eq!(go(vec![a, c]).1.len(), 2);
+        // With the keys for saving beside them, only those are pressed.
+        let d = r#"{"action":"type","app":"Text Editor","target":"text field","text":"11.61","keys":"ctrl+s","undoable":true}"#;
+        let did = go(vec![a, d]).1;
+        assert!(did.len() == 2 && did[1].contains("Ctrl + S"), "{did:?}");
         // Nor once more after saving, unless it was taken back.
         let key = |k: &str| -> &'static str { Box::leak(format!(r#"{{"action":"key","app":"Text Editor","keys":"{k}","undoable":true}}"#).into_boxed_str()) };
         assert_eq!(go(vec![a, key("ctrl+s"), b, b]).1.len(), 2);

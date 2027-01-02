@@ -1563,6 +1563,51 @@ fn what_was_said_is_never_thrown_away_or_cut_in_two() {
 }
 
 #[test]
+fn words_to_it_while_it_talks_are_not_asked() {
+    let mut a = app("asides");
+    let busy = Arc::new(AtomicBool::new(false));
+    let talking = |a: &mut App, over: bool| {
+        a.voice = Some(Voice { before: over.then_some(Phase::Speaking), ..Voice::new(true, Phase::Hearing) });
+    };
+    a.chat.msgs = vec![Turn::ask("Tell me about Rome.".to_string()), Turn::default()];
+    a.chat.msgs[1].text = "Rome was founded long ago.".into();
+    talking(&mut a, true);
+    let _ = a.update(Msg::HeardText(Ok("Mm-hmm.".into())));
+    assert_eq!((a.chat.msgs.len(), a.voice.as_ref().unwrap().before), (2, None));
+    a.busy = Some(busy.clone());
+    talking(&mut a, true);
+    let _ = a.update(Msg::HeardText(Ok("Okay, stop.".into())));
+    assert!(busy.load(Ordering::Relaxed) && a.queued.is_none() && a.chat.msgs.len() == 2);
+    assert_eq!(a.voice.as_ref().unwrap().phase, Phase::Listening);
+    a.busy = None;
+    // A card waits: what is said answers it.
+    let step = |action: &str| act::Plan { summary: "Add milk".into(), steps: vec![act::Step { action: action.into(), ..Default::default() }], made: 1 };
+    a.plan = Some(step("send_email"));
+    talking(&mut a, false);
+    let _ = a.update(Msg::HeardText(Ok("Yes, go ahead.".into())));
+    assert!(!a.plan_running && a.notice.as_deref().unwrap().contains("press"));
+    a.plan = Some(step("add_todo"));
+    let _ = a.update(Msg::HeardText(Ok("No, never mind.".into())));
+    assert!(a.plan.is_none() && a.chat.msgs.len() == 2);
+    a.plan = Some(step("add_todo"));
+    talking(&mut a, false);
+    let _ = a.update(Msg::HeardText(Ok("Yes, go ahead.".into())));
+    assert!(a.plan_running);
+    a.plan = None;
+    a.plan_running = false;
+    // At the computer it asks only before what can't be undone: a press.
+    a.computer = Some(pc::Session { task: "Send the letter".into(), ..Default::default() });
+    a.notice = None;
+    talking(&mut a, false);
+    let _ = a.update(Msg::HeardText(Ok("Yes, go ahead.".into())));
+    assert!(!a.computer_running && a.computer.is_some() && a.notice.as_deref().unwrap().contains("press"));
+    a.computer = None;
+    let _ = a.update(Msg::HeardText(Ok("Goodbye.".into())));
+    assert!(a.voice.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn lists_carry_on_in_the_box_and_dictation_can_paste() {
     let mut a = app("lists");
     let typed = |a: &mut App, s: &str| {

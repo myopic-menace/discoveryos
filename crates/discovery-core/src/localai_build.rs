@@ -1160,11 +1160,133 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// Words of the example that stand in the app now: a small model took a
+/// packing list's settings from it, "Glasses of water a day" and all. None
+/// when the example is about the same thing as the app, as far as can be told.
+fn from_example(example: &str, f: &Files, asks: &[String]) -> Vec<String> {
+    let of = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 3).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let asked = of(&asks.join(" "));
+    let app: String = f.iter().filter(|(n, _)| n.ends_with(".js")).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    for topic in example.split("\n## ").skip(1) {
+        // The labels in it: two words or more, as a person reads them.
+        let mut said: Vec<&str> = topic.lines().flat_map(|l| l.split('\'').skip(1).step_by(2)).filter(|q| (8..60).contains(&q.len()) && q.contains(' ') && q.starts_with(char::is_uppercase) && !q.contains(['<', '{', '='])).collect();
+        said.sort_unstable();
+        said.dedup();
+        if said.iter().any(|q| of(q).iter().any(|w| asked.contains(w))) {
+            continue;
+        }
+        let there: Vec<&&str> = said.iter().filter(|q| app.contains(&format!("'{q}'"))).collect();
+        if there.len() > 1 {
+            out.extend(there.iter().map(|q| q.to_string()));
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+/// Did the person say how it should look? Then the app's own style may
+/// change the ready parts too.
+fn wants_a_look(asks: &[String]) -> bool {
+    let t = asks.join(" ").to_lowercase();
+    ["color", "colour", "background", "font", "theme", "dark", "bright", "style", "looks like", "look like", "bigger", "larger", "rounder", "pastel"].iter().any(|w| t.contains(w))
+}
+
+/// An app's own style without its rules for the ready parts: a small model
+/// writes pages of them by habit (body, button, input, .list), and the quiet
+/// look of every screen is gone. What it styles by names of its own stays.
+fn without_kit_rules(css: &str) -> String {
+    const OURS: [&str; 38] = [".wrong", ".soft", ".round", ".grid", ".progress", ".empty", ".fold", ".words", "*", ":root", "html", "body", "button", "input", "select", "textarea", "h1", "h2", "h3", "p", "a", "label", "form", "dialog", "nav", "main", "ul", "li", ".btn", ".card", ".list", ".item", ".chip", ".chips", ".buttons", ".stat", ".stats", ".field"];
+    let ours = |sel: &str| {
+        let s = sel.trim();
+        // `.seat button` is about its own part, `button.main` about ours.
+        let first = s.split([' ', '>', '+', '~']).next().unwrap_or("");
+        let base: String = first.char_indices().take_while(|(i, c)| *i == 0 || !matches!(c, '.' | ':' | '[' | '#')).map(|x| x.1).collect();
+        ["#app", "#nav", "#main", "#head", "#screen"].contains(&base.as_str()) || OURS.contains(&base.as_str()) && (base != ":root" || first == ":root")
+    };
+    let (mut out, mut rest) = (String::new(), css);
+    while let Some(open) = rest.find('{') {
+        let mut deep = 0;
+        let Some(end) = rest[open..].char_indices().find_map(|(i, c)| {
+            deep += i32::from(c == '{') - i32::from(c == '}');
+            (deep == 0).then_some(open + i + 1)
+        }) else { break };
+        let head = rest[..open].rsplit("*/").next().unwrap_or("").trim();
+        if head.starts_with('@') || !head.split(',').all(ours) {
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    if out.trim().is_empty() { "/* The ready parts have their look already. */\n".into() } else { out.trim_start().to_string() }
+}
+
+/// Is this a few lines of the script that is there, and not all of it anew?
+fn only_a_part(was: &str, body: &str) -> bool {
+    if body.len() * 5 > was.len() * 3 {
+        return false;
+    }
+    // It begins in the middle of something.
+    if body.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with("  ") || l.starts_with('\t')) {
+        return true;
+    }
+    let names = |t: &str| -> Vec<String> {
+        t.lines().filter_map(|l| ["function ", "async function ", "const ", "let ", "class "].iter().find_map(|k| l.strip_prefix(k))).map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect()).filter(|n: &String| !n.is_empty()).collect()
+    };
+    let (had, has) = (names(was), names(body));
+    let gone = had.iter().filter(|n| !has.contains(n)).count();
+    was.contains("addScreen(") && !body.contains("addScreen(") || gone >= 2 && gone * 2 > had.len()
+}
+
+/// `const today = today();`: the name of a function for what it gives back.
+/// Every drawing then breaks with "can't access 'today' before
+/// initialization". Small models do it in file after file, and it can only
+/// mean one thing, so the value gets a name of its own.
+fn told_apart(js: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut out = js.to_string();
+    let mut from = 0;
+    while let Some(eq) = out[from..].find(" = ").map(|i| from + i) {
+        from = eq + 3;
+        let start = out[..eq].rfind(|c| !word(c)).map_or(0, |i| i + 1);
+        let name = out[start..eq].to_string();
+        if name.is_empty() || !["const ", "let ", "var "].iter().any(|k| out[..start].ends_with(k)) || !out[from..].starts_with(&format!("{name}(")) {
+            continue;
+        }
+        let new = format!("{name}Now");
+        let mut made = String::with_capacity(out.len() + 32);
+        let mut at = 0;
+        let mut plain = !out.contains(&new);
+        for (i, _) in out.match_indices(&name) {
+            let (before, after) = (&out[..i], &out[i + name.len()..]);
+            let (b, a) = (before.chars().next_back().unwrap_or(' '), after.chars().next().unwrap_or(' '));
+            let next = after.trim_start().chars().next().unwrap_or(' ');
+            // A call, a field, a key or a word in quotes isn't the value.
+            if i < at || word(b) || word(a) || b == '.' && !before.ends_with("...") || a == '(' || next == ':' && !before.trim_end().ends_with('?') || ['\'', '"'].contains(&b) || ['\'', '"'].contains(&a) {
+                continue;
+            }
+            // `{ today }` is a name and a value in one.
+            plain &= !(before.trim_end().ends_with(['{', ',']) && !before.trim_end().ends_with("${") && (next == '}' || before.trim_end().ends_with('{') && next == ','));
+            made.push_str(&out[at..i]);
+            made.push_str(&new);
+            at = i + name.len();
+        }
+        made.push_str(&out[at..]);
+        if plain {
+            out = made;
+        }
+    }
+    out
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
     let mut wrong = Vec::new();
-    for (name, body) in &w.whole {
+    // "### FILE" over a few lines of a file that is there: meant as a change.
+    // Put in whole, the rest of the file was gone.
+    let (parts, whole): (Vec<_>, Vec<_>) = w.whole.iter().partition(|(n, b)| kind.web() && f.get(n).is_some_and(|was| only_a_part(was, b)));
+    for (name, body) in whole {
         if let Err(what) = fits(kind, name) {
             wrong.push(format!("A file can't be called {name}: {what}."));
         } else if kind == Kind::Own && there(name).is_some_and(|t| t.len() > 6_000 && t.len() > body.len() * 5 / 4) {
@@ -1239,7 +1361,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         }
         out.insert(name.clone(), t);
     }
-    for (name, body) in &w.loose {
+    for (name, body) in w.loose.iter().chain(parts) {
         let Some(t) = out.get(name).cloned().or_else(|| there(name)) else {
             // Meant as a new file.
             match fits(kind, name) {
@@ -1274,6 +1396,11 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     if kind == Kind::Cosmic {
         for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".rs") && *n != "src/main.rs" && f.get(*n) != Some(t)) {
             *t = native::grows(t);
+        }
+    }
+    if kind.web() {
+        for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".js") && f.get(*n) != Some(*t)) {
+            *t = told_apart(t);
         }
     }
     (out, wrong)
@@ -1322,6 +1449,30 @@ const MOST_THOUGHT: usize = 32_000;
 const MOST_PLANNED: usize = 12_000;
 /// Words before the first file: the causes of the mistakes, a line for each.
 const MOST_TALK: usize = 5_000;
+
+/// How often a thought may turn round before it is enough: over a plan, and
+/// over a mistake. Of 15 logged plans the eight quick ones turned at most 5
+/// times; the others mostly ran on to the limit, at twice the length.
+const MOST_TURNS: [usize; 2] = [12, 30];
+
+/// How often it says “hmm”, “alternatively” or “let me reconsider”.
+fn turns(thought: &str) -> usize {
+    thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
+}
+
+/// Letters an answer may have that only puts something right: all that it was
+/// shown and half a file more. Without it a small model weighed two slips of
+/// a page for 40 minutes, writing the same file again and again.
+fn most_written(msgs: &[Value]) -> usize {
+    let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
+    match msgs.last() {
+        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] != "system").map(of).sum::<usize>() + 6_000,
+        _ => usize::MAX,
+    }
+}
+
+/// How the question after a mistake goes on.
+const PUT_RIGHT: &str = "Find the cause of each and put it right.";
 
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
@@ -1372,6 +1523,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         body["format"] = f.clone();
     }
     let (mut out, mut err, mut cut) = (String::new(), None::<String>, false);
+    let longest = most_written(msgs);
     let mut looked = 0usize;
     let halt = AtomicBool::new(false);
     localai::stream_lines_until(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &halt, &mut |l| {
@@ -1385,7 +1537,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) || (format.is_none() && all_talk(&out)) {
+            if localai::repeating(&out) || out.len() > longest || longest < usize::MAX && turns(&out) >= MOST_TURNS[1] || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1505,6 +1657,36 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
     (!out.is_empty()).then_some((v, out))
 }
 
+/// A piece that only says that there is none to make: a model fills in the
+/// list though it found nothing.
+fn nothing_wrong(x: &Piece) -> bool {
+    let t = x.title.to_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| t.contains(w));
+    let none = ["no ", "none", "nothing", "n/a"].iter().any(|w| t.starts_with(w)) && (t.len() < 8 || has(&["found", "missing", "broken", "needed", "wrong", "issue", "problem", "piece", "to fix", "to do", "required"]));
+    let all = (t.starts_with("all ") || t.starts_with("everything ")) && has(&["work", "done", "complete", "fine", "in place"]);
+    let fine = |d: &String| ["this works.", "both work.", "works correctly.", "this is correct.", "no change needed."].iter().any(|w| d.trim().to_lowercase().ends_with(w));
+    none || all || !x.does.is_empty() && x.does.iter().all(fine)
+}
+
+/// What tests first expected, and what they were made to expect instead: the
+/// quick way out for a model whose app counts wrong.
+fn bent(first: &str, last: &str) -> Vec<String> {
+    let checks = |t: &str| t.split([';', '\n']).map(str::trim).filter(|l| l.contains("t.same(") || l.contains("t.see(")).map(|l| l.trim_start_matches("await ").to_string()).collect::<Vec<_>>();
+    let (a, mut b) = (checks(first), checks(last));
+    let gone: Vec<&String> = a.iter().filter(|x| !b.contains(x)).collect();
+    b.retain(|x| !a.contains(x));
+    let mut out = Vec::new();
+    for g in gone {
+        // The same thing looked at, with another number in it.
+        let bare = |x: &str| x.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+        if let Some(i) = b.iter().position(|x| bare(x) == bare(g)) {
+            out.push(format!("`{}` became `{}`", clean(g, 160), clean(&b.remove(i), 160)));
+        }
+    }
+    out.truncate(4);
+    out
+}
+
 /// A question as the person reads it: one that ran into its limit in the
 /// middle of its likely answers keeps the whole ones.
 fn question(s: &str, ask: &str) -> String {
@@ -1558,6 +1740,8 @@ struct Work<'a> {
     emit: &'a mut dyn FnMut(Event),
     /// Pictures of the app the model has looked at.
     seen: Vec<Vec<u8>>,
+    /// What tests first expected and were then made to expect instead.
+    bent: Vec<String>,
     /// What it was last said to be at.
     said: String,
 }
@@ -1645,6 +1829,10 @@ impl Work<'_> {
             let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
+                // Planned by habit, and minutes of writing for what the ready look does.
+                if kind.web() && p.files.len() > 1 && !wants_a_look(&[ask.to_string()]) {
+                    p.files.retain(|f| !f.ends_with(".css"));
+                }
             }
             let name = clean(v["name"].as_str().unwrap_or(""), 28);
             return Ok(Project {
@@ -1683,8 +1871,9 @@ impl Work<'_> {
         let left: Vec<&str> = p.pieces.iter().filter(|x| x.state == State::LeftOut).map(|x| x.title.as_str()).collect();
         let left = if left.is_empty() { String::new() } else { format!("\nLeft out because it couldn't be made to work; don't list it again: {}.", left.join("; ")) };
         let room = room_of(&self.model) * 45 / 100;
+        let bent = if self.bent.is_empty() { String::new() } else { format!("\nWhile it was made, these tests were changed to fit what the app did:\n{}Work each out by hand from what was asked for. Where the first was right, the app is wrong: that is one of the pieces.", self.bent.iter().map(|x| format!("- {x}\n")).collect::<String>()) };
         let own = if p.kind.web() { " (What `leaving` was given runs before every redraw.)" } else { "" };
-        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). First of each, \"a_person\": what somebody does in the app, step by step, and what they then see or lose. What nobody would notice isn't one: how tidy the code is, a listener too many, two places that do the same, an old value nothing reads any more.{own} No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let q = format!("{}\nThe files now:\n{}\nEvery piece is made. First \"asked\": go through what the person asked for, sentence by sentence, a line for each thing: \"asks\" (in a few words), \"how\" (the file and function that does it, or what is missing) and \"works\" (true if a person can really do it now). It builds, opens and passes its tests, so no file, picture or name is missing. Look closely at what is shown and counted: a number that makes no sense to a person doesn't work. Follow what is kept through every place that writes it: when something is started, stopped or changed a second time, is what was there before still counted, or written over? Then \"pieces\", for what doesn't: list only what they asked for and can't do yet, or what would be plainly broken for them, as at most {MOST_MISSING} more pieces (\"title\", \"does\", \"files\"). First of each, \"a_person\": what somebody does in the app, step by step, and what they then see or lose. What nobody would notice isn't one: how tidy the code is, a listener too many, two places that do the same, an old value nothing reads any more.{own} No new ideas, no polish, nothing they didn't ask for. If all of it works, that list is empty: {{\"asked\": [\u{2026}], \"pieces\": []}}.{left}{bent}\nAnswer with JSON only.", about(p), show(p, f, &[], room));
         let mut shape = plan_shape(MOST_MISSING, false);
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
@@ -1699,7 +1888,7 @@ impl Work<'_> {
         shape["properties"] = json!({ "asked": asked, "pieces": pieces });
         shape["required"] = json!(["asked", "pieces"]);
         let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], false, Some(&shape), "Checking that nothing you asked for is missing")?;
-        Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default())
+        Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default().into_iter().filter(|x| !nothing_wrong(x)).collect())
     }
 
     /// What a picky person would say about how it looks. Only for a model
@@ -1759,6 +1948,8 @@ impl Work<'_> {
             let mut polished = false;
             let mut looked = 0;
             let mut stuck = false;
+            let mut first_tests: Option<String> = None;
+            let mut copied = 0;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
@@ -1769,7 +1960,14 @@ impl Work<'_> {
                 let think = attempt > 0 || stuck;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
-                let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let (mut next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let borrowed = if p.kind.web() && copied < 2 { from_example(example, &next, &p.asks) } else { Vec::new() };
+                copied += usize::from(!borrowed.is_empty());
+                if p.kind.web() && !wants_a_look(&p.asks) {
+                    for (_, t) in next.iter_mut().filter(|(n, t)| n.ends_with(".css") && now.get(*n) != Some(*t)) {
+                        *t = without_kit_rules(t);
+                    }
+                }
                 if let Some(c) = &code {
                     let asked = own::wants_to_see(&text);
                     if w == Written::default() && !asked.is_empty() && looked < 3 {
@@ -1791,6 +1989,9 @@ impl Work<'_> {
                 }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
+                if !borrowed.is_empty() {
+                    told.push(format!("{} came from the example, which is another app: this one has nothing to do with them. Take out everything that is about them, and its tests.", borrowed.iter().map(|b| format!("\u{201c}{b}\u{201d}")).collect::<Vec<_>>().join(", ")));
+                }
                 if cut {
                     told.insert(0, "The answer was too long and was cut off. Write less at a time: smaller files, or EDIT blocks.".into());
                 } else if nothing && told.is_empty() {
@@ -1809,6 +2010,9 @@ impl Work<'_> {
                     now = next;
                     if !now.contains_key(&own) {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
+                    }
+                    if first_tests.is_none() {
+                        first_tests = now.get(&own).cloned();
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
                     let mut t = self.tried(p, &now)?.without(&known);
@@ -1835,6 +2039,9 @@ impl Work<'_> {
                         if t.looks.is_empty() || polished {
                             if !t.aside.is_empty() {
                                 self.note(format!("{}, which taps at random, tripped over something in {} that was there before this change", t.aside.join(" and "), p.name));
+                            }
+                            if let (Some(a), Some(b)) = (&first_tests, now.get(&own)) {
+                                self.bent.extend(bent(a, b).into_iter().map(|x| format!("{}: {x}", it.title)));
                             }
                             return Ok((State::Done, String::new(), Some(now)));
                         }
@@ -1875,7 +2082,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
@@ -2427,7 +2634,7 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
     if !outside && !what.is_empty() && own.len() > 1 && !ask.contains(&what) {
         ask.push_str(&format!("\n\n(In short: {})", what.chars().take(2000).collect::<String>()));
     }
-    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new(), said: String::new() };
+    let mut w = Work { home: ctx.home, model, stop: ctx.stop, emit, seen: Vec::new(), bent: Vec::new(), said: String::new() };
     let done = |p: &mut Project, r: Result<(), String>, change: u32, w: &mut Work| -> Outcome {
         if let Err(e) = r {
             return Outcome { result: json!({ "error": e, "note": "What was done so far is kept. The person can say carry on building." }), words: "The build ended early".into(), file: None };

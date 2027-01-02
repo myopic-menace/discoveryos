@@ -41,6 +41,12 @@ pub struct Plan {
 
 pub const ACTIONS: [&str; 9] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill", "add_to_note", "add_to_daily_note", "run_command"];
 
+/// Can a spoken "go ahead" carry this out? Not what can't be taken back: a
+/// word from the television would be enough.
+pub fn by_word(p: &Plan) -> bool {
+    p.steps.iter().all(|s| matches!(s.action.as_str(), "write_file" | "make_folder" | "move" | "add_todo" | "save_skill" | "add_to_note" | "add_to_daily_note"))
+}
+
 /// Use a tool the person added. Not in ACTIONS: a model can't put it in a
 /// plan itself, only a call to that tool becomes one.
 pub const USE_TOOL: &str = "use_tool";

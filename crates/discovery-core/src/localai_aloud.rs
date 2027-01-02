@@ -161,6 +161,33 @@ fn day(t: &str) -> Option<&'static str> {
     })
 }
 
+/// "1/12/2027" and "2027-01-12" as "January 12, 2027".
+fn written_date(t: &str) -> Option<String> {
+    let p: Vec<u32> = t.split(['/', '-']).map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let [a, b, c] = p[..] else { return None };
+    let year = |y: u32| (1000..2200).contains(&y);
+    let (y, m, d) = if t.contains('/') && year(c) { (c, a, b) } else if !t.contains('/') && year(a) { (a, b, c) } else { return None };
+    // The day first, where only that can be meant.
+    let (m, d) = if m > 12 && d <= 12 { (d, m) } else { (m, d) };
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    Some(format!("{} {d}, {y}", MONTHS.get(m.checked_sub(1)? as usize).filter(|_| (1..=31).contains(&d))?))
+}
+
+/// "1990s" as "nineteen nineties".
+fn decade(t: &str) -> Option<String> {
+    let n: usize = t.strip_suffix('s').map(|t| t.trim_end_matches(['\'', '\u{2019}'])).filter(|t| t.len() == 4)?.parse().ok()?;
+    const TENS: [&str; 10] = ["hundreds", "", "twenties", "thirties", "forties", "fifties", "sixties", "seventies", "eighties", "nineties"];
+    let of = match n / 100 {
+        17 => "seventeen",
+        18 => "eighteen",
+        19 => "nineteen",
+        20 if n > 2009 => "twenty",
+        _ => return None,
+    };
+    let ten = if n % 100 == 10 { "tens" } else { TENS[n % 100 / 10] };
+    (n % 10 == 0 && !ten.is_empty()).then(|| format!("{of} {ten}"))
+}
+
 fn roman(t: &str) -> Option<u32> {
     const ALL: [&str; 21] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX"];
     ALL.iter().position(|r| *r == t && !t.is_empty()).map(|n| n as u32)
@@ -223,6 +250,27 @@ fn word(core: &str, before: &str, next: &str, used: &mut bool) -> Option<String>
     }
     if core == "24/7" {
         return Some("24 7".into());
+    }
+    if let Some(d) = written_date(core).or_else(|| decade(core)) {
+        return Some(d);
+    }
+    // "7/10", and not "7/10 of a mile".
+    if let Some((a, b)) = core.split_once('/').filter(|(a, b)| next != "of" && !matches!(before, "on" | "by" | "until" | "from" | "to" | "due") && matches!(*b, "10" | "100") && a.len() <= 3 && number(a)) {
+        return Some(format!("{a} out of {b}"));
+    }
+    // 5'10".
+    if let Some((f, i)) = core.split_once(['\'', '\u{2032}']).filter(|(f, _)| f.len() == 1 && number(f)) {
+        let i = i.trim_end_matches(['"', '\u{2033}', '\u{201d}', '\'']);
+        if i.parse::<u8>().is_ok_and(|i| i < 12) {
+            return Some(format!("{f} foot {i}"));
+        }
+    }
+    // An address of a computer: each dot.
+    if core.matches('.').count() == 3 && core.split('.').all(|p| p.parse::<u8>().is_ok()) {
+        return Some(core.replace('.', " dot "));
+    }
+    if core == "approx" {
+        return Some("approximately".into());
     }
     // "10-15 min", "10-15%".
     if let Some(r) = range(core.trim_end_matches('%')).filter(|_| core.ends_with('%') || unit(next).is_some()) {
@@ -322,9 +370,9 @@ pub fn said(text: &str) -> String {
             _ => match word(core, before, next, &mut used) {
                 Some(s) => {
                     // The full stop of a short form is none of the sentence's.
-                    let end = if used { after } else { z };
+                    let end = if used { after } else if s.contains(" foot ") { z.trim_start_matches(['"', '\u{201d}']) } else { z };
                     let short = end == "." && !used && i + 1 < words.len() && !core.starts_with(|c: char| c.is_ascii_digit() || money(c).is_some()) && (s == "Saint" || !capital(words[i + 1]));
-                    format!("{a}{s}{}", if short { "" } else { end })
+                    format!("{a}{s}{}", if short { "" } else { end.strip_prefix('.').filter(|e| e.starts_with([',', ';', ':'])).unwrap_or(end) })
                 }
                 None => words[i].to_string(),
             },
@@ -364,6 +412,11 @@ mod tests {
             ("Press Ctrl+C, then Super + H.", "Press Control C, then Super + H."),
             ("Settings \u{203a} Network", "Settings, Network"),
             ("It's in ~/Documents/taxes_2026.pdf.", "It's in Documents, taxes 2026.pdf."),
+            ("On 1/12/2027, 13/1/2027 or 2027-01-12.", "On January 12, 2027, January 13, 2027 or January 12, 2027."),
+            ("The 1990s, the 1920's and the 2010s.", "The nineteen nineties, the nineteen twenties and the twenty tens."),
+            ("A 7/10, 85/100, and 7/10 of a mile", "A 7 out of 10, 85 out of 100, and 7/10 of a mile"),
+            ("She is 5'10\" tall, on Tue., Jan. 5", "She is 5 foot 10 tall, on Tuesday, Jan. 5"),
+            ("The router is at 192.168.1.1.", "The router is at 192 dot 168 dot 1 dot 1."),
             ("milk and/or eggs, 24/7", "milk and or eggs, 24 7"),
         ] {
             assert_eq!(said(written), spoken, "{written}");
@@ -372,7 +425,7 @@ mod tests {
 
     #[test]
     fn ordinary_words_stay_as_they_are() {
-        for t in ["The part I like, in the 30s, on 1/5/2027.", "I sat in the sun. She wed in May.", "Version 5.176 is 3x faster, a 25% improvement.", "At 10:30 AM on Jan 5, 2027, the score was 3-2.", "2 + 2 = 4", "Call (555) 123-4567.", "Is it 5? 6 h is enough.", "I want 2. Min is a name.", ""] {
+        for t in ["The part I like, in the 30s, on 1/5.", "I sat in the sun. She wed in May.", "Version 5.176 is 3x faster, a 25% improvement.", "At 10:30 AM on Jan 5, 2027, the score was 3-2.", "2 + 2 = 4", "Call (555) 123-4567.", "Is it 5? 6 h is enough.", "I want 2. Min is a name.", ""] {
             assert_eq!(said(t).replace("6 hours", "6 h"), t);
         }
     }
