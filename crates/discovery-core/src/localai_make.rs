@@ -125,6 +125,9 @@ fn slides_told_in_words_become_a_deck() {
 /// A file written into the answer instead of saved, as small models do: what
 /// came before it, its name, the file itself, and what came after.
 pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, String)> {
+    if let Some(w) = their_table(chat, text) {
+        return Some(w);
+    }
     let asked = chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase();
     let k = asked_for(&asked)?;
     let named = |w: &[&str]| w.iter().any(|w| asked.contains(w));
@@ -205,6 +208,54 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
     let name: Vec<String> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(5).map(str::to_lowercase).collect();
     let name = if name.is_empty() { "file".to_string() } else { name.join("-") };
     Some((before.to_string(), format!("{name}.{ext}"), body.to_string(), after.to_string()))
+}
+
+/// "Sort my reading list and give me the file back", "add a column": the
+/// table they dropped in, changed, written into the answer and not saved.
+fn their_table(chat: &Chat, text: &str) -> Option<(String, String, String, String)> {
+    let m = chat.msgs.iter().rev().find(|m| m.user)?;
+    let q = m.text.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
+    let [a] = &m.attachments.iter().filter(|a| crate::localai_read::is_table(&a.name)).collect::<Vec<_>>()[..] else { return None };
+    let back = has(&["file back", "list back", "sheet back", "as a file", "save it", "save the", "new file", "updated file", "corrected file"]);
+    let change = ["sort ", "add a column", "add a row", "add another column", "add a total", "clean up", "remove the", "take out the", "fix the"].iter().any(|w| q.trim_start().strip_prefix("please ").unwrap_or(q.trim_start()).starts_with(w));
+    if !back && (!change || q.trim_end().ends_with('?')) || has(&["in the chat", "just show", "only show", "just tell"]) {
+        return None;
+    }
+    // The table: a fenced block, or lines that start with a bar.
+    let (from, to, body) = if let Some(i) = text.find("```csv") {
+        let b = i + text[i..].find('\n')? + 1;
+        let e = b + text[b..].find("```")?;
+        (i, e + 3, text[b..e].trim().to_string())
+    } else {
+        let i = if text.starts_with('|') { 0 } else { text.find("\n|")? + 1 };
+        let e = i + text[i..].split_inclusive('\n').take_while(|l| l.trim_start().starts_with('|')).map(str::len).sum::<usize>();
+        // Two tables: not plain which one it is.
+        if text[e..].contains("\n|") {
+            return None;
+        }
+        (i, e, text[i..e].trim().to_string())
+    };
+    // It is theirs, and all of it: most of its headings, and every row that
+    // the answer doesn't say it left out.
+    let cells = |l: &str| l.trim().trim_matches('|').split(['|', ',', ';', '\t']).map(|c| c.trim().trim_matches(['"', '*']).to_lowercase()).filter(|c| !c.is_empty()).collect::<Vec<_>>();
+    let old = fs::read_to_string(&a.path).ok().filter(|t| t.len() < 200_000);
+    let head = cells(body.lines().next()?);
+    let count = body.lines().filter(|l| !l.trim().is_empty() && !l.chars().all(|c| "|-: ".contains(c))).count();
+    if count < 3 || body.contains("...") || body.contains('\u{2026}') {
+        return None;
+    }
+    if let Some(o) = old {
+        let was = cells(o.lines().next()?);
+        let rows = o.lines().filter(|l| !l.trim().is_empty()).count();
+        let fewer = has(&["remove", "take out", "clean", "duplicate", "double", "delete", "only the"]);
+        if was.iter().filter(|w| head.contains(w)).count() * 2 < was.len() || !fewer && count < rows {
+            return None;
+        }
+    }
+    let stem = Path::new(&a.name).file_stem()?.to_string_lossy().into_owned();
+    let name = next_version(&format!("{stem}.{}", if matches!(ext_of(&a.name).as_str(), "csv" | "tsv") { "csv" } else { "xlsx" }));
+    Some((text[..from].trim_end().to_string(), name, body, text[to..].trim().to_string()))
 }
 
 /// How to make what the last message asks for (or to change what was made
@@ -1589,6 +1640,23 @@ mod tests {
         let w = written_out(&ask("Look at trip.txt and make me a packing list as a Word document."), list).unwrap();
         assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Here's a list for two:", "packing-list.docx", ""));
         assert!(w.2.ends_with("Warm layers"), "{}", w.2);
+        // A table they dropped in, changed and not saved.
+        let dir = std::env::temp_dir().join(format!("discovery-their-table-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("order.csv");
+        fs::write(&f, "Item,Pieces,Each\nLamp,3,24.50\nRug,1,189.00\n").unwrap();
+        let with = |t: &str| {
+            let mut c = ask(t);
+            c.msgs[0].attachments.push(localai::Attachment { name: "order.csv".into(), path: f.display().to_string(), ..Default::default() });
+            c
+        };
+        let bars = "Here it is:\n\n| Item | Pieces | Each Cost | Total |\n|---|---|---|---|\n| Lamp | 3 | $24.50 | $73.50 |\n| Rug | 1 | $189.00 | $189.00 |\n\n**Total: $262.50**";
+        let w = written_out(&with("Add a column with what each line costs in all."), bars).unwrap();
+        assert!(w.0 == "Here it is:" && w.1 == "order-v2.csv" && w.2.starts_with("| Item") && w.2.ends_with("$189.00 |") && w.3 == "**Total: $262.50**", "{w:?}");
+        let fenced = "Sorted:\n\n```csv\nItem,Pieces,Each\nRug,1,189.00\nLamp,3,24.50\n```";
+        assert_eq!(written_out(&with("Sort it by price and give me the file back"), fenced).unwrap().2, "Item,Pieces,Each\nRug,1,189.00\nLamp,3,24.50");
+        assert!(written_out(&with("What does the lamp cost?"), bars).is_none() && written_out(&with("Sort it, and give me the file back"), "```csv\nItem,Pieces,Each\nRug,1,189.00\n```").is_none());
+        let _ = fs::remove_dir_all(dir);
         assert_eq!(written_out(&ask("Make me a packing list as a PDF."), list).unwrap().1, "packing-list.pdf");
         let long = format!("# Summary\n\n{}", "The lease runs a year. ".repeat(40));
         assert!(written_out(&ask("Summarize this Word document"), &long).is_none());
