@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Local AI
+Exec=discoveryos-phone open local-ai
+Icon=org.discoveryos.LocalAI
+Categories=Utility;
+Keywords=Ask;Chat;
+StartupWMClass=org.discoveryos.LocalAI

@@ -1,0 +1,31 @@
+#!/bin/bash
+# Put the package's files into DESTDIR.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+d=${1:?Usage: ./install DESTDIR}
+[[ $d == /* && $d != / ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+lib=$d/usr/lib/discoveryos-phone share=$d/usr/share/discoveryos-phone
+install -Dm755 files/ai/discoveryos-ai "$lib/discoveryos-ai"
+for f in files/apps/*; do install -Dm644 "$f" "$lib/apps/${f##*/}"; done
+for f in files/bin/*; do install -Dm755 "$f" "$d/usr/bin/${f##*/}"; done
+for f in files/simplex/*.so*; do install -Dm755 "$f" "$lib/simplex/${f##*/}"; done
+install -Dm644 files/simplex/README "$d/usr/share/licenses/discoveryos-phone/simplex"
+install -d "$share/theme" "$d/usr/share/icons" "$d/usr/share/fonts/jost"
+cp -r files/theme/. "$share/theme/"
+cp -r files/icons/Discovery "$d/usr/share/icons/"
+install -m644 files/fonts/Jost-*.ttf "$d/usr/share/fonts/jost/"
+install -Dm644 files/fonts/OFL-Jost.txt "$d/usr/share/licenses/discoveryos-phone/OFL-Jost.txt"
+for f in files/desktop/*.desktop; do install -Dm644 "$f" "$d/usr/share/applications/${f##*/}"; done
+install -Dm644 files/systemd/discoveryos-phone-setup.service "$d/usr/lib/systemd/user/discoveryos-phone-setup.service"
+install -d "$d/usr/lib/systemd/user/graphical-session.target.wants"
+ln -sfn ../discoveryos-phone-setup.service "$d/usr/lib/systemd/user/graphical-session.target.wants/discoveryos-phone-setup.service"
+# The same picture for the phone's own apps as for the desktop's.
+for s in "$d"/usr/share/icons/Discovery/[0-9]*; do
+  while read -r name from; do ln -sfn "$from.png" "$s/apps/$name.png"; done <<'I'
+org.omamobile.Messages internet-chat
+org.omamobile.Camera org.gnome.Snapshot
+org.omamobile.Settings com.system76.CosmicSettings
+I
+  ln -sfn ../devices/phone.png "$s/apps/org.omamobile.Phone.png"
+done
+chmod -R u=rwX,go=rX "$d/usr"

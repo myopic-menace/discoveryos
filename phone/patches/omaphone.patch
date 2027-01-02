@@ -1,0 +1,350 @@
+diff --git a/src/app.rs b/src/app.rs
+index 3cd82a5..90c2bd3 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -46,17 +46,18 @@ const EXTRA_CSS: &str = "
+ .emergency-title { font-size: 26px; font-weight: 700; }
+ .favorite-tile { padding: 10px 4px; border-radius: 16px; }
+ .route-note { font-size: 12px; opacity: 0.7; }
++.screen-title { font-size: 30px; font-weight: 500; padding: 0 8px; }
++row.missed-row label.title { color: @error_color; }
++.screen-title.inner { font-size: 21px; }
++.boxed-list { border-radius: 20px; border: none; box-shadow: none; background: alpha(@window_fg_color, 0.08); }
++.boxed-list > row { min-height: 60px; background: none; }
++.boxed-list > row:first-child { border-top-left-radius: 20px; border-top-right-radius: 20px; }
++.boxed-list > row:last-child { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
++.find-bar { border-radius: 28px; min-height: 56px; padding: 0 5px 0 12px; background: alpha(@window_fg_color, 0.08); }
++.find-bar entry { background: none; border: none; box-shadow: none; outline: none; min-height: 48px; }
++.find-bar button { min-width: 46px; min-height: 46px; padding: 0; }
+ .call-button, .hangup-button { padding: 0; min-width: 76px; min-height: 76px; }
+ .incall-toggle { padding: 0; }
+-/* After touch, no hover or press look on the tabs that aren't selected:
+-   GTK leaves :hover on the widget under the last touch point, or under a
+-   pointer that never moved once the layout shifts, and on the tab bar it
+-   looks like a second selected tab. See Ui::watch_touch. */
+-window.touch-input viewswitcherbar button.toggle:not(:checked):hover,
+-window.touch-input viewswitcherbar button.toggle:not(:checked):active {
+-  background-color: transparent;
+-  box-shadow: none;
+-}
+ ";
+ 
+ pub fn run() -> glib::ExitCode {
+@@ -144,6 +145,10 @@ pub struct Ui {
+     pub banner: adw::Banner,
+     pub header_add: gtk::Button,
+     pub header_menu: gtk::MenuButton,
++    pub header_back: gtk::Button,
++    pub title: gtk::Label,
++    /// Search and the keypad button, under the calls.
++    pub find_bar: gtk::Box,
+     // Keypad tab
+     pub dial_text: RefCell<String>,
+     pub display: gtk::Label,
+@@ -249,7 +254,9 @@ impl Ui {
+             .css_classes(["boxed-list"])
+             .build();
+         let contacts_search = gtk::SearchEntry::builder()
+-            .placeholder_text("Search contacts")
++            .placeholder_text("Name or number")
++            .hexpand(true)
++            .valign(gtk::Align::Center)
+             .build();
+         let contacts_empty_import = gtk::Button::builder()
+             .label("Import contacts…")
+@@ -281,6 +288,22 @@ impl Ui {
+             banner,
+             header_add,
+             header_menu,
++            header_back: gtk::Button::builder()
++                .icon_name("go-previous-symbolic")
++                .tooltip_text("Back")
++                .build(),
++            title: gtk::Label::builder()
++                .label("Phone")
++                .css_classes(["screen-title"])
++                .build(),
++            find_bar: gtk::Box::builder()
++                .spacing(6)
++                .css_classes(["find-bar"])
++                .margin_start(18)
++                .margin_end(18)
++                .margin_top(8)
++                .margin_bottom(24)
++                .build(),
+             dial_text: RefCell::new(String::new()),
+             display,
+             suggestions,
+@@ -333,10 +356,14 @@ impl Ui {
+ 
+     fn assemble(self: &Rc<Self>) {
+         let header = adw::HeaderBar::new();
+-        header.set_title_widget(Some(&adw::WindowTitle::new("Phone", "")));
++        header.set_show_title(false);
++        header.set_show_end_title_buttons(false);
++        header.pack_start(&self.header_back);
++        header.pack_start(&self.title);
+         header.pack_end(&self.header_menu);
+         header.pack_end(&self.header_add);
+         let menu = gio::Menu::new();
++        menu.append(Some("Favorites"), Some("app.favorites"));
+         menu.append(Some("Import contacts (.vcf)…"), Some("app.import-vcf"));
+         menu.append(Some("Export contacts (.vcf)…"), Some("app.export-vcf"));
+         menu.append(Some("Blocked numbers"), Some("app.blocked"));
+@@ -344,18 +371,32 @@ impl Ui {
+         self.header_menu.set_menu_model(Some(&menu));
+         self.add_actions();
+ 
+-        let switcher = adw::ViewSwitcherBar::builder()
+-            .stack(&self.views)
+-            .reveal(true)
++        let keypad = gtk::Button::builder()
++            .icon_name("input-dialpad-symbolic")
++            .tooltip_text("Keypad")
++            .valign(gtk::Align::Center)
++            .css_classes(["circular", "suggested-action"])
+             .build();
++        self.find_bar.append(&self.contacts_search);
++        self.find_bar.append(&keypad);
++        let ui = self.clone();
++        keypad.connect_clicked(move |_| ui.views.set_visible_child_name("keypad"));
++        // Pressing the field shows everyone; typing narrows it.
++        let focus = gtk::EventControllerFocus::new();
++        let ui = self.clone();
++        focus.connect_enter(move |_| ui.views.set_visible_child_name("contacts"));
++        self.contacts_search.add_controller(focus);
++        let ui = self.clone();
++        self.header_back.connect_clicked(move |_| ui.home());
++        let ui = self.clone();
++        self.contacts_search.connect_stop_search(move |_| ui.home());
+         let toolbar = adw::ToolbarView::new();
+         toolbar.add_top_bar(&header);
+         toolbar.add_top_bar(&self.banner);
+         toolbar.set_content(Some(&self.views));
+-        toolbar.add_bottom_bar(&switcher);
++        toolbar.add_bottom_bar(&self.find_bar);
+ 
+         self.build_tabs();
+-        tabs_keep_focus_off_click(&switcher);
+         self.watch_touch();
+         let root = adw::NavigationPage::new(&toolbar, "Phone");
+         root.set_tag(Some("root"));
+@@ -376,7 +417,7 @@ impl Ui {
+             .connect_clicked(move |_| ui.edit_contact(None, None));
+         self.wire_call_page();
+         self.wire_incoming_page();
+-        self.views.set_visible_child_name("keypad");
++        self.views.set_visible_child_name("recents");
+         self.tab_changed();
+         self.refresh_all();
+     }
+@@ -413,6 +454,11 @@ impl Ui {
+         let ui = self.clone();
+         add("export-vcf", Box::new(move || ui.export_dialog()));
+         let ui = self.clone();
++        add(
++            "favorites",
++            Box::new(move || ui.views.set_visible_child_name("favorites")),
++        );
++        let ui = self.clone();
+         add("blocked", Box::new(move || ui.show_blocked()));
+         let ui = self.clone();
+         add(
+@@ -438,10 +484,33 @@ impl Ui {
+         );
+     }
+ 
++    /// Back to the calls.
++    fn home(self: &Rc<Self>) {
++        self.views.set_visible_child_name("recents");
++        self.contacts_search.set_text("");
++        // The keyboard goes with the field.
++        gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
++    }
++
+     fn tab_changed(self: &Rc<Self>) {
+         let tab = self.views.visible_child_name().unwrap_or_default();
+         let contacts = tab == "contacts";
+         self.header_add.set_visible(contacts);
++        let home = tab == "recents";
++        self.header_back.set_visible(!home);
++        self.header_menu.set_visible(home);
++        self.find_bar.set_visible(home || contacts);
++        self.title.set_label(match tab.as_str() {
++            "contacts" => "Contacts",
++            "favorites" => "Favorites",
++            "keypad" => "Keypad",
++            _ => "Phone",
++        });
++        self.title.set_css_classes(if home {
++            &["screen-title"]
++        } else {
++            &["screen-title", "inner"]
++        });
+         if tab == "recents" {
+             if let Some(log) = &self.log {
+                 let _ = log.mark_all_seen();
+@@ -1831,31 +1900,6 @@ fn input_event(event: &gtk::gdk::Event) -> util::InputEvent {
+     }
+ }
+ 
+-/// Tapping a tab doesn't move keyboard focus to it. Otherwise the tab keeps
+-/// focus while the user types, and key events from the on-screen keyboard
+-/// turn on :focus-visible, which draws the focus ring on it. The tabs stay
+-/// focusable, so Tab and the arrow keys on a hardware keyboard still reach
+-/// them. libadwaita's switcher buttons are private, so this walks the
+-/// bar's widget tree for buttons (public GtkWidget API only); a libadwaita
+-/// that builds the bar differently just keeps its default.
+-fn tabs_keep_focus_off_click(bar: &adw::ViewSwitcherBar) {
+-    fn walk(w: &gtk::Widget) -> usize {
+-        let mut n = 0;
+-        if w.is::<gtk::Button>() {
+-            w.set_focus_on_click(false);
+-            n += 1;
+-        }
+-        let mut child = w.first_child();
+-        while let Some(c) = child {
+-            n += walk(&c);
+-            child = c.next_sibling();
+-        }
+-        n
+-    }
+-    let buttons = walk(bar.upcast_ref());
+-    tracing::debug!(buttons, "tab buttons set not to take focus on click");
+-}
+-
+ /// Ask the session bus to activate the Phone agent, then say whether its name
+ /// has an owner.
+ ///
+diff --git a/src/util.rs b/src/util.rs
+index ad57e28..28a30b7 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -107,7 +107,7 @@ pub fn relative_time_naive(then: NaiveDateTime, now: NaiveDateTime) -> String {
+     }
+     let (td, nd) = (then.date(), now.date());
+     if td == nd {
+-        return then.format("%H:%M").to_string();
++        return then.format("%-I:%M %p").to_string();
+     }
+     if nd.pred_opt() == Some(td) {
+         return "Yesterday".into();
+@@ -142,7 +142,7 @@ pub fn full_time(ms: i64) -> String {
+     Local
+         .timestamp_millis_opt(ms)
+         .single()
+-        .map(|d| d.format("%a %b %-d, %H:%M").to_string())
++        .map(|d| d.format("%a %b %-d, %-I:%M %p").to_string())
+         .unwrap_or_default()
+ }
+ 
+@@ -318,7 +318,7 @@ mod tests {
+         let now = at(14, 15, 30);
+         assert_eq!(relative_time_naive(at(14, 15, 30), now), "Just now");
+         assert_eq!(relative_time_naive(at(14, 15, 18), now), "12 min ago");
+-        assert_eq!(relative_time_naive(at(14, 9, 5), now), "09:05");
++        assert_eq!(relative_time_naive(at(14, 9, 5), now), "9:05 AM");
+         assert_eq!(relative_time_naive(at(13, 22, 0), now), "Yesterday");
+         assert_eq!(relative_time_naive(at(10, 8, 0), now), "Sat");
+         assert_eq!(relative_time_naive(at(1, 8, 0), now), "Oct 1");
+diff --git a/src/views.rs b/src/views.rs
+index b7eb3ea..c249602 100644
+--- a/src/views.rs
++++ b/src/views.rs
+@@ -70,14 +70,6 @@ impl Ui {
+         );
+         // Contacts
+         let contacts = gtk::Box::new(gtk::Orientation::Vertical, 0);
+-        let search_clamp = adw::Clamp::builder()
+-            .maximum_size(600)
+-            .child(&self.contacts_search)
+-            .margin_start(12)
+-            .margin_end(12)
+-            .margin_top(8)
+-            .build();
+-        contacts.append(&search_clamp);
+         // The list, with "Import contacts…" under it.
+         let list_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+         list_column.append(&self.contacts_list);
+@@ -405,22 +397,22 @@ impl Ui {
+                 let title = name
+                     .clone()
+                     .unwrap_or_else(|| number::display(&c.raw_number, &self.region));
+-                let (icon, warn, word) = util::outcome_look(c.direction, c.outcome);
+-                let mut sub = format!("{word} · {}", util::relative_time(c.started_at, now));
+-                if c.duration > 0 {
+-                    sub.push_str(&format!(" · {}", util::format_duration(c.duration)));
+-                }
++                // Who and when; which way it went and how long is one press away.
++                let (_, _, word) = util::outcome_look(c.direction, c.outcome);
+                 let row = adw::ActionRow::builder()
+                     .title(glib::markup_escape_text(&title).as_str())
+-                    .subtitle(sub)
++                    .tooltip_text(word)
+                     .activatable(true)
+                     .build();
+-                let img = gtk::Image::from_icon_name(icon);
+-                if warn {
+-                    img.add_css_class("missed");
++                if c.outcome == omatel_store::CallOutcome::Missed {
+                     row.add_css_class("missed-row");
+                 }
+-                row.add_prefix(&img);
++                row.add_suffix(
++                    &gtk::Label::builder()
++                        .label(util::relative_time(c.started_at, now))
++                        .css_classes(["dim-label"])
++                        .build(),
++                );
+                 let call = icon_button("call-start-symbolic", "Call back");
+                 let ui = self.clone();
+                 let n = c.raw_number.clone();
+@@ -443,6 +435,24 @@ impl Ui {
+         let q = self.contacts_search.text().to_string();
+         let book = self.book.borrow();
+         let found = book.search(&q);
++        // A number that is typed can be called as it is.
++        let typed = number::sanitize_dial_string(&q);
++        let digits = typed.chars().filter(char::is_ascii_digit).count();
++        let callable = digits >= 3 && !q.chars().any(char::is_alphabetic);
++        if callable {
++            let row = adw::ActionRow::builder()
++                .title(number::display(&typed, &self.region))
++                .activatable(true)
++                .build();
++            let call = icon_button("call-start-symbolic", "Call");
++            let ui = self.clone();
++            let n = typed.clone();
++            call.connect_clicked(move |_| ui.dial(&n));
++            row.add_suffix(&call);
++            let ui = self.clone();
++            row.connect_activated(move |_| ui.dial(&typed));
++            self.contacts_list.append(&row);
++        }
+         let mut uids = Vec::new();
+         let mut last_letter: Option<char> = None;
+         for c in &found {
+@@ -460,10 +470,6 @@ impl Ui {
+                 last_letter = Some(letter);
+                 row.set_widget_name(&format!("letter-{letter}"));
+             }
+-            if let Some(p) = c.phones.first() {
+-                row.set_subtitle(&number::display(&p.number, &self.region));
+-            }
+-            row.add_prefix(&avatar(Some(&name), 40));
+             if c.starred() {
+                 row.add_suffix(&gtk::Image::from_icon_name("starred-symbolic"));
+             }
+@@ -495,7 +501,11 @@ impl Ui {
+             self.contacts_list.unset_header_func();
+         }
+         self.contacts_stack
+-            .set_visible_child_name(if found.is_empty() { "empty" } else { "list" });
++            .set_visible_child_name(if found.is_empty() && !callable {
++                "empty"
++            } else {
++                "list"
++            });
+         if found.is_empty() && !q.is_empty() {
+             self.contacts_empty.set_title("No matches");
+             self.contacts_empty.set_description(None);

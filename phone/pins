@@ -1,0 +1,7 @@
+# What the phone's system is built from. Everything else is fetched by
+# Omamobile's own tools, which check signatures.
+OMAMOBILE_COMMIT=4225d1121cf9515e7c1a3d6662bffe6c409e9ed7
+OMARCHY_VERSION=4.5.0-3
+KERNEL_TAG=kernel-2026.11.24
+SIMPLEX_URL=https://github.com/simplex-chat/simplex-chat-libs/releases/download/core-7.2.0.1/simplex-chat-libs-linux-aarch64.zip
+SIMPLEX_SHA256=f910395e266feee44b7efc0344f941c7e4dcd2eb88623269d9c1ca5b7a4c4cf0

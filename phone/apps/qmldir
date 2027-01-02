@@ -1,0 +1,8 @@
+singleton Look Look.qml
+Glyph Glyph.qml
+Words Words.qml
+Card Card.qml
+Row1 Row1.qml
+Pill Pill.qml
+Round Round.qml
+Page Page.qml

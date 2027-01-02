@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS's look, once
+After=omamobile-setup-user.service graphical-session.target
+ConditionPathExists=!%h/.local/state/discoveryos-phone/look
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discoveryos-phone setup

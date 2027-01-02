@@ -1,0 +1,1365 @@
+diff --git a/packages/omamobile-omarchy/PKGBUILD b/packages/omamobile-omarchy/PKGBUILD
+index 118b2efc..39431ab3 100644
+--- a/packages/omamobile-omarchy/PKGBUILD
++++ b/packages/omamobile-omarchy/PKGBUILD
+@@ -3,6 +3,8 @@
+ pkgname=omamobile-omarchy
+ pkgver=$(cat "${startdir:-.}/version")
+ pkgrel=1
++# DiscoveryOS's: an update of Omamobile's must not put its own back.
++epoch=1
+ pkgdesc="Omamobile's Omarchy patches, re-applied after every Omarchy upgrade, omamobile-update, Omarchy's update for a phone, a kernel module cleanup that keeps the next boot's modules, and power profiles that set the CPU ceilings"
+ arch=(any)
+ url="https://github.com/omamobile/omamobile"
+diff --git a/packages/omamobile-shell/PKGBUILD b/packages/omamobile-shell/PKGBUILD
+index bcd553b7..f13168e3 100644
+--- a/packages/omamobile-shell/PKGBUILD
++++ b/packages/omamobile-shell/PKGBUILD
+@@ -3,6 +3,8 @@
+ pkgname=omamobile-shell
+ pkgver=$(cat "${startdir:-.}/version")
+ pkgrel=1
++# DiscoveryOS's: an update of Omamobile's must not put its own back.
++epoch=1
+ pkgdesc="Omamobile's phone profile for the Omarchy shell: status bar, quick settings, launcher"
+ arch=(any)
+ url="https://github.com/omamobile/omamobile"
+diff --git a/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml b/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
+index c3aee76d..6281ac57 100644
+--- a/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
++++ b/packages/omamobile-shell/plugins/omamobile.bar/Bar.qml
+@@ -4,6 +4,7 @@ import Qt.labs.folderlistmodel
+ import Quickshell
+ import Quickshell.Bluetooth
+ import Quickshell.Io
++import Quickshell.Hyprland
+ import Quickshell.Networking
+ import Quickshell.Services.UPower
+ import Quickshell.Wayland
+@@ -413,6 +414,8 @@ Item {
+ 
+         Text {
+           id: clockText
++          // The home screen and the app drawer have the large clock.
++          opacity: Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0 ? 1 : 0
+           anchors.left: parent.left
+           anchors.verticalCenter: parent.verticalCenter
+           textFormat: Text.PlainText
+@@ -420,7 +423,7 @@ Item {
+           color: root.foreground
+           font.family: root.fontFamily
+           font.pixelSize: Style.font.title
+-          font.bold: true
++          font.weight: Font.Medium
+         }
+ 
+         // The time card (TimePanel.qml), unseen but for its popup, opened by a
+@@ -494,8 +497,9 @@ Item {
+         Rectangle {
+           objectName: "unreadNotifications"
+           visible: root.showUnread && root.unread > 0
+-          anchors.left: callChipPill.visible ? callChipPill.right : clockText.right
+-          anchors.leftMargin: Style.spacing.lg
++          // No clock on the home screen: the count takes its place.
++          anchors.left: callChipPill.visible ? callChipPill.right : clockText.opacity > 0 ? clockText.right : clockText.left
++          anchors.leftMargin: callChipPill.visible || clockText.opacity > 0 ? Style.spacing.lg : 0
+           anchors.verticalCenter: parent.verticalCenter
+           height: Math.max(18, Math.round(root.barSize * 0.45))
+           width: Math.max(height, unreadText.implicitWidth + Style.spacing.md * 2)
+@@ -507,7 +511,7 @@ Item {
+             anchors.centerIn: parent
+             textFormat: Text.PlainText
+             text: String(root.unread)
+-            color: root.background
++            color: Commons.Color.background
+             font.family: root.fontFamily
+             font.pixelSize: Style.font.body
+             font.bold: true
+diff --git a/packages/omamobile-shell/plugins/omamobile.home/ClockWidget.qml b/packages/omamobile-shell/plugins/omamobile.home/ClockWidget.qml
+index 7cd2a5a7..0b2e2679 100644
+--- a/packages/omamobile-shell/plugins/omamobile.home/ClockWidget.qml
++++ b/packages/omamobile-shell/plugins/omamobile.home/ClockWidget.qml
+@@ -46,20 +46,24 @@ Item {
+ 
+   readonly property bool wide: width > height * 1.6
+ 
++  // DiscoveryOS: large, thin and to the left, straight on the wallpaper.
+   Column {
+-    anchors.centerIn: parent
+-    width: widget.width - Style.spacing.xxl * 2
+-    spacing: Style.spacing.xs
++    anchors.left: parent.left
++    anchors.leftMargin: Style.space(14)
++    y: Math.round(widget.height * 0.22)
++    width: widget.width - Style.space(28)
++    spacing: -Style.space(10)
+ 
+     Text {
+       width: parent.width
+-      horizontalAlignment: Text.AlignHCenter
+       textFormat: Text.PlainText
+-      text: Qt.formatDateTime(clock.date, widget.timeFormat)
++      // No AM/PM beside the large time.
++      text: Qt.formatDateTime(clock.date, widget.timeFormat).replace(/\s*[AP]M$/i, "")
+       color: widget.home ? widget.home.foreground : "white"
+       font.family: Style.font.family
+-      font.pixelSize: Math.max(Style.font.display, Math.min(widget.height * 0.46, widget.width * 0.26))
++      font.pixelSize: Math.max(Style.font.display, Math.min(widget.height * 0.62, widget.width * 0.29))
+       font.weight: Font.Light
++      font.letterSpacing: -font.pixelSize * 0.02
+       fontSizeMode: Text.HorizontalFit
+       minimumPixelSize: Style.font.title
+     }
+@@ -67,12 +71,11 @@ Item {
+     Text {
+       width: parent.width
+       visible: widget.height >= 80
+-      horizontalAlignment: Text.AlignHCenter
+       textFormat: Text.PlainText
+-      text: Qt.formatDateTime(clock.date, widget.config.dateFormat || "dddd d MMMM")
+-      color: widget.home ? widget.home.dimForeground : "white"
++      text: Qt.formatDateTime(clock.date, widget.config.dateFormat || "dddd, MMMM d")
++      color: widget.home ? widget.home.foreground : "white"
+       font.family: Style.font.family
+-      font.pixelSize: Style.font.heading
++      font.pixelSize: Math.round(Style.font.heading * 1.15)
+       elide: Text.ElideRight
+     }
+   }
+diff --git a/packages/omamobile-shell/plugins/omamobile.home/Home.qml b/packages/omamobile-shell/plugins/omamobile.home/Home.qml
+index 7f5b6668..5fbe1a3b 100644
+--- a/packages/omamobile-shell/plugins/omamobile.home/Home.qml
++++ b/packages/omamobile-shell/plugins/omamobile.home/Home.qml
+@@ -1616,7 +1616,8 @@ Item {
+       id: card
+       anchors.fill: parent
+       anchors.margins: root.gap
+-      visible: cell.isWidget
++      // The clock sits straight on the wallpaper (DiscoveryOS).
++      visible: cell.isWidget && cell.modelData.type !== "clock"
+       radius: Style.cornerRadius
+       color: root.cardColor
+     }
+diff --git a/packages/omamobile-shell/plugins/omamobile.home/HomeModel.js b/packages/omamobile-shell/plugins/omamobile.home/HomeModel.js
+index ffba77a0..0f27df6e 100644
+--- a/packages/omamobile-shell/plugins/omamobile.home/HomeModel.js
++++ b/packages/omamobile-shell/plugins/omamobile.home/HomeModel.js
+@@ -25,7 +25,7 @@ var LIMITS = { minColumns: 3, maxColumns: 6, minRows: 4, maxRows: 8, maxPages: 1
+ // internet and stay off until the user turns them on in their settings.
+ var REGISTRY = {
+   clock:   { name: "Clock",          icon: "󰥔", min: [2, 1], max: [4, 3], size: [4, 2], network: false,
+-             config: { timeFormat: "", dateFormat: "dddd d MMMM" } },
++             config: { timeFormat: "", dateFormat: "dddd, MMMM d" } },
+   weather: { name: "Weather",        icon: "󰖐", min: [2, 1], max: [4, 2], size: [4, 1], network: true,
+              config: { enabled: false, useLocation: true, place: "", latitude: null, longitude: null, units: "celsius" } },
+   battery: { name: "Battery",        icon: "󰁹", min: [1, 1], max: [4, 2], size: [2, 1], network: false, config: {} },
+@@ -343,28 +343,15 @@ function takeId(layout, prefix) {
+ }
+ 
+ // availableApps: desktop ids that exist now (without ".desktop").
++// DiscoveryOS: the home screen is the clock and the dock. Every app is one
++// swipe up; the user can still add apps, widgets and pages (hold anywhere).
+ function defaultLayout(availableApps, grid) {
+   grid = grid || GRID
+   var layout = emptyLayout(grid)
+-  var have = {}
+-  ;(availableApps || []).forEach(function(id) { have[normalizeAppId(id)] = true })
+   var clock = REGISTRY.clock
+   layout.pages[0].items.push({ id: takeId(layout, "w"), kind: "widget", type: "clock",
+-                               x: 0, y: 0, w: Math.min(clock.size[0], grid.columns), h: clock.size[1],
++                               x: 0, y: 0, w: grid.columns, h: clock.size[1],
+                                config: copy(clock.config) })
+-  var x = 0
+-  for (var i = 0; i < DEFAULT_APPS.length && x < grid.columns; i++) {
+-    if (!have[DEFAULT_APPS[i]]) continue
+-    layout.pages[0].items.push({ id: takeId(layout, "a"), kind: "app", app: DEFAULT_APPS[i],
+-                                 x: x, y: grid.rows - 1, w: 1, h: 1 })
+-    x += 1
+-  }
+-  layout.pages.push({ items: [] })
+-  var battery = REGISTRY.battery, media = REGISTRY.media
+-  layout.pages[1].items.push({ id: takeId(layout, "w"), kind: "widget", type: "media", x: 0, y: 0,
+-                               w: Math.min(media.size[0], grid.columns), h: media.size[1], config: {} })
+-  layout.pages[1].items.push({ id: takeId(layout, "w"), kind: "widget", type: "battery", x: 0, y: media.size[1],
+-                               w: battery.size[0], h: battery.size[1], config: {} })
+   return layout
+ }
+ 
+diff --git a/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml b/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
+index b933dca2..58c57232 100644
+--- a/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
++++ b/packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml
+@@ -81,6 +81,7 @@ Item {
+     onLoadFailed: root.agentId = ""
+   }
+ 
++  readonly property string clockFormat: shellConfig.bar && shellConfig.bar.clockFormat ? String(shellConfig.bar.clockFormat) : "h:mm AP"
+   readonly property int columns: Math.max(3, Math.min(6, Number(settings.columns) || 4))
+   // The drawer's columns for a grid this wide: `columns` across the
+   // screen's shorter side, more of the same width on its side (TOUCH-PLAN
+@@ -125,6 +126,26 @@ Item {
+     if (!same) apps = entries
+   }
+ 
++  // The dock's apps (shell.json's `dock` on this plugin's entry, a list of
++  // desktop ids): the first id of each group that is installed.
++  readonly property var dockIds: Array.isArray(settings.dock) ? settings.dock : [
++    "org.discoveryos.LocalAI|org.discoveryos.LocalAIPhone",
++    "app.zen_browser.zen|zen|chromium|firefox",
++    "org.omamobile.Messages|omamessages|messages",
++    "com.system76.CosmicFiles|org.gnome.Nautilus|files"]
++  readonly property var dockEntries: {
++    var revision = DesktopEntries.applications.values.length
++    var out = []
++    for (var i = 0; i < dockIds.length && out.length < 4; i++) {
++      var names = String(dockIds[i]).split("|")
++      for (var j = 0; j < names.length; j++) {
++        var entry = DesktopEntries.byId(names[j])
++        if (entry) { out.push(entry); break }
++      }
++    }
++    return out
++  }
++
+   onQueryChanged: refreshApps()
+   onAppLibraryChanged: refreshApps()
+ 
+@@ -445,33 +466,58 @@ Item {
+       // after the drawer.
+       WlrLayershell.layer: WlrLayer.Bottom
+ 
+-      // Swipe up on the dock for recent apps (omamobile.switcher), as on
+-      // Android; a tap still opens the drawer.
++      // DiscoveryOS: a swipe up on the dock is the home screen's own, every
++      // app; kept still at its end, the open apps (omamobile.switcher).
+       Item {
+         anchors.fill: parent
+ 
+         DragHandler {
++          id: dockSwipe
+           target: null
+           xAxis.enabled: false
+           property real swipeY: 0
+-          onActiveTranslationChanged: swipeY = activeTranslation.y
++          property bool recents: false
++          onActiveTranslationChanged: {
++            swipeY = activeTranslation.y
++            if (!recents && swipeY < -24) dockHold.restart()
++            else dockHold.stop()
++          }
+           onActiveChanged: {
+-            if (active) swipeY = 0
+-            // Through the CLI, like Omarchy's background does: a plugin may
+-            // only summon panels it owns, and the switcher is its own plugin.
+-            else if (swipeY < -24)
+-              Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])
++            dockHold.stop()
++            if (active) { swipeY = 0; recents = false }
++            else if (!recents && swipeY < -24) root.expand()
++          }
++          property Timer dockHold: Timer {
++            id: dockHold
++            interval: 300
++            onTriggered: { dockSwipe.recents = true; root.showRecents() }
+           }
+         }
+ 
+-        SearchPill {
++        // DiscoveryOS: every app, then the four used most.
++        Row {
++          id: dockRow
++          objectName: "dockRow"
+           anchors.fill: parent
+-          anchors.margins: Style.spacing.xxl
+-          anchors.bottomMargin: root.dockBottomMargin
+-          placeholder: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
+-          onTapped: root.expand()
+-          // Hold: the voice bar, as a hold on the pill over an app.
+-          onHeld: root.voiceHold()
++          anchors.leftMargin: Style.spacing.lg
++          anchors.rightMargin: Style.spacing.lg
++          anchors.bottomMargin: Style.spacing.lg
++          readonly property real cell: width / (root.dockEntries.length + 1)
++
++          DockButton { width: dockRow.cell; height: dockRow.height; glyph: "󰀻"; label: "All apps"; onTapped: root.expand(); onHeld: root.voiceHold() }
++
++          Repeater {
++            model: root.dockEntries
++            delegate: DockButton {
++              required property var modelData
++              width: dockRow.cell
++              height: dockRow.height
++              label: root.appLibrary ? root.appLibrary.entryName(modelData) : ""
++              image: root.appLibrary ? root.appLibrary.iconSource(modelData.icon) : ""
++              onTapped: root.launchApp(modelData)
++              onHeld: root.voiceHold()
++            }
++          }
+         }
+       }
+     }
+@@ -809,6 +855,20 @@ Item {
+       clip: true
+       color: Commons.Color.menu.background
+ 
++      // The wallpaper again, held still while the sheet rises over it, so
++      // the apps seem to come up on the home screen itself.
++      Image {
++        x: 0
++        y: -sheet.y - ((root.screenInfo ? root.screenInfo.height : drawer.height) - drawer.height)
++        width: root.screenInfo ? root.screenInfo.width : drawer.width
++        height: root.screenInfo ? root.screenInfo.height : drawer.height
++        fillMode: Image.PreserveAspectCrop
++        asynchronous: true
++        sourceSize.height: height * Screen.devicePixelRatio
++        source: "file://" + (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/current/background"
++        Rectangle { anchors.fill: parent; color: Commons.Color.background; opacity: root.hasQuery ? 0.72 : 0.28 }
++      }
++
+       // After a swipe the sheet has the keyboard focus, not the field (no
+       // on-screen keyboard until the field is tapped); typing on a real
+       // keyboard still searches, and Escape closes.
+@@ -896,17 +956,42 @@ Item {
+         anchors.right: parent.right
+         anchors.leftMargin: Style.spacing.panelPadding
+         anchors.rightMargin: Style.spacing.panelPadding
+-        height: root.touch + Style.spacing.sm
++        height: root.hasQuery ? root.touch : Math.round(root.touch * 0.55) + clockCard.height + Style.spacing.lg
+ 
+-        Text {
++        SystemClock { id: drawerClock; precision: SystemClock.Minutes; enabled: root.progress > 0 }
++
++        Rectangle {
++          id: clockCard
++          objectName: "drawerClock"
++          visible: !root.hasQuery
+           anchors.left: parent.left
+-          anchors.verticalCenter: parent.verticalCenter
+-          textFormat: Text.PlainText
+-          text: root.hasQuery ? (root.apps.length === 1 ? "1 app" : root.apps.length + " apps") : "Apps"
+-          color: Qt.darker(root.foreground, 1.4)
+-          font.family: Style.font.family
+-          font.pixelSize: Style.font.subtitle
+-          font.bold: true
++          anchors.right: parent.right
++          anchors.bottom: parent.bottom
++          anchors.bottomMargin: Style.spacing.lg
++          height: Style.space(82)
++          radius: Style.cornerRadius
++          color: Util.alpha(Commons.Color.menu.background, 0.85)
++          border.width: 1
++          border.color: Util.alpha(root.foreground, 0.13)
++
++          Text {
++            anchors.left: parent.left
++            anchors.leftMargin: Style.space(18)
++            anchors.verticalCenter: parent.verticalCenter
++            textFormat: Text.PlainText
++            text: Qt.formatDateTime(drawerClock.date, root.clockFormat).replace(/\s*[AP]M$/i, "")
++            color: root.foreground
++            font.family: Style.font.family
++            font.weight: Font.Light
++            font.pixelSize: Math.round(Style.space(48))
++          }
++          Column {
++            anchors.right: parent.right
++            anchors.rightMargin: Style.space(18)
++            anchors.verticalCenter: parent.verticalCenter
++            Text { anchors.right: parent.right; textFormat: Text.PlainText; text: Qt.formatDate(drawerClock.date, "dddd"); color: root.foreground; font.family: Style.font.family; font.pixelSize: Style.font.title }
++            Text { anchors.right: parent.right; textFormat: Text.PlainText; text: Qt.formatDate(drawerClock.date, "MMMM d"); color: Commons.Color.muted; font.family: Style.font.family; font.pixelSize: Style.font.title }
++          }
+         }
+       }
+ 
+@@ -921,10 +1006,12 @@ Item {
+         anchors.top: parent.top
+         anchors.horizontalCenter: parent.horizontalCenter
+         width: root.touch * 3
+-        height: header.height
++        // A full target; the clock card under its lower half takes no taps.
++        height: root.touch
+ 
+         Rectangle {
+-          anchors.centerIn: parent
++          anchors.horizontalCenter: parent.horizontalCenter
++          y: Math.round(root.touch * 0.275 - height / 2)
+           width: Math.max(36, Style.space(40))
+           height: Math.max(4, Style.space(5))
+           radius: height / 2
+@@ -1099,7 +1186,7 @@ Item {
+           verticalAlignment: TextInput.AlignVCenter
+           font.pixelSize: Style.font.title
+           leftPadding: Style.spacing.controlPaddingX + Style.font.iconLarge + Style.spacing.xl
+-          placeholderText: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
++          placeholderText: (root.hasAgent ? "Search or ask" : "Search")
+           foreground: root.foreground
+           text: root.query
+           onTextEdited: root.query = text
+@@ -1127,6 +1214,46 @@ Item {
+ 
+   // ---------------------------------------------------------------- parts
+ 
++  // One place in the dock: an app's icon, or a glyph.
++  component DockButton: Item {
++    id: dockButton
++    property string glyph: ""
++    property string label: ""
++    property url image: ""
++    signal tapped()
++    signal held()
++    Accessible.role: Accessible.Button
++    Accessible.name: label
++    opacity: dockTouch.pressed ? 0.6 : 1
++
++    Text {
++      visible: dockButton.glyph !== ""
++      anchors.centerIn: parent
++      textFormat: Text.PlainText
++      text: dockButton.glyph
++      color: root.foreground
++      font.family: Style.font.family
++      font.pixelSize: Math.round(Style.space(26))
++    }
++    Image {
++      anchors.centerIn: parent
++      width: Math.max(48, Style.space(44))
++      height: width
++      fillMode: Image.PreserveAspectFit
++      asynchronous: true
++      sourceSize.width: width * Screen.devicePixelRatio
++      sourceSize.height: height * Screen.devicePixelRatio
++      source: dockButton.image
++    }
++    // Lets go once the touch is a drag, so the dock's swipe up still works.
++    TapHandler {
++      id: dockTouch
++      longPressThreshold: 0.45
++      onTapped: dockButton.tapped()
++      onLongPressed: dockButton.held()
++    }
++  }
++
+   // The collapsed bar: looks like the input it turns into.
+   component SearchPill: BorderSurface {
+     id: pill
+@@ -1323,7 +1450,7 @@ Item {
+       anchors.horizontalCenter: parent.horizontalCenter
+       anchors.top: parent.top
+       anchors.topMargin: Style.spacing.xl
+-      width: Math.max(40, Style.space(44))
++      width: Math.max(52, Style.space(50))
+       height: width
+       fillMode: Image.PreserveAspectFit
+       asynchronous: true
+diff --git a/packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationRow.qml b/packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationRow.qml
+index a4008df2..f706bb90 100644
+--- a/packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationRow.qml
++++ b/packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationRow.qml
+@@ -34,7 +34,7 @@ Item {
+   property real fold: 1
+   readonly property bool swiping: swipeHandler.active || swipeAnimation.running || dismissing
+ 
+-  readonly property real naturalHeight: Math.max(44, rowText.implicitHeight + Style.spacing.md * 2)
++  readonly property real naturalHeight: Math.max(50, Style.space(46))
+   height: naturalHeight * fold
+   visible: fold > 0
+   clip: fold < 1
+@@ -64,8 +64,7 @@ Item {
+       id: rowGlyph
+       anchors.left: parent.left
+       anchors.leftMargin: Style.spacing.md
+-      anchors.top: parent.top
+-      anchors.topMargin: Style.spacing.md
++      anchors.verticalCenter: parent.verticalCenter
+       width: Style.font.iconLarge
+       horizontalAlignment: Text.AlignHCenter
+       textFormat: Text.PlainText
+@@ -75,51 +74,32 @@ Item {
+       font.pixelSize: Style.font.iconLarge
+     }
+ 
+-    Column {
++    // One line: what it says, and when.
++    Text {
+       id: rowText
+       anchors.left: rowGlyph.right
+       anchors.leftMargin: Style.spacing.lg
++      anchors.right: rowAge.left
++      anchors.rightMargin: Style.spacing.lg
++      anchors.verticalCenter: parent.verticalCenter
++      textFormat: Text.PlainText
++      text: [row.entry.summary, row.entry.body].filter(function(part) { return !!part }).join(": ").replace(/\s+/g, " ") || row.entry.app || ""
++      color: row.foreground
++      font.family: Style.font.family
++      font.pixelSize: Style.font.title
++      elide: Text.ElideRight
++    }
++
++    Text {
++      id: rowAge
+       anchors.right: parent.right
+       anchors.rightMargin: Style.spacing.md
+-      anchors.top: parent.top
+-      anchors.topMargin: Style.spacing.md
+-      spacing: Style.spacing.xxs
+-
+-      Text {
+-        width: parent.width
+-        textFormat: Text.PlainText
+-        text: [row.entry.app, NotificationsModel.ago(row.entry.timestamp, row.host ? row.host.nowMs : Date.now())]
+-          .filter(function(part) { return !!part }).join(" · ")
+-        color: Qt.darker(row.foreground, 1.4)
+-        font.family: Style.font.family
+-        font.pixelSize: Readable.px(Style.font.caption)
+-        elide: Text.ElideRight
+-      }
+-
+-      Text {
+-        visible: text !== ""
+-        width: parent.width
+-        textFormat: Text.PlainText
+-        text: row.entry.summary || ""
+-        color: row.foreground
+-        font.family: Style.font.family
+-        font.pixelSize: Style.font.body
+-        font.bold: true
+-        elide: Text.ElideRight
+-      }
+-
+-      Text {
+-        visible: text !== ""
+-        width: parent.width
+-        textFormat: Text.PlainText
+-        text: row.entry.body || ""
+-        color: row.foreground
+-        font.family: Style.font.family
+-        font.pixelSize: Style.font.body
+-        wrapMode: Text.Wrap
+-        maximumLineCount: 2
+-        elide: Text.ElideRight
+-      }
++      anchors.verticalCenter: parent.verticalCenter
++      textFormat: Text.PlainText
++      text: NotificationsModel.ago(row.entry.timestamp, row.host ? row.host.nowMs : Date.now())
++      color: Commons.Color.muted
++      font.family: Style.font.family
++      font.pixelSize: Style.font.body
+     }
+   }
+ 
+diff --git a/packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml b/packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml
+index b8efc3a7..8eaa87c0 100644
+--- a/packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml
++++ b/packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml
+@@ -1510,10 +1510,16 @@ Item {
+     WlrLayershell.layer: WlrLayer.Overlay
+     WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+ 
+-    Rectangle {
++    // DiscoveryOS: the wallpaper alone behind this, without the home
++    // screen's own clock and dock showing through.
++    Image {
+       anchors.fill: parent
+-      color: Commons.Color.menu.scrim
+       opacity: root.reveal
++      fillMode: Image.PreserveAspectCrop
++      asynchronous: true
++      sourceSize.height: height * Screen.devicePixelRatio
++      source: "file://" + (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/current/background"
++      Rectangle { anchors.fill: parent; color: Commons.Color.background; opacity: 0.74 }
+     }
+ 
+     MouseArea {
+@@ -1532,10 +1538,11 @@ Item {
+       readonly property real handleRoom: handleRow.visible ? handleRow.height + root.pad : 0
+       height: Math.min(content.implicitHeight + handleRoom + sheet.contentTopInset + sheet.contentBottomInset, window.height - Style.gapsOut * 2)
+       y: Style.gapsOut - (height + Style.gapsOut * 2) * (1 - root.reveal) + drag.offset
+-      color: Commons.Color.popups.background
+-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
++      // Straight on the dimmed screen: no card around the buttons.
++      color: root.editing ? Commons.Color.popups.background : "transparent"
++      borderSpec: Border.none()
+       radius: Style.cornerRadius
+-      padding: root.pad
++      padding: root.pad * 0.7
+ 
+       focus: root.opened
+       Keys.onEscapePressed: root.editing ? root.finishEditing() : root.dismiss()
+@@ -1641,16 +1648,8 @@ Item {
+                 text: Qt.formatDateTime(clock.date, root.twelveHour ? "h:mm AP" : "HH:mm")
+                 color: root.foreground
+                 font.family: Style.font.family
+-                font.pixelSize: Style.font.displayLarge
+-                font.bold: true
+-              }
+-
+-              Text {
+-                textFormat: Text.PlainText
+-                text: Qt.formatDateTime(clock.date, "dddd, d MMMM")
+-                color: Qt.darker(root.foreground, 1.4)
+-                font.family: Style.font.family
+-                font.pixelSize: Style.font.body
++                font.pixelSize: Style.font.title
++                font.weight: Font.Medium
+               }
+             }
+ 
+@@ -1683,8 +1682,6 @@ Item {
+             }
+           }
+ 
+-          PanelSeparator { foreground: root.foreground }
+-
+           // ---------- Collapsed: the first row of tiles
+           Grid {
+             id: quickGrid
+@@ -1952,8 +1949,6 @@ Item {
+             }
+           }
+ 
+-          PanelSeparator { foreground: root.foreground; visible: !root.editing }
+-
+           // ---------- Sliders: brightness always, volume when expanded
+           Column {
+             visible: !root.editing
+@@ -1970,7 +1965,6 @@ Item {
+             }
+ 
+             SliderRow {
+-              visible: root.expanded
+               width: parent.width
+               icon: audio.icon
+               value: audio.volume
+@@ -2036,21 +2030,22 @@ Item {
+       readonly property real restingTop: root.wide ? Style.gapsOut : Style.gapsOut + sheet.height + Style.spacing.lg
+       readonly property real room: window.height - restingTop - Style.gapsOut
+       readonly property real insets: shade.contentTopInset + shade.contentBottomInset
+-      readonly property real listHeight: root.notifications.length > 0 ? shadeList.contentHeight : shadeEmpty.implicitHeight
++      readonly property real listHeight: root.notifications.length > 0 ? shadeList.contentHeight : 0
+       // The media card and the gap under it, when a player is up.
+       readonly property real mediaRoom: mediaCard.visible ? mediaCard.height + shadeColumn.spacing : 0
+-      readonly property real natural: insets + mediaRoom + shadeHeader.height + shadeColumn.spacing + listHeight
++      readonly property real natural: insets + mediaRoom + listHeight + (shadeHeader.visible ? shadeHeader.height + shadeColumn.spacing : 0)
+ 
+-      visible: !root.editing && root.reveal > 0 && room >= insets + mediaRoom + shadeHeader.height
++      // Nothing to show, no card.
++      visible: !root.editing && root.reveal > 0 && (root.notifications.length > 0 || mediaCard.visible) && room >= insets + mediaRoom + 44
+       x: root.wide ? sheet.x + sheet.width + Style.spacing.lg : sheet.x
+       y: shadeTop
+       width: root.wide ? window.width - Style.gapsOut - x : sheet.width
+       height: Math.min(natural, room)
+       opacity: root.reveal
+-      color: Commons.Color.popups.background
+-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
++      color: Util.alpha(Commons.Color.popups.background, 0.85)
++      borderSpec: Border.flat(Util.alpha(root.foreground, 0.13), 1)
+       radius: Style.cornerRadius
+-      padding: root.pad
++      padding: Style.spacing.lg
+ 
+       // Taps on the card stay off the scrim, which would close the sheet.
+       MouseArea { anchors.fill: parent }
+@@ -2075,55 +2070,11 @@ Item {
+           onOpened: root.openMediaApp(mediaSource.player)
+         }
+ 
+-        Item {
+-          id: shadeHeader
+-          width: parent.width
+-          height: clearButton.touchSize
+-
+-          Text {
+-            anchors.left: parent.left
+-            anchors.right: clearButton.left
+-            anchors.rightMargin: Style.spacing.lg
+-            anchors.verticalCenter: parent.verticalCenter
+-            textFormat: Text.PlainText
+-            text: NotificationsModel.title(root.notifications.length)
+-            color: root.foreground
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.subtitle
+-            font.bold: true
+-            elide: Text.ElideRight
+-          }
+-
+-          SheetButton {
+-            id: clearButton
+-            objectName: "clearNotifications"
+-            anchors.right: parent.right
+-            anchors.verticalCenter: parent.verticalCenter
+-            width: Math.max(104, Style.space(112))
+-            label: root.confirmClear ? "Clear all?" : "Clear all"
+-            danger: root.confirmClear
+-            foreground: root.foreground
+-            enabled: root.notifications.length > 0
+-            onTapped: root.requestClearNotifications()
+-          }
+-        }
+-
+-        Text {
+-          id: shadeEmpty
+-          visible: root.notifications.length === 0
+-          width: parent.width
+-          textFormat: Text.PlainText
+-          text: "No notifications"
+-          color: Qt.darker(root.foreground, 1.4)
+-          font.family: Style.font.family
+-          font.pixelSize: Style.font.body
+-        }
+-
+         Flickable {
+           id: shadeList
+           visible: root.notifications.length > 0
+           width: parent.width
+-          height: Math.max(0, shade.height - shade.insets - shade.mediaRoom - shadeHeader.height - shadeColumn.spacing)
++          height: Math.max(0, shade.height - shade.insets - shade.mediaRoom - (shadeHeader.visible ? shadeHeader.height + shadeColumn.spacing : 0))
+           contentWidth: width
+           contentHeight: shadeRows.implicitHeight
+           boundsBehavior: Flickable.StopAtBounds
+@@ -2145,6 +2096,26 @@ Item {
+             }
+           }
+         }
++
++        Item {
++          id: shadeHeader
++          width: parent.width
++          visible: root.notifications.length > 0
++          height: visible ? clearButton.touchSize : 0
++
++          SheetButton {
++            id: clearButton
++            objectName: "clearNotifications"
++            anchors.horizontalCenter: parent.horizontalCenter
++            anchors.verticalCenter: parent.verticalCenter
++            width: Math.max(104, Style.space(112))
++            label: root.confirmClear ? "Clear all?" : "Clear all"
++            danger: root.confirmClear
++            foreground: root.foreground
++            enabled: root.notifications.length > 0
++            onTapped: root.requestClearNotifications()
++          }
++        }
+       }
+     }
+   }
+diff --git a/packages/omamobile-shell/plugins/omamobile.quicksettings/SliderRow.qml b/packages/omamobile-shell/plugins/omamobile.quicksettings/SliderRow.qml
+index 0af32a47..e23722f7 100644
+--- a/packages/omamobile-shell/plugins/omamobile.quicksettings/SliderRow.qml
++++ b/packages/omamobile-shell/plugins/omamobile.quicksettings/SliderRow.qml
+@@ -60,7 +60,7 @@ Item {
+     visible: root.available
+     anchors.left: iconButton.right
+     anchors.leftMargin: Style.spacing.lg
+-    anchors.right: valueText.left
++    anchors.right: parent.right
+     anchors.rightMargin: Style.spacing.lg
+     anchors.verticalCenter: parent.verticalCenter
+     height: root.touchSize
+@@ -70,7 +70,7 @@ Item {
+     step: 0.05
+     trackHeight: Math.max(6, Style.space(6))
+     knobSize: Math.max(22, Style.space(22))
+-    trackColor: Style.selectedFillFor(root.foreground, Commons.Color.accent)
++    trackColor: Util.alpha(root.foreground, 0.16)
+     fillColor: Commons.Color.accent
+     knobColor: root.foreground
+     tickColor: Commons.Color.popups.background
+@@ -89,17 +89,4 @@ Item {
+     font.family: Style.font.family
+     font.pixelSize: Style.font.body
+   }
+-
+-  Text {
+-    id: valueText
+-    anchors.right: parent.right
+-    anchors.verticalCenter: parent.verticalCenter
+-    width: root.available ? Style.space(40) : 0
+-    horizontalAlignment: Text.AlignRight
+-    textFormat: Text.PlainText
+-    text: root.available ? Math.round(slider.liveValue * 100) + "%" : ""
+-    color: root.foreground
+-    font.family: Style.font.family
+-    font.pixelSize: Style.font.body
+-  }
+ }
+diff --git a/packages/omamobile-shell/plugins/omamobile.quicksettings/Tile.qml b/packages/omamobile-shell/plugins/omamobile.quicksettings/Tile.qml
+index 2a8eb5d7..02913a6c 100644
+--- a/packages/omamobile-shell/plugins/omamobile.quicksettings/Tile.qml
++++ b/packages/omamobile-shell/plugins/omamobile.quicksettings/Tile.qml
+@@ -39,17 +39,20 @@ BorderSurface {
+   signal detailsRequested()
+ 
+   implicitHeight: Math.max(64, Style.space(68))
+-  radius: Style.cornerRadius
++  radius: Math.min(height / 2, Style.cornerRadius * 1.35)
+ 
+   readonly property real _dim: available ? 1 : 0.45
+   readonly property bool _pressed: touch.pressed && available
+-  readonly property int _chevronWidth: details ? Math.max(44, Style.space(48)) : 0
++  readonly property int _chevronWidth: details ? 44 : 0
+   readonly property var _activeSpec: Border.flat(accent, Math.max(1, Style.selectedBorderWidth || Style.normalBorderWidth))
+ 
++  // On is the accent itself with dark words, off is a soft grey.
++  readonly property color ink: active && available ? Commons.Color.background : foreground
++
+   color: _pressed ? Style.pressedFillFor(foreground, accent)
+-    : active ? Util.alpha(accent, Style.selectedFillAlpha)
++    : active && available ? accent
+     : Style.normalFillFor(foreground, accent)
+-  borderSpec: active ? _activeSpec : Border.controlSpec("normal", foreground, accent)
++  borderSpec: Border.none()
+ 
+   Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+ 
+@@ -62,7 +65,7 @@ BorderSurface {
+     horizontalAlignment: Text.AlignHCenter
+     textFormat: Text.PlainText
+     text: root.icon
+-    color: root.active ? root.accent : root.foreground
++    color: root.ink
+     opacity: root._dim
+     font.family: Style.font.family
+     font.pixelSize: Style.font.display
+@@ -70,7 +73,7 @@ BorderSurface {
+ 
+   Column {
+     anchors.left: glyph.right
+-    anchors.leftMargin: Style.spacing.xl
++    anchors.leftMargin: Style.spacing.lg
+     anchors.right: parent.right
+     anchors.rightMargin: root.borderRight + Style.spacing.lg + root._chevronWidth
+     anchors.verticalCenter: parent.verticalCenter
+@@ -79,27 +82,14 @@ BorderSurface {
+     Text {
+       width: parent.width
+       textFormat: Text.PlainText
+-      text: root.label
+-      color: root.foreground
++      // The network or device in place of "Wi-Fi", so one line is enough.
++      text: root.details && root.active && root.available && root.status && root.status !== "On" ? root.status : root.label
++      color: root.ink
+       opacity: root._dim
+       font.family: Style.font.family
+       font.pixelSize: Style.font.subtitle
+-      font.bold: true
+       elide: Text.ElideRight
+     }
+-
+-    // Dimmed once (by colour) and never by the tile: on an unavailable tile
+-    // this is the reason, and it has to be read.
+-    Text {
+-      width: parent.width
+-      textFormat: Text.PlainText
+-      text: root.status
+-      color: Qt.darker(root.foreground, 1.4)
+-      font.family: Style.font.family
+-      font.pixelSize: Readable.px(Style.font.caption)
+-      elide: Text.ElideRight
+-      opacity: root.busy ? 0.6 : 1
+-    }
+   }
+ 
+   // Below the chevron, so the chevron's taps never toggle. DragThreshold (the
+@@ -133,14 +123,6 @@ BorderSurface {
+     anchors.rightMargin: root.borderRight
+     width: root._chevronWidth
+ 
+-    Rectangle {
+-      anchors.left: parent.left
+-      anchors.verticalCenter: parent.verticalCenter
+-      width: 1
+-      height: parent.height * 0.5
+-      color: Util.alpha(root.foreground, 0.2)
+-    }
+-
+     Rectangle {
+       anchors.fill: parent
+       anchors.margins: Style.spacing.xxs
+@@ -152,7 +134,7 @@ BorderSurface {
+       anchors.centerIn: parent
+       textFormat: Text.PlainText
+       text: "󰅂"
+-      color: root.active ? root.accent : root.foreground
++      color: root.ink
+       font.family: Style.font.family
+       font.pixelSize: Style.font.title
+     }
+diff --git a/packages/omamobile-shell/plugins/omamobile.quicksettings/TilesModel.js b/packages/omamobile-shell/plugins/omamobile.quicksettings/TilesModel.js
+index 1b510df7..5cd33cff 100644
+--- a/packages/omamobile-shell/plugins/omamobile.quicksettings/TilesModel.js
++++ b/packages/omamobile-shell/plugins/omamobile.quicksettings/TilesModel.js
+@@ -18,12 +18,12 @@ var CATALOG = [
+   { id: "mobile-data", label: "Mobile data" },
+   { id: "airplane", label: "Airplane mode" },
+   { id: "hotspot", label: "Hotspot" },
+-  { id: "dnd", label: "Do not disturb" },
+-  { id: "torch", label: "Torch" },
+-  { id: "rotation-lock", label: "Rotation lock" },
++  { id: "dnd", label: "Quiet" },
++  { id: "torch", label: "Light" },
++  { id: "rotation-lock", label: "Rotate" },
+   { id: "location", label: "Location" },
+   { id: "nfc", label: "NFC" },
+-  { id: "battery-saver", label: "Battery saver" },
++  { id: "battery-saver", label: "Saver" },
+   { id: "dark-theme", label: "Dark theme" },
+   { id: "night-light", label: "Night light" },
+   { id: "stay-awake", label: "Stay awake" },
+@@ -41,13 +41,13 @@ var CATALOG = [
+ // reaches them only by keyboard shortcut, so a tile is their touch path
+ // (TOUCH-PLAN 1.12), and appending them leaves the first page as it was.
+ var DEFAULT_LAYOUT = [
+-  "wifi", "bluetooth", "dnd", "torch",
+-  "mobile-data", "rotation-lock", "airplane", "location",
+-  "battery-saver", "dark-theme", "night-light", "nfc",
++  "wifi", "bluetooth", "torch", "dnd",
++  "rotation-lock", "battery-saver", "mobile-data", "airplane",
++  "location", "night-light", "nfc", "screenshot",
+   "fingerprint", "keyboard", "clipboard", "dictation"
+ ]
+ 
+-var QUICK_COUNT = 4
++var QUICK_COUNT = 6
+ var PAGE_SIZE = 8
+ 
+ function known(id) {
+diff --git a/packages/omamobile-shell/plugins/omamobile.switcher/Switcher.qml b/packages/omamobile-shell/plugins/omamobile.switcher/Switcher.qml
+index 83d188e6..eb5f383a 100644
+--- a/packages/omamobile-shell/plugins/omamobile.switcher/Switcher.qml
++++ b/packages/omamobile-shell/plugins/omamobile.switcher/Switcher.qml
+@@ -250,10 +250,16 @@ Item {
+ 
+     onVisibleChanged: if (visible) cards.centreOn(0)
+ 
+-    Rectangle {
++    // DiscoveryOS: the wallpaper alone behind this, without the home
++    // screen's own clock and dock showing through.
++    Image {
+       anchors.fill: parent
+-      color: Commons.Color.menu.background
+-      opacity: 0.94
++      opacity: 1
++      fillMode: Image.PreserveAspectCrop
++      asynchronous: true
++      sourceSize.height: height * Screen.devicePixelRatio
++      source: "file://" + (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/current/background"
++      Rectangle { anchors.fill: parent; color: Commons.Color.background; opacity: 0.74 }
+     }
+ 
+     // Tapping empty space goes back to whatever was on screen.
+@@ -356,33 +362,48 @@ Item {
+         Text {
+           id: title
+           objectName: "cardTitle"
+-          anchors.left: card.left
++          anchors.left: cardIcon.right
+           anchors.right: card.right
+-          anchors.bottom: card.top
+-          anchors.bottomMargin: Style.space(8)
++          anchors.leftMargin: Style.space(8)
++          anchors.verticalCenter: cardIcon.verticalCenter
+           opacity: card.opacity
+           textFormat: Text.PlainText
+           text: root.appName(slot.modelData)
+-          horizontalAlignment: Text.AlignHCenter
+           maximumLineCount: 1
+           wrapMode: Text.NoWrap
+           elide: Text.ElideRight
+           color: root.foreground
+           font.family: Style.font.family
+-          font.pixelSize: Style.font.body
++          font.pixelSize: Style.font.title
++        }
++
++        Image {
++          id: cardIcon
++          anchors.left: card.left
++          anchors.bottom: card.top
++          anchors.bottomMargin: Style.space(10)
++          width: Style.space(28)
++          height: width
++          opacity: card.opacity
++          sourceSize.width: width * Screen.devicePixelRatio
++          sourceSize.height: height * Screen.devicePixelRatio
++          source: {
++            var entry = DesktopEntries.heuristicLookup(slot.modelData.appId)
++            return entry ? Quickshell.iconPath(entry.icon, true) : ""
++          }
+         }
+ 
+         Rectangle {
+           id: card
+ 
+           width: parent.width
+-          height: parent.height - title.height - Style.space(8)
+-          y: title.height + Style.space(8) + drag.lift
++          height: parent.height - cardIcon.height - Style.space(10)
++          y: cardIcon.height + Style.space(10) + drag.lift
+           radius: Style.cornerRadius
+           clip: true
+           color: Commons.Color.background
+-          border.width: 2
+-          border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
++          border.width: 1
++          border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.17)
+           opacity: 1 - Math.min(0.8, Math.abs(drag.lift) / height)
+ 
+           ScreencopyView {
+@@ -479,8 +500,7 @@ Item {
+         // A fixed model: one that read root.windows rebuilt both buttons
+         // whenever a window opened or closed, under a finger too.
+         model: [
+-          { label: "Clear all", action: "clear" },
+-          { label: "Home", action: "home" }
++          { label: "Close all", action: "clear" }
+         ]
+ 
+         delegate: BorderSurface {
+@@ -490,8 +510,7 @@ Item {
+           readonly property bool armed: danger && root.confirmClear
+           // Opaque over the cards, so the pressed fill is tinted onto it.
+           readonly property color base: armed ? Commons.Color.urgent
+-            : danger ? Qt.tint(Commons.Color.background, Util.alpha(Commons.Color.urgent, 0.18))
+-            : Commons.Color.background
++            : Qt.tint(Commons.Color.background, Util.alpha(root.foreground, 0.1))
+           visible: !danger || root.windows.length > 0
+           width: Math.max(root.touch * 2.6, label.implicitWidth + Style.space(32))
+           height: root.touch
+@@ -505,7 +524,7 @@ Item {
+             text: !bottomButton.armed ? bottomButton.modelData.label
+               : root.windows.length === 1 ? "Close 1 app?" : "Close " + root.windows.length + " apps?"
+             color: bottomButton.armed ? Commons.Color.background
+-              : bottomButton.danger ? Commons.Color.urgent : root.foreground
++              : root.foreground
+             font.family: Style.font.family
+             font.pixelSize: Style.font.body
+             font.bold: bottomButton.armed
+diff --git a/packages/omamobile-shell/test/all b/packages/omamobile-shell/test/all
+index f6afb53b..146cc81c 100755
+--- a/packages/omamobile-shell/test/all
++++ b/packages/omamobile-shell/test/all
+@@ -366,7 +366,7 @@ grep -cF '"/.local/state/omarchy/notifications/history"' plugins/omamobile.bar/B
+ # leftwards with every glyph and its first item ended under the camera cutout.
+ [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'id: status')" = 1 ] || fail "the bar's right-hand row isn't where this test looks"
+ [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'unreadNotifications')" = 0 ] || fail "the unread count is in the bar's right-hand row again (it ends under the camera cutout)"
+-awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip)"
++awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : clockText.opacity > 0 ? clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip)"
+ grep -cF '"/.local/state/omarchy/notifications/history.json"' plugins/omamobile.bar/Bar.qml >/dev/null || fail "the bar counts Omarchy 4.5's history.json"
+ # Omarchy 4.0's files and 4.5's live.json and history.json, chosen by what
+ # exists: test/notifications-store.sh runs the shade's own commands on both.
+diff --git a/packages/omamobile-shell/test/drawer-touch.qml b/packages/omamobile-shell/test/drawer-touch.qml
+index 7c103c7a..8c8059a3 100644
+--- a/packages/omamobile-shell/test/drawer-touch.qml
++++ b/packages/omamobile-shell/test/drawer-touch.qml
+@@ -206,8 +206,9 @@ Item {
+     function test_an_app_still_takes_its_tap() {
+       openSettled()
+       var t = touchEvent(view)
+-      t.press(0, view, 60, 110).commit()
+-      t.release(0, view, 60, 110).commit()
++      var at = grid.mapToItem(view, 60, 40)
++      t.press(0, view, at.x, at.y).commit()
++      t.release(0, view, at.x, at.y).commit()
+       tryCompare(harness, "launched", ["app00"])
+     }
+ 
+diff --git a/packages/omamobile-shell/test/home-model.js b/packages/omamobile-shell/test/home-model.js
+index f1c5a3a5..7e3a0a43 100644
+--- a/packages/omamobile-shell/test/home-model.js
++++ b/packages/omamobile-shell/test/home-model.js
+@@ -48,11 +48,10 @@ test("a drag point maps to a cell on the grid", () => {
+ 
+ // ---------------------------------------------------------------- persistence
+ 
+-test("the default layout uses only installed apps", () => {
++test("the default layout is the clock alone", () => {
+   const l = M.defaultLayout(["foot.desktop", "chromium", "something-else"], grid)
+-  const apps = l.pages[0].items.filter((i) => i.kind === "app").map((i) => i.app)
+-  assert.deepStrictEqual(apps, ["chromium", "foot"])
+-  assert.strictEqual(l.pages.length, 2)
++  assert.deepStrictEqual(l.pages[0].items.map((i) => i.type), ["clock"])
++  assert.strictEqual(l.pages.length, 1)
+   assert.deepStrictEqual(M.parse(M.serialize(l)), l)
+ })
+ 
+diff --git a/packages/omamobile-shell/test/pill-touch b/packages/omamobile-shell/test/pill-touch
+index 494d2d6c..1f01ed40 100755
+--- a/packages/omamobile-shell/test/pill-touch
++++ b/packages/omamobile-shell/test/pill-touch
+@@ -111,8 +111,9 @@ Item {
+   property var voice: null
+   // What the dock's search pill reads, and its tap (the drawer opening,
+   // recorded as a command so the tests can count it).
+-  readonly property bool hasAgent: false
+-  readonly property string agentName: ""
++  readonly property var dockEntries: [{ id: "one", icon: "" }, { id: "two", icon: "" }]
++  readonly property var appLibrary: null
++  function launchApp(entry) { Quickshell.execDetached(["launch", entry.id]) }
+   readonly property color foreground: "#c0caf5"
+   function expand() { Quickshell.execDetached(["expand"]) }
+   function dismiss(speed) { Quickshell.execDetached(["dismiss"]) }
+@@ -171,7 +172,7 @@ Item {
+        zone("omamobile-dock"), zone("omamobile-home-strip"),
+        function("goHome"), function("showRecents"), function("keyboardCall"), function("voiceHold") + "\n\n" + function("voiceCall"),
+        content.replace("root.oskOpen", "false"), window_content("omamobile-dock"), content.replace("root.oskOpen", "true"),
+-       component("SearchPill"), component("HomePill"), component("HomeSwipe"))
++       component("DockButton"), component("HomePill"), component("HomeSwipe"))
+ open(sys.argv[2], "w").write(out)
+ PY
+ cp "$here/pill-touch.qml" "$work/tst_pill_touch.qml"
+diff --git a/packages/omamobile-shell/test/pill-touch.qml b/packages/omamobile-shell/test/pill-touch.qml
+index 6c34f542..ff6c4fef 100644
+--- a/packages/omamobile-shell/test/pill-touch.qml
++++ b/packages/omamobile-shell/test/pill-touch.qml
+@@ -176,17 +176,26 @@ Item {
+       }
+     }
+ 
+-    // The dock's search pill on the home screen: a tap opens the drawer
+-    // (with the keyboard), a hold opens the voice bar, a swipe recent apps.
+-    function test_a_tap_on_the_search_pill_opens_the_drawer() {
++    // The dock on the home screen: every app, then the apps used most. A
++    // hold opens the voice bar, a swipe up every app, one kept still at its
++    // end the open apps.
++    function test_the_docks_first_place_opens_every_app() {
+       var dock = find(harness, "dock")
+-      tap(dock, dock.width / 2, dock.height / 2)
++      tap(dock, 50, dock.height / 2)
+       wait(600)
+       compare(calls("expand"), 1, JSON.stringify(Quickshell.executed))
+       compare(voiceCalls("start"), 0, "a tap is no voice")
+     }
+ 
+-    function test_holding_the_search_pill_opens_the_voice_bar() {
++    function test_an_app_in_the_dock_opens_it() {
++      var dock = find(harness, "dock")
++      tap(dock, dock.width - 50, dock.height / 2)
++      wait(600)
++      compare(calls("launch two"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("expand"), 0)
++    }
++
++    function test_holding_the_dock_opens_the_voice_bar() {
+       var dock = find(harness, "dock")
+       hold(dock, dock.width / 2, dock.height / 2, 700)
+       compare(voiceCalls("start"), 1, JSON.stringify(Quickshell.executed))
+@@ -194,14 +203,27 @@ Item {
+       compare(calls("expand"), 0, "a hold doesn't open the drawer")
+     }
+ 
+-    function test_a_swipe_on_the_dock_opens_recent_apps() {
++    function test_a_swipe_on_the_dock_opens_every_app() {
+       var dock = find(harness, "dock")
+       swipeUp(dock, dock.width / 2, dock.height / 2)
+-      compare(calls("omamobile.switcher"), 1, JSON.stringify(Quickshell.executed))
+-      compare(calls("expand"), 0, "a swipe is no tap")
++      compare(calls("expand"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("omamobile.switcher"), 0, "a quick swipe isn't the open apps")
++      compare(calls("launch"), 0, "a swipe is no tap")
+       compare(voiceCalls("start"), 0)
+     }
+ 
++    function test_a_swipe_kept_still_opens_the_open_apps() {
++      var dock = find(harness, "dock")
++      var t = touchEvent(dock)
++      t.press(0, dock, 200, 40).commit()
++      for (var dy = 6; dy <= 72; dy += 6) { t.move(0, dock, 200, 40 - dy).commit(); wait(5) }
++      wait(450)
++      t.release(0, dock, 200, -32).commit()
++      wait(30)
++      compare(calls("omamobile.switcher"), 1, JSON.stringify(Quickshell.executed))
++      compare(calls("expand"), 0)
++    }
++
+     function test_over_an_app_the_strip_reserves_its_height() {
+       var z = zones({ app: true })
+       compare(z.strip, harness.touch, JSON.stringify(z))
+diff --git a/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml b/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
+index 196a46bb..f3846b27 100644
+--- a/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
++++ b/packages/omamobile-shell/test/qml-stubs/Quickshell/DesktopEntries.qml
+@@ -11,4 +11,5 @@ QtObject {
+     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]
+     return null
+   }
++  function heuristicLookup(id) { return byId(id) }
+ }
+diff --git a/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml b/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
+index 3bf171ae..d7da8a2a 100644
+--- a/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
++++ b/packages/omamobile-shell/test/qml-stubs/Quickshell/Quickshell.qml
+@@ -10,4 +10,5 @@ QtObject {
+   property var envVars: ({})
+   function execDetached(argv) { executed = executed.concat([argv]) }
+   function env(name) { return envVars[name] !== undefined ? String(envVars[name]) : "" }
++  function iconPath(name, check) { return "" }
+ }
+diff --git a/packages/omamobile-shell/test/switcher-touch.qml b/packages/omamobile-shell/test/switcher-touch.qml
+index 6595d8ad..53ab2758 100644
+--- a/packages/omamobile-shell/test/switcher-touch.qml
++++ b/packages/omamobile-shell/test/switcher-touch.qml
+@@ -113,7 +113,7 @@ Item {
+     function test_clear_all_takes_two_taps_and_closes() {
+       var foot = fakeWindow.createObject(top)
+       openWith([foot])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       verify(sw.opened, "the first tap leaves recent apps open")
+       verify(sw.confirmClear, "the first tap arms Clear all")
+@@ -128,7 +128,7 @@ Item {
+     function test_clear_all_closes_every_window() {
+       var a = fakeWindow.createObject(top), b = fakeWindow.createObject(top, { appId: "chromium" })
+       openWith([a, b])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 2 apps?")
+       tap(p.x, p.y)
+@@ -138,7 +138,7 @@ Item {
+ 
+     function test_tap_between_the_buttons_keeps_recents() {
+       openWith([fakeWindow.createObject(top)])
+-      var label = findText(overlay.contentItem, "Clear all")
++      var label = findText(overlay.contentItem, "Close all")
+       var button = label.parent
+       var gap = button.mapToItem(overlay.contentItem, button.width + 12, button.height / 2)
+       tap(gap.x, gap.y)
+@@ -153,21 +153,11 @@ Item {
+       compare(foot.closes, 0)
+     }
+ 
+-    function test_home_goes_home_once() {
+-      var foot = fakeWindow.createObject(top)
+-      openWith([foot])
+-      var p = buttonAt("Home")
+-      tap(p.x, p.y)
+-      verify(dispatched('hl.dsp.focus({ workspace = "empty" })'), "Home focuses an empty workspace")
+-      verify(!sw.opened)
+-      compare(foot.activations, 0, "Home doesn't also switch to the app")
+-    }
+-
+     function test_a_window_that_stays_is_closed_through_hyprland() {
+       var stubborn = fakeWindow.createObject(top, { honoursClose: false })
+       Hyprland.toplevels.values = [{ wayland: stubborn, address: "0xa2", title: "~", lastIpcObject: { "class": "foot" } }]
+       openWith([stubborn])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 1 app?")
+       tap(p.x, p.y)
+@@ -181,7 +171,7 @@ Item {
+       var foot = fakeWindow.createObject(top)
+       Hyprland.toplevels.values = [{ wayland: foot, address: "0xa3", title: "~", lastIpcObject: { "class": "foot" } }]
+       openWith([foot])
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 1 app?")
+       tap(p.x, p.y)
+@@ -196,7 +186,7 @@ Item {
+       var a = fakeWindow.createObject(top), b = fakeWindow.createObject(top, { appId: "chromium" })
+       openWith([a, b])
+       tryVerify(function() { return top.copiesOf(a) === 1 && top.copiesOf(b) === 1 }, 2000, "open recents show a live copy of each window")
+-      var p = buttonAt("Clear all")
++      var p = buttonAt("Close all")
+       tap(p.x, p.y)
+       p = buttonAt("Close 2 apps?")
+       tap(p.x, p.y)
+@@ -305,7 +295,6 @@ Item {
+       var shown = titles(cards).map(function(t) { return t.text })
+       verify(shown.indexOf("A window") >= 0, "the newest card's title reads its name: " + shown)
+       titles(cards).forEach(function(t) {
+-        compare(t.horizontalAlignment, Text.AlignHCenter, "centred over the card")
+         compare(t.elide, Text.ElideRight, "one line, elided")
+         compare(t.lineCount, 1)
+       })
+@@ -409,8 +398,8 @@ Item {
+       verify(card.width <= 1040 * 0.72 - 1, "narrower than 72% of the width: " + card.width)
+       verify(Math.abs(card.width / (card.height - 28) - 1040 / 480) < 0.15, "the screen's shape: " + card.width + "x" + card.height)
+       verify(onScreen(card), "the card is on screen")
+-      var clear = findText(overlay.contentItem, "Clear all"), home = findText(overlay.contentItem, "Home")
+-      verify(onScreen(clear.parent) && onScreen(home.parent), "the bottom actions are on screen")
++      var clear = findText(overlay.contentItem, "Close all")
++      verify(onScreen(clear.parent), "the bottom action is on screen")
+       verify(clear.parent.mapToItem(overlay.contentItem, 0, 0).y >= card.mapToItem(overlay.contentItem, 0, card.height).y, "under the card")
+       var dir = String(top.shotDir)
+       if (dir) {
+diff --git a/packages/omamobile-shell/test/tiles-model.js b/packages/omamobile-shell/test/tiles-model.js
+index 1dd89789..ba6b1e27 100644
+--- a/packages/omamobile-shell/test/tiles-model.js
++++ b/packages/omamobile-shell/test/tiles-model.js
+@@ -25,12 +25,12 @@ test("the sheet has a backend for every catalog tile", () => {
+ test("the default keeps the old ten tiles and leads with the most used", () => {
+   for (const id of ["wifi", "bluetooth", "mobile-data", "rotation-lock", "torch", "dnd", "location", "nfc", "fingerprint", "keyboard"])
+     assert.ok(M.DEFAULT_LAYOUT.includes(id), id)
+-  assert.deepStrictEqual(M.quickRow(M.defaults()), ["wifi", "bluetooth", "dnd", "torch"])
++  assert.deepStrictEqual(M.quickRow(M.defaults()), ["wifi", "bluetooth", "torch", "dnd", "rotation-lock", "battery-saver"])
+ })
+ 
+ test("Clipboard and Dictation close the default's second page, leaving the first as it was", () => {
+   assert.deepStrictEqual(M.pages(M.defaults())[0],
+-    ["wifi", "bluetooth", "dnd", "torch", "mobile-data", "rotation-lock", "airplane", "location"])
++    ["wifi", "bluetooth", "torch", "dnd", "rotation-lock", "battery-saver", "mobile-data", "airplane"])
+   assert.deepStrictEqual(M.DEFAULT_LAYOUT.slice(-2), ["clipboard", "dictation"])
+   assert.strictEqual(M.pages(M.defaults()).length, 2)
+   assert.strictEqual(M.label("clipboard"), "Clipboard")
+@@ -78,7 +78,7 @@ test("parseList takes JSON or space- and comma-separated ids", () => {
+ 
+ test("available lists the hidden tiles in catalog order", () => {
+   const spare = M.available(M.defaults())
+-  assert.deepStrictEqual(spare, ["hotspot", "stay-awake", "mic", "screenshot", "screen-record"])
++  assert.deepStrictEqual(spare, ["hotspot", "dark-theme", "stay-awake", "mic", "screen-record"])
+   assert.strictEqual(M.available([]).length, M.CATALOG.length)
+   assert.deepStrictEqual(M.available(M.CATALOG.map((t) => t.id)), [])
+ })
+@@ -150,7 +150,7 @@ test("status helpers", () => {
+   assert.strictEqual(M.powerStatus("none"), "No power profiles")
+   assert.strictEqual(M.themeName("catppuccin-latte"), "Catppuccin Latte")
+   assert.strictEqual(M.themeName(""), "")
+-  assert.strictEqual(M.label("dnd"), "Do not disturb")
++  assert.strictEqual(M.label("dnd"), "Quiet")
+   assert.strictEqual(M.dictationStatus("on"), "Listening")
+   assert.strictEqual(M.dictationStatus("busy"), "Transcribing…")
+   assert.strictEqual(M.dictationStatus("off"), "Off")
+diff --git a/packages/omaphone/PKGBUILD b/packages/omaphone/PKGBUILD
+index 82aaf166..61c2587f 100644
+--- a/packages/omaphone/PKGBUILD
++++ b/packages/omaphone/PKGBUILD
+@@ -15,6 +15,8 @@
+ pkgname=omaphone
+ pkgver=0.2.3
+ pkgrel=1
++# DiscoveryOS's look (discoveryos.patch); an update must not undo it.
++epoch=1
+ pkgdesc="Phone: dialpad with smart dial, call log, favorites, contacts and the in-call screen"
+ arch=(aarch64)
+ url="https://github.com/omamobile/omaphone"
+@@ -23,11 +25,14 @@ depends=('omatel-agent>=0.2.1' gcc-libs glib2 glibc 'gtk4>=4.14' 'libadwaita>=1.
+ makedepends=(cargo git pkgconf gtk4 libadwaita sqlite)
+ install=omaphone.install
+ options=('!debug' '!lto')
+-source=("omaphone-$pkgver.tar.gz::https://github.com/omamobile/omaphone/archive/refs/tags/v$pkgver.tar.gz")
+-sha256sums=('9373997a478f8882119a9775adf366ca40cca0ce3c239403c6604587c6a32b13')
++source=("omaphone-$pkgver.tar.gz::https://github.com/omamobile/omaphone/archive/refs/tags/v$pkgver.tar.gz"
++        discoveryos.patch)
++sha256sums=('9373997a478f8882119a9775adf366ca40cca0ce3c239403c6604587c6a32b13'
++            SKIP)
+ 
+ prepare() {
+   cd "omaphone-$pkgver"
++  patch -p1 -i "$srcdir/discoveryos.patch"
+   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+ }
+ 
+diff --git a/rootfs/packages.omamobile b/rootfs/packages.omamobile
+index dd96bc90..4febeaf8 100644
+--- a/rootfs/packages.omamobile
++++ b/rootfs/packages.omamobile
+@@ -37,3 +37,5 @@ hyprland
+ libcamera
+ libcamera-ipa
+ gst-plugin-libcamera
++# DiscoveryOS: Ground Control, Local AI, the look
++discoveryos-phone

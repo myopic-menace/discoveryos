@@ -1,0 +1,132 @@
+# Duskfall for the phone: DiscoveryOS colours and shapes.
+[bar]
+background       = "#0b1122"
+background-alpha = 0.0
+text             = "#f4f6fa"
+active           = "#ffb0c8"
+scale-with-font  = true
+size-horizontal  = 30
+size-vertical    = 28
+
+[hyprland]
+active-border            = "#2a3352"
+active-border-foreground = "#2a3352"
+
+[controls]
+
+normal-color        = "#f4f6fa"
+normal-fill-alpha   = 0.07
+normal-border       = "#f4f6fa"
+normal-border-width = 1
+normal-border-alpha = 0.0
+
+hover-cursor-color        = "#f4f6fa"
+hover-cursor-fill-alpha   = 0.08
+hover-cursor-border       = "#f4f6fa"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.0
+
+focus-color        = "#f4f6fa"
+focus-fill-alpha   = 0.08
+focus-border       = "#f4f6fa"
+focus-border-width = 1
+focus-border-alpha = 0.0
+
+selected-color        = "#b4c0ff"
+selected-fill-alpha   = 0.22
+selected-border       = "#f4f6fa"
+selected-border-width = 0
+selected-border-alpha = 1.0
+
+pressed-fill-alpha   = 0.22
+selection-fill-alpha = 0.35
+
+[spacing]
+scale = 1.0
+scale-with-font = true
+
+[font]
+base-size = 14
+family = "Jost"
+
+[popups]
+background       = "#0b1122"
+background-alpha = 1.0
+text             = "#f4f6fa"
+border           = "hyprland.active-border"
+border-alpha     = 1.0
+
+[tooltip]
+background       = "#0b1122"
+background-alpha = 0.97
+text             = "#f4f6fa"
+border           = "hyprland.active-border-foreground"
+border-alpha     = 1.0
+
+[notifications]
+background       = "#0b1122"
+background-alpha = 1.0
+text             = "#f4f6fa"
+border           = "hyprland.active-border"
+border-alpha     = 1.0
+countdown        = "#b4c0ff"
+
+[launcher]
+background                = "#0b1122"
+background-alpha          = 0.95
+text                      = "#f4f6fa"
+border                    = "hyprland.active-border-foreground"
+border-alpha              = 1.0
+scrim                     = "#0b1122"
+scrim-alpha               = 0.5
+selected-background       = "#f4f6fa"
+selected-background-alpha = 0.08
+selected-text             = "#b4c0ff"
+selected-border           = "hyprland.active-border-foreground"
+selected-border-alpha     = 0.25
+
+[menu]
+background                = "#0b1122"
+background-alpha          = 1.0
+text                      = "#f4f6fa"
+border                    = "hyprland.active-border-foreground"
+border-alpha              = 1.0
+scrim                     = "#0b1122"
+scrim-alpha               = 0.5
+selected-background       = "#f4f6fa"
+selected-background-alpha = 0.08
+selected-text             = "#b4c0ff"
+selected-border           = "hyprland.active-border-foreground"
+selected-border-alpha     = 0.25
+
+[polkit]
+background       = "#0b1122"
+background-alpha = 1.0
+text             = "#f4f6fa"
+text-error       = "#ffb0c8"
+border           = "hyprland.active-border"
+border-error     = "#ffb0c8"
+border-alpha     = 1.0
+scrim            = "#0b1122"
+scrim-alpha      = 0.5
+accent           = "#b4c0ff"
+
+[lock]
+background       = "#0b1122"
+background-alpha = 0.8
+text             = "#f4f6fa"
+placeholder      = "#aeb6cc"
+text-error       = "#ffb0c8"
+border           = "hyprland.active-border"
+border-active    = "hyprland.active-border"
+border-error     = "#ffb0c8"
+border-alpha     = 1.0
+selection        = "#b4c0ff"
+selection-alpha  = 0.45
+
+[image-picker]
+text                    = "#f4f6fa"
+selected-border         = "#b4c0ff"
+selected-border-alpha   = 1.0
+unselected-border       = "#f4f6fa"
+unselected-border-alpha = 0.28
