@@ -1,4 +1,4 @@
-//! The voice engine, kept ready while someone talks with Local AI (5.179).
+//! The voice engine, kept ready while someone talks with Local AI (5.180).
 //!
 //! sherpa-onnx's own programs load their model, do one thing and end. Loading
 //! took four seconds for every sentence said and two for every one heard

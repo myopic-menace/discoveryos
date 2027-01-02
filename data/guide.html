@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.179, January 1, 2027. Covers every build up to this
+<p><em>Version 5.180, January 1, 2027. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -10230,7 +10230,7 @@ drive's own report (SMART; not for drives on USB since 5.31, because
 some USB adapters reset when asked) and Btrfs's error counters. A
 monthly check on mains power reads every file and compares it with its
 checksum (<code>discovery scrub</code>).</li>
-<li><strong>AppArmor at startup (5.46, 5.179):</strong> every profile
+<li><strong>AppArmor at startup (5.46, 5.180):</strong> every profile
 outside Discovery's enforced few is loaded in watch-only mode before the
 sign-in screen. The profiles are prepared once and kept in
 <code>/var/cache/discovery/apparmor-watch</code>; a start loads them as

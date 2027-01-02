@@ -1,4 +1,4 @@
-//! Signs and short forms as people say them (5.179). The voice reads what is
+//! Signs and short forms as people say them (5.180). The voice reads what is
 //! written: "$3.50" came out as "dollar 3.50", "1/2 cup" as "one slash two
 //! cup", "105 km/h" as "km slash h" and "World War II" as "World War Roman
 //! two". Heard by having the voice say them and the ear write them down.

@@ -193,7 +193,7 @@ impl Turns {
             // What comes back of its voice can have grown since the last time
             // (the speakers were turned up), but not by any amount: that is a
             // person who talks just as it begins, and taking them for its own
-            // voice made it deaf to them for seconds (5.179).
+            // voice made it deaf to them for seconds (5.180).
             self.echo_most = match (self.spoken_before, self.echo_cancelled) {
                 (true, _) => self.echo * 2.0 + 300.0,
                 (false, true) => 1000.0,

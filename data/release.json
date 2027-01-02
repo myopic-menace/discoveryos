@@ -1,6 +1,24 @@
 {
-  "version": "5.179",
+  "version": "5.180",
   "history": [
+    {
+      "version": "5.180",
+      "date": "2027-01-02",
+      "changes": [
+        "The sign-in screen comes up sooner after switching on, and Local AI comes forward at once when it is already open",
+        "Local AI finds the right place in a long document even when your words differ from its words, and long chats keep exact words from early on",
+        "Auto picks a stronger model and more effort for hard questions",
+        "Ask Local AI to forget something, or tell it that something has changed, and the old fact is gone. Allergies count when you ask for a recipe",
+        "Local AI looks up what changes with time and names the page an answer came from. Offline, it says what it can't know",
+        "Dictation keeps your last word, even when you let go a little early. In a talk, Local AI answers right away, and hears all you say over its answer",
+        "Answers read aloud say $3.50, 1/2 cup and km/h the way people do",
+        "Local AI at the computer sees what it has changed in Settings and stops when the job is done. “Switch to the light theme in Settings” happens at once",
+        "Windows drives pulled out without ejecting open again, with everything on them",
+        "Older printers, new in Change your apps: drivers for HP, Canon, Epson and others",
+        "LibreOffice follows the dark desktop, so its toolbar icons are easy to see again",
+        "More kinds of files open with a click: subtitles, logs, xml, yaml, toml and sql"
+      ]
+    },
     {
       "version": "5.179",
       "date": "2027-01-02",

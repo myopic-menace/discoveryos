@@ -1,4 +1,4 @@
-//! Waiting for files to change without looking again and again (5.179).
+//! Waiting for files to change without looking again and again (5.180).
 //!
 //! Local AI's window and its icon in the panel looked at a few small files
 //! several times a second, all day. Here the kernel tells (inotify), so

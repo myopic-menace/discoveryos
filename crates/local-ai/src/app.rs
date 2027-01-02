@@ -217,7 +217,7 @@ pub enum Phase {
 /// Says sentences one after another, making the next while one plays.
 /// `speaking` is on while its voice can be heard, and only then: on while the
 /// first sentence was still being made, a person who talked in those seconds
-/// was taken for its own voice and not heard (5.179).
+/// was taken for its own voice and not heard (5.180).
 struct Speaker {
     tx: Option<std::sync::mpsc::Sender<String>>,
     stop: Arc<AtomicBool>,

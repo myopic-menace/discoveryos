@@ -459,7 +459,7 @@ impl Profiles {
 
 /// What apparmor.service runs at a start: every profile loaded once, from the
 /// kept copies, the watch-only ones watch-only from the first moment. Before
-/// 5.179 each start compiled all of them as they are, and then most of them a
+/// 5.180 each start compiled all of them as they are, and then most of them a
 /// second time as watch-only, with the sign-in screen waiting for both.
 /// False when there are no copies for what is there now: AppArmor then loads
 /// its profiles its own way, and `apply` makes the copies.

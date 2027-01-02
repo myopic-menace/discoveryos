@@ -3044,7 +3044,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
 
 /// What they can't eat or take, with a question about food or medicine. In
 /// the instructions alone it was passed over: somebody allergic to peanuts
-/// got a recipe for peanut sauce, without a word (5.179).
+/// got a recipe for peanut sauce, without a word (5.180).
 fn mind_this(notes: &[Note], ask: &str) -> Option<String> {
     let has = |t: &str, all: &[&str]| { let t = format!(" {} ", t.to_lowercase()); all.iter().any(|w| t.contains(w)) };
     if !has(ask, &["recipe", "cook", " bake", "baking", " eat", "food", "meal", "dinner", "lunch", "breakfast", "supper", "snack", "dessert", "sauce", "soup", "salad", "cake", "cookie", "bread", "restaurant", "menu", "grocer", "ingredient", "drink", "cocktail", "smoothie", "diet", "dish", "picnic", "barbecue", "medicine", "medication", "painkiller", "pill", "tablet", "ibuprofen", "aspirin", "antibiotic", "supplement", "vitamin", "dose", "headache", "sunscreen", "lotion"]) {

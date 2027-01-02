@@ -493,7 +493,7 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
         n += 1;
         // Each one draws the window again: only when it can be seen. A silent
         // room drew it seventeen times a second, which took almost half a
-        // processor core from the model (5.179).
+        // processor core from the model (5.180).
         if n % 4 == 0 {
             let level = (rms(&frame) / 6000.0).min(1.0);
             if (level - shown).abs() > 0.03 || (level < 0.03 && shown > 0.0) {
@@ -754,7 +754,7 @@ pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::
     let mut r = Ok(());
     // Held still, the player is ended, and the rest is played by a new one. A
     // player that was only stopped (SIGSTOP) held up PipeWire, and with it the
-    // microphone: most words said over an answer were lost (5.179).
+    // microphone: most words said over an answer were lost (5.180).
     'parts: loop {
         let mut c = match start() {
             Ok(c) => c,

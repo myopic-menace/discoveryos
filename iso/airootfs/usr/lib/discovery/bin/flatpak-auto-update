@@ -52,7 +52,7 @@ case "$rt" in
             || echo "The video codecs for Zen ($codecs) could not be added; tried again tomorrow."
         ;;
 esac
-# LibreOffice and other GTK 3 apps in the dark (5.179): the desktop then asks
+# LibreOffice and other GTK 3 apps in the dark (5.180): the desktop then asks
 # for the dark one of the theme's two parts, and Flatpak brings only the light
 # one along. Without it they drew light windows with the dark theme's white
 # icons on them. setup.rs (dark_theme_for_apps) does the same right after installing.

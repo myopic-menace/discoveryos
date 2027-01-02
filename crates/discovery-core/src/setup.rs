@@ -1422,7 +1422,7 @@ fn flatpak_install(id: &str) -> Result<()> {
 
 /// The dark part of the GTK 3 theme, beside the light one Flatpak brings along
 /// with the first app that wants it: without it LibreOffice drew a light
-/// window with the dark theme's white icons on it (5.179). A miss is only
+/// window with the dark theme's white icons on it (5.180). A miss is only
 /// logged; the daily app update (flatpak-auto-update) tries again.
 fn dark_theme_for_apps() {
     const LIGHT: &str = "org.gtk.Gtk3theme.adw-gtk3";

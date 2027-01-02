@@ -383,7 +383,7 @@ const TAIL_MARK: &str = ".local/state/discovery/handy-last-word";
 /// Handy goes on listening this long after the release. People let go while
 /// they say the last word: a quarter of a second early, three of five
 /// dictations ended in the middle of it ("manic" came out as "ma"), and none
-/// with this (5.179).
+/// with this (5.180).
 const TAIL_MS: u64 = 300;
 
 /// Whether `tune` still has something to change.

@@ -102,7 +102,7 @@ fn months_on(day: i64, months: i64) -> i64 {
 
 /// "Is it still under warranty?" beside a receipt with the day it was bought
 /// and "3 years": when that ends, by the calendar. Small models were months
-/// off, each time another number of them (5.179).
+/// off, each time another number of them (5.180).
 pub fn runs_out(ask: &str, text: &str, today: i64) -> Option<String> {
     let q = ask.to_lowercase();
     if text.len() > 20_000 || !["warrant", "guarant", "expire", "run out", "runs out", "until when", "till when", "how long", "valid", "still ", "covered", "when does", "when do ", "when is", " end"].iter().any(|w| q.contains(w)) {
