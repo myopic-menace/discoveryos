@@ -3245,6 +3245,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if let (Some((old, last)), Some(new)) = (&before, &seen) {
             // Saving mostly shows nothing: the file says that it worked.
             let saved = s.done.last().is_some_and(|d| d.contains(SAVED) || d.ends_with(AT_THE_END));
+            // Nor does copying, and it was told to try another way.
+            let saved = saved || last.action == "key" && matches!(key_codes(&last.keys).as_deref(), Some([29, 46]));
             if last.action != "wait" && last.action != "other_screen" && !saved && same_screen(old, new) {
                 idle += 1;
                 if took.as_ref().is_some_and(|t| t.action == "type") {
@@ -5772,7 +5774,11 @@ mod tests {
         struct Home(Vec<String>);
         impl Desk for Home {
             fn look(&mut self) -> Result<Shot, String> {
-                FakeDesk { did: vec![] }.look()
+                // Copying is the one thing that doesn't show.
+                let shown = self.0.iter().filter(|w| !w.contains("Ctrl + C")).count() as u8;
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 500, image::Rgb([shown * 30; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
             }
             fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
                 self.0.push(words(s));
