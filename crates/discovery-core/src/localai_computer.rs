@@ -2712,9 +2712,37 @@ fn on_the_page(s: &Step) -> bool {
     (app.contains("text editor") || app == "cosmic edit") && !["find", "search", "replace", "name", "box", "dialog"].iter().any(|w| contains_word(&t, w))
 }
 
+/// "Change Tuesday's 9 to 11", and it is about to type 11: what that takes
+/// the place of. It was typed beside the 9, or under everything (Qwen3 VL 8B).
+fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
+    let new = typed.trim().to_lowercase();
+    if new.is_empty() || new.contains('\n') {
+        return None;
+    }
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let quotes: &[char] = &['"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}'];
+    [" to ", " with ", " into "].iter().find_map(|by| {
+        asked.match_indices(by).find_map(|(i, _)| {
+            let after = asked[i + by.len()..].trim_start_matches(quotes).strip_prefix(new.as_str())?;
+            if after.chars().next().is_some_and(char::is_alphanumeric) {
+                return None;
+            }
+            // From the word for changing on, within the one thing asked.
+            let clause = asked[..i].rsplit([',', ';', '\n']).next()?;
+            let (at, verb) = ["change ", "replace ", "correct "].iter().filter_map(|v| clause.rfind(v).map(|a| (a, v))).max()?;
+            let old = clause[at + verb.len()..].split_whitespace().last()?.trim_matches(quotes).to_string();
+            (!old.is_empty() && old != new && !["it", "this", "that", "them", "name", "line", "text", "word", "number", "title"].contains(&old.as_str())).then_some(old)
+        })
+    })
+}
+
+/// Said when the word that is to go wasn't chosen first.
+const CHOOSE_FIRST: &str = "choose what goes first";
+
 /// Do they want it added to what is there ("add eggs at the end")?
 fn at_the_end(s: &Session) -> bool {
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let asked = ["after the last line", "below the last line", "under the last line", "after the last one"].iter().fold(asked, |a, w| a.replace(w, "at the end"));
     let has = |w: &[&str]| w.iter().any(|w| contains_word(&asked, w));
     has(&["add", "append", "end", "bottom"]) && !has(&["top", "beginning", "start", "first line", "above", "below", "under", "before", "after", "between", "replace", "line 1", "line 2", "line 3"])
 }
@@ -3031,6 +3059,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut second: Option<(usize, Step)> = None;
     // Files has its box for a name or a path up.
     let mut box_up = false;
+    // Did the last words on a page take the place of others?
+    let mut replaced = false;
     // Was it asked already about a step it left out?
     let mut asked = false;
     // A click it was told it had just made, so that it can still mean it.
@@ -3301,6 +3331,17 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     }
                     step = Step { action: "open".into(), app: want, note: step.note, why: step.why, ..Default::default() };
                 }
+            }
+        }
+        // A word that takes another's place: the other one is chosen first.
+        if step.action == "type" && approved.is_none() && on_the_page(&step) && !took.as_ref().is_some_and(|l| matches!(l.action.as_str(), "double_click" | "drag")) {
+            let told = s.done.iter().filter(|d| d.contains(CHOOSE_FIRST)).count();
+            if let Some(old) = takes_the_place_of(s, &step.text).filter(|_| told < 2) {
+                before = None;
+                second = None;
+                let new = clip(step.text.trim(), 60);
+                s.done.push(format!("(not done: {CHOOSE_FIRST}: \u{201c}{new}\u{201d} takes the place of \u{201c}{old}\u{201d}. Your next step has action double_click, right on the \u{201c}{old}\u{201d} that is meant; then type \u{201c}{new}\u{201d})"));
+                continue;
             }
         }
         // The same words into the same place once more, after they came to
@@ -3602,14 +3643,19 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 // after that arrives; and "add it at the end" is a key.
                 if step.action == "type" && on_the_page(&step) {
                     let first = !s.done.iter().any(|d| d.starts_with("Type ") && d.contains(&step.app));
-                    if at_the_end(s) && (first || step.x.is_some()) {
+                    // The word that was just chosen goes, wherever it is.
+                    let chosen = took.as_ref().is_some_and(|l| l.action == "double_click" && l.app == step.app);
+                    if chosen {
+                        (step.x, step.y) = (None, None);
+                    } else if at_the_end(s) && (first || replaced || step.x.is_some()) {
                         let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
                         (step.x, step.y) = (None, None);
                         // "apples" has no line end after it: a line of its own.
-                        if first && their_file(s).is_some_and(|f| desk.line_open(&f)) && !step.text.starts_with('\n') {
+                        if (first || replaced) && their_file(s).is_some_and(|f| desk.line_open(&f)) && !step.text.starts_with('\n') {
                             step.text.insert(0, '\n');
                         }
                     }
+                    replaced = chosen;
                 }
                 // With its search open, Files hears neither of these.
                 if step.action == "key" && !box_up && in_files(&step.app) && matches!(key_codes(&step.keys).as_deref(), Some([29, 42, 49] | [29, 38])) {
@@ -5452,6 +5498,27 @@ mod tests {
         assert_eq!((end, s.steps), (End::Done("All 120.".into()), 120));
     }
 
+    #[test]
+    fn a_word_that_takes_anothers_place() {
+        let s = |t: &str| Session { task: t.into(), ..Default::default() };
+        let job = "Open notes.txt, and add the line Wednesday: dentist at 10 after the last line, and change Tuesday's 9 to 11, then save it";
+        for (task, typed, old) in [
+            (job, "11", Some("9")), (job, "Wednesday: dentist at 10", None), (job, "1", None),
+            ("replace \u{201c}Anna\u{201d} with \u{201c}Hanna\u{201d} in the letter", "Hanna", Some("anna")),
+            ("Write 9 to 11 in the file", "11", None), ("change the title to Plans", "Plans", None), ("change it to 11", "11", None),
+        ] {
+            assert_eq!(takes_the_place_of(&s(task), typed).as_deref(), old, "{task} {typed}");
+        }
+        assert!(at_the_end(&s(job)) && !at_the_end(&s("add it after Tuesday")));
+        let t = |w: &str| -> &'static str { Box::leak(format!(r#"{{"action":"type","text":"{w}","app":"Text Editor","undoable":true,"left":"more"}}"#).into_boxed_str()) };
+        let two = r#"{"action":"double_click","app":"Text Editor","target":"the 9 on Tuesday","x":120,"y":110,"undoable":true,"left":"more"}"#;
+        let mut d = Told::new(&[("Text Editor", true)]);
+        let mut s = Session { task: job.into(), opened: vec!["Text Editor".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![t("11"), two, t("11"), t("Wednesday: dentist at 10")], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
+        assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+    }
+
     /// It said "saved", with the note as it was before (Qwen3 VL 8B).
     #[test]
     fn a_file_that_was_not_touched_was_not_saved() {
@@ -5472,7 +5539,7 @@ mod tests {
             }
         }
         let task = "Open notes.txt in the text editor, then change the 9 to 11, then save it";
-        let typed = r#"{"action":"type","text":"11","app":"COSMIC Text Editor","undoable":true}"#;
+        let typed = r#"{"action":"type","text":"at 11","app":"COSMIC Text Editor","undoable":true}"#;
         let done = r#"{"action":"done","text":"Saved."}"#;
         let save = r#"{"action":"key","keys":"ctrl+s","app":"COSMIC Text Editor","undoable":true}"#;
         let parts = json!({ "parts": ["Open notes.txt in the text editor", "Change the 9 to 11", "Save it"] });
