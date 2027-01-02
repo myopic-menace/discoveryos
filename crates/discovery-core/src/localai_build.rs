@@ -1019,7 +1019,8 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
         let l = l.trim().to_lowercase();
         ["//", "/*", "#"].iter().any(|c| l.starts_with(c)) && (l.contains("...") || l.contains('\u{2026}')) && ["existing", "rest", "unchanged", "same", "as before"].iter().any(|w| l.contains(w))
     };
-    if new.iter().any(|(_, a, b)| lines[*a..*b].iter().any(|l| cut(l))) {
+    // One that isn't closed is a beginning shown to say where: the rest would be gone just so.
+    if new.iter().any(|(_, a, b)| lines[*a..*b].iter().any(|l| cut(l)) || braces(&lines[*a..*b].join("\n")).0 != 0) {
         return None;
     }
     let does = |l: &[String]| -> Vec<String> { l.iter().filter_map(|x| x.trim_start().trim_start_matches("pub ").strip_prefix("fn ")?.split(['(', '<']).next().map(String::from)).collect() };
@@ -1247,6 +1248,8 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         };
         match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)) {
             Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
+            // It was said beside it, in marks that fit.
+            _ if w.edits.iter().any(|e| e.0 == *name) => {}
             _ => wrong.push(format!("The edit of {name} didn't say which lines it is for. Write the lines as they are now between <<<<<<< SEARCH and =======, and the new ones between ======= and >>>>>>> REPLACE.")),
         }
     }

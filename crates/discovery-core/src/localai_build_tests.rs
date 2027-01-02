@@ -295,6 +295,20 @@ fn apps_made_before_are_tried_again() {
     }
 }
 
+/// A real answer: first the beginning of a screen, to say where, then the
+/// change itself. The beginning took the place of the whole screen.
+#[test]
+fn a_beginning_is_not_taken_for_the_whole() {
+    let was = "let start = null;\naddScreen({\n  id: 'plan',\n  draw(el) {\n    if (!start) start = weekOf()[0];\n    el.append(list(week, day => day));\n  },\n});\naddScreen({\n  id: 'pick',\n  draw: () => 'x',\n});\n";
+    let answer = "### EDIT: plan-screen.js\n\n```js\n// ... existing code ...\naddScreen({\n  id: 'plan',\n  draw(el) {\n    start = weekOf()[0];\n// ... existing code ...\n```\n\nSEARCH:\n```\n    if (!start) start = weekOf()[0];\n```\n\nREPLACE:\n```\n    start = weekOf()[0];\n```\nIt resets now.\n";
+    let f: Files = [("plan-screen.js".to_string(), was.to_string())].into_iter().collect();
+    let (now, wrong) = put_in(Kind::Desktop, &f, &read_answer(answer, true), "tests-02.js", &|_| None);
+    assert_eq!((now["plan-screen.js"].as_str(), wrong), (was.replace("if (!start) start", "start").as_str(), vec![]));
+    // The beginning alone: nothing is put in, and it's said.
+    let (now, wrong) = put_in(Kind::Desktop, &f, &read_answer(answer.split("SEARCH:").next().unwrap(), true), "tests-02.js", &|_| None);
+    assert!(now["plan-screen.js"] == was && wrong.len() == 1, "{wrong:?}");
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.
