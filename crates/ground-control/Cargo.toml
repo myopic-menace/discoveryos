@@ -21,3 +21,7 @@ libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = fa
     "winit",
     "xdg-portal",
 ] }
+
+[dev-dependencies]
+# For the looks check it shares with Local AI (local-ai/src/looks.rs).
+image = { version = "0.25", default-features = false, features = ["png"] }

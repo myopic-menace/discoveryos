@@ -165,7 +165,9 @@ impl App {
     pub(super) fn noted_line(&self) -> Option<Element<'_, Msg>> {
         let (_, c, _) = self.notebook.noted.as_ref().filter(|n| n.0 == self.chat.id && self.busy.is_none())?;
         let words = ui::flush(format!("Noted: {}", discovery_core::library::clip(&fix::to_them(&c.rule), 120).0), Msg::Fix(Do::Open(Box::new(c.clone()))));
-        Some(row![symbol("object-select-symbolic", 16, Tone::Good), container(words).width(Length::Shrink).max_width(ui::px(620.0)), quiet("Undo", Some(Msg::Fix(Do::Undo)))].spacing(8).align_y(Alignment::Center).into())
+        // Undo keeps its place beside long words.
+        let most = (self.beside_chats() - ui::px(60.0) - 120.0).clamp(80.0, ui::px(620.0));
+        Some(row![symbol("object-select-symbolic", 16, Tone::Good), container(words).width(Length::Shrink).max_width(most), quiet("Undo", Some(Msg::Fix(Do::Undo)))].spacing(8).align_y(Alignment::Center).into())
     }
 
     /// The list, or the one that is open.
@@ -175,12 +177,9 @@ impl App {
                 column![body("What to do"), field("Use Fahrenheit", &f.rule).on_input(|t| Msg::Fix(Do::Rule(t))).on_submit(|_| Msg::Fix(Do::Save))].spacing(6),
                 column![body("When"), field("Every answer", &f.about).on_input(|t| Msg::Fix(Do::About(t))).on_submit(|_| Msg::Fix(Do::Save))].spacing(6),
             ].spacing(14).push(f.error.as_ref().map(|e| body(e.clone()).tone(Tone::Warn)));
-            let form = form.push(row![
-                quiet("Remove", Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Fix(Do::Remove(Box::new(f.was.clone())))))),
-                fill(),
-                btn("Cancel", Some(Msg::Fix(Do::Close))),
-                go("Save", Some(Msg::Fix(Do::Save))),
-            ].spacing(8).align_y(Alignment::Center));
+            let remove = quiet("Remove", Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Fix(Do::Remove(Box::new(f.was.clone()))))));
+            let (cancel, save) = (btn("Cancel", Some(Msg::Fix(Do::Close))), go("Save", Some(Msg::Fix(Do::Save))));
+            let form = form.push(if self.narrow() { ui::buttons(vec![remove, cancel, save]) } else { row![remove, fill(), cancel, save].spacing(8).align_y(Alignment::Center).into() });
             return section("Correction", vec![form.into()]);
         }
         let all = fix::all(&self.home);

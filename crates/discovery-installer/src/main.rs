@@ -10,6 +10,7 @@ mod probe;
 mod repair;
 mod restore;
 mod icons;
+mod keys;
 mod sky;
 mod star_path;
 mod style;

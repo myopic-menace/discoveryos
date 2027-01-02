@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::tour_art::{self, TourArt};
-use crate::ui::{arrow, beside, bold, buttons, card, copyable, danger, folds, item, label, line, link, mark, opens, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
+use crate::ui::{arrow, beside, bold, buttons, card, choose, copyable, danger, flip, folds, item, label, line, link, mark, opens, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
 use cosmic::iced::widget::{image, stack, svg};
 use cosmic::iced::{Alignment, Color, Length};
 use cosmic::theme;
-use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, dropdown, flex_row, progress_bar, row, scrollable, secure_input, text_input, toggler, Column, Row, Space};
+use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, flex_row, progress_bar, row, scrollable, secure_input, text_input, toggler, Column, Row, Space};
 use cosmic::Theme;
 
 /// Pages are never wider than this, as in COSMIC Settings.
@@ -136,7 +136,7 @@ impl App {
         let list = what.into_iter().fold(Column::new(), |c, (name, msg)| {
             c.push(button::custom(words(name)).class(theme::Button::MenuItem).padding([gap(), room()]).width(Length::Fill).on_press_maybe(msg.map(|m| Msg::Picked(Box::new(m)))))
         });
-        p.popup(container(list).width(240).padding(gap()).class(theme::Container::Dropdown)).into()
+        p.popup(container(widget::id_container(list, Id::new(keys::MENU))).width(240).padding(gap()).class(theme::Container::Dropdown)).into()
     }
 
     /// The working line or last result on a page.
@@ -855,8 +855,7 @@ impl App {
             let mut set = Vec::new();
             for k in KINDS.into_iter().filter(|k| a.wants.has(*k)) {
                 let id = a.id.clone();
-                let t = toggler(a.answers.get(k) == Some(true)).label(name(k).to_string()).spacing(gap()).width(Length::Shrink).on_toggle(move |v| Msg::PermSet(id.clone(), k, v));
-                set.push(t.into());
+                set.push(flip(name(k), true, a.answers.get(k) == Some(true), move |v| Msg::PermSet(id.clone(), k, v)));
             }
             if files {
                 set.push(quiet(if folders { "Done" } else { "Choose folders" }, Some(Msg::PermFolders(a.id.clone()))));
@@ -872,8 +871,8 @@ impl App {
                 let (id, entries) = (a.id.clone(), g.entries.clone());
                 let names: Vec<String> = Mode::ALL.iter().map(|m| m.label().to_string()).collect();
                 let now = Mode::ALL.iter().position(|m| *m == g.mode);
-                let pick = dropdown(names, now, move |i| Msg::PermFolder(id.clone(), entries.clone(), Mode::ALL[i]));
-                let line = beside(false, label(g.label, about), Some(pick.into()));
+                let pick = choose(g.label.clone(), names, now, move |i| Msg::PermFolder(id.clone(), entries.clone(), Mode::ALL[i]));
+                let line = beside(false, label(g.label, about), Some(pick));
                 rows.push(Item::Row(container(line).padding([0, 0, 0, theme::spacing().space_m]).into()));
             }
             rows.push(Item::Row(container(quiet("Add a folder\u{2026}", Some(Msg::PermAdd(a.id.clone())))).padding([0, 0, 0, theme::spacing().space_xs]).into()));
@@ -893,7 +892,7 @@ impl App {
         if models.len() > 1 {
             let names: Vec<String> = models.iter().map(|m| if mu.connected(*m) { m.name().to_string() } else { format!("{} (not connected)", m.name()) }).collect();
             let now = models.iter().position(|m| mu.sel == Some(*m));
-            rows.push(self.item("Mouse", "", Some(dropdown(names, now, move |i| Msg::MouseSel(models[i])).into())));
+            rows.push(self.item("Mouse", "", Some(choose("Mouse", names, now, move |i| Msg::MouseSel(models[i])))));
         }
         let Some(m) = mu.sel else {
             rows.push(Item::Row(small("Turn the mouse on, then open this again.").into()));
@@ -907,7 +906,7 @@ impl App {
             rows.push(Item::Row(container(image(image::Handle::from_path(picture)).height(220)).center_x(Length::Fill).into()));
         }
         // One choice list for a button (or one direction of its gestures).
-        let picker = |id: &'static str, dir: Option<usize>, a: &MouseAction, gestures: bool| -> El<'_> {
+        let picker = |title: String, id: &'static str, dir: Option<usize>, a: &MouseAction, gestures: bool| -> El<'_> {
             let mut opts = vec![MouseChoice::Default];
             opts.extend((0..mouse::PRESETS.len()).map(MouseChoice::Preset));
             opts.push(MouseChoice::Dictate);
@@ -924,7 +923,7 @@ impl App {
             opts.push(MouseChoice::Other);
             let names: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
             let now = opts.iter().position(|o| *o == cur);
-            dropdown(names, now, move |i| Msg::MousePick(id, dir, opts[i].clone())).into()
+            choose(title, names, now, move |i| Msg::MousePick(id, dir, opts[i].clone()))
         };
         let typing_box = |id: &'static str, dir: Option<usize>| -> Option<Item<'_>> {
             if mu.typing != Some((id, dir)) {
@@ -943,13 +942,13 @@ impl App {
         };
         for (i, b) in m.buttons().into_iter().enumerate() {
             let a = mu.conf.get(m, b.id);
-            rows.push(self.item(format!("{}. {}", i + 1, b.name), "", Some(picker(b.id, None, &a, b.gestures))));
+            rows.push(self.item(format!("{}. {}", i + 1, b.name), "", Some(picker(b.name.to_string(), b.id, None, &a, b.gestures))));
             rows.extend(typing_box(b.id, None));
             if let MouseAction::Gestures(g) = &a {
                 rows.push(Item::Row(small("Hold the button and move the mouse. A press without moving does nothing.").into()));
                 for (d, name) in mouse::DIRECTIONS.iter().enumerate() {
                     let ga = g.get(d).cloned().unwrap_or(MouseAction::Default);
-                    rows.push(item(n, format!("Move {}", name.to_lowercase()), "", Some(picker(b.id, Some(d), &ga, false))));
+                    rows.push(item(n, format!("Move {}", name.to_lowercase()), "", Some(picker(format!("Move {}", name.to_lowercase()), b.id, Some(d), &ga, false))));
                     rows.extend(typing_box(b.id, Some(d)));
                 }
             }
@@ -1032,7 +1031,7 @@ impl App {
                 let what = if a.running { "Remove the app" } else { "Remove (start Android first)" };
                 right.push(self.dots(file, vec![(what.into(), (free && a.running).then(|| Msg::AndroidUser("remove", Some(pkg.to_string()))))]));
             }
-            right.push(toggler(*shown).width(Length::Shrink).on_toggle(move |on| Msg::AndroidShow(f.clone(), on)).into());
+            right.push(flip(format!("{name} among your apps"), false, *shown, move |on| Msg::AndroidShow(f.clone(), on)));
             apps.push(Item::Row(line(self.narrow(), name.clone(), "", Tone::Plain, right)));
         }
 
@@ -1361,7 +1360,7 @@ impl App {
         let names: Vec<String> = c.models.iter().map(|m| m.label.clone()).collect();
         let now = c.models.iter().position(|m| m.key == c.pick).or(if c.models.is_empty() { None } else { Some(0) });
         let models = c.models.clone();
-        let picker = dropdown(names, now, move |i| Msg::Pick(models[i].clone()));
+        let picker = choose("Model", names, now, move |i| Msg::Pick(models[i].clone()));
         let title = if c.turns.is_empty() { "New chat".to_string() } else { claude::chat_title(&c.turns) };
         let tools = row![
             plain("New chat", (!c.asking).then_some(Msg::ChatNew)),
@@ -1432,7 +1431,7 @@ impl App {
             for (j, (cmd, b)) in answer_blocks(&t.text).into_iter().enumerate() {
                 if cmd {
                     let done = c.copied == Some((i, j));
-                    let copy = button::icon(widget::icon::from_name(if done { "object-select-symbolic" } else { "edit-copy-symbolic" })).on_press(Msg::CopyCmd(i, j));
+                    let copy = button::icon(widget::icon::from_name(if done { "object-select-symbolic" } else { "edit-copy-symbolic" })).name(if done { "Copied" } else { "Copy" }).on_press(Msg::CopyCmd(i, j));
                     ans = ans.push(row![ui::command(b), widget::tooltip(copy, widget::text::body(if done { "Copied" } else { "Copy" }), widget::tooltip::Position::Top)].spacing(gap()).align_y(Alignment::Center));
                 } else {
                     ans = ans.push(ui::copyable(b));
@@ -1514,13 +1513,13 @@ impl App {
         use claude::Who;
         const ALL: [Who; 3] = [Who::Claude, Who::Local, Who::Battery];
         let now = ALL.iter().position(|w| self.claude.who == Some(*w));
-        let pick = dropdown(ALL.map(|w| w.words().to_string()).to_vec(), now, |i| Msg::Who(ALL[i]));
+        let pick = choose("Who answers", ALL.map(|w| w.words().to_string()).to_vec(), now, |i| Msg::Who(ALL[i]));
         let about = "Local AI answers whenever Claude can't: no key, or this month's limit is reached.";
         // Its words are long: in a narrow window the list goes under the name.
         Item::Row(if self.narrow() {
             column![self.about_line("Who answers", "", about, None), pick].spacing(gap()).into()
         } else {
-            self.about_line("Who answers", "", about, Some(pick.into()))
+            self.about_line("Who answers", "", about, Some(pick))
         })
     }
 
@@ -1553,9 +1552,9 @@ impl App {
         for f in &a.folders {
             let name = f.clone();
             let modes = vec!["Only read".to_string(), "Read and edit".to_string()];
-            let mode = dropdown(modes, Some(a.can_edit(f) as usize), move |i| Msg::AiEdit(name.clone(), i == 1));
+            let mode = choose(f.clone(), modes, Some(a.can_edit(f) as usize), move |i| Msg::AiEdit(name.clone(), i == 1));
             let more = self.dots(&format!("folder:{f}"), vec![("Stop sharing".into(), Some(Msg::AiFolder(f.clone(), false)))]);
-            rows.push(Item::Row(line(n, f.clone(), "", Tone::Plain, vec![mode.into(), more])));
+            rows.push(Item::Row(line(n, f.clone(), "", Tone::Plain, vec![mode, more])));
         }
         for f in &a.never {
             let more = self.dots(&format!("never:{f}"), vec![("Take off this list".into(), Some(Msg::AiNever(f.clone())))]);

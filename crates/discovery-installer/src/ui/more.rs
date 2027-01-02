@@ -6,7 +6,8 @@ use super::{h1, lede, small, switch_card, App, Msg};
 use crate::repair::{Found, Opened};
 use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2};
 use discovery_core::ai;
-use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
+use crate::keys::button;
+use iced::widget::{column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
 /// Told when the computer comes online or goes offline: the installer opens

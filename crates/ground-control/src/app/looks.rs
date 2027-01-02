@@ -405,3 +405,76 @@ fn every_page_is_marked_at_the_side() {
         assert_eq!(on, Some(inside(p).unwrap_or(p)), "{p:?}");
     }
 }
+
+/// With only a keyboard: Tab gets to everything the mouse does, and what it
+/// is on can always be seen; the arrows go through an open menu.
+#[test]
+fn the_keyboard_gets_everywhere() {
+    use crate::window_looks as looks;
+    use cosmic::iced::advanced::widget::operation::focusable::focus_next;
+    let mut out = Vec::new();
+    for p in NAV.iter().map(|n| n.0).chain([Page::Android, Page::Boxes]) {
+        // Laying a page out this often takes minutes in a debug build.
+        if !cfg!(debug_assertions) {
+            out.extend(looks::only_mouse(&format!("{p:?}"), filled(p), None, Size::new(980.0, 2600.0)));
+        }
+        let size = Size::new(700.0, 420.0);
+        let c = looks::in_window(filled(p), size);
+        let (mut cache, mut seen) = (Default::default(), Vec::new());
+        for _ in 0..if cfg!(debug_assertions) { 12 } else { 200 } {
+            let (next, at) = looks::act(&c, size, cache, vec![Box::new(focus_next::<()>()), Box::new(keys::Show::default())]);
+            cache = next;
+            let Some((b, shown)) = at else { continue };
+            if !shown {
+                out.push(format!("{p:?}: Tab goes to something out of sight at {b:?}"));
+            }
+            if seen.first() == Some(&b) {
+                break;
+            }
+            seen.push(b);
+        }
+        assert!(seen.len() > 6, "{p:?}: Tab reaches only {}", seen.len());
+    }
+    let mut w = filled(Page::Ai);
+    w.dots = Some("chat".into());
+    let size = Size::new(980.0, 900.0);
+    let c = looks::in_window(w, size);
+    let (mut cache, mut seen) = (Default::default(), Vec::<Rectangle>::new());
+    for _ in 0..6 {
+        let (next, at) = looks::act(&c, size, cache, vec![Box::new(keys::walking(true))]);
+        cache = next;
+        seen.push(at.expect("the arrows reach the menu").0);
+    }
+    assert!(seen[0] == seen[3] && seen[0] != seen[1], "{seen:?}");
+    looks::none(out);
+}
+
+/// What is wrong with reading and reaching every page, in the whole window.
+/// WHAT=faint or reach, ONLY=word; DRAW=folder saves pictures instead.
+#[test]
+#[ignore = "a long look"]
+fn read_and_reach_every_page() {
+    use crate::window_looks as looks;
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let what = std::env::var("WHAT").unwrap_or("faint reach".into());
+    let out = std::env::var_os("DRAW").map(PathBuf::from);
+    for (name, w) in all().into_iter().filter(|x| x.0.contains(&only)) {
+        let name = name.replace(' ', "_");
+        let again = || all().into_iter().find(|x| x.0.replace(' ', "_") == name).unwrap().1;
+        if let Some(out) = &out {
+            std::fs::create_dir_all(out).unwrap();
+            for (width, h, light) in [(980.0, 720.0, false), (980.0, 1600.0, true), (683.0, 384.0, false), (400.0, 700.0, false), (2560.0, 1400.0, false)] {
+                looks::draw(again(), None, Size::new(width, h), 1.0, light, mouse::Cursor::Unavailable, &out.join(format!("{name}-{width}-{}.png", if light { "light" } else { "dark" })));
+            }
+            continue;
+        }
+        if what.contains("faint") {
+            for light in [false, true] {
+                for l in looks::faint(&name, again(), None, Size::new(980.0, 2600.0), light) { println!("{l}"); }
+            }
+        }
+        if what.contains("reach") {
+            for l in looks::only_mouse(&name, w, None, Size::new(980.0, 3000.0)) { println!("{l}"); }
+        }
+    }
+}
