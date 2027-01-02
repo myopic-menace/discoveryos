@@ -1492,12 +1492,8 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                     // A picture put right gets a new name, or the window would
                     // go on showing the one it already has in mind.
                     let to = match (&again, picture) {
-                        (Some(old), true) => {
-                            let next = unique(&to.with_file_name(next_version(&name_of(&to))));
-                            let _ = fs::remove_file(source_file(old));
-                            let _ = fs::remove_file(old);
-                            next
-                        }
+                        // The old one goes below, once the new one is there.
+                        (Some(_), true) => unique(&to.with_file_name(next_version(&name_of(&to)))),
                         _ => to,
                     };
                     put(&to, &b)?;

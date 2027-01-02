@@ -211,11 +211,10 @@ impl Settings {
     }
     pub fn load_from(shipped: &Path, user: &Path) -> Settings {
         let mut v = defaults();
-        for p in [shipped, user] {
-            if let Some(o) = util::read_opt(p).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-                merge(&mut v, &o);
-            }
+        if let Some(o) = util::read_opt(shipped).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            merge(&mut v, &o);
         }
+        merge(&mut v, &Value::Object(crate::localai_mend::object(user)));
         Settings(v)
     }
     pub fn model(&self, kind: Kind) -> String {
@@ -266,11 +265,10 @@ impl Settings {
 /// Change one of the person's own settings, leaving the rest of their file alone.
 pub fn set_setting(home: &Path, key: &str, value: Value) -> Result<()> {
     let path = user_settings_path(home);
-    let mut v = util::read_opt(&path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({}));
-    if !v.is_object() {
-        v = json!({});
-    }
-    v[key] = value;
+    let _turn = crate::localai_mend::turn(&path.with_extension("lock"))?;
+    // What can be read of a damaged one stays.
+    let (mut v, _) = crate::localai_mend::read_object::<serde_json::Map<String, Value>>(&path)?;
+    v.insert(key.into(), value);
     util::write_atomic(&path, serde_json::to_string_pretty(&v)?.as_bytes(), 0o644)
 }
 
@@ -298,6 +296,8 @@ impl Usage {
         }
     }
     fn add(home: &Path, cost: f64) -> Usage {
+        // Helpers ask at the same time: what one spent must not be lost.
+        let _turn = crate::localai_mend::turn(&usage_path(home).with_extension("lock"));
         let mut u = Usage::load(home);
         u.spent += cost;
         u.asked += 1;
@@ -953,6 +953,47 @@ pub fn commands_in(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Helpers ask at the same time, and the window and the terminal too:
+    /// what was forgotten here went past the monthly limit.
+    #[test]
+    fn nothing_spent_is_forgotten() {
+        let h = std::env::temp_dir().join(format!("dl-spent-{}", std::process::id()));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..10 {
+                        add_usage(&h, 0.01);
+                        crate::localai_online::add_usage(&h, "openai", 3, 1);
+                    }
+                });
+            }
+        });
+        let u = Usage::load(&h);
+        assert_eq!((u.asked, (u.spent * 100.0).round()), (80, 80.0));
+        assert_eq!(crate::localai_online::usage(&h).used["openai"], (240, 80));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// Two settings changed at once are both kept, and a slip in a file
+    /// edited by hand costs only what can't be read.
+    #[test]
+    fn the_other_settings_stay() {
+        let h = std::env::temp_dir().join(format!("dl-claude-set-{}", std::process::id()));
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let h = &h;
+                s.spawn(move || set_setting(h, &format!("k{n}"), json!(n)).unwrap());
+            }
+        });
+        let now = util::read_opt(&user_settings_path(&h)).unwrap();
+        assert!((0..8).all(|n| now.contains(&format!("\"k{n}\""))), "{now}");
+        util::write_atomic(&user_settings_path(&h), b"{\n  \"monthly_limit\": 3.0,\n  \"who\": \"claude\"\n  \"pick\": \"x\"\n}\n", 0o644).unwrap();
+        set_setting(&h, "local_model", json!("small")).unwrap();
+        let s = Settings::load(&h);
+        assert_eq!((s.limit(), s.local_model().as_str()), (3.0, "small"));
+        let _ = std::fs::remove_dir_all(&h);
+    }
 
     fn sit() -> Situation {
         Situation { who: Who::Claude, forced_local: false, has_key: true, plugged_in: true, over_limit: false, local: None }
