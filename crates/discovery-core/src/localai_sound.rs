@@ -690,7 +690,93 @@ fn hear_all(home: &Path, wavs: &[PathBuf], stop: &AtomicBool) -> Res<Vec<serde_j
         let why = voice::note_failure(home, "writing down a recording", &o.status, &o.stderr);
         return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
     }
-    Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).filter(|v: &serde_json::Value| v["tokens"].is_array()).collect())
+    Ok(lines_of(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// Where somebody talks and the engine gave no words for it: it sometimes
+/// passes over a whole sentence in the middle of a piece, and hears it well
+/// when given that part alone (5.178). In samples from the piece's start.
+pub(crate) fn passed_over(sound: &[i16], v: &serde_json::Value) -> Vec<(usize, usize)> {
+    let Some(times) = v["timestamps"].as_array() else { return Vec::new() };
+    let whole = sound.len() as f64 / RATE as f64;
+    let mut at: Vec<f64> = times.iter().filter_map(|t| t.as_f64()).collect();
+    at.push(whole + 0.05);
+    let (mut out, mut from) = (Vec::new(), 0.0);
+    for t in at {
+        let to = (t - 0.05).min(whole);
+        if to - from > 1.5 {
+            let (a, b) = ((from * RATE as f64) as usize, (to * RATE as f64) as usize);
+            if crate::localai_turns::voiced_ms(&sound[a..b.min(sound.len())]) >= 700 {
+                out.push((a, b.min(sound.len())));
+            }
+        }
+        // A word goes on a little after it is written down.
+        from = t + 0.3;
+    }
+    out
+}
+
+/// The words the engine gave between two times, when they are more than a
+/// sound or two (as likely a laugh).
+fn only_between(v: &serde_json::Value, from: f64, to: f64) -> Option<serde_json::Value> {
+    let (tokens, times) = (v["tokens"].as_array()?, v["timestamps"].as_array()?);
+    let inside: Vec<(&str, f64)> = tokens.iter().zip(times).filter_map(|(t, at)| Some((t.as_str()?, at.as_f64()?))).filter(|(_, at)| (from..to).contains(at)).skip_while(|(t, _)| !t.starts_with(' ')).collect();
+    let words = inside.iter().filter(|(t, _)| t.starts_with(' ')).count();
+    (words > 2).then(|| serde_json::json!({ "tokens": inside.iter().map(|x| x.0).collect::<Vec<_>>(), "timestamps": inside.iter().map(|x| x.1).collect::<Vec<_>>() }))
+}
+
+/// A part of something said that the engine passed over, with a second from
+/// before and after.
+pub(crate) struct Missed {
+    piece: usize,
+    /// When it begins and ends in its piece, and where `sound` begins, in seconds.
+    at: (f64, f64),
+    from: f64,
+    pub(crate) sound: Vec<i16>,
+}
+
+/// What the engine printed, a line for each piece, as JSON.
+fn lines_of(out: &str) -> Vec<serde_json::Value> {
+    out.lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).filter(|v: &serde_json::Value| v["tokens"].is_array()).collect()
+}
+
+/// The parts of these pieces that `out` has no words for. None: it can't be told.
+pub(crate) fn missed(pieces: &[PathBuf], out: &str) -> Option<Vec<Missed>> {
+    let said = lines_of(out);
+    if said.len() != pieces.len() {
+        return None;
+    }
+    let rate = RATE as usize;
+    let mut all = Vec::new();
+    for (piece, (p, v)) in pieces.iter().zip(&said).enumerate() {
+        let sound: Vec<i16> = fs::read(p).ok()?.get(44..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        for (a, b) in passed_over(&sound, v) {
+            let (x, y) = (a.saturating_sub(rate), (b + rate).min(sound.len()));
+            let secs = |n: usize| n as f64 / rate as f64;
+            all.push(Missed { piece, at: (secs(a), secs(b)), from: secs(x), sound: sound[x..y].to_vec() });
+        }
+    }
+    Some(all)
+}
+
+/// `out` with the words found for what was missed in their places.
+pub(crate) fn filled_in(out: &str, missed: &[Missed], found: &str) -> String {
+    let (mut said, found) = (lines_of(out), lines_of(found));
+    if found.len() != missed.len() {
+        return out.to_string();
+    }
+    let pairs = |v: &serde_json::Value, from: f64| -> Vec<(String, f64)> {
+        v["tokens"].as_array().into_iter().flatten().zip(v["timestamps"].as_array().into_iter().flatten()).filter_map(|(t, at)| Some((t.as_str()?.to_string(), at.as_f64()? + from))).collect()
+    };
+    for (m, v) in missed.iter().zip(&found) {
+        let Some(v) = only_between(v, m.at.0 - m.from - 0.25, m.at.1 - m.from) else { continue };
+        let mut all = pairs(&said[m.piece], 0.0);
+        all.extend(pairs(&v, m.from));
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (tokens, times): (Vec<String>, Vec<f64>) = all.into_iter().unzip();
+        said[m.piece] = serde_json::json!({ "text": tokens.concat().trim(), "tokens": tokens, "timestamps": times });
+    }
+    said.iter().map(|v| format!("{v}\n")).collect()
 }
 
 /// Hear whole tracks, piece by piece. `got` takes what the engine printed
@@ -722,8 +808,24 @@ fn hear_tracks(home: &Path, tracks: &[Vec<i16>], stop: &AtomicBool, each: &mut d
         }
         match hear_all(home, &wavs, stop) {
             Ok(said) => {
-                for ((side, a, _), v) in rest[..n].iter().zip(&said) {
+                let mut again = Vec::new();
+                for ((side, a, b), v) in rest[..n].iter().zip(&said) {
                     got(v, *a as f32 / RATE as f32, *side);
+                    again.extend(passed_over(&tracks[*side][*a..*b], v).into_iter().map(|(x, y)| (*side, a + x, a + y)));
+                }
+                // With a second from before and after: it hears little in a
+                // sentence that begins at once.
+                let wide = |side: usize, a: usize, b: usize| (a.saturating_sub(RATE as usize), (b + RATE as usize).min(tracks[side].len()));
+                let wavs: Vec<PathBuf> = again.iter().enumerate().map(|(k, (side, a, b))| (dir.join(format!("again-{k}.wav")), wide(*side, *a, *b), *side)).filter(|(w, (a, b), side)| voice::write_wav(w, &tracks[*side][*a..*b]).is_ok()).map(|x| x.0).collect();
+                if !wavs.is_empty() && wavs.len() == again.len() && !stop.load(Ordering::Relaxed) {
+                    // What was heard already counts, whatever becomes of this.
+                    for ((side, a, b), v) in again.iter().zip(&hear_all(home, &wavs, stop).unwrap_or_default()) {
+                        let from = wide(*side, *a, *b).0;
+                        let secs = |n: usize| (n - from) as f64 / RATE as f64;
+                        if let Some(v) = only_between(v, secs(*a) - 0.25, secs(*b)) {
+                            got(&v, from as f32 / RATE as f32, *side);
+                        }
+                    }
                 }
             }
             Err(e) => wrong = Some(e),
@@ -756,6 +858,7 @@ pub(crate) fn words_in(home: &Path, file: &Path, track: usize, stop: &AtomicBool
     drop(o);
     let mut words = Vec::new();
     hear_tracks(home, &[sound], stop, each, &mut |v, from, _| words_of_piece(v, from, &mut words))?;
+    words.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(words)
 }
 
@@ -1056,6 +1159,23 @@ pub fn leaves(model: Option<&Model>) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_sentence_passed_over_is_found_and_only_it_is_taken() {
+        // Ten seconds of a voice; the engine gave words up to 2 s and from 6 s on.
+        let voice: Vec<i16> = (0..RATE * 10).map(|i| (1..8).map(|k| (i as f32 * k as f32 * 130.0 * std::f32::consts::TAU / RATE as f32).sin() * 2000.0 / k as f32).sum::<f32>() as i16).collect();
+        let v = serde_json::json!({ "tokens": [" One", " two", " six", "."], "timestamps": [0.2, 1.5, 6.0, 9.6] });
+        let found = passed_over(&voice, &v);
+        assert_eq!(found.iter().map(|(a, b)| (a / 1600, b / 1600)).collect::<Vec<_>>(), [(18, 59), (63, 95)]);
+        // Quiet is no talking.
+        assert!(passed_over(&vec![3; RATE as usize * 10], &v).is_empty());
+        let again = serde_json::json!({ "tokens": [" two", "fold", " like", " we", " should", "n't", " six"], "timestamps": [0.1, 1.0, 1.4, 2.0, 2.5, 2.7, 5.5] });
+        assert_eq!(only_between(&again, 0.9, 5.0).unwrap()["tokens"], serde_json::json!([" like", " we", " should", "n't"]));
+        let hole = Missed { piece: 0, at: (1.8, 5.95), from: 0.8, sound: Vec::new() };
+        let all = filled_in(&format!("{v}\n"), &[hole], &again.to_string());
+        assert_eq!(voice::heard_text(&all), "One two like we shouldn't six.");
+        assert!(only_between(&again, 0.9, 2.4).is_none(), "two words may be a laugh");
+    }
 
     #[test]
     fn words_keep_their_times() {

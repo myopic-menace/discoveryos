@@ -842,7 +842,7 @@ impl Ears {
         let (q, l, h) = (quit.clone(), lines.clone(), home.to_path_buf());
         let thread = std::thread::spawn(move || {
             let quiet = AtomicBool::new(false);
-            crate::localai_voice::listen(&q, &quiet, false, 700, &mut |heard| {
+            crate::localai_voice::listen(&q, &AtomicBool::new(false), &quiet, false, 700, &mut |heard| {
                 if let crate::localai_voice::Heard::Done(wav) = heard {
                     let words = crate::localai_voice::hear(&h, &wav).unwrap_or_default();
                     let _ = fs::remove_file(&wav);
@@ -1304,7 +1304,7 @@ fn type_text(text: &str, halt: &dyn Fn() -> bool) -> Result<(), String> {
     let copy = |t: &[u8]| -> Result<(), String> {
         use std::io::Write;
         let e = "The words have letters the keyboard helper can't type, and the clipboard didn't take them.".to_string();
-        let mut c = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| e.clone())?;
+        let mut c = Command::new("wl-copy").args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| e.clone())?;
         c.stdin.take().ok_or(e.clone())?.write_all(t).map_err(|_| e.clone())?;
         if c.wait().is_ok_and(|s| s.success()) { Ok(()) } else { Err(e) }
     };
