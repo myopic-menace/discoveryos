@@ -966,6 +966,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
+    let lost = dropped_by(&asked, &before, &text).filter(|_| !sheet);
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
@@ -976,6 +977,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
+        m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -1045,6 +1047,21 @@ fn without_row(text: &str, start: &str) -> Option<String> {
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
 }
 
+/// "Add that she can stay in March", and the six weeks that stood in the
+/// changed line were gone: told by its numbers.
+fn dropped_by(asked: &str, before: &str, after: &str) -> Option<String> {
+    let q = asked.to_lowercase();
+    let w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).collect();
+    let has = |x: &[&str]| w.iter().any(|w| x.contains(w));
+    if !has(&["add", "include", "insert", "mention", "also"]) || has(&["remove", "delete", "change", "replace", "instead", "shorter", "shorten", "cut", "without", "drop", "update", "not", "rewrite", "fix", "correct", "only", "out"]) {
+        return None;
+    }
+    let numbers = |t: &str| t.split(|c: char| !(c.is_alphanumeric() || c == ',' || c == '.')).map(|w| w.trim_matches([',', '.']).to_string()).filter(|w| w.starts_with(|c: char| c.is_ascii_digit())).collect::<std::collections::HashSet<_>>();
+    let there = numbers(after);
+    let gone: Vec<&str> = before.lines().filter(|l| !after.contains(l.trim()) && numbers(l).iter().any(|n| !there.contains(n))).map(str::trim).take(3).collect();
+    (!gone.is_empty()).then(|| format!("They only asked for something to be added, and part of this is gone: \u{201c}{}\u{201d}. Put back what it said.", gone.join("\u{201d}, \u{201c}")))
+}
+
 /// A list whose rows were put in anew, sorted or with one more among them,
 /// while the old ones stayed below: without the old ones. Two rows at least,
 /// for one alone may be meant.
@@ -1105,6 +1122,9 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn notes_left_out_are_noticed() {
+    let (a, b) = ("# Kitchen\n- Start: February 15 (6 weeks)\n- Cost: 18,400\n", "# Our new kitchen\n- Start: February 15\n- She can stay all of March\n- Cost: 18,400\n");
+    assert!(dropped_by("Call it \"Our new kitchen\" and add that she can stay", a, b).unwrap().contains("February 15 (6 weeks)"));
+    assert!(dropped_by("Take the weeks out and add that she can stay", a, b).is_none() && dropped_by("Add a line", a, &format!("{a}- x\n")).is_none());
     let notes = "mtg w/ builder thurs\n- kitchen: 2 windows, oak floor\n- start 15 feb, 6 wks\n- cost 18,400 incl. floor\n- he needs 30% up front\n";
     let ask = "turn these notes into a proper one-page word document";
     let g = left_out(ask, notes, "# Scholarship\nAward 2,000 a year. Down payment 18400 x 30%.").unwrap();
