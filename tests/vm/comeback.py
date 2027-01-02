@@ -295,7 +295,7 @@ def s_little_things(r):
     r.expect(code == 0 or "startup partition" in out, "it works, or says what is full")
     r.m.run("discovery update --cancel", wait=200)
     r.restart()
-    r.healthy("with a full startup partition")
+    r.expect("startup partition is nearly full" in r.m.run("discovery doctor", wait=180)[1], "the health check notices it")
     r.m.ok("mountpoint -q /efi || mount /efi; mount -o remount,rw /efi; rm -f /efi/other-system.img; sync")
     # The clock's battery is empty: it starts in 2001, first without the internet.
     r.m.off()
@@ -526,9 +526,9 @@ class Look:
     def find(self, phrase):
         path = self.m.shot("look")
         want = [re.sub(r"\W", "", w.lower()) for w in phrase.split()]
-        for invert in ([], ["-negate"]):
+        for invert, psm in (([], "11"), ([], "6"), (["-negate"], "11"), ([], "3")):
             subprocess.run(["convert", path, "-colorspace", "Gray", *invert, "-resize", "300%", "-normalize", "/tmp/look.png"], check=True)
-            tsv = subprocess.run(["tesseract", "/tmp/look.png", "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+            tsv = subprocess.run(["tesseract", "/tmp/look.png", "-", "--psm", psm, "tsv"], capture_output=True, text=True).stdout
             words = [w for w in (line.split("\t") for line in tsv.splitlines()[1:]) if len(w) == 12 and w[11].strip()]
             for i in range(len(words) - len(want) + 1):
                 part = words[i:i + len(want)]
