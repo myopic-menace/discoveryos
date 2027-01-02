@@ -1822,6 +1822,9 @@ fn other_order(text: &str, changes: &[(String, String)]) -> Option<String> {
 fn whole_slide(text: &str, find: &str, put: &str, asked: &str) -> Option<String> {
     if find.trim().is_empty() {
         let new = put.trim().trim_matches('-').trim();
+        let first = put.lines().map(str::trim).find(|l| l.trim_matches('-') != "").unwrap_or("");
+        // Its title without the sign for one.
+        let new = if !first.is_empty() && first.chars().count() < 80 && !first.starts_with(['#', '-', '*', '|', '>', '`', '!', '\u{2022}']) && new.lines().count() > 1 { format!("# {new}") } else { new.to_string() };
         return new.starts_with('#').then(|| format!("{}\n\n---\n\n{new}\n", text.trim_end().trim_end_matches("\n---").trim_end()));
     }
     let q = asked.to_lowercase();
@@ -2002,6 +2005,8 @@ fn a_slide_goes_by_its_title() {
     let more = whole_slide(out, "", "# Volunteers\n\n- For the compost", q).unwrap();
     assert_eq!(slides::read(&more).slides.len(), 4);
     assert_eq!(slides::read(&whole_slide(&more, "Volunteers", "", q).unwrap()).slides.len(), 3);
+    assert_eq!(slides::read(&whole_slide(out, "", "---\n\nVolunteers\n- For the compost", q).unwrap()).slides.last().unwrap().title.iter().map(|x| x.text.as_str()).collect::<String>(), "Volunteers");
+    assert!(whole_slide(out, "", "- For the compost\n- And the gate", q).is_none());
     assert!(whole_slide(d, "Our year", "", q).unwrap().starts_with("style: clean\n\n# What went well"));
     assert!(whole_slide(d, "- Snails", "", q).is_none() && whole_slide(d, "What didn't", "What we learned", q).is_none() && whole_slide(d, "", "", q).is_none());
     // Without bars between them.
@@ -2400,6 +2405,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                     has if most => format!("{n} slides at most were asked for and this has {has}. Put two that belong together on one, or leave out the one that says least: call save_file again with the whole deck."),
                     // Small models send a deck slide by slide.
                     has if has * 2 < n => format!("{n} slides were asked for and this has only {has}. save_file writes the whole file each time: call it again with all {n} slides in one go, a line with only --- between them."),
+                    has if has < n => format!("{n} slides were asked for and this has {has}. Call edit_file with {} change{}, each with find empty and one whole new slide in replace: its title first, after a #, then what is on it, from what they told you.", n - has, if n - has == 1 { "" } else { "s" }),
                     has => format!("{n} slides were asked for and this has {has}. Put them right with edit_file, with --- between slides."),
                 });
             }
