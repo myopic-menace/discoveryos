@@ -306,6 +306,8 @@ fn unpack(pack: &Path, to: &Path) -> Result<(), String> {
 fn put(home: &Path, app: &Listed, fresh: &Path) -> Result<Went, String> {
     let (at, bad) = (dir(home).join(&app.name), |e: std::io::Error| format!("It couldn't be put in its folder: {e}"));
     let new = Saved { owner: app.owner.clone(), pushed: app.pushed.clone(), at: util::now_unix(), files: sums(fresh) };
+    // On the drive before the one it replaces goes.
+    util::settle_on(fresh);
     let was = at.exists();
     let ours = saved(home, &app.name);
     if was && (ours.is_none() || !changed(home, &app.name).is_empty()) {
@@ -715,5 +717,25 @@ mod tests {
         assert_eq!(put(&h, &app("2"), &send("one")).unwrap(), Went::Same);
         assert!(!dir(&h).join("lumen (from GitHub)").exists() && saved(&h, "lumen").unwrap().pushed == "2" && changed(&h, "lumen") == ["a.js"]);
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn an_updated_app_is_whole_after_a_power_cut() {
+        let app = |pushed: &str| Listed { name: "lumen".into(), owner: "someone".into(), branch: "main".into(), pushed: pushed.into(), ..Default::default() };
+        let send = |h: &Path, text: &str| {
+            let d = scratch(h).unwrap().join("app");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("a.js"), text.repeat(3000)).unwrap();
+            put(h, &app(text), &d).unwrap();
+        };
+        util::power::cut(
+            "code",
+            |m| send(m, "one"),
+            |m| send(m, "two"),
+            |m| {
+                let now = fs::read_to_string(dir(m).join("lumen/a.js")).unwrap_or_default();
+                assert!(now == "one".repeat(3000) || now == "two".repeat(3000), "{} letters", now.len());
+            },
+        );
     }
 }

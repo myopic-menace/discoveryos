@@ -393,7 +393,8 @@ pub fn end_at_a_fault(main_only: bool) {
 pub fn copy_over(src: &Path, dst: &Path) -> std::io::Result<()> {
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dst.with_file_name(format!(".copying-{}-{seq}.part", std::process::id()));
-    let r = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, dst));
+    // On the drive before it has its name: see copy_whole.
+    let r = fs::copy(src, &tmp).and_then(|_| File::open(&tmp)?.sync_all()).and_then(|_| fs::rename(&tmp, dst));
     if r.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -1180,6 +1181,51 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
     base.join(rel.trim_start_matches('/'))
 }
 
+/// What is left after the power goes, on a drive of the test's own.
+#[cfg(test)]
+pub(crate) mod power {
+    use super::*;
+
+    struct Open<'a>(&'a Path);
+    impl Drop for Open<'_> {
+        fn drop(&mut self) {
+            let _ = run(&["umount", path_str(self.0)]);
+        }
+    }
+
+    /// `before` is settled, then `work` is done, and something unrelated is
+    /// put on the drive for good, which takes the new names along. Then the
+    /// power goes, and `after` looks at what is there. Needs root, and is
+    /// left out where no drive can be made.
+    pub fn cut(name: &str, before: impl FnOnce(&Path), work: impl FnOnce(&Path), after: impl FnOnce(&Path)) {
+        let d = std::env::temp_dir().join(format!("dl-power-{name}-{}", std::process::id()));
+        let (img, left, m) = (d.join("drive"), d.join("drive-after"), d.join("m"));
+        fs::create_dir_all(&m).unwrap();
+        File::create(&img).unwrap().set_len(64 << 20).unwrap();
+        let ok = |a: &[&str]| run(a).is_ok_and(|o| o.code == 0);
+        let mount = |i: &Path| ok(&["mount", "-o", "loop", path_str(i), path_str(&m)]);
+        if !is_root() || !ok(&["mkfs.ext4", "-q", path_str(&img)]) || !mount(&img) {
+            eprintln!("no drive can be made here: not tested");
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        {
+            let _open = Open(&m);
+            before(&m);
+            settle_on(&m);
+            work(&m);
+            write_atomic(&m.join("unrelated"), b"x", 0o644).unwrap();
+            fs::copy(&img, &left).unwrap();
+        }
+        assert!(mount(&left));
+        {
+            let _open = Open(&m);
+            after(&m);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1655,5 +1701,15 @@ pub(crate) mod tests {
         let (gone, stays) = (a.try_wait().unwrap().is_some(), b.try_wait().unwrap().is_none());
         let _ = (a.kill(), b.kill(), a.wait(), b.wait());
         assert!(gone && stays);
+    }
+
+    #[test]
+    fn a_copy_is_whole_after_a_power_cut() {
+        power::cut(
+            "copy",
+            |m| fs::write(m.join("photo"), vec![b'a'; 90_000]).unwrap(),
+            |m| copy_over(&m.join("photo"), &m.join("copy")).unwrap(),
+            |m| assert!(!m.join("copy").exists() || fs::metadata(m.join("copy")).unwrap().len() == 90_000),
+        );
     }
 }

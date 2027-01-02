@@ -341,6 +341,7 @@ pub fn add_folder(home: &Path, from: &Path) -> Result<Skill, String> {
         let _ = fs::remove_dir_all(&tmp);
         e
     })?;
+    util::settle_on(&tmp);
     fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
     find(home, &name).ok_or_else(|| "The skill was copied but couldn't be read.".to_string())
 }
@@ -711,5 +712,20 @@ mod tests {
             assert_eq!(k.dir.file_name().unwrap().to_string_lossy(), k.name, "folder and name differ");
             assert!(k.description.len() < LINE && !k.body.is_empty(), "{}", k.name);
         }
+    }
+
+    #[test]
+    fn an_added_skill_is_whole_after_a_power_cut() {
+        util::power::cut(
+            "skill",
+            |m| {
+                fs::create_dir_all(m.join("from/trip")).unwrap();
+                fs::write(m.join("from/trip/SKILL.md"), file_text("trip", "Plans trips.", "Ask where to.")).unwrap();
+            },
+            |m| {
+                add_folder(m, &m.join("from/trip")).unwrap();
+            },
+            |m| assert!(!own_dir(m).join("trip").exists() || own(m, "trip").is_some()),
+        );
     }
 }

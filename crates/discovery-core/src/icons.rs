@@ -369,6 +369,8 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
             return Err("no icon set was found there (an icon set has an index.theme file)".into());
         }
         let mut names = Vec::new();
+        // On the drive before a set of the same name goes.
+        util::settle_on(&stage);
         for s in sets {
             let id = if s == unpacked {
                 // index.theme at the archive's root: no folder to name the
