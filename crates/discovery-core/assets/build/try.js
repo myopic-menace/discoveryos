@@ -32,7 +32,7 @@
         const first = l.filter(e => words(e).toLowerCase().startsWith(w)); if (first.length > (n || 0)) l = first;
       }
       l = l.filter(e => !l.some(o => o !== e && e.contains(o)));
-      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && words(e) !== words(l[0]) && has(words(e).toLowerCase(), w)) : [];
+      const more = n === undefined && l.length ? all.filter(e => e !== l[0] && !e.closest('#nav') && !e.contains(l[0]) && !l[0].contains(e) && words(e) !== words(l[0]) && !all.some(x => x !== e && e.contains(x) && words(x) === words(l[0])) && has(words(e).toLowerCase(), w)) : [];
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       // "Delete this recipe", where the one button for it says only "Delete".
       if (!l.length) { const s = all.filter(e => words(e) && w.startsWith(words(e).toLowerCase() + ' ') && !e.closest('#nav')); if (s.length === 1) l = s; }
@@ -74,8 +74,13 @@
   const sign = w => [...top().querySelectorAll('button[aria-label]')].find(e => shown(e) && e.getAttribute('aria-label').trim().toLowerCase() === w);
   // What a test itself put in is drawn before it looks; what a press changed is the app's own work.
   let pressed = 0; const fresh = () => { const k = window.KEPT; if (k && k.saves > pressed && k.drawn < k.saves && top() === D.body && D.getElementById('screen') && !D.querySelector('#screen :is(input:not([type=checkbox]),select,textarea)')) redraw(); };
+  // Not there, but behind a line that opens: the test is over anyway, so the first line is pressed to see, and the model is told the way.
+  const behindLine = async (what, no) => {
+    const line = top().querySelector('#screen .item.tap'), name = line && words(line.querySelector('.words > div') || line).split('\n')[0].slice(0, 40); if (!line || typeof what !== 'string') return no;
+    try { line.click(); await wait(80); find(what); no.message += ' It comes up when the line ' + quote(name) + ' is pressed: the test presses that first.'; } catch { /* not there either */ } return no;
+  };
   const T = {
-    async tap(what, n) { fresh(); const e = await soon(() => find(what, n)); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); pressed = window.KEPT?.saves || 0; },
+    async tap(what, n) { fresh(); let e; try { e = await soon(() => find(what, n)); } catch (x) { throw n === undefined ? await behindLine(what, x) : x; } if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); pressed = window.KEPT?.saves || 0; },
     async fill(what, value) { const e = await soon(() => field(what)); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { const w = String(text).toLowerCase(), t = D.body.innerText.toLowerCase(), one = s => s.replace(/\s+/g, ' ').trim(); return t.includes(w) || one(t).includes(one(w)) || picked(String(text)).length > 0 || !!sign(w) || filled().some(v => v.toLowerCase().includes(w)); },
     async see(text) { fresh(); for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says()) + folded()); },
