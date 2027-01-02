@@ -70,8 +70,8 @@ pub struct FileEntry {
     pub mtime: i64,
     /// To the nanosecond, for a file put in another's place with the same
     /// length and time. Not the drive's or the file's number: those are others
-    /// each time a USB drive is plugged in. Older indexes lack this, and go by
-    /// length and time once more, or every file would be read again.
+    /// each time a USB drive is plugged in. Older indexes lack this, so they
+    /// need one verified reread before their passages can be reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<FileIdentity>,
     /// Its passages: chunks[first .. first + count].
@@ -560,7 +560,7 @@ impl FileEntry {
 
     fn matches_metadata(&self, m: &fs::Metadata) -> bool {
         m.is_file() && self.len == m.len() && self.mtime == mtime_of(m)
-            && self.identity.as_ref().is_none_or(|i| *i == FileIdentity::from_metadata(m))
+            && self.identity.as_ref().is_some_and(|i| *i == FileIdentity::from_metadata(m))
     }
 }
 
@@ -641,7 +641,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             let (a, b) = (f.first as usize, (f.first + f.count) as usize);
             new.meta.chunks.extend_from_slice(&old.meta.chunks[a..b]);
             new.vectors.extend_from_slice(&old.vectors[a * DIMS..b * DIMS]);
-            new.meta.files.push(FileEntry { first, identity: Some(FileIdentity::from_metadata(&m)), ..(*f).clone() });
+            new.meta.files.push(FileEntry { first, ..(*f).clone() });
             continue;
         }
         if new.meta.chunks.len() >= MAX_CHUNKS {
@@ -1064,11 +1064,11 @@ mod tests {
         fs::write(&p, "Rent is $3000.").unwrap();
         fs::File::options().write(true).open(&p).unwrap().set_times(fixed).unwrap();
         assert!(!current.matches_metadata(&fs::metadata(&p).unwrap()), "an in-place change is stale too");
-        // Entries of an older index go by length and time as before.
+        // An older index loads, but must be refreshed before reusing its words.
         let mut legacy = serde_json::to_value(&current).unwrap();
         legacy.as_object_mut().unwrap().remove("identity");
         let legacy: FileEntry = serde_json::from_value(legacy).unwrap();
-        assert!(legacy.matches_metadata(&changed));
+        assert!(!legacy.matches_metadata(&changed));
         fs::write(&p, "Rent is $3000 now.").unwrap();
         assert!(!legacy.matches_metadata(&fs::metadata(&p).unwrap()));
         let _ = fs::remove_dir_all(home);
@@ -1256,6 +1256,64 @@ mod tests {
     }
 
     #[test]
+    fn legacy_index_cannot_certify_replaced_file_from_size_and_time() {
+        let home = std::env::temp_dir().join(localai::new_id("legacy-index"));
+        let docs = home.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let file = docs.join("lease.txt");
+        fs::write(&file, "Rent is due on the first.").unwrap();
+        let old = fs::metadata(&file).unwrap();
+        let mut s = store();
+        s.meta.files.truncate(1);
+        s.meta.chunks.truncate(1);
+        s.vectors.truncate(DIMS);
+        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), len: old.len(), mtime: mtime_of(&old), count: 1, ..Default::default() };
+        let replacement = docs.join("replacement.tmp");
+        fs::write(&replacement, "Rent is due on the fifth.").unwrap();
+        fs::File::options().write(true).open(&replacement).unwrap().set_times(fs::FileTimes::new().set_modified(old.modified().unwrap())).unwrap();
+        fs::rename(&replacement, &file).unwrap();
+        let changed = fs::metadata(&file).unwrap();
+        assert_eq!((changed.len(), mtime_of(&changed)), (old.len(), mtime_of(&old)));
+        // No identity was saved by older builds. A query must not display
+        // that old text, and an updater must not bless it without reading.
+        let hits = rank_current(&home, &s, "when is rent due?", &unit(&[1.0, 0.2]), 6, &AtomicBool::new(false)).unwrap();
+        assert_eq!(hits[0].text.trim(), "Rent is due on the fifth.");
+        assert!(!s.meta.files[0].matches_metadata(&changed));
+        s.meta.files[0].identity = Some(FileIdentity::from_metadata(&changed));
+        s.meta.chunks[0].text = "Rent is due on the fifth.".into();
+        assert!(s.meta.files[0].matches_metadata(&changed));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "requires a local Ollama embedding engine or synthetic stand-in"]
+    fn legacy_index_actual_update_reads_before_assigning_identity() {
+        let home = std::env::temp_dir().join(localai::new_id("legacy-update"));
+        let docs = home.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let file = docs.join("lease.txt");
+        fs::write(&file, "The monthly rent is due on the fifth day.").unwrap();
+        let m = fs::metadata(&file).unwrap();
+        let mut s = store();
+        s.meta.files.truncate(1);
+        s.meta.chunks.truncate(1);
+        s.vectors.truncate(DIMS);
+        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), len: m.len(), mtime: mtime_of(&m), count: 1, ..Default::default() };
+        s.meta.chunks[0].text = "The monthly rent is due on the first day.".into();
+        s.save(&home).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 1);
+        let refreshed = Store::load(&home).unwrap();
+        assert!(refreshed.meta.files[0].matches_metadata(&m));
+        assert!(refreshed.meta.chunks.iter().any(|c| c.text.contains("fifth")));
+        assert!(!refreshed.meta.chunks.iter().any(|c| c.text.contains("first")));
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn changed_shared_file_is_not_quoted_from_the_old_index() {
         let home = std::env::temp_dir().join(format!("localai-index-current-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
@@ -1269,7 +1327,7 @@ mod tests {
         s.meta.files.truncate(1);
         s.meta.chunks.truncate(1);
         s.vectors.truncate(DIMS);
-        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), len: m.len(), mtime: mtime_of(&m), count: 1, ..Default::default() };
+        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), count: 1, ..FileEntry::from_metadata(&m) };
         let q = unit(&[1.0, 0.2]);
         let asked = "When is rent due?";
         let hits = rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap();
@@ -1282,6 +1340,7 @@ mod tests {
         let m = fs::metadata(&file).unwrap();
         s.meta.files[0].len = m.len();
         s.meta.files[0].mtime = mtime_of(&m);
+        s.meta.files[0].identity = Some(FileIdentity::from_metadata(&m));
         s.meta.chunks[0].text = fs::read_to_string(&file).unwrap();
         assert!(rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap()[0].text.contains("fifteenth"));
         // Unsharing the folder still keeps even its former passages out.
