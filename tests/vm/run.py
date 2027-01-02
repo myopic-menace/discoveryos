@@ -1870,6 +1870,12 @@ def s_second(r):
     # In a terminal of their own, an administrator's password opens what needs one.
     got, said = desk(r, f"(sleep 6; echo {shlex.quote(PW)}; sleep 25) | timeout 60 script -qec 'discovery space' /dev/null", 90)
     print(said[-1500:])
+    if got:
+        print(r.m.run("stat -c '%a %U %n' /etc/shadow /etc/passwd; systemctl cat polkit-agent-helper@.service; cat /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1 /etc/pam.d/system-auth; faillock; "
+                      "journalctl -b --no-pager -o short | grep -iE 'polkit|pam_|faillock|unix_chkpwd|audit' | tail -60")[1])
+        who, r.person = r.person, ("test", 1000)
+        print(r.m.run(f"(sleep 6; echo {shlex.quote(PW)}; sleep 25) | runuser -u test -- timeout 60 script -qec 'pkexec id' /dev/null; journalctl -b --no-pager -o short -n 30", 90)[1])
+        r.person = who
     r.expect(got == 0 and "administrator of this computer" in said and "FAILED" not in said, "an administrator's password lets a second person see what takes up space")
     print(r.m.run("journalctl -b --no-pager -o cat -p warning _UID=$(id -u megan) | sort | uniq -c | sort -rn | head -60")[1])
     dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
