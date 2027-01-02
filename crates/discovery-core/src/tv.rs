@@ -469,7 +469,17 @@ pub fn on(user: Option<&str>, mut said: impl FnMut(&str)) -> Result<State> {
         // here: it had no start page and would never have switched itself off.
         stay_awake();
     }
-    Ok(state())
+    // Right after it starts, NetworkManager now and then tells everything but
+    // the password, which was then shown as an empty line.
+    let mut s = state();
+    for _ in 0..6 {
+        if s.hotspot.as_ref().is_none_or(|h| !h.password.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        s = state();
+    }
+    Ok(s)
 }
 
 /// Join the Wi-Fi from before again. NetworkManager mostly does by itself.
