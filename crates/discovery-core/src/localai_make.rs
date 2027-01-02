@@ -1254,7 +1254,16 @@ fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
     let mut under = rows.len();
     for (i, r) in rows.iter().enumerate().skip(1).filter(|(_, r)| r.iter().any(|c| !c.trim().is_empty())) {
         let name = r.iter().map(|c| bare(c)).find(|c| !c.is_empty())?;
-        if ["subtotal", "sub total", "sub-total", "total", "tax", "sales tax", "vat", "grand total", "net", "amount due"].iter().any(|w| name.starts_with(w)) {
+        let summary = ["subtotal", "sub total", "sub-total", "total", "tax", "sales tax", "vat", "grand total", "net", "amount due"];
+        // A named, priced line ("Total station rental", "Tax preparation")
+        // is still a line item. Don't mistake its name for a subtotal and
+        // send a correct invoice back to the model with a false correction.
+        let priced = pieces.zip(price).is_some_and(|(q, p)| {
+            r.get(q).and_then(|c| amount_in(c)).is_some() && r.get(p).and_then(|c| amount_in(c)).is_some()
+        });
+        if summary.iter().any(|w| name.starts_with(w))
+            && (!priced || summary.contains(&name.as_str()) || ["total due", "net total"].contains(&name.as_str()))
+        {
             under = i;
             break;
         }
@@ -3185,6 +3194,25 @@ mod tests {
         assert!(replace_one(t, " \n ", "y").is_err());
         assert_eq!(next_version("a-v9.html"), "a-v10.html");
         assert_eq!(next_version("tv.html"), "tv-v2.html");
+    }
+
+    #[test]
+    fn a_priced_line_with_a_summary_word_is_not_a_summary() {
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs.push(localai::Msg { user: true, text: "Save this exact invoice as a Markdown file.".into(), ..Default::default() });
+        let bill = "# Invoice\n\n| Description | Quantity | Rate | Amount |\n|---|---|---|---|\n| Delivery | 1 | $20 | $20 |\n| Total station rental | 2 | $75 | $150 |\n| Net installation | 3 | $15 | $45 |\n| Tax preparation | 2 | $50 | $100 |\n| Subtotal | | | $315 |\n| Sales Tax (8%) | | | $25.20 |\n| Total Due | | | $340.20 |\n";
+        with("bill-summary-words", &chat, |ctx| {
+            let made = save(ctx, "invoice.md", bill).unwrap();
+            assert!(made.problems.is_empty(), "a correct bill must not be sent back for changes: {:?}", made.problems);
+            assert_eq!(fs::read_to_string(&made.path).unwrap(), bill);
+            // A plainly named summary still isn't an item, even if it has
+            // values in the quantity and rate columns.
+            let summary = bill.replace("| Total Due | | |", "| Total Due | 8 | $0 |");
+            assert!(wrong_bill_in(&summary).is_none(), "{:?}", wrong_bill_in(&summary));
+            let wrong = bill.replace("| 2 | $75 | $150 |", "| 2 | $75 | $140 |");
+            let made = save(ctx, "incorrect.md", &wrong).unwrap();
+            assert!(made.problems.iter().any(|p| p.contains("2 x 75 = 150.00, not 140.00")), "{:?}", made.problems);
+        });
     }
 
     #[test]
