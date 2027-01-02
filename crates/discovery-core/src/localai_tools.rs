@@ -1035,6 +1035,10 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         let (what, params) = crate::localai_events::describe();
         add(crate::localai_events::TOOL, "save", what, params);
     }
+    if crate::localai_swap::offered(ctx) {
+        let (what, params) = crate::localai_swap::describe();
+        add(crate::localai_swap::TOOL, "act", what, params);
+    }
     if crate::localai_handy::offered(ctx) {
         let (what, params) = crate::localai_handy::describe();
         add(crate::localai_handy::TOOL, "save", what, params);
@@ -1224,6 +1228,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
+        crate::localai_swap::TOOL => crate::localai_swap::tool(ctx, args),
         "tidy_movies" => match tidy_movies(ctx, &a("folder")) {
             Ok(o) => o,
             Err(e) => err(&e, "Couldn't tidy the movies"),
@@ -2106,10 +2111,21 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     if let Err((why, unread)) = checked {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
+        // The others it would write over as well: told one by one, a small
+        // model gave up at the second.
+        let (mut more, mut size) = (String::new(), 0);
+        for s in p.steps.iter().filter(|s| s.action == "write_file") {
+            let o = crate::ai::meant(ctx.home, &s.path);
+            let Some(t) = text_of(&o).filter(|t| o != f && o.is_file() && !seen(&o) && size + t.len() <= 8_000) else { continue };
+            size += t.len();
+            first(format!("read_file {}", o.display()));
+            ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
+            more += &format!("And this is in {} now:\n{t}\n", name(&o));
+        }
         return Err(match text_of(&f).filter(|t| t.len() <= 8_000) {
             Some(t) => {
                 ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
-                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{whole}")
+                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{more}{whole}")
             }
             None => format!("{why} Nothing was laid out yet. Read it with read_file first, then call propose_plan again with the whole new contents."),
         });
@@ -2461,7 +2477,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
-        "write_file" | "propose_plan" | "tidy_movies" | crate::localai_undo::TOOL => "act",
+        "write_file" | "propose_plan" | "tidy_movies" | crate::localai_swap::TOOL | crate::localai_undo::TOOL => "act",
         "use_skill" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => "skills",
         "find_notes" | "read_note" => "notes",
         "use_computer" | crate::localai_direct::TOOL => "computer",

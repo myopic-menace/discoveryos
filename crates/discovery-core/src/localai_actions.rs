@@ -44,7 +44,7 @@ pub const ACTIONS: [&str; 9] = ["write_file", "make_folder", "move", "send_email
 /// Can a spoken "go ahead" carry this out? Not what can't be taken back: a
 /// word from the television would be enough.
 pub fn by_word(p: &Plan) -> bool {
-    p.steps.iter().all(|s| matches!(s.action.as_str(), "write_file" | "make_folder" | "move" | "add_todo" | "save_skill" | "add_to_note" | "add_to_daily_note"))
+    p.steps.iter().all(|s| matches!(s.action.as_str(), "write_file" | "make_folder" | "move" | "add_todo" | "save_skill" | "add_to_note" | "add_to_daily_note" | crate::localai_swap::STEP))
 }
 
 /// Use a tool the person added. Not in ACTIONS: a model can't put it in a
@@ -107,6 +107,7 @@ fn plain_words(s: &Step) -> String {
             format!("Name \u{201c}{}\u{201d} what is now \u{201c}{}\u{201d}", name(&s.to), name(&s.path))
         },
         crate::localai_fix::STEP => crate::localai_fix::words(s),
+        crate::localai_swap::STEP => format!("Change \u{201c}{}\u{201d} to \u{201c}{}\u{201d} in {}", first_words(&s.subject), first_words(&s.text), short(&s.path)),
         crate::localai_direct::STEP => s.text.clone(),
         USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
@@ -662,6 +663,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
                 Ok(())
             })(),
             crate::localai_direct::STEP => crate::localai_direct::do_step(home, s).map(|c| new.extend(c)),
+            crate::localai_swap::STEP => crate::localai_swap::carry_out(&g, home, s).map(|(p, kept)| new.push(undo::wrote(&p, &kept))),
             crate::localai_fix::STEP => crate::localai_fix::repair(home, s).map(|said| outputs.push(said)),
             USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
                 Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
