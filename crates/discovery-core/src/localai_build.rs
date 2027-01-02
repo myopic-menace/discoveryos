@@ -1160,6 +1160,67 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// Words of the example that stand in the app now: a small model took a
+/// packing list's settings from it, "Glasses of water a day" and all. None
+/// when the example is about the same thing as the app, as far as can be told.
+fn from_example(example: &str, f: &Files, asks: &[String]) -> Vec<String> {
+    let of = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 3).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let asked = of(&asks.join(" "));
+    let app: String = f.iter().filter(|(n, _)| n.ends_with(".js")).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    for topic in example.split("\n## ").skip(1) {
+        // The labels in it: two words or more, as a person reads them.
+        let mut said: Vec<&str> = topic.lines().flat_map(|l| l.split('\'').skip(1).step_by(2)).filter(|q| (8..60).contains(&q.len()) && q.contains(' ') && q.starts_with(char::is_uppercase) && !q.contains(['<', '{', '='])).collect();
+        said.sort_unstable();
+        said.dedup();
+        if said.iter().any(|q| of(q).iter().any(|w| asked.contains(w))) {
+            continue;
+        }
+        let there: Vec<&&str> = said.iter().filter(|q| app.contains(&format!("'{q}'"))).collect();
+        if there.len() > 1 {
+            out.extend(there.iter().map(|q| q.to_string()));
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+/// Did the person say how it should look? Then the app's own style may
+/// change the ready parts too.
+fn wants_a_look(asks: &[String]) -> bool {
+    let t = asks.join(" ").to_lowercase();
+    ["color", "colour", "background", "font", "theme", "dark", "bright", "style", "looks like", "look like", "bigger", "larger", "rounder", "pastel"].iter().any(|w| t.contains(w))
+}
+
+/// An app's own style without its rules for the ready parts: a small model
+/// writes pages of them by habit (body, button, input, .list), and the quiet
+/// look of every screen is gone. What it styles by names of its own stays.
+fn without_kit_rules(css: &str) -> String {
+    const OURS: [&str; 38] = [".wrong", ".soft", ".round", ".grid", ".progress", ".empty", ".fold", ".words", "*", ":root", "html", "body", "button", "input", "select", "textarea", "h1", "h2", "h3", "p", "a", "label", "form", "dialog", "nav", "main", "ul", "li", ".btn", ".card", ".list", ".item", ".chip", ".chips", ".buttons", ".stat", ".stats", ".field"];
+    let ours = |sel: &str| {
+        let s = sel.trim();
+        // `.seat button` is about its own part, `button.main` about ours.
+        let first = s.split([' ', '>', '+', '~']).next().unwrap_or("");
+        let base: String = first.char_indices().take_while(|(i, c)| *i == 0 || !matches!(c, '.' | ':' | '[' | '#')).map(|x| x.1).collect();
+        ["#app", "#nav", "#main", "#head", "#screen"].contains(&base.as_str()) || OURS.contains(&base.as_str()) && (base != ":root" || first == ":root")
+    };
+    let (mut out, mut rest) = (String::new(), css);
+    while let Some(open) = rest.find('{') {
+        let mut deep = 0;
+        let Some(end) = rest[open..].char_indices().find_map(|(i, c)| {
+            deep += i32::from(c == '{') - i32::from(c == '}');
+            (deep == 0).then_some(open + i + 1)
+        }) else { break };
+        let head = rest[..open].rsplit("*/").next().unwrap_or("").trim();
+        if head.starts_with('@') || !head.split(',').all(ours) {
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    if out.trim().is_empty() { "/* The ready parts have their look already. */\n".into() } else { out.trim_start().to_string() }
+}
+
 /// Is this a few lines of the script that is there, and not all of it anew?
 fn only_a_part(was: &str, body: &str) -> bool {
     if body.len() * 5 > was.len() * 3 {
@@ -1399,6 +1460,20 @@ fn turns(thought: &str) -> usize {
     thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
 }
 
+/// Letters an answer may have that only puts something right: all that it was
+/// shown and half a file more. Without it a small model weighed two slips of
+/// a page for 40 minutes, writing the same file again and again.
+fn most_written(msgs: &[Value]) -> usize {
+    let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
+    match msgs.last() {
+        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] != "system").map(of).sum::<usize>() + 6_000,
+        _ => usize::MAX,
+    }
+}
+
+/// How the question after a mistake goes on.
+const PUT_RIGHT: &str = "Find the cause of each and put it right.";
+
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
 fn all_talk(t: &str) -> bool {
@@ -1448,6 +1523,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         body["format"] = f.clone();
     }
     let (mut out, mut err, mut cut) = (String::new(), None::<String>, false);
+    let longest = most_written(msgs);
     let mut looked = 0usize;
     let halt = AtomicBool::new(false);
     localai::stream_lines_until(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &halt, &mut |l| {
@@ -1461,7 +1537,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
+            if localai::repeating(&out) || out.len() > longest || longest < usize::MAX && turns(&out) >= MOST_TURNS[1] || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1753,6 +1829,10 @@ impl Work<'_> {
             let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
+                // Planned by habit, and minutes of writing for what the ready look does.
+                if kind.web() && p.files.len() > 1 && !wants_a_look(&[ask.to_string()]) {
+                    p.files.retain(|f| !f.ends_with(".css"));
+                }
             }
             let name = clean(v["name"].as_str().unwrap_or(""), 28);
             return Ok(Project {
@@ -1869,6 +1949,7 @@ impl Work<'_> {
             let mut looked = 0;
             let mut stuck = false;
             let mut first_tests: Option<String> = None;
+            let mut copied = 0;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
@@ -1879,7 +1960,14 @@ impl Work<'_> {
                 let think = attempt > 0 || stuck;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
-                let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let (mut next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let borrowed = if p.kind.web() && copied < 2 { from_example(example, &next, &p.asks) } else { Vec::new() };
+                copied += usize::from(!borrowed.is_empty());
+                if p.kind.web() && !wants_a_look(&p.asks) {
+                    for (_, t) in next.iter_mut().filter(|(n, t)| n.ends_with(".css") && now.get(*n) != Some(*t)) {
+                        *t = without_kit_rules(t);
+                    }
+                }
                 if let Some(c) = &code {
                     let asked = own::wants_to_see(&text);
                     if w == Written::default() && !asked.is_empty() && looked < 3 {
@@ -1901,6 +1989,9 @@ impl Work<'_> {
                 }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
+                if !borrowed.is_empty() {
+                    told.push(format!("{} came from the example, which is another app: this one has nothing to do with them. Take out everything that is about them, and its tests.", borrowed.iter().map(|b| format!("\u{201c}{b}\u{201d}")).collect::<Vec<_>>().join(", ")));
+                }
                 if cut {
                     told.insert(0, "The answer was too long and was cut off. Write less at a time: smaller files, or EDIT blocks.".into());
                 } else if nothing && told.is_empty() {
@@ -1991,7 +2082,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);

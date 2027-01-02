@@ -83,7 +83,8 @@
     async gone(text) { fresh(); const w = String(text).toLowerCase(), left = () => { const e = picked(String(text))[0] || sign(w); if (e) return words(e) || e.tagName; const said = (D.getElementById('toast')?.innerText || '').split('\n'); return [...D.body.innerText.split('\n').filter(l => l.trim() && !said.includes(l)), ...filled()].find(l => has(l.toLowerCase(), w)); }; let l; for (let i = 0; i < 15; i++) { if (!(l = left())) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there, in ' + quote(l.trim().slice(0, 80)) + '.'); },
 // In what order things stand, as it is read.
     async before(a, b) { const at = w => says(1e6).toLowerCase().indexOf(String(w).toLowerCase()); await T.see(a); await T.see(b); for (let i = 0; i < 15; i++) { if (at(a) < at(b)) return; await wait(60); } throw new Error(quote(a) + ' should come before ' + quote(b) + '. The screen says: ' + quote(says())); },
-    check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },
+    // t.check('Gift', true): meant as ticking the box of that name.
+    check(ok, why) { if (typeof ok === 'string' && typeof why === 'boolean') return T.fill(ok, why); if (!ok) throw new Error(why || 'a check is not true'); },
     same(a, b, why) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error((why ? why + ': ' : '') + 'it is ' + String(x).slice(0, 160) + ' and should be ' + String(y).slice(0, 160)); },
     wait, find, field,
   };

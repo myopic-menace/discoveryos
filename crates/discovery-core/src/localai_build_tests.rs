@@ -466,6 +466,34 @@ fn a_few_lines_called_a_file_are_a_change() {
 }
 
 #[test]
+fn an_apps_style_leaves_the_ready_parts_alone() {
+    let css = ":root {\n  --accent: #e0d4fc;\n}\nbody { background: #111; }\nbutton.main { background: red; }\ninput:focus, select:focus { outline: 2px solid; }\n/* seats */\n.seat { width: 2rem; }\n.seat button { padding: 0; }\n.list-item { padding: 8px; }\n@media (max-width: 400px) { .seat { width: 1rem; } }\n";
+    let now = without_kit_rules(css);
+    for gone in [":root", "body", "button.main", "input"] {
+        assert!(!now.contains(gone), "{now}");
+    }
+    for stays in [".seat { width: 2rem; }", ".seat button", ".list-item", "@media"] {
+        assert!(now.contains(stays), "{now}");
+    }
+    assert!(without_kit_rules("body{margin:0}").starts_with("/*") && without_kit_rules("") .starts_with("/*"));
+    assert!(wants_a_look(&["make the background green".into()]) && !wants_a_look(&["A packing list for trips".into()]));
+}
+
+#[test]
+fn what_came_from_the_example_is_noticed() {
+    let guide = |n: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/forge/web/topics/{n}.md"))).unwrap();
+    let example = format!("\nA WORKING EXAMPLE\n\n## Settings\n{}\n## Find\n{}", guide("settings"), guide("search"));
+    let f = |t: &str| -> Files { [("a.js".to_string(), t.to_string())].into_iter().collect() };
+    let copied = f("settingsList(choice('Weights in', [], 1), stepper('Glasses of water a day', 8), toggle('Show tips', true))");
+    let asks = ["A packing list for trips, with things I always take.".to_string()];
+    assert_eq!(from_example(&example, &copied, &asks), ["Glasses of water a day", "Show tips", "Weights in"]);
+    // One alone may be chance, and an app about the same may well say the same.
+    assert!(from_example(&example, &f("toggle('Show tips', true)"), &asks).is_empty());
+    assert!(from_example(&example, &copied, &["Keep track of the water I drink".into()]).is_empty());
+    assert!(from_example(&example, &f("h('option', null, 'By title'), h('option', null, 'By writer'), 'Longest first'"), &["My books, sorted".into()]).is_empty());
+}
+
+#[test]
 fn a_value_named_like_its_function_gets_its_own_name() {
     let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
     let now = told_apart(js);
@@ -485,6 +513,14 @@ fn a_thought_that_turns_round_is_enough() {
     assert_eq!(turns(calm), 0);
     let round = "Hmm, three pieces. Wait, two. Let me reconsider. Alternatively, three. ".repeat(3);
     assert!(turns(&round) >= MOST_TURNS[0] && turns(&round) < MOST_TURNS[1]);
+}
+
+#[test]
+fn putting_something_right_has_an_end() {
+    let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
+    assert_eq!(most_written(&first), usize::MAX);
+    let fix = [first[0].clone(), first[1].clone(), msg("assistant", "y".repeat(5000)), msg("user", format!("It breaks.\n{PUT_RIGHT} First one short line"))];
+    assert!((11_000..11_200).contains(&most_written(&fix)), "{}", most_written(&fix));
 }
 
 #[test]
@@ -524,6 +560,11 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('words', async t => { await t.tap('Add'); await t.fill('Song', 'Sun'); await t.tap('Save'); await t.see('Got x2'); });\ntest('place', async t => { await t.tap('Add'); await t.fill('Song', 1); await t.tap('Save'); await t.see('Got x2'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // A line's switch written like a box of a form, and a test that ticks by name.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list([{ title: 'Hat' }], i => ({ title: i.title, value: load('on', false) ? 'Always' : 'Once', onclick: () => toast('Opened'), onswitch: { name: 'Always take', on: load('on', false), onchange: on => { save('on', on); redraw(); } } })) });\n".into());
+    f.insert("tests-01.js".into(), "test('ticked', async t => { await t.see('Once'); await t.check('Always take', true); await t.see('Always'); t.same(load('on'), true); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Several of a kind in one form: a new line comes by itself, empty ones aren't kept.
     f.insert("a-screen.js".into(), "const add = r => form('Recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', required: true, fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number', min: 0 }, { name: 'unit', label: 'Unit', options: ['g', 'ml'] }] }], r, v => { save('r', v); redraw(); });\naddScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => add()), button('Change', () => add(load('r'))), h('p', null, JSON.stringify(load('r', {}).parts || []))] });\n".into());
     f.insert("tests-01.js".into(), "test('lines', async t => { await t.tap('Add'); await t.fill('Name', 'Pancakes'); await t.tap('Save'); await t.see('Ingredients: add at least one.'); await t.fill('Ingredient 1', 'Flour'); await t.fill('Amount 1', 200); await t.fill('Ingredient 2', 'Milk'); await t.fill('Unit 2', 'ml'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Flour', amount: 200, unit: 'g' }, { what: 'Milk', amount: null, unit: 'ml' }]); await t.tap('Change'); await t.fill('Amount 2', -1); await t.tap('Save'); await t.see('Amount must be at least 0.'); await t.fill('Amount 2', 300); await t.tap('Remove line 1'); await t.fill('Amount 2', 5); await t.tap('Save'); await t.see('Ingredient is missing.'); await t.fill('Ingredient 2', 'Egg'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Milk', amount: 300, unit: 'ml' }, { what: 'Egg', amount: 5, unit: 'g' }]); });\n".into());
