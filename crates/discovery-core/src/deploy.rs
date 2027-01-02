@@ -269,16 +269,22 @@ pub fn ensure_esp(l: &Layout) -> Result<()> {
 }
 
 pub fn list_ids(l: &Layout) -> Vec<String> {
-    let mut ids: Vec<String> = fs::read_dir(l.sys_dir())
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| valid_id(n))
-                .collect()
-        })
-        .unwrap_or_default();
+    read_ids(l).unwrap_or_default()
+}
+
+/// A complete version inventory, distinct from an unreadable one.
+fn read_ids(l: &Layout) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for e in fs::read_dir(l.sys_dir())? {
+        let e = e?;
+        if let Ok(name) = e.file_name().into_string() {
+            if valid_id(&name) {
+                ids.push(name);
+            }
+        }
+    }
     ids.sort();
-    ids
+    Ok(ids)
 }
 
 // ------------------------------------------------------------------ boot entries
@@ -683,7 +689,13 @@ fn forget_gone(l: &Layout, st: &mut State, booted: &str) {
     if !l.version_root(booted).is_dir() {
         return;
     }
-    let on_drive = list_ids(l);
+    let Ok(on_drive) = read_ids(l) else {
+        util::log("clean-up: the version inventory could not be read; the recovery record was kept");
+        return;
+    };
+    if !on_drive.iter().any(|id| id == booted) {
+        return;
+    }
     let gone = |id: &str| !on_drive.iter().any(|x| x == id);
     for m in st.versions.iter().filter(|m| gone(&m.id)) {
         util::log(&format!("clean-up: {} is no longer on the drive; its entry in the record was removed", m.id));
@@ -2521,6 +2533,47 @@ mod tests {
         fs::write(&path, "image").unwrap();
         remove_entries(&l, id).unwrap();
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn unreadable_version_inventory_keeps_the_recovery_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let l = scratch_layout("unreadable-inventory");
+        let (running, older, gone) = ("20261208.100000", "20261201.100000", "20261125.100000");
+        for id in [running, older] {
+            fs::create_dir_all(l.version_root(id)).unwrap();
+        }
+        for id in [older, gone] {
+            fs::create_dir_all(l.etc_base(id)).unwrap();
+            fs::write(l.etc_base(id).join("settings"), "saved").unwrap();
+        }
+        let mut st = State {
+            versions: [running, older, gone].iter().map(|id| Meta { id: id.to_string(), created: 0, pin: "2026/12/01".into(), parent: None, origin: "".into() }).collect(),
+            proven: [(older.into(), 42)].into_iter().collect(),
+            rejected: vec![older.into()],
+            ..Default::default()
+        };
+        // Known paths can still be stat'ed, but the inventory can't be read.
+        // The filesystem-user guard makes this realistic in root CI too.
+        fs::set_permissions(l.sys_dir(), fs::Permissions::from_mode(0o111)).unwrap();
+        {
+            let _as = util::AsUser::enter(65534, 65534).unwrap();
+            assert!(l.version_root(running).is_dir());
+            assert!(fs::read_dir(l.sys_dir()).is_err());
+            forget_gone(&l, &mut st, running);
+        }
+        fs::set_permissions(l.sys_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(st.versions.len(), 3, "an unreadable list is not evidence that versions are gone");
+        assert_eq!(st.proven.get(older), Some(&42));
+        assert!(st.rejected.contains(&older.to_string()));
+        assert!(l.etc_base(older).join("settings").is_file());
+        // When the inventory is readable, really missing versions are
+        // forgotten as usual, not the system copies that still exist.
+        forget_gone(&l, &mut st, running);
+        assert_eq!(st.versions.len(), 2);
+        assert!(l.etc_base(older).join("settings").is_file());
+        assert!(!l.etc_base(gone).exists());
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
