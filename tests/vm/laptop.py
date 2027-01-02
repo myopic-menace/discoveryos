@@ -76,7 +76,7 @@ def limit(r):
         r.m.shot("battery-menu-80")
         r.expect(r.m.ok(f"cat {end}").strip() == "80", "pressing it limits charging to 80%")
         r.m.key("esc")
-    r.m.ok(f"discovery charge-limit on; echo 100 > {end}; systemctl start discovery-charge-limit")
+    r.m.ok(f"DISCOVERY_POWER_SUPPLY=/var/lib/test-supply discovery charge-limit on; echo 100 > {end}; systemctl start discovery-charge-limit")
     r.expect(r.m.ok(f"cat {end}").strip() == "80", "the limit is set again at a start, after the BIOS")
 
 
