@@ -430,7 +430,7 @@ pub fn run(home: &Path) -> std::result::Result<(), String> {
     let broke = worker.join().is_err();
     desk.unlink();
     let _ = desk.line.cmd("/_stop");
-    if broke { Err("Answering stopped unexpectedly.".into()) } else { Ok(()) }
+    if broke { Err("Answering stopped unexpectedly. Switch it off and on again in Settings \u{203a} Phone.".into()) } else { Ok(()) }
 }
 
 impl Desk {

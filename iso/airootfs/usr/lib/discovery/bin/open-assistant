@@ -84,7 +84,7 @@ if ! command -v "$cmd" >/dev/null 2>&1; then
         install_claude || wait_enter
     else
         echo "$name isn't on this computer yet. Add it in Ground Control ›"
-        echo "Change your apps › AI assistants."
+        echo "Your apps › AI assistants."
         wait_enter
     fi
 fi

@@ -254,7 +254,7 @@ pub fn unlock_for_pacman() -> Result<()> {
     }
     if let Ok(free) = util::free_bytes(Path::new("/")) {
         if free < MIN_FREE {
-            crate::bail!("less than 1 GB is free on the system drive ({}), so nothing was changed. 'sudo discovery cleanup' frees room", util::human_size(free));
+            crate::bail!("less than 1 GB is free on the system drive ({}), so nothing was changed. Ground Control \u{203a} Fix a problem \u{203a} Free up space makes room", util::human_size(free));
         }
     }
     unlock()

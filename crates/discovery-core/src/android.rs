@@ -245,7 +245,7 @@ pub fn mount(sh: &Share) -> Result<()> {
             return Ok(());
         }
         if !umount_target(&home, &t) {
-            return Err(format!("{} is in use and could not be shared again", sh.path.display()).into());
+            return Err(format!("{} is in use and could not be shared again. Close Android, then try again", sh.path.display()).into());
         }
     }
     let tgt = open_no_links(&home, &store_rel.join(SHARE_DIR).join(name_in_android(&sh.path)), Some((MEDIA_RW, MEDIA_RW)))?;
@@ -257,7 +257,7 @@ pub fn mount(sh: &Share) -> Result<()> {
     // the permissions below must never land on the person's own folder.
     for d in [&view, &held] {
         if util::is_mountpoint(d) && !umount_path(util::path_str(d)) {
-            return Err(format!("{} could not be shared: an earlier share of it is still in use", sh.path.display()).into());
+            return Err(format!("{} could not be shared: an earlier share of it is still in use. Close Android, then try again", sh.path.display()).into());
         }
     }
     for d in [Path::new(STAGE), &stage, &held, &view] {
@@ -296,7 +296,7 @@ pub fn unmount(sh: &Share) -> Result<()> {
     let rel = t.strip_prefix(&home).map(Path::to_path_buf).unwrap_or_default();
     // By the open folder, never through a link the person may have put on the way.
     if !umount_target(&home, &t) {
-        return Err(format!("{} is in use and could not be taken out of Android", sh.path.display()).into());
+        return Err(format!("{} is in use and could not be taken out of Android. Close Android, then try again", sh.path.display()).into());
     }
     // Only the empty mount point goes; anything Android left in it stays.
     if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
@@ -634,7 +634,7 @@ pub fn with_icon(text: &str, icon: &str) -> Option<String> {
 
 /// Hide every Android launcher the person hasn't chosen, and show the ones
 /// they have (5.28: nothing from Android is in the app list unless picked in
-/// Ground Control › Android). Run when the applications folder changes.
+/// Ground Control › Your apps › Android). Run when the applications folder changes.
 pub fn tidy_launchers(home: &Path, system_apps: &Path) {
     let shown = shown_list(home);
     let dir = home.join(".local/share/applications");

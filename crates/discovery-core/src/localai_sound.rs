@@ -241,7 +241,7 @@ impl Recorder {
         fs::create_dir_all(&dir).map_err(|e| format!("The recording couldn't be started ({e})."))?;
         if util::free_bytes(&dir).is_ok_and(|b| b < ROOM + (1 << 30)) {
             let _ = fs::remove_dir_all(&dir);
-            return Err("There isn't enough room on the drive for a recording. Free up a few GB first.".into());
+            return Err("There isn't enough room on the drive for a recording. Free up a few GB first, in Ground Control \u{203a} Fix a problem.".into());
         }
         let began = util::now_unix();
         fs::write(dir.join("began"), began.to_string()).map_err(|e| format!("The recording couldn't be started ({e})."))?;

@@ -428,7 +428,7 @@ pub struct Facts {
     pub id: String,
     pub name: String,
     pub icon: String,
-    /// "3.0.4 from the App Store", "firefox 144.0-1", or nothing.
+    /// "3.0.4 from the COSMIC Store", "firefox 144.0-1", or nothing.
     pub version: String,
     pub signal: i32,
     pub when: String,
@@ -499,7 +499,7 @@ fn version_of(app: &App, exe: &str) -> String {
         util::run(&["flatpak", "info", "--", &app.id])
             .ok()
             .filter(|o| o.code == 0)
-            .and_then(|o| o.out.lines().find_map(|l| l.trim().strip_prefix("Version:").map(|v| format!("{} from the App Store", v.trim()))))
+            .and_then(|o| o.out.lines().find_map(|l| l.trim().strip_prefix("Version:").map(|v| format!("{} from the COSMIC Store", v.trim()))))
     } else {
         util::run(&["pacman", "-Qqo", "--", exe])
             .ok()

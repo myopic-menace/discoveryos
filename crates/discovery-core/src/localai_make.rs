@@ -2759,7 +2759,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                     let to = unique(&target.with_extension(if ext == "ods" { "xlsx" } else { "docx" }));
                     let b = if ext == "ods" { slides::workbook(content) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
                     put(&to, &b)?;
-                    m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Change your apps), so it was saved as {} instead.", name_of(&to)));
+                    m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Your apps), so it was saved as {} instead.", name_of(&to)));
                     m.path = to;
                     keep = true;
                 }

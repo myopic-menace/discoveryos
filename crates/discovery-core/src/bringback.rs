@@ -437,7 +437,7 @@ pub fn unlock(luks_uuid: &str, password: &str, key: &Path, system: &Drives) -> R
         0 => {}
         2 => crate::bail!("That password did not open it. Try again."),
         5 => crate::bail!("The drive is open already in Files. Close it there first."),
-        _ => crate::bail!("The drive could not be opened."),
+        _ => crate::bail!("The drive could not be opened. Unplug it, plug it in again and try once more."),
     }
     if let Err(e) = keep_key(&dev, password, key) {
         util::log(&format!("bring back: the drive's key was not kept: {e}"));
@@ -454,7 +454,7 @@ pub fn unlock(luks_uuid: &str, password: &str, key: &Path, system: &Drives) -> R
     }
     backup::relock();
     let _ = fs::remove_file(key);
-    crate::bail!("That drive opened, but there is no Discovery backup on it.")
+    crate::bail!("That drive opened, but there is no DiscoveryOS backup on it. Plug in another one, or start fresh.")
 }
 
 /// The key a lock's contents are written with. It opens this one lock and

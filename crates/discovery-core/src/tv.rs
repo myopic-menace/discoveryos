@@ -376,7 +376,7 @@ fn start_jellyfin(mut said: impl FnMut(&str)) -> Result<()> {
     } else if has_app() {
         util::run_ok(&["systemd-run", "--user", "--quiet", "--collect", "--unit=discovery-tv-jellyfin", "flatpak", "run", SERVER_APP])?;
     } else {
-        bail!("Jellyfin's server isn't on this computer");
+        bail!("Jellyfin's server isn't on this computer. Add it in Ground Control \u{203a} Your apps, under Sharing and home server");
     }
     let since = Instant::now();
     while since.elapsed() < Duration::from_secs(90) {
@@ -385,7 +385,7 @@ fn start_jellyfin(mut said: impl FnMut(&str)) -> Result<()> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    bail!("Jellyfin was started but doesn't answer at port {PORT}")
+    bail!("Jellyfin was started but doesn't answer at port {PORT}. Restart the computer and try again")
 }
 
 /// Holds sleep off for as long as the hotspot is on, whoever ends it, and
@@ -454,7 +454,7 @@ pub fn on(user: Option<&str>, mut said: impl FnMut(&str)) -> Result<State> {
     if !now.on {
         said("Starting the Wi-Fi for the TV");
         if !Path::new(ZONE_FILE).exists() {
-            bail!("the firewall's rules for the hotspot are missing ({ZONE_FILE})");
+            bail!("the firewall's rules for the hotspot are missing ({ZONE_FILE}). The next DiscoveryOS upgrade brings them back");
         }
         let h = set_up(user)?;
         let before = r.on_wifi.as_ref().map(|_| ask(&["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", &r.dev]).trim().to_string()).unwrap_or_default();

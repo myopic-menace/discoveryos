@@ -758,7 +758,7 @@ fn tell(tty: bool, msg: &str) {
     }
 }
 
-const NOT_SET_UP: &str = "Dictation isn't set up. Add it in Ground Control: Change your apps, Use cases, AI assistants, Dictation.";
+const NOT_SET_UP: &str = "Dictation isn't set up. Add it in Ground Control \u{203a} Your apps, under AI assistants.";
 const NO_START: &str = "Dictation didn't start listening. Open Handy from your apps to see why: it may have no speech model, or it couldn't open the microphone (Ground Control, Settings, Microphone has a test).";
 
 const NO_MODEL: &str = "Dictation has no speech model to turn your words into text, so it didn't listen. Open Handy from your apps and pick one.";

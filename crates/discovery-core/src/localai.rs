@@ -888,7 +888,7 @@ pub fn remember(home: &Path, text: &str) -> Result<()> {
         // Every chat begins by reading them all, so they can't go on for ever.
         // None is dropped unasked (5.159).
         if m.len() >= NOTES_MOST {
-            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
+            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory and taste.")));
         }
         m.push(Note { text: t, when: util::now_unix() });
         Ok(())
@@ -3050,6 +3050,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         if let Some(s) = crate::localai_manual::beside(&c.msgs[i].text).filter(|_| !req.model.online) {
             t.push_str(&format!("\n\n{s}"));
         }
+        if let Some(s) = crate::localai_help::beside(&c.msgs[i].text).filter(|_| c.msgs[i].attachments.is_empty()) {
+            t.push_str(&format!("\n\n{s}"));
+        }
         t.push_str(&said_before(&c.msgs[..from.min(i)], &c.msgs[i].text, (room / 3).clamp(1_200, 4_000)));
     }
     let mut left = (room / 3).clamp(1_500, 8_000);
@@ -3256,7 +3259,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                     t.push_str(&format!("\n{s}"));
                 }
             }
-            Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
+            Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
         }
     }
@@ -3510,6 +3513,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
         emit(Event::Tool(crate::localai_playbook::note(&k)));
+    }
+    if !req.carry_on && !req.chat.exact && req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| !m.not_theirs && m.attachments.is_empty() && crate::localai_help::beside(&m.text).is_some()) {
+        emit(Event::Tool(crate::localai_help::note()));
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };

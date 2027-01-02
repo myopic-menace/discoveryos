@@ -278,8 +278,8 @@ pub fn connect(home: &Path, id: &str, name: &str, url: &str, k: &str) -> std::re
 /// The models a connected service offers now (for changing the picks).
 pub fn offered(home: &Path, id: &str) -> std::result::Result<Vec<String>, String> {
     let o = load(home);
-    let s = o.services.iter().find(|s| s.id == id).ok_or("That service isn't connected.")?;
-    let k = key(home, id).ok_or("Its key is missing: connect it again.")?;
+    let s = o.services.iter().find(|s| s.id == id).ok_or("That service isn't connected. Add it in Settings \u{203a} Models \u{203a} Online models.")?;
+    let k = key(home, id).ok_or("Its key is missing. Add it again in Settings \u{203a} Models \u{203a} Online models.")?;
     let (code, body) = get(&format!("{}/models", s.url), &k, 20)?;
     if code != 200 {
         return Err(error_words(&s.name, code, &body));
