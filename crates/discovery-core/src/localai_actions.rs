@@ -573,6 +573,8 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
     if p != *shown {
         return vec![(if shown.summary.is_empty() { "The plan".into() } else { shown.summary.clone() }, false, "another plan took its place in the meantime, so nothing was done. Look at the new one first.".into())];
     }
+    // How far it is stands on the drive, should the computer go off (localai_cut.rs).
+    let mut at_work = crate::localai_cut::AtWork::begin(home, chat, &p);
     drop_plan(home, chat);
     let ai = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&ai, home);
@@ -582,6 +584,11 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
     // What to put back on "undo that" (localai_undo.rs).
     let (mut did, mut changes): (Vec<String>, Vec<Change>) = Default::default();
     for s in &p.steps {
+        at_work.next(&out, &did, &changes);
+        #[cfg(test)]
+        if s.path.ends_with("/CUT") {
+            std::process::abort();
+        }
         let w = words(s);
         let on_the_way = match s.action.as_str() {
             "write_file" | "make_folder" => not_there(&crate::ai::meant(home, &s.path)),
@@ -703,6 +710,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
         }
     }
     undo::note(home, chat, did, changes);
+    at_work.over();
     out
 }
 
