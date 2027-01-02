@@ -1,4 +1,4 @@
-# DiscoveryOS (5.186): a laptop with built-in graphics and a graphics card.
+# DiscoveryOS (5.187): a laptop with built-in graphics and a graphics card.
 # COSMIC puts Steam, and what is started with "Run on the graphics card", on
 # the card, but only when switcheroo-control runs, which nothing started.
 # A computer whose screen is already on its graphics card must not have it:

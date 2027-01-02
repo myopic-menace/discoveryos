@@ -136,7 +136,7 @@ rm "$G/ov/global"
 check "a per-browser reset is respected without affecting other browsers" '! grep -q org.mozilla.firefox "$G/flatpak.log" && grep -q app.zen_browser.zen "$G/flatpak.log"'
 rm "$G/ov/org.mozilla.firefox"
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
-# Build 5.186: a laptop's graphics card is for games; a desktop that already draws on its card stays as it is.
+# Build 5.187: a laptop's graphics card is for games; a desktop that already draws on its card stays as it is.
 S="$T/second"; mkdir -p "$S/sys" "$S/pci/0000:00:02.0" "$S/pci/0000:03:00.0" "$S/drivers/i915" "$S/drivers/amdgpu" "$S/drivers/nvidia"
 printf '#!/bin/sh\n[ "$1" = /dev/dri/card1 ]\n' > "$S/check-amdgpu"; chmod 755 "$S/check-amdgpu"
 started_on() { # card, its place, its driver

@@ -1,4 +1,4 @@
-//! What games need from the rest of the computer (5.186).
+//! What games need from the rest of the computer (5.187).
 //!
 //! - COSMIC counts the keyboard and the mouse as somebody being there, and a
 //!   controller as nobody: after a quarter of an hour of playing with one the
@@ -68,7 +68,7 @@ pub fn make_room() {
         looks += 1;
         let game = running();
         // Asking the engine is the dearer look: only with a game, or now and then.
-        if !game && looks % 6 != 0 {
+        if !game && !looks.is_multiple_of(6) {
             continue;
         }
         let here = jam::all_in_memory(base);

@@ -196,7 +196,7 @@ fn ensure_group(group: &str, user: &str) -> Result<()> {
 }
 
 /// Game Mode asks the processor for full speed and puts the game first. Arch's
-/// lets only members of its group do that, and before 5.186 nobody was put
+/// lets only members of its group do that, and before 5.187 nobody was put
 /// into it: Game Mode said it was on and changed next to nothing. For
 /// computers that were set up before; new ones have it from the catalog.
 fn game_mode_rights(l: &Layout) -> Result<()> {
@@ -1924,7 +1924,7 @@ fn work_through(l: &Layout) -> Result<Status> {
     let _ = ollama_context(true);
     // And, from 5.125, the quicker graphics-card setting.
     let _ = ollama_speed(true);
-    // And, from 5.186, the rights Game Mode does its work with.
+    // And, from 5.187, the rights Game Mode does its work with.
     let _ = game_mode_rights(l);
     let catalog = crate::catalog::Catalog::load();
     let build = crate::release::Release::load().version;

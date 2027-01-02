@@ -1,5 +1,5 @@
 #!/bin/sh
-# DiscoveryOS (build 5.186): is the graphics chip this computer started on a
+# DiscoveryOS (build 5.187): is the graphics chip this computer started on a
 # built-in one? Then a graphics card beside it is worth handing games to
 # (exit 0). On a graphics card already, or not known: exit 1. The questions
 # are the ones switcheroo-control asks (its 30-discrete-gpu.rules).

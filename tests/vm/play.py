@@ -94,11 +94,16 @@ def s_play(r):
     # ---- what games are given
     r.expect(desk(r, "test -r /dev/ntsync && test -w /dev/ntsync")[0] == 0, "Windows games find the kernel's ntsync")
     r.expect(r.m.run("systemctl is-active switcheroo-control")[0] != 0, "nothing chooses between graphics cards where there is one")
-    say(r, "added", "discovery apps --add games/steam games/tune 2>&1 | tail -15", person=False, wait=1500)
+    say(r, "added", "discovery apps --add games/steam games/tune 2>&1 | tail -15", person=False)
+    until(r, "pacman -Q steam gamemode && ! systemctl is-active discovery-setup | grep -q activating", 1200, person=False)
     say(r, "parts", "pacman -Q | grep -E '^(lib32-(vulkan|mesa|gamemode|nvidia)|steam|gamemode|mesa|vulkan)'; grep -h PrefersNonDefault /usr/share/applications/steam.desktop; systemctl is-active discovery-setup", person=False)
     r.expect(r.m.run("pacman -Q steam lib32-vulkan-radeon lib32-vulkan-intel lib32-vulkan-nouveau gamemode lib32-gamemode")[0] == 0, "Steam, Game Mode and the 32-bit drivers are in")
     r.expect("gamemode" in r.m.run("id -nG test")[1].split(), "Game Mode's rights come with it")
-    # A computer that was set up before 5.186.
+    # NVIDIA's driver, as the installer adds it, and what it brings for sleep.
+    r.m.run("pacman -S --needed --noconfirm nvidia-open nvidia-utils lib32-nvidia-utils", wait=900)
+    say(r, "NVIDIA's driver", "pacman -Q | grep nvidia; find /usr/lib/systemd /etc/systemd -name '*nvidia*'; grep -rs . /usr/lib/modprobe.d/nvidia*; cat /usr/lib/udev/rules.d/*nvidia*; grep -rs nvidia /etc/mkinitcpio.conf.d", person=False)
+    r.m.run("pacman -Rns --noconfirm nvidia-open nvidia-utils lib32-nvidia-utils", wait=300)
+    # A computer that was set up before 5.187.
     r.m.run("gpasswd -d test gamemode; discovery apps --run", wait=600)
     r.expect("gamemode" in r.m.run("id -nG test")[1].split(), "and reach a computer that was set up before")
     r.restart()

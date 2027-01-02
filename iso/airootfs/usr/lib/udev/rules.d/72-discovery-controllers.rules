@@ -1,4 +1,4 @@
-# DiscoveryOS (5.186): COSMIC doesn't count a game controller as somebody
+# DiscoveryOS (5.187): COSMIC doesn't count a game controller as somebody
 # being there, so the screen went dark and locked in the middle of a game.
 # While one is connected, 'discovery controllers' asks for the screen to stay
 # on whenever it is used. Nothing runs on a computer without one.
