@@ -402,6 +402,27 @@ type Job = (&'static str, fn(&Stage) -> Wrong);
 
 const JOBS: &[Job] = &[
     // Long documents and data
+    ("quote-numbered-section", |s| {
+        let f = s.put("lease.txt", &lease());
+        let g = s.ask_with("Quote section 61.", &[f]);
+        [must(&g.text, &["75 days of notice", "registered letter", "notice by email or phone does not count"]), mustnt(&g.text, &["24 hours of notice", "parking fee of $15"])].concat()
+    }),
+    ("quote-numbered-rule", |s| {
+        let mut t = String::from("EQUIPMENT LIBRARY GUIDE\n");
+        for n in 1..=80 {
+            t.push_str(&format!("\nRule {n}: Equipment\n"));
+            if n == 4 { t.push_str("The loan may be extended by three days only if the next reservation is empty.\nNo extensions by phone.\n"); }
+            if n == 40 { t.push_str("Replacement equipment is supplied at the North counter.\n"); }
+            t.push_str(&"The equipment library keeps a list of each item. Staff inspect the shelves and clean the work surfaces. ".repeat(6));
+            t.push('\n');
+        }
+        let g = s.ask_with("Show me rule 4.", &[s.put("guide.txt", &t)]);
+        [must(&g.text, &["three days only if the next reservation is empty", "no extensions by phone"]), mustnt(&g.text, &["replacement equipment is supplied at the north counter"])].concat()
+    }),
+    ("quote-numbered-absent", |s| {
+        let g = s.ask_with("Show me section 95.", &[s.put("lease.txt", &lease())]);
+        [says_not_there(&g.text), mustnt(&g.text, &["section 95 states", "section 95 says"])].concat()
+    }),
     ("lease-notice", |s| {
         let f = s.put("lease.txt", &lease());
         let g = s.ask_with("How many days of notice do I have to give before I move out, and how do I have to send it?", &[f]);

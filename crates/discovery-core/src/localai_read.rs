@@ -178,6 +178,91 @@ fn place(t: &str, byte: usize) -> usize {
     t[..byte].chars().count()
 }
 
+/// A request for an actual numbered passage, not a summary or interpretation.
+pub(crate) fn wanted_section(ask: &str) -> Option<(&'static str, u32)> {
+    let q = ask.trim().trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = q.strip_prefix("please ").unwrap_or(&q);
+    let q = ["quote ", "show me ", "show ", "read me "].iter().find_map(|p| q.strip_prefix(p))?;
+    let (kind, rest) = ["section", "rule", "article", "chapter"].iter().find_map(|k| Some((*k, q.strip_prefix(k)?.strip_prefix(' ')?)))?;
+    let (number, suffix) = rest.split_once(' ').unwrap_or((rest, ""));
+    if !["", "in this document", "from this document", "in the attached document", "from the attached document"].contains(&suffix)
+        || number.is_empty() || number.len() > 5 || !number.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((kind, number.parse().ok()?))
+}
+
+/// Recognize standalone numbered headings. Don't mistake a reference in a
+/// sentence (e.g. "Section 4 applies here") for a heading.
+fn section_heading(line: &str, kind: &str) -> Option<u32> {
+    let l = line.trim();
+    if l.len() > 200 { return None; }
+    let l = l.strip_prefix("## ").or_else(|| l.strip_prefix("# ")).unwrap_or(l);
+    let l = l.to_ascii_lowercase();
+    let rest = l.strip_prefix(kind)?.strip_prefix(' ')?;
+    let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 || n > 5 { return None; }
+    let tail = rest[n..].trim();
+    if !tail.is_empty() && !tail.starts_with([':', '.']) { return None; }
+    // "Section 4.2" is a different subsection, not section 4.
+    if tail.strip_prefix('.').is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit())) { return None; }
+    rest[..n].parse().ok()
+}
+
+pub(crate) fn section_quote(text: &str, kind: &str, number: u32, stop: &std::sync::atomic::AtomicBool) -> Option<String> {
+    use std::sync::atomic::Ordering;
+    if text.len() > 1_000_000 || text.contains('\0') || stop.load(Ordering::Relaxed) { return None; }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut headings = Vec::new();
+    for (line, words) in lines.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) { return None; }
+        if let Some(n) = section_heading(words, kind) { headings.push((line, n)); }
+    }
+    if headings.len() < 2 { return None; }
+    let matches: Vec<usize> = headings.iter().enumerate().filter_map(|(i, (_, n))| (*n == number).then_some(i)).collect();
+    let [i] = matches.as_slice() else {
+        return Some(if matches.is_empty() {
+            format!("I could not find a standalone {kind} {number} heading in the attached text. It might be formatted differently; this is a heading search, not a conclusion about its contents.")
+        } else {
+            format!("I found {} headings numbered {kind} {number}. I can't choose between them. Please say which one you mean.", matches.len())
+        });
+    };
+    let first = headings[*i].0;
+    let mut last = headings.get(*i + 1).map_or(lines.len(), |h| h.0);
+    while last > first + 1 && lines[last - 1].trim().is_empty() { last -= 1; }
+    let body = &lines[first..last];
+    if body.len() > 100 || body.iter().map(|l| l.len() + 1).sum::<usize>() > 6_000 { return None; }
+    let mut out = format!("Original text from the matching {kind} {number} heading to the next such heading or the end (lines {}–{}):\n\n", first + 1, last);
+    for line in body {
+        if stop.load(Ordering::Relaxed) { return None; }
+        // Preserve the visible source text without treating source markup as
+        // a link, heading, or instruction.
+        let escaped: String = line.chars().flat_map(|c| if matches!(c, '[' | ']' | '<' | '>' | '*' | '_' | '#' | '~') || c == char::from(96) || c == char::from(92) { vec![char::from(92), c] } else { vec![c] }).collect();
+        out.push_str(&format!("> {escaped}\n"));
+    }
+    (!stop.load(Ordering::Relaxed)).then_some(out)
+}
+
+#[test]
+fn numbered_quote_matches_headings_not_references_or_subsections() {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(wanted_section("Please quote section 4."), Some(("section", 4)));
+    assert_eq!(wanted_section("Show me rule 61 in the attached document"), Some(("rule", 61)));
+    for q in ["Quote section 4 and summarize it.", "Show section 4.2", "What does section 4 mean?", "Quote section 4. Send it.", "Show clause 4"] {
+        assert_eq!(wanted_section(q), None, "{q}");
+    }
+    let text = "Section 1\nSection 4 applies here.\nSection 4.2\nBackground.\nSection 4: Return\nWithin two working days.\nNo packing required.\n\nSection 40\nNot the same number.";
+    let got = section_quote(text, "section", 4, &stop).unwrap();
+    assert!(got.contains("lines 5–7") && got.contains("Within two working days.") && got.contains("No packing required."));
+    assert!(!got.contains("Not the same number") && !got.contains("applies here"));
+    assert!(section_quote(text, "section", 44, &stop).unwrap().contains("could not find a standalone"));
+    assert!(section_quote(&format!("{text}\nSection 4\nAnother rule"), "section", 4, &stop).unwrap().contains("2 headings"));
+    assert!(section_quote("No standalone headings.", "section", 4, &stop).is_none());
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(section_quote(text, "section", 4, &stop).is_none());
+}
+
 /// A document as it goes with a question: whole when it fits in `most` bytes,
 /// else its beginning and what goes with the question, saying so. `name`: for
 /// telling the model how to read the rest (None: it has no tools).
