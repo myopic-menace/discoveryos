@@ -198,8 +198,8 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
 }
 
 /// Begin on a long document while its question is still being typed.
-pub fn ahead(t: &str, stop: &std::sync::atomic::AtomicBool) {
-    meaning::ahead(t, &passages(t), stop);
+pub fn ahead(t: &str, seconds: u64, stop: &std::sync::atomic::AtomicBool) {
+    meaning::ahead(t, &passages(t), seconds, stop);
 }
 
 /// Will a question about this document wait for it to be read by meaning?

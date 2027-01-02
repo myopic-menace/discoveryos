@@ -116,9 +116,9 @@ fn read_on(t: &str, passages: &[(usize, usize)], time: Duration, stop: &AtomicBo
 }
 
 /// Begin on a document that was dropped in, while its question is typed.
-pub fn ahead(t: &str, passages: &[(usize, usize)], stop: &AtomicBool) {
+pub fn ahead(t: &str, passages: &[(usize, usize)], seconds: u64, stop: &AtomicBool) {
     if passages.len() <= MOST && here() {
-        read_on(t, passages, Duration::from_secs(120), stop);
+        read_on(t, passages, Duration::from_secs(seconds), stop);
     }
 }
 

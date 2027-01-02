@@ -2946,6 +2946,13 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         }
     }
     if !c.exact && !c.msgs[i].not_theirs {
+        let p = load_prefs(&req.home);
+        if !req.model.online && (p.offline || !p.tool_on("search") || c.tools_off.iter().any(|t| t == "search")) {
+            t.push_str(tools::cannot_be_known(&c.msgs[i].text));
+        }
+        if let Some(s) = crate::localai_manual::beside(&c.msgs[i].text).filter(|_| !req.model.online) {
+            t.push_str(&format!("\n\n{s}"));
+        }
         t.push_str(&said_before(&c.msgs[..from.min(i)], &c.msgs[i].text, (room / 3).clamp(1_200, 4_000)));
     }
     let mut left = (room / 3).clamp(1_500, 8_000);
@@ -3256,6 +3263,16 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
 /// place: the line that says it is from memory goes when the answer is from
 /// something that was read, and else stands on a line of its own.
 fn doubt_put_right(whole: &str, read: bool) -> Option<(String, String)> {
+    // "Sources: None required" says nothing (Qwen 3.5 4B).
+    if let Some(kept) = whole.trim_end().rsplit_once('\n').filter(|(kept, last)| {
+        let l = last.to_lowercase().replace(['*', '_', '#', '(', ')', '-'], "");
+        let none = l.trim().strip_prefix("sources:").or_else(|| l.trim().strip_prefix("source:"));
+        !kept.trim().is_empty() && none.is_some_and(|n| ["none", "n/a", "no sources", "no source", "not needed", "not required", "general knowledge", "my own knowledge", "my knowledge"].iter().any(|w| n.trim().starts_with(w)) && n.len() < 60)
+    }).map(|(kept, _)| kept.trim_end().trim_end_matches(['-', '*', '_']).trim_end()).filter(|k| !k.is_empty()) {
+        let after = doubt_put_right(kept, read);
+        let (start, new) = after.map_or((kept.len(), String::new()), |(old, new)| (kept.len() - old.len(), new));
+        return Some((whole[start..].to_string(), new));
+    }
     let end = whole.trim_end();
     let low = end.to_ascii_lowercase();
     let at = low.rfind("from memory, not checked against a source")?;
@@ -3351,8 +3368,11 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
-    if let Some((name, _)) = long_ones(req, &cache, stop).first() {
+    // Half read, a document's answer is missed as if it weren't there, and the
+    // model then looks for it far longer than these seconds.
+    for (name, t) in long_ones(req, &cache, stop).iter().take(2) {
         emit(Event::Status(format!("Reading {name}\u{2026}")));
+        crate::localai_read::ahead(t, 20, stop);
     }
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     // Kept back from its tools too, which would read the files for it.
@@ -4053,7 +4073,7 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     let long = long_ones(&req, &cache, stop);
     if !long.is_empty() {
         let stop = stop.clone();
-        std::thread::spawn(move || long.iter().for_each(|(_, t)| crate::localai_read::ahead(t, &stop)));
+        std::thread::spawn(move || long.iter().for_each(|(_, t)| crate::localai_read::ahead(t, 120, &stop)));
     }
     let have = crate::localai_ahead::ready(chat, &model.id, stop).unwrap_or_else(|| summed_up(chat));
     if stop.load(Ordering::Relaxed) {
@@ -4499,6 +4519,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     text.clear();
                     let args = match tool { "today_list" => json!({ "action": "read" }), "scheduled_jobs" => json!({ "action": "list" }), _ => json!({}) };
                     calls.push(json!({ "function": { "name": tool, "arguments": args } }));
+                } else if let Some(words) = Some(n).filter(|n| *n == NotDone::Search && !stop.load(Ordering::Relaxed)).and_then(|_| tools::search_words(&req.chat)) {
+                    // Told to look online, it told of it from memory, made up
+                    // or not: the app searches by itself (ans-web-two).
+                    emit(Event::TakeBack(text.clone()));
+                    text.clear();
+                    calls.push(json!({ "function": { "name": "web_search", "arguments": { "query": words } } }));
                 } else if !told_undone {
                     told_undone = true;
                     wanted.extend(n.group().filter(|g| !wanted.contains(g)));
@@ -4597,6 +4623,13 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if no_tools {
             return Err(TOO_MANY_ROUNDS.into());
+        }
+        for c in &mut calls {
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string();
+            let real = tools::meant(&name);
+            if real != name && !tools::everything(ctx, false).iter().any(|t| t.name == name) {
+                c["function"]["name"] = json!(real);
+            }
         }
         msgs.push(json!({ "role": "assistant", "content": text, "tool_calls": calls }));
         // Asked for the same thing three times: what it has must do.
@@ -5114,8 +5147,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if asked.is_empty() && chat.project.is_empty() && made_up_source(text, chat) {
         return Some(NotDone::Source);
     }
-    let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
-    if look && !used(&["web_search", "open_web_page", "research", "more_tools"]) {
+    if tools::asks_to_search(&q) && !used(&["web_search", "open_web_page", "research"]) {
         return Some(NotDone::Search);
     }
     // "I don't have access to your calendar", with the tools for it one call
@@ -6273,6 +6305,9 @@ mod tests {
         assert_eq!(go(&format!("It was 1974.\n\n{line}"), false), None);
         assert_eq!(go("\u{c9}t\u{e9} 1974 *(From memory, not checked against a source.)*", true).unwrap(), "\u{c9}t\u{e9} 1974");
         assert_eq!(go(line, true), None, "nothing else would be left");
+        assert_eq!(go("1. Canberra\n2. K\n\n**Sources:** None required.", false).unwrap(), "1. Canberra\n2. K");
+        assert_eq!(go(&format!("It was 1974.{line}\n\nSources: none"), false).unwrap(), format!("It was 1974.\n\n{line}"));
+        assert_eq!(go("It was 1974.\n\nSources: [A page](https://a.test)", true), None);
         assert_eq!(go(&format!("{line} But here is a long answer that goes on well after that line was written."), true), None);
     }
 

@@ -703,6 +703,57 @@ fn changes_with_time(t: &str) -> bool {
     )
 }
 
+/// Told in so many words to look online.
+pub fn asks_to_search(q: &str) -> bool {
+    let t = q.to_lowercase();
+    ONLINE.iter().any(|w| t.contains(w)) && !["don't look", "don't search", "without searching", "without looking", "no need to look", "no need to search"].iter().any(|w| t.replace('\u{2019}', "'").contains(w))
+}
+
+const ONLINE: [&str; 20] = ["look it up", "look this up", "look that up", "look them up", "look online", "look on the web", "look on the internet", "check online", "check the web", "check the internet", "search the web", "search online", "search the internet", "search for it online", "find it online", "find out online", "google it", "google this", "google that", "check on the web"];
+
+/// What to search for when the model didn't: their own question, without the
+/// words that ask to look. Nothing for a follow-up like "Look it up", which
+/// says nothing by itself.
+pub fn search_words(chat: &crate::localai::Chat) -> Option<String> {
+    let m = chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs)?;
+    let mut t = m.text.trim().to_string();
+    for w in ONLINE {
+        // Lower case keeps the length of these plain words.
+        while let Some(i) = t.to_ascii_lowercase().find(w) {
+            t.replace_range(i..i + w.len(), " ");
+        }
+    }
+    let words = t.split_whitespace().map(|w| w.trim_matches(|c: char| matches!(c, ':' | '.' | ',' | '?' | '!'))).filter(|w| !w.is_empty() && !["online", "please"].contains(&w.to_lowercase().as_str())).collect::<Vec<_>>();
+    let short = words.join(" ");
+    (words.len() >= 3 && short.len() <= 200).then_some(short)
+}
+
+/// Offline, asked for last night's score: what has to be said then, since a
+/// small model makes up a game.
+pub fn cannot_be_known(text: &str) -> &'static str {
+    let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
+    let fresh = [" last night", " yesterday's game", " latest news", " in the news", " news today", "today's news", " stock price", " right now in "].iter().any(|w| t.contains(w));
+    if text.len() > 300 || !(fresh && t.contains('?') || changes_with_time(&t)) {
+        return "";
+    }
+    "\n\n(From the app, not the person: nothing can be looked up online now, and this changes with time. If it is about something recent, say in your first sentence that you can't know it while offline, and make nothing up. Else tell what you know and that it may be out of date. No tool and no file is needed for that.)"
+}
+
+/// Small models call a tool by a name that is nearly right, and then answer
+/// without it: "search" for web_search (Qwen 3.5 4B). Only tools that look;
+/// whatever changes something has to be called by its name.
+pub fn meant(name: &str) -> &str {
+    match name.to_ascii_lowercase().replace('-', "_").as_str() {
+        "search" | "search_web" | "websearch" | "web" | "google" | "google_search" | "internet_search" | "search_online" | "search_internet" | "online_search" => "web_search",
+        "open_page" | "open_url" | "web_page" | "read_web_page" | "read_page" | "fetch" | "fetch_url" | "browse" | "open_website" | "visit" => "open_web_page",
+        "search_documents" | "search_docs" | "search_my_documents" | "find_files" | "search_file" | "file_search" => "search_my_files",
+        "weather" | "weather_forecast" => "get_weather",
+        "open_file" | "read_document" => "read_file",
+        "tools" | "get_tools" | "get_more_tools" => "more_tools",
+        _ => name,
+    }
+}
+
 /// "Has Artemis III launched?", "How many people live in Denver?": a question
 /// about somebody or something with a name of its own, and not about what is
 /// the person's. No list of words has them all.
@@ -1054,7 +1105,20 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let (_, v) = crate::library::handle("/read_page", args);
             Outcome { words: "Read an offline library page".into(), result: v, file: None }
         }
-        "search_my_files" => search_my_files(ctx, &a("question")),
+        "search_my_files" => {
+            let mut o = search_my_files(ctx, &a("question"));
+            // Nothing in their folders, and the document they ask about is the
+            // one in the chat, which isn't in any folder that is searched.
+            let mut here: Vec<&str> = ctx.chat.msgs.iter().flat_map(|m| &m.attachments).filter(|x| !x.image).map(|x| x.name.as_str()).collect();
+            here.dedup();
+            if let ([one], true) = (&here[..], o.result["matches"].as_array().is_some_and(Vec::is_empty)) {
+                let read = run_one(ctx, "read_document", &json!({ "name": one, "words": a("question") }));
+                if read.result["parts"].is_array() {
+                    o.result["in_the_document_in_this_chat"] = read.result;
+                }
+            }
+            o
+        }
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
         "propose_plan" => match crate::localai_actions::from_args(args).map(|p| crate::localai_actions::whole(ctx.home, &p)).map(|p| keep_their_words(ctx, p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
@@ -1169,6 +1233,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
         "look_in_file" => match crate::localai_make::look_in(ctx, &a("name"), &a("words"), args["from_line"].as_u64().unwrap_or(1) as usize) {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
+            // A document in the chat, looked through for a word it doesn't use:
+            // the passage that means it ("pet" is under Animals).
+            Err(_) if !a("words").is_empty() && ctx.chat.msgs.iter().flat_map(|m| &m.attachments).any(|x| !x.image && x.name.eq_ignore_ascii_case(&a("name"))) => run_one(ctx, "read_document", args),
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
         "calculate" => match calc(&a("expression")) {
@@ -3588,6 +3655,19 @@ mod tests {
 
     /// Once private files were read, the model can't put them in an address
     /// of its own making; addresses that were written out somewhere still open.
+    #[test]
+    fn told_to_look_online_it_looks() {
+        let chat = |t: &str| crate::localai::Chat { msgs: vec![crate::localai::Msg { user: true, text: t.into(), ..Default::default() }], ..Default::default() };
+        let w = |t: &str| asks_to_search(t).then(|| search_words(&chat(t))).flatten();
+        assert_eq!(w("Look it up online: does the Volta C4 or the Tern Lite 9 weigh less?").unwrap(), "does the Volta C4 or the Tern Lite 9 weigh less");
+        assert_eq!(w("Is the Tolland Rail Museum open on a Wednesday? Check online.").unwrap(), "Is the Tolland Rail Museum open on a Wednesday");
+        for no in ["Please look it up", "Who was Nero? Don't look it up online, just tell me", "I looked at it"] {
+            assert_eq!(w(no), None, "{no}");
+        }
+        assert_eq!((meant("search"), meant("Google-Search"), meant("save_file"), meant("delete")), ("web_search", "web_search", "save_file", "delete"));
+        assert!(!cannot_be_known("Who won last night's Lakers game?").is_empty() && cannot_be_known("Why is the sky blue?").is_empty());
+    }
+
     #[test]
     fn stop_ends_a_program_at_once() {
         use std::sync::atomic::{AtomicBool, Ordering};

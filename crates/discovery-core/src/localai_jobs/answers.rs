@@ -472,7 +472,7 @@ fn the_right_place_goes_with_the_question() {
 fn the_right_place_by_meaning() {
     let h = handbook();
     let began = std::time::Instant::now();
-    crate::localai_read::ahead(&h, &AtomicBool::new(false));
+    crate::localai_read::ahead(&h, 120, &AtomicBool::new(false));
     println!("read in {:.1} s", began.elapsed().as_secs_f64());
     for off in ["What is the fine for smoking in the stairwell?", "Who won the world cup in 1998?", "How do I bake bread?"] {
         println!("nothing for {off}: {} letters", crate::localai_read::about(&h, off, 4_000).len());
