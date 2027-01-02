@@ -101,8 +101,8 @@ pub const JOBS: &[Job] = &[
         }
     }),
     ("week-time-zones", |s| {
-        let g = s.ask("My sister lives in Lisbon and I'm in Phoenix. If I call her at 9 AM my time on January 15, what time is it for her?");
-        must(&g.text, &["4 pm|4:00 pm|16:00|4 p.m."])
+        let g = s.ask("My sister lives in Lisbon and I'm in Boston. If I call her at 9 AM my time on January 15, what time is it for her?");
+        must(&g.text, &["2 pm|2:00 pm|14:00|2 p.m."])
     }),
     ("week-two-asks", |s| {
         let g = s.ask("Put \"renew passport\" on my to-do list, and how many days is it until May 1, 2027?");
