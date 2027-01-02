@@ -8,3 +8,4 @@ espeak-ng
 xorg-xrdb
 dnsmasq
 kiwix-tools
+desktop-file-utils

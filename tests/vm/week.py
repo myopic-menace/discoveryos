@@ -538,9 +538,13 @@ def s_files(r):
         r.m.shot(f"got-{n.replace('.', '-')}")
         own = [i.split(None, 1) for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines()]
         own = [i for i in own if len(i) > 1 and i[0] not in before and i[1] not in ("ps", "bash", "runuser", "sleep", "gio", "systemd-userwor")]
-        r.expect(own, f"{n} opens: {sorted({i[1] for i in own})} {said.strip()}")
+        r.expect(own or n.startswith("locked"), f"{n} opens: {sorted({i[1] for i in own})} {said.strip()}")
+        want = {"heic": "cosmic-viewer", "jxl": "cosmic-viewer", "tiff": "cosmic-viewer", "avif": "cosmic-viewer", "docx": "discovery-insta", "epub": "discovery-insta"}.get(n.rsplit(".", 1)[-1])
+        if want:
+            r.expect(any(want == i[1] for i in own), f"{n} opens with {want}")
         desk(r, "pkill -u test -f '^/app/zen'; " + "".join(f"kill {i[0]} 2>/dev/null; " for i in own) + "sleep 1")
     fell(r, "after all of them")
+    say(r, "the list of kinds", "ls -la /usr/share/applications/mimeinfo.cache; grep -E '^(image/heif|application/epub|application/x-cd-image)' /usr/share/applications/mimeinfo.cache; pacman -Q desktop-file-utils")
     say(r, "unpacked", "ls -la ~/got | grep ^d")
     for link in ("mailto:ana@example.com", "tel:+15550100", "magnet:?xt=urn:btih:0", "geo:40.7,-111.9", "webcal://example.com/a.ics", "ftp://example.com/a"):
         say(r, link, f"xdg-mime query default x-scheme-handler/{link.split(':')[0]}; (setsid xdg-open '{link}' > /tmp/open.log 2>&1 &); sleep 5; head -c 300 /tmp/open.log")

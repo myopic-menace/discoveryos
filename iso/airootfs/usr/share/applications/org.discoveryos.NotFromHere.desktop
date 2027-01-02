@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Get This App for DiscoveryOS
-Comment=For a program made for Windows, Mac or another Linux: find the same app here
+Comment=For a program made for another system, or a file no app here opens: find the app for it
 Exec=discovery-installer --not-from-here %f
 Icon=org.discoveryos.Installer
 Terminal=false
 NoDisplay=true
-MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msdos-program;application/x-dosexec;application/x-msi;application/x-apple-diskimage;application/vnd.debian.binary-package;application/x-deb;application/x-rpm;application/x-redhat-package-manager;application/vnd.appimage;application/x-iso9660-appimage;
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msdos-program;application/x-dosexec;application/x-msi;application/x-apple-diskimage;application/vnd.debian.binary-package;application/x-deb;application/x-rpm;application/x-redhat-package-manager;application/vnd.appimage;application/x-iso9660-appimage;application/msword;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;application/vnd.ms-word.document.macroenabled.12;application/vnd.ms-excel;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.oasis.opendocument.spreadsheet;application/vnd.ms-excel.sheet.macroenabled.12;application/vnd.ms-powerpoint;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.oasis.opendocument.presentation;application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.mobi8-ebook;application/x-fictionbook+xml;application/vnd.comicbook+zip;
