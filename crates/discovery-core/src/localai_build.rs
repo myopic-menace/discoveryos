@@ -1460,6 +1460,20 @@ fn turns(thought: &str) -> usize {
     thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
 }
 
+/// Letters an answer may have that only puts something right: all that it was
+/// shown and half a file more. Without it a small model weighed two slips of
+/// a page for 40 minutes, writing the same file again and again.
+fn most_written(msgs: &[Value]) -> usize {
+    let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
+    match msgs.last() {
+        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] != "system").map(of).sum::<usize>() + 6_000,
+        _ => usize::MAX,
+    }
+}
+
+/// How the question after a mistake goes on.
+const PUT_RIGHT: &str = "Find the cause of each and put it right.";
+
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
 fn all_talk(t: &str) -> bool {
@@ -1509,6 +1523,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         body["format"] = f.clone();
     }
     let (mut out, mut err, mut cut) = (String::new(), None::<String>, false);
+    let longest = most_written(msgs);
     let mut looked = 0usize;
     let halt = AtomicBool::new(false);
     localai::stream_lines_until(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &halt, &mut |l| {
@@ -1522,7 +1537,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
+            if localai::repeating(&out) || out.len() > longest || longest < usize::MAX && turns(&out) >= MOST_TURNS[1] || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -2067,7 +2082,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);

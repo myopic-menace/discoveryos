@@ -516,6 +516,14 @@ fn a_thought_that_turns_round_is_enough() {
 }
 
 #[test]
+fn putting_something_right_has_an_end() {
+    let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
+    assert_eq!(most_written(&first), usize::MAX);
+    let fix = [first[0].clone(), first[1].clone(), msg("assistant", "y".repeat(5000)), msg("user", format!("It breaks.\n{PUT_RIGHT} First one short line"))];
+    assert!((11_000..11_200).contains(&most_written(&fix)), "{}", most_written(&fix));
+}
+
+#[test]
 fn a_test_bent_to_fit_the_app_is_remembered() {
     let first = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 14);\nawait t.see('Dune');";
     let last = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 19);\nawait t.see('Dune'); await t.see('Emma');";
