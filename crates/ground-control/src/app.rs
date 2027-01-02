@@ -430,7 +430,7 @@ pub enum Msg {
     Job(u32, JobMsg),
     Firmware,
     /// Mouse buttons (Settings): pick a mouse; choose for a button (and a
-    /// gesture direction); type a key combo; save; undo the last save.
+    /// gesture direction), which saves it; type a key combo; undo the last.
     MouseSel(MouseModel),
     MousePick(&'static str, Option<usize>, MouseChoice),
     MouseCombo(String),
@@ -478,7 +478,7 @@ pub enum MouseChoice {
 impl std::fmt::Display for MouseChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MouseChoice::Default => write!(f, "What it does normally"),
+            MouseChoice::Default => write!(f, "As usual"),
             MouseChoice::Preset(i) => write!(f, "{}", mouse::PRESETS[*i].0),
             MouseChoice::Dictate => write!(f, "Dictation, press to start and stop"),
             MouseChoice::DictateHold => write!(f, "Dictation, hold to talk"),
@@ -1549,6 +1549,18 @@ impl App {
         self
     }
 
+    /// The newer build Updates offers, from GitHub or a file downloaded.
+    fn newer_build(&self) -> Option<String> {
+        use discovery_core::release::newer;
+        let on_github = self.online.as_ref().map(|o| o.version.clone());
+        let in_a_file = self.upgrade.as_ref().map(|(_, v)| v.clone());
+        let best = match (on_github, in_a_file) {
+            (Some(a), Some(b)) => Some(if newer(&a, &b) { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        best.filter(|v| self.updates.waiting_build.as_deref().is_none_or(|w| newer(v, w)))
+    }
+
     /// Ask GitHub, in the background, whether a newer build is out.
     fn check_online(&self) -> Task<Msg> {
         let v = self.release.version.clone();
@@ -1679,9 +1691,10 @@ impl App {
     }
 
     /// The Pebble's change did not go in (the password prompt was closed,
-    /// say): the settings must not claim it did, and Save offers it again.
+    /// say): the settings must not claim it did.
     fn pebble_not_done(&mut self, before: MouseAction) {
-        self.mouse.saved.set(MouseModel::Pebble, "middle", before);
+        self.mouse.saved.set(MouseModel::Pebble, "middle", before.clone());
+        self.mouse.conf.set(MouseModel::Pebble, "middle", before);
         if let Some(h) = home() {
             let _ = util::write_atomic(&h.join(mouse::CONF), self.mouse.saved.render().as_bytes(), 0o644);
         }
@@ -1990,6 +2003,10 @@ impl App {
                     }
                 };
                 self.mouse.typing = None;
+                if m == MouseModel::Pebble && (!self.free() || self.mouse.busy) {
+                    self.say_not_now(Page::Settings);
+                    return Task::none();
+                }
                 match dir {
                     None => self.mouse.conf.set(m, id, a),
                     Some(d) => {
@@ -2000,6 +2017,9 @@ impl App {
                         }
                     }
                 }
+                // Each choice is saved as it is made; one made while another
+                // is being saved goes in right after it.
+                return self.update(Msg::MouseSave);
             }
             Msg::AndroidPick => return pick_path("A folder Android apps may open", true, Msg::AndroidPicked),
             Msg::AndroidRead(a) => self.android = a,
@@ -2090,6 +2110,9 @@ impl App {
                     Ok(t) => (Page::Settings, t, true),
                     Err(t) => (Page::Settings, t, false),
                 });
+                if self.mouse.conf != self.mouse.saved {
+                    return self.update(Msg::MouseSave);
+                }
             }
             Msg::MouseCombo(t) => self.mouse.combo = t,
             Msg::MouseComboDone => {
@@ -2146,6 +2169,9 @@ impl App {
                     self.busy = Some((Page::Settings, "Changing the Pebble's wheel click\u{2026}".into()));
                     self.note = None;
                     return work(move || { as_admin(args) }, move |r| Msg::PebbleSaved(r, before.clone()));
+                }
+                if self.mouse.conf != self.mouse.saved {
+                    return self.update(Msg::MouseSave);
                 }
             }
             Msg::PebbleSaved(r, before) => {
@@ -2617,6 +2643,10 @@ impl App {
                 return pick_path(title, folder, Msg::RestorePicked);
             }
             Msg::BackupFolder(f, on) => {
+                // A folder unticked stays in sight, in the list below.
+                if !on && self.backup_pick.folders.contains(&f) {
+                    self.open.insert("more-folders".into());
+                }
                 self.change_backup_pick(|p| {
                     p.folders.retain(|x| x != &f);
                     if on {

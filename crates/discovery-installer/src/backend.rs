@@ -515,15 +515,6 @@ fn release_disk(disk: &str) -> Result<()> {
     Ok(())
 }
 
-fn live_medium_disk() -> Option<String> {
-    let src = util::run(&["findmnt", "-no", "SOURCE", "/run/archiso/bootmnt"]).ok()?.out.trim().to_string();
-    if src.is_empty() {
-        return None;
-    }
-    let parent = util::run(&["lsblk", "-ndpo", "PKNAME", &src]).ok()?.out.trim().to_string();
-    Some(if parent.is_empty() { src } else { parent })
-}
-
 fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
     fs::create_dir_all(&ctx.top)?;
     fs::create_dir_all(&ctx.target)?;
@@ -556,12 +547,12 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
         if typ != "disk" {
             bail!("{disk} is not a whole drive");
         }
-        if live_medium_disk().as_deref() == Some(disk.as_str()) {
+        if crate::probe::live_disk().as_deref() == Some(disk.as_str()) {
             bail!("that is the USB stick DiscoveryOS is running from. Choose another drive.");
         }
         let size = size_as_chosen(ctx, &disk)?;
         if size < MIN_DISK {
-            bail!("the drive is too small. DiscoveryOS needs at least 24 GB.");
+            bail!("the drive is too small. DiscoveryOS needs at least 25 GB.");
         }
         release_disk(&disk)?;
         let old_parts: Vec<String> = util::run(&["lsblk", "-nro", "PARTUUID", &disk]).map(|o| o.out.split_whitespace().map(String::from).collect()).unwrap_or_default();
@@ -660,7 +651,7 @@ fn prepare_planned(ctx: &mut Ctx, plan: &DiskPlan) -> Result<()> {
         if typ != "disk" {
             bail!("{path} is not a whole drive");
         }
-        if live_medium_disk().as_deref() == Some(path.as_str()) {
+        if crate::probe::live_disk().as_deref() == Some(path.as_str()) {
             bail!("that is the USB stick DiscoveryOS is running from. Choose another drive.");
         }
         size_as_chosen(ctx, &path)?;
@@ -1286,7 +1277,7 @@ fn open_drives(ctx: &Ctx) {
     if c.open_drives.is_empty() {
         return;
     }
-    let live = live_medium_disk();
+    let live = crate::probe::live_disk();
     let mut skip = vec![c.disk.as_str()];
     if let Some(l) = live.as_deref() {
         skip.push(l);

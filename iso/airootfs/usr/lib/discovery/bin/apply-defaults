@@ -172,6 +172,15 @@ for f in "$R"/usr/share/applications/*.desktop; do
     mkdir -p "${o%/*}"
     printf '# DiscoveryOS: left out of the app list; the program stays installed.\n[Desktop Entry]\nType=Application\nName=%s\nHidden=true\nNoDisplay=true\n' "$(sed -n 's/^Name=//p' "$f" | head -n1)" > "$o"
 done
+# The launcher (Super) goes on to the package's own file when ours says hidden,
+# so typing "guide" offered a video test tool first (5.177): the package's file
+# says it as well. The hook runs this again after packages bring theirs back.
+for o in "$R"/usr/local/share/applications/*.desktop; do
+    f="$R/usr/share/applications/${o##*/}"
+    if [ -f "$o" ] && [ -f "$f" ] && grep -qx 'Hidden=true' "$o" && ! grep -qx 'NoDisplay=true' "$f"; then
+        sed -i -e '/^NoDisplay=/d' -e '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$f"
+    fi
+done
 # Handy's app entry uses Discovery's own picture (5.12; before, it pointed at
 # one copied from the AppImage, which often didn't show).
 hd="$R/usr/local/share/applications/org.discoveryos.Handy.desktop"
