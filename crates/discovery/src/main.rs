@@ -3900,7 +3900,9 @@ fn set_marker(key: &str) {
 /// Show a notice once. It only counts as shown when the desktop accepted it,
 /// so a notice that could not be shown is tried again next time.
 fn note_once(key: &str, title: &str, body: &str) {
-    if marker_exists(key) {
+    // None of them on the USB stick: "Discovery's own icons are on" came up
+    // over the installer's Continue button (5.180).
+    if on_live_stick() || marker_exists(key) {
         return;
     }
     if send_note(title, body) {
