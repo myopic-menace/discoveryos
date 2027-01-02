@@ -31,19 +31,16 @@ fn count(y: i64, m: u32, d: u32) -> Option<i64> {
     (civil_from_days(n) == (y, m, d)).then_some(n)
 }
 
-/// "(Monday 4 January 2027, ...)" for the days in `text`; `today` is counted
-/// in days since 1970. A date without a year is the nearest one. None when
-/// it names no day, or so many that it is a list and not a question.
-pub fn named(text: &str, today: i64) -> Option<String> {
-    if text.len() > 2_000 {
-        return None;
-    }
+type Span = (u32, u32, u32, u32, Option<i64>);
+
+/// The days a text names: month and day of the first and the last of each,
+/// with the year if it was said.
+fn spans(text: &str) -> Vec<Span> {
     let low = text.to_lowercase().replace(['\u{2013}', '\u{2014}'], "-").replace('-', " - ");
     let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || ",;:()?!\"/".contains(c)).filter(|x| !x.is_empty()).collect();
     let at = |i: usize| w.get(i).copied().unwrap_or("");
     let to = |x: &str| matches!(x, "-" | "to" | "until" | "till" | "through");
-    // First and last day of each, with the year if it was said.
-    let mut found: Vec<(u32, u32, u32, u32, Option<i64>)> = Vec::new();
+    let mut found: Vec<Span> = Vec::new();
     let mut i = 0;
     while i < w.len() {
         // 2027-01-04
@@ -86,6 +83,112 @@ pub fn named(text: &str, today: i64) -> Option<String> {
         }
         i += 1;
     }
+    found
+}
+
+/// Today, in days since 1970.
+pub fn today() -> i64 {
+    let p = |f: &str| crate::util::fmt_time(crate::util::now_unix(), f, true).parse().unwrap_or(0);
+    days_from_civil(p("%Y"), p("%m") as u32, p("%d") as u32)
+}
+
+/// The same day some months later; the 31st becomes the last of a short month.
+fn months_on(day: i64, months: i64) -> i64 {
+    let (y, m, d) = civil_from_days(day);
+    let n = y * 12 + m as i64 - 1 + months;
+    let (y, m) = (n.div_euclid(12), n.rem_euclid(12) as u32 + 1);
+    (1..=d).rev().find_map(|d| count(y, m, d)).unwrap_or(day)
+}
+
+/// "Is it still under warranty?" beside a receipt with the day it was bought
+/// and "3 years": when that ends, by the calendar. Small models were months
+/// off, each time another number of them (5.179).
+pub fn runs_out(ask: &str, text: &str, today: i64) -> Option<String> {
+    let q = ask.to_lowercase();
+    if text.len() > 20_000 || !["warrant", "guarant", "expire", "run out", "runs out", "until when", "till when", "how long", "valid", "still ", "covered", "when does", "when do ", "when is", " end"].iter().any(|w| q.contains(w)) {
+        return None;
+    }
+    let (mut from, mut long): (Vec<i64>, Vec<(i64, String)>) = (Vec::new(), Vec::new());
+    for line in text.lines().filter(|l| l.len() < 1_000) {
+        let low = line.to_lowercase();
+        let has = |all: &[&str]| all.iter().any(|w| low.contains(w));
+        if has(&["bought", "purchase", "order", "date", "from", "issue", "start", "begin", "began", "signed", "since", "deliver", "install", "sold"]) && !has(&["born", "birth"]) {
+            from.extend(spans(line).into_iter().filter_map(|(m, d, _, _, y)| count(y?, m, d)));
+        }
+        if has(&["warrant", "guarant", "valid", "covered", "good for", "runs for", "lasts", "subscription", "term of"]) {
+            let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            for p in w.windows(2) {
+                const COUNT: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+                let n = p[0].parse::<i64>().ok().or_else(|| COUNT.iter().position(|c| *c == p[0]).map(|i| i as i64 + 1)).filter(|n| (1..=60).contains(n));
+                let each = match p[1] { "year" | "years" => 12, "month" | "months" => 1, _ => continue };
+                if let Some(n) = n {
+                    long.push((n * each, format!("{n} {}{}", if each == 12 { "year" } else { "month" }, if n == 1 { "" } else { "s" })));
+                }
+            }
+        }
+    }
+    from.sort();
+    from.dedup();
+    long.sort();
+    long.dedup();
+    if from.is_empty() || long.is_empty() || from.len() * long.len() > 4 {
+        return None;
+    }
+    let all: Vec<String> = from.iter().flat_map(|f| long.iter().map(move |(n, w)| (*f, *n, w))).map(|(f, n, w)| {
+        let end = months_on(f, n);
+        format!("{w} from {} is {}{}", date(f), date(end), away(end - today))
+    }).collect();
+    Some(format!("(By the calendar: {}. The app counted this exactly: give these dates.)", all.join("; ")))
+}
+
+fn date(n: i64) -> String {
+    let (y, m, d) = civil_from_days(n);
+    let name = MONTHS[m as usize - 1];
+    format!("{} {d}, {y}", name[..1].to_uppercase() + &name[1..])
+}
+
+/// "From Friday 6 PM until Sunday 8 PM": how long that is, in hours.
+pub fn stay(text: &str) -> Option<String> {
+    if text.len() > 2_000 {
+        return None;
+    }
+    let low = text.to_lowercase().replace("a.m.", "am").replace("p.m.", "pm").replace("noon", "12 pm").replace("midnight", "12 am");
+    let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || ",;()?!".contains(c)).map(|w| w.trim_end_matches('.')).filter(|w| !w.is_empty() && !["at", "the", "morning", "evening", "night", "afternoon"].contains(w)).collect();
+    let weekday = |x: &str| DAYS.iter().position(|d| d.to_lowercase() == x);
+    let clock = |i: usize| -> Option<u32> {
+        let x = w.get(i)?;
+        let next = w.get(i + 1).copied().unwrap_or("");
+        let (x, half) = match ["am", "pm"].iter().find(|h| x.len() > 2 && x.ends_with(**h)) {
+            Some(h) => (&x[..x.len() - 2], *h),
+            None => (*x, if ["am", "pm"].contains(&next) { next } else { "" }),
+        };
+        let (h, m) = x.split_once(':').unwrap_or((x, if half.is_empty() { "no" } else { "00" }));
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        if h > 23 || m > 59 || !half.is_empty() && !(1..=12).contains(&h) {
+            return None;
+        }
+        Some(match half { "pm" => h % 12 + 12, "am" => h % 12, _ => h } * 60 + m)
+    };
+    let at: Vec<(usize, usize, u32)> = (0..w.len()).filter_map(|i| Some((i, weekday(w[i])?, clock(i + 1)?))).collect();
+    let [(i, d1, t1), (j, d2, t2)] = at[..] else { return None };
+    if j - i > 5 || !w[i + 1..j].iter().any(|x| ["to", "until", "till", "through", "-"].contains(x)) {
+        return None;
+    }
+    let days = (d2 + 7 - d1) % 7;
+    let minutes = (days * 1440) as i64 + t2 as i64 - t1 as i64;
+    let minutes = if minutes <= 0 { minutes + 7 * 1440 } else { minutes };
+    Some(format!("(By the clock: from {} to {} is {} hours{}.)", DAYS[d1], DAYS[d2], minutes / 60, if minutes % 60 > 0 { format!(" and {} minutes", minutes % 60) } else { String::new() }))
+}
+
+/// "(Monday 4 January 2027, ...)" for the days in `text`; `today` is counted
+/// in days since 1970. A date without a year is the nearest one. None when
+/// it names no day, or so many that it is a list and not a question.
+pub fn named(text: &str, today: i64) -> Option<String> {
+    if text.len() > 2_000 {
+        return None;
+    }
+    let low = text.to_lowercase();
+    let found = spans(text);
     let mut days: Vec<i64> = Vec::new();
     for (m, d, m2, d2, y) in found {
         let near = |y: i64| count(y, m, d);
@@ -166,12 +269,31 @@ mod tests {
     }
 
     #[test]
+    fn when_a_warranty_ends_is_counted() {
+        let now = days_from_civil(2027, 1, 2);
+        let r = "RECEIPT\nDishwasher, $649.00\nBought on 12 April 2024\nThe maker's warranty runs for 3 years from the day of purchase.\nReturns within 30 days.";
+        assert_eq!(runs_out("Is my dishwasher still under warranty?", r, now).unwrap(), "(By the calendar: 3 years from April 12, 2024 is April 12, 2027, 100 days (that is 14 weeks and 2 days) from today. The app counted this exactly: give these dates.)");
+        assert!(runs_out("When does the guarantee end?", "Order date: 2026-01-31\nTwo-year guarantee, battery one month guarantee", now).unwrap().contains("February 28, 2026, 308 days"));
+        assert_eq!(runs_out("What did the dishwasher cost?", r, now), None);
+        assert_eq!(runs_out("Is it still valid?", "Born on 3 May 1990. Valid for 10 years.", now), None);
+    }
+
+    #[test]
+    fn how_long_a_stay_is() {
+        assert_eq!(stay("From Friday 6 PM until Sunday 8 PM, is that too long?").unwrap(), "(By the clock: from Friday to Sunday is 50 hours.)");
+        assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes.)");
+        for no in ["Friday and Sunday", "We meet Friday 6 PM", "Friday 6 PM or Sunday 8 PM?", ""] {
+            assert_eq!(stay(no), None, "{no}");
+        }
+    }
+
+    #[test]
     fn odd_text_is_no_trouble() {
         let bits = ["January", "31", "-", "to", "2027", "may", "0", "99", "é", "Dec.", "of", "th", "1st", ",", "30", "9999", "until"];
         let mut x = 7usize;
         for _ in 0..20_000 {
             let t: Vec<&str> = (0..8).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); bits[(x >> 33) % bits.len()] }).collect();
-            let _ = named(&t.join(" "), 20_000);
+            let _ = (named(&t.join(" "), 20_000), stay(&t.join(" ")), runs_out("until when is it valid", &format!("valid {} years from {}", x % 70, t.join(" ")), 20_000));
         }
     }
 }

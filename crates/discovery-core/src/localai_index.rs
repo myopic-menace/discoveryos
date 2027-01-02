@@ -347,6 +347,14 @@ fn query_prompt(q: &str) -> String {
     format!("task: search result | query: {q}")
 }
 
+/// A passage of a document, and a question, for `localai_meaning`.
+pub fn doc_words(text: &str) -> String {
+    doc_prompt("", text)
+}
+pub fn query_numbers(ask: &str, stop: &AtomicBool) -> std::result::Result<Vec<f32>, String> {
+    embed(&[query_prompt(ask)], stop)?.pop().ok_or_else(|| "No answer from the search model.".into())
+}
+
 /// Keep the first DIMS numbers, made length 1 again.
 pub fn shorten(v: &[f32]) -> Vec<f32> {
     let mut out: Vec<f32> = v.iter().take(DIMS).copied().collect();
