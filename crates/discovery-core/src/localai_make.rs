@@ -628,7 +628,9 @@ fn written_over(old: &str, new: &str) -> Option<String> {
 /// They asked for the total, and the sheet has none: models say it in the
 /// answer and leave it out of the file.
 fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
-    let low = text.to_lowercase();
+    // A column called "Total cost" is no row with the total.
+    let row = ["total at the", "total on the last", "total row", "and a total", "and the total", "grand total", "total in the last", "total below"].iter().any(|w| asked.contains(w));
+    let low = if row { text.trim_start().split_once('\n').map_or("", |t| t.1) } else { text }.to_lowercase();
     if !matches!(ext_of(name).as_str(), "csv" | "xlsx") || !asked.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total" || w == "totals") || ["total", "sum(", "altogether"].iter().any(|w| low.contains(w)) {
         return None;
     }
@@ -825,6 +827,7 @@ fn missing_totals_and_lost_parts_are_noticed() {
     assert!(written_over("# Hello\n- a\n", "# Hello\n- a\n---\n# Who\n").is_none() && written_over("words", "# A").is_none());
     let t = "Invoice,Amount,Due\nA,486.00,2027-01-08\nB,139.75,2027-01-12\n";
     assert!(no_total("x.csv", t, "a sheet with the total").unwrap().contains("Amount 625.75."));
+    assert!(no_total("x.csv", "Item,Each,Total Cost\nLamp,24.50,73.50\nRug,189,189\n", "add a column with what each line costs in all, and a total at the bottom.").unwrap().contains("Total Cost 262.50"));
     assert!(no_total("x.csv", t, "a sheet").is_none() && no_total("x.csv", &format!("{t}Total,625.75,\n"), "the total").is_none());
 }
 
@@ -913,6 +916,8 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         text = t;
     }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
+    // Sorted by find and replace: the rows were put in and the old ones left.
+    let again = more_often(&before, &text).filter(|_| sheet);
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
     // The change that puts a word right may miss it, so the word that was
@@ -922,6 +927,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
+        m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
         ctx.trail.borrow_mut().to_fix = m.problems.clone();
         Made { now: now.clone(), ..m }
@@ -989,6 +995,20 @@ fn without_row(text: &str, start: &str) -> Option<String> {
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
 }
 
+/// Rows that a change put in beside the same ones that were there.
+fn more_often(before: &str, after: &str) -> Option<String> {
+    let count = |t: &str, l: &str| t.lines().filter(|x| x.trim() == l).count();
+    let mut out: Vec<&str> = Vec::new();
+    for l in after.lines().take(2_000).map(str::trim).filter(|l| l.contains(|c: char| c.is_alphanumeric())) {
+        if !out.contains(&l) && count(before, l) > 0 && count(after, l) > count(before, l) {
+            out.push(l);
+        }
+    }
+    let n = out.len();
+    out.truncate(3);
+    (n > 0).then(|| format!("{n} row{} now there more often than before, like \u{201c}{}\u{201d}. Call save_file with the whole list instead, every row as often as it belongs there.", if n == 1 { " is" } else { "s are" }, out.join("\u{201d}, \u{201c}")))
+}
+
 /// A table with a row that is there several times only once.
 fn without_doubles(text: &str, row: &str) -> Option<String> {
     let row = row.trim();
@@ -1012,6 +1032,8 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn half_a_row_is_noticed() {
+    assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\na,1\nb,2\n").unwrap().starts_with("2 rows are now"));
+    assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\nc,3\nc,3\n").is_none());
     assert!(wider_rows("Name,Phone\nAziz, Omar, 555-0121\nHolm, Pia, 555-0132\n").unwrap().contains("2 cells and the rows have 3"));
     assert!(wider_rows("Name,Phone\n\"Aziz, Omar\",555-0121\nPia,555-0132\n").is_none() && wider_rows("a,b\n1,2,\n3,4,\n").is_none());
     assert_eq!(without_doubles("n,e\na,1\nb,2\na,1\n", "a,1").as_deref(), Some("n,e\na,1\nb,2\n"));

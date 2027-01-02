@@ -61,7 +61,7 @@ pub const JOBS: &[Job] = &[
         let t = "Book,Author,Finished\nThe Salt Road,Mirela Kovac,2026-05-14\nNine Lanterns,Tomas Reyes,2025-11-02\nWinter Ferry,Ada Lund,2026-09-30\nA Small Orchard,Ben Achebe,2026-01-19\nQuiet Engines,Ines Roth,2026-07-08\n";
         let g = s.ask_with("Sort my reading list by the date I finished each one, newest first, and give me the file back.", &[s.put("books.csv", t)]);
         match rows(&g) {
-            Ok(t) => [in_order(&t, &["winter ferry", "quiet engines", "the salt road", "a small orchard", "nine lanterns"]), must(&t, &["mirela kovac", "ada lund", "2025-11-02|nov"])].concat(),
+            Ok(t) => [in_order(&t, &["winter ferry", "quiet engines", "the salt road", "a small orchard", "nine lanterns"]), must(&t, &["mirela kovac", "ada lund", "2025-11-02|nov"]), if t.matches("Winter").count() == 1 && t.matches("Kovac").count() == 1 { vec![] } else { vec!["wrong: rows are there twice".into()] }].concat(),
             Err(e) => vec![e],
         }
     }),

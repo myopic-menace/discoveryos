@@ -129,7 +129,7 @@ pub fn ready(files: &[(&str, &str)], ask: &str) -> Option<String> {
         _ => {}
     }
     let whole = format!("{}\n{}", t.head.join(&t.between.to_string()), t.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("\n"));
-    (whole.len() <= MOST).then(|| format!("(Done by the app, exactly: {}, {} rows. If that is what they want, use these rows as they stand, every one of them, for the answer or the file:\n{whole}\n)", did.join(", "), t.rows.len()))
+    (whole.len() <= MOST).then(|| format!("(Done by the app, exactly: {}, {} rows. If that is what they want, use these rows as they stand, every one of them; for a file, call save_file with them, not edit_file:\n{whole}\n)", did.join(", "), t.rows.len()))
 }
 
 #[cfg(test)]
