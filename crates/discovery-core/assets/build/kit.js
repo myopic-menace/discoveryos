@@ -83,7 +83,7 @@
   const way = w => { if (!w) return null; if (w instanceof Element) return [w.getAttribute('aria-label') || w.textContent.trim(), () => w.click()]; if (Array.isArray(w)) return [String(w[0]), w[1]]; return [String(w.title ?? w.label ?? w.text ?? w.name), w.onclick ?? w.run ?? w.action]; };
   const menu = (ways, label) => {
     const b = iconButton('more', label || 'More', () => { const d = near(b, b.ways.map(([t, f]) => h('button', { type: 'button', class: 'way' + (LAST.test(t) ? ' last' : ''), onclick: e => { d.close(); then(() => f(e)); } }, t))); });
-    b.classList.add('dots'); b.ways = [ways].flat().length && !Array.isArray(ways[0]) && typeof ways[0] === 'string' ? [way(ways)] : ways.map(way).filter(Boolean); return b;
+    b.classList.add('dots', 'more'); b.ways = [ways].flat().length && !Array.isArray(ways[0]) && typeof ways[0] === 'string' ? [way(ways)] : ways.map(way).filter(Boolean); return b;
   };
   const info = (text, label) => { const b = iconButton('info', label || 'What this is', () => { const d = near(b, [h('p', null, text), buttons(button('OK', () => d.close(), 'quiet'))]); }); b.classList.add('why'); return b; };
   // What is unfolded stays so while the app is open.
