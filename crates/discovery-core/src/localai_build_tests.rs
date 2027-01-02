@@ -1119,7 +1119,7 @@ test('dots, folds and switches', async t => {
   t.same([...document.querySelectorAll('.item .right')][0].querySelectorAll('button').length, 2, 'buttons on a line');
   await t.tap('Edit'); await t.fill('Name', 'Persuasion'); await t.fill('Note', 'Read again'); await t.tap('Save'); await t.see('Persuasion'); t.same(books()[0].note, 'Read again');
   await t.tap('Delete', 1); await t.gone('Dracula'); await t.tap('Undo'); await t.see('Dracula');
-  await t.tap('Export all'); await t.see('Exported'); await t.tap('Forget it'); await t.tap('Cancel'); put([{ id: 'c', name: 'How to Edit', page: 1 }]); redraw(); await t.tap('Edit'); await t.fill('Name', 'Dracula'); await t.tap('Save');
+  await t.tap('Export all'); await t.see('Exported'); await t.tap('Forget it'); await t.tap('Cancel'); put([{ id: 'c', name: 'How to Edit', page: 1 }]); await t.see('How to Edit'); await t.tap('More'); await t.tap('Edit'); await t.fill('Name', 'Dracula'); await t.tap('Save');
   await t.gone('Opened Dracula'); await t.tap('History'); await t.see('Opened Dracula'); redraw(); await t.see('Opened Dracula'); await t.tap('History'); await t.gone('Opened Dracula');
   t.same(document.querySelectorAll('#screen > .list').length, 3, 'folds are one list');
   await t.tap('Keep'); await t.see('Kept'); await t.tap('Reminders'); t.same(load('on'), true); await t.see('On'); await t.tap('About Reminders'); await t.see('Every evening'); await t.tap('OK');

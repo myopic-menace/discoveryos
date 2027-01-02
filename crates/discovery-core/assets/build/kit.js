@@ -48,7 +48,7 @@
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
   const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
-  let saves = 0, draws = 0;
+  let saves = 0, draws = 0, drawn = 0;
   const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
@@ -236,7 +236,7 @@
   // A page meant to be given something, opened by its button in the menu.
   const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
   const draw = () => {
-    draws++;
+    draws++; drawn = saves;
     for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
     const s = all.find(x => x.id === now); if (!s) return;
     const old = D.getElementById('screen'), el = h('div', { id: 'screen' }), head = D.getElementById('head');
@@ -283,5 +283,6 @@
     // On a phone they pick where it goes first, and can think better of it.
     Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
+  K.KEPT = { get saves() { return saves; }, get drawn() { return drawn; } };
   Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, menu, fold, info, steps, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
 })();
