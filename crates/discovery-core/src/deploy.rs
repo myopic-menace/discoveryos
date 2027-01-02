@@ -1204,7 +1204,7 @@ fn make_room(l: &Layout) -> Result<()> {
     ensure_esp(l)?;
     let need_esp = largest_uki(l) * 13 / 10 + (16 << 20);
     if !fewer_versions(l, need_esp)? {
-        bail!("not enough room on the boot partition for another system version. Unpinning a version frees room: discovery unpin");
+        bail!("The startup partition has no room for another version. Nothing was changed. Another system's files there take it, or versions kept for good: 'sudo discovery unpin' lets go of one.");
     }
     if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
         bail!("less than 5 GB is free on the system drive. Free some space, then try again.");

@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="tv everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab bad-session power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 newcomer newcomer-small newcomer-windows old-5.76 old-5.144 net-drops package-cuts full-packages silent-hang silent-kernel silent-image silent-drivers damaged-record damaged-drive repair-hands"
+          all="tv everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab bad-session power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 newcomer newcomer-small newcomer-windows old-5.76 old-5.144 net-drops package-cuts full-packages left-midway little-things silent-hang silent-kernel silent-image silent-drivers damaged-record damaged-drive repair-hands"
           # The long ones (tests/vm/stress.py): on Sundays, or when named.
           [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands sys-cuts"
           # A push can name the ones it is about in tests/vm/only.
