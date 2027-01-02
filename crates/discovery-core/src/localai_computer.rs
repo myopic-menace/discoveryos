@@ -2407,9 +2407,10 @@ fn still_to_go(s: &Session) -> String {
     }
 }
 
-/// A file chosen in Files that is to go somewhere else: which keys take it
-/// along. Without that it chose the same one again (Qwen3 VL 8B).
-fn takes_it_along(s: &Session, step: &Step) -> Option<String> {
+/// A file chosen in Files that is to go somewhere else: the keys that take it
+/// along. They follow by themselves, as it chose the same one again and again,
+/// also when it was told them (Qwen3 VL 8B). Nothing moves before ctrl+v.
+fn takes_it_along(s: &Session, step: &Step) -> Option<&'static str> {
     let t = step.target.trim().trim_start_matches("the ").trim_end_matches(" file");
     if step.action != "click" || !step.keys.is_empty() || !in_files(&step.app) || !a_file_name(t) {
         return None;
@@ -2417,8 +2418,8 @@ fn takes_it_along(s: &Session, step: &Step) -> Option<String> {
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
     // Another file may be meant by the word: only the clause with this one.
     let clause = asked.split([',', ';', '\n']).flat_map(|c| c.split(" then ")).flat_map(|c| c.split(" and ")).find(|c| c.contains(&t.to_lowercase()))?;
-    let keys = if contains_word(clause, "move") { "x" } else if contains_word(clause, "copy") { "c" } else { return None };
-    Some(format!(" (it is chosen now: press ctrl+{keys}, then open the folder it goes to and press ctrl+v)"))
+    let keys = if contains_word(clause, "move") { "ctrl+x" } else if contains_word(clause, "copy") { "ctrl+c" } else { return None };
+    Some(keys)
 }
 
 fn saves(s: &Step) -> bool {
@@ -3251,6 +3252,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let folder = folder_of(w);
             if !folder.is_empty() && folder != h.2 {
                 told.push_str(&format!("\n{} was {} and waits to be pasted. The folder that is open now is {}. If that is where it goes, your next step is the key ctrl+v.\n", clip(&h.0, 80), h.1, clip(&folder, 80)));
+            } else {
+                told.push_str(&format!("\n{} was {} and waits to be pasted. Your next step is to open the folder it goes to; then comes the key ctrl+v.\n", clip(&h.0, 80), h.1));
             }
         }
         // A folder it made can be out of sight (a search is on, or another
@@ -3854,10 +3857,6 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             w
         };
         let w = if step.action == "type" && replaced && on_the_page(&step) { format!("{w}{IN_ITS_PLACE}") } else { w };
-        let w = match takes_it_along(s, &step).filter(|_| !box_up) {
-            Some(x) => format!("{w}{x}"),
-            None => w,
-        };
         let w = if goes_to_the_end(&step) { format!("{w}{AT_THE_END}") } else { w };
         let w = match &with {
             Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
@@ -3875,6 +3874,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if desk.app_called(&new.app) == desk.app_called(&step.app) {
                 second = Some((s.steps, new));
             }
+        }
+        if let Some(keys) = takes_it_along(s, &step).filter(|_| !box_up && held.is_none()) {
+            second = Some((s.steps, Step { action: "key".into(), keys: keys.into(), app: step.app.clone(), undoable: Some(true), left: step.left.clone(), ..Default::default() }));
         }
         let earlier = took.replace(step.clone());
         again = if step.action == "type" { 0 } else { again };
@@ -5699,8 +5701,8 @@ mod tests {
         let s = |t: &str| Session { task: t.into(), ..Default::default() };
         let click = |target: &str| Step { action: "click".into(), app: "COSMIC Files".into(), target: target.into(), ..Default::default() };
         let job = "Make a new folder called Trips in Documents with the Files app and move holiday.jpg from Downloads into it";
-        assert!(takes_it_along(&s(job), &click("holiday.jpg")).is_some_and(|x| x.contains("ctrl+x")));
-        assert!(takes_it_along(&s("copy rent.pdf to Taxes"), &click("the rent.pdf file")).is_some_and(|x| x.contains("ctrl+c")));
+        assert!(takes_it_along(&s(job), &click("holiday.jpg")) == Some("ctrl+x"));
+        assert!(takes_it_along(&s("copy rent.pdf to Taxes"), &click("the rent.pdf file")) == Some("ctrl+c"));
         for (task, step) in [
             (job, click("Downloads folder")), (job, click("other.jpg")), ("open holiday.jpg, then move a.txt", click("holiday.jpg")),
             (job, Step { action: "double_click".into(), ..click("holiday.jpg") }), (job, Step { app: "Firefox".into(), ..click("holiday.jpg") }),
@@ -6097,16 +6099,18 @@ mod tests {
                 Some(name.to_string())
             }
         }
-        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"action":"double_click","app":"Files","target":"Pictures","x":200,"y":500,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#], vec![]);
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"double_click","app":"Files","target":"Pictures","x":200,"y":500,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#], vec![]);
         run(&mut Session { task: "move holiday.jpg to Pictures".into(), opened: vec!["Files".into()], ..Default::default() }, Rules::default(), None, &mut Folders(0, "Pictures"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         let told: Vec<bool> = eyes.1.iter().map(|p| p.contains("holiday.jpg was cut and waits to be pasted. The folder that is open now is Pictures.")).collect();
-        assert_eq!(told, [false, false, false, true, false], "{}", eyes.1[3]);
+        assert_eq!(told, [false, false, true, false], "{}", eyes.1[2]);
+        // Cut by itself after it was chosen, and told what comes next.
+        assert!(eyes.1[1].contains("Press Ctrl + X") && eyes.1[1].contains("holiday.jpg was cut and waits to be pasted. Your next step is to open the folder"), "{}", eyes.1[1]);
         // In a folder nobody named it isn't pasted, until it says so again.
         let paste = r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#;
-        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder in sidebar","x":200,"y":500,"undoable":true}"#, paste, paste, paste], vec![]);
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"why":"Pasted holiday.jpg into Pictures folder","action":"click","app":"Files","target":"Pictures folder in sidebar","x":200,"y":500,"undoable":true}"#, paste, paste, paste], vec![]);
         let mut s = Session { task: "move holiday.jpg from Downloads to Pictures".into(), opened: vec!["Files".into()], ..Default::default() };
         run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].contains(NOT_THERE) && s.done[5].starts_with("Press Ctrl + V"), "{:?}", s.done);
+        assert!(s.done[1].starts_with("Press Ctrl + X") && s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].contains(NOT_THERE) && s.done[5].starts_with("Press Ctrl + V"), "{:?}", s.done);
         let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
         let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
