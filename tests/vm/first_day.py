@@ -179,19 +179,27 @@ def from_stick(r, s, network=True):
 
 
 def account(r, s):
-    s.click("Your first and last name", must=False) or s.click("Your name", dy=28)
-    r.m.type(NAME)
-    s.click("Password", dy=30)
-    r.m.type(PW)
-    s.click("Password again", dy=30)
-    r.m.type(PW)
-    time.sleep(1)
+    for n in range(3):
+        for field, dy, words in ((None, 0, NAME), ("Password", 30, PW), ("Password again", 30, PW)):
+            if field:
+                s.click(field, dy=dy)
+            elif not s.click("Your first and last name", must=False, wait=5):
+                s.click("Your name", dy=28)
+            r.m.key("ctrl", "a")
+            r.m.type(words)
+        time.sleep(1)
+        # A busy computer can miss a click: what was typed then went nowhere.
+        if s.find("Sam Rivera") and not s.find("The two passwords don't match yet"):
+            break
     s.show("account-filled")
 
 
 def begin(s):
-    """The first page's big button. Its words are in the window's title too, so it is found by the one beside it."""
-    s.click("Keep Exploring", dx=-int(int(s.size[0]) * 0.36))
+    """The first page's big button. The reader often misses its words among the stars; it doesn't move."""
+    if not s.click("About 10 minutes", must=False, wait=2):
+        s.r.say("press the first page's big button")
+        s.press(400, 233)
+        s.away()
 
 
 def install(r, s, picks=(), look=True):
@@ -243,6 +251,14 @@ def install(r, s, picks=(), look=True):
     sh(r, "tail -15 /var/log/discovery-install.log; efibootmgr")
 
 
+def unlock(r, s, name="unlock"):
+    """Typed before the unlock screen is drawn, a password goes nowhere."""
+    s.see("Type your password", 60)
+    time.sleep(1)
+    s.show(name)
+    r.m.type(PW + "\n")
+
+
 def first_start(r, s, leave_stick=True):
     """Restart from the installer. Someone forgets to take the stick out."""
     # The reader can't see the light button two lines below.
@@ -254,9 +270,7 @@ def first_start(r, s, leave_stick=True):
         r.m.qmp("device_del", id="stick")
     got = r.m.wait_for("@ASK", "@HELLO", wait=200)
     r.expect(bool(got) and got.startswith("@ASK"), f"after the restart it asks for the drive's password, stick {'still in' if leave_stick else 'out'}: {got}")
-    time.sleep(4)
-    s.show("unlock")
-    r.m.type(PW + "\n")
+    unlock(r, s)
     r.check(bool(r.m.wait_for("@HELLO", wait=120)), "the password opens it")
     r.network = True
     r.settled()
@@ -316,20 +330,11 @@ def password_asked(r, s):
 
 
 def office_look(r, s):
-    """Which theme LibreOffice draws itself in."""
-    print(sam(r, """gsettings get org.gnome.desktop.interface gtk-theme; gsettings get org.gnome.desktop.interface color-scheme
-        flatpak list --runtime --columns=ref; ls -la ~/.config/gtk-3.0 ~/.config/gtk-3.0/cosmic
-        gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.ReadAll "['org.gnome.desktop.interface','org.freedesktop.appearance']"
-        flatpak run --command=sh org.libreoffice.LibreOffice -c 'ls /usr/share/themes /usr/share/runtime/share/themes /usr/share/runtime/share/themes/*; ls -la $XDG_CONFIG_HOME $XDG_CONFIG_HOME/gtk-3.0/; env | grep -i gtk'""")[1], flush=True)
+    """LibreOffice in the desktop's dark colours: it needs the dark part of its theme."""
+    if [int(n) for n in re.findall(r"\d+", r.version())[:2]] >= [5, 179]:
+        r.expect(r.m.run("flatpak info --system org.gtk.Gtk3theme.adw-gtk3-dark")[0] == 0, "the dark theme for apps came along")
     launch(r, s, "libreoffice writer", 30)
     sam(r, "flatpak kill org.libreoffice.LibreOffice")
-    sh(r, "flatpak install --system --noninteractive flathub org.gtk.Gtk3theme.adw-gtk3 org.gtk.Gtk3theme.adw-gtk3-dark; flatpak list --runtime --columns=ref", 400)
-    for name, env in (("theme", ""), ("theme-dark", "--env=GTK_THEME=adw-gtk3-dark")):
-        sam(r, f"(setsid flatpak run {env} org.libreoffice.LibreOffice --writer --norestore > /tmp/lo.log 2>&1 &)")
-        time.sleep(25)
-        s.show("office-" + name)
-        sam(r, "flatpak kill org.libreoffice.LibreOffice")
-        time.sleep(3)
 
 
 # ------------------------------------------------------------ situations
@@ -416,8 +421,7 @@ def s_newcomer(r):
     r.expect(bool(got), "it restarts from the desktop")
     if not got:
         return
-    time.sleep(3)
-    r.m.type(PW + "\n")
+    unlock(r, s)
     r.m.wait_for("@HELLO", wait=120)
     r.settled()
     time.sleep(6)
@@ -465,9 +469,7 @@ def s_newcomer_update(r):
     s.click("Restart now")
     got = r.m.wait_for("@ASK", wait=200)
     r.check(bool(got), "it restarts")
-    time.sleep(3)
-    s.show("unlock-after-upgrade")
-    r.m.type(PW + "\n")
+    unlock(r, s, "unlock-after-upgrade")
     r.m.wait_for("@HELLO", wait=150)
     r.settled()
     time.sleep(8)
@@ -484,7 +486,7 @@ def s_newcomer_update(r):
     t = time.time()
     while time.time() - t < 1500:
         s.away()
-        if s.find("Restart now") or s.find("You're up to date") or s.find("Try again"):
+        if s.find("Restart now") or s.find("Check for updates") or s.find("Try again"):
             break
         time.sleep(15)
     s.show("weekly-update")
@@ -502,7 +504,7 @@ def s_newcomer_small(r):
     r.m.qmp("set_link", name="net0", up=False)
     time.sleep(10)
     install(r, s)
-    first_start(r, s)
+    first_start(r, s, leave_stick=False)
     sign_in(r, s)
     tour(r, s)
     close(r)
