@@ -693,7 +693,7 @@ impl App {
             }
         }
         // What it used, as one quiet line each; a made file shows as its card below instead.
-        for t in m.tools.iter().filter(|t| !(matches!(t.name.as_str(), "save_file" | "edit_file") && !m.files.is_empty())) {
+        for t in m.tools.iter().filter(|t| !(matches!(t.name.as_str(), "save_file" | "edit_file" | "change_table" | "move_subtitles" | "translate_file" | "make_calendar_file") && !m.files.is_empty())) {
             c = c.push(row![if t.failed { symbol("window-close-symbolic", 16, Tone::Plain) } else { symbol("object-select-symbolic", 16, Tone::Good) }, small(t.words.clone())].spacing(8).align_y(Alignment::Center));
         }
         if let Some(items) = self.md.get(i) {

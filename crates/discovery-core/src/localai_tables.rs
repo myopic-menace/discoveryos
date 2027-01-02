@@ -74,7 +74,7 @@ fn column(t: &Table, name: &str) -> Result<usize, String> {
 }
 
 /// 2026-03-05, 3/5/2026, March 5, 2026 and 5 March 2026 as 20260305.
-fn date(c: &str) -> Option<i64> {
+pub(crate) fn date(c: &str) -> Option<i64> {
     let c = c.trim();
     let n = |x: &str| x.parse::<i64>().ok();
     let put = |y: i64, m: i64, d: i64| (y > 1000 && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some(y * 10_000 + m * 100 + d);
