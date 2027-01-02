@@ -26,32 +26,30 @@ pub fn offered(ctx: &Ctx) -> bool {
 }
 
 pub fn hint(ask: &str) -> Option<String> {
-    asked(ask).then(|| format!("(From the app, not the person: for a calendar file, call {TOOL} once with all the events. One that comes back every week is one event with repeats, until and not_on. Don't set a job for it, and don't write the .ics yourself.)"))
+    asked(ask).then(|| format!("(From the app, not the person: for a calendar file, call {TOOL} once: title, date, start and end, and more_events if there are several. One that comes back every week is one event with repeats, until and not_on. Don't set a job for it, and don't write the .ics yourself.)"))
 }
 
 pub fn describe() -> (&'static str, Value) {
     let s = |d: &str| json!({ "type": "string", "description": d });
-    ("Make a calendar file (.ics) the person opens with their calendar or phone: appointments, birthdays, a class that comes back every week. Give only what they said.", json!({
-        "type": "object",
-        "properties": {
-            "events": { "type": "array", "items": { "type": "object", "properties": {
-                "title": s("What it is, like Pottery class"),
-                "date": s("The first day, like 2027-01-12"),
-                "start": s("Like 6:00 PM; leave out for a whole day"),
-                "end": s("Like 7:30 PM; leave out when they didn't say"),
-                "last_day": s("Only for one that goes on for days: its last day"),
-                "place": s("Only if they said where"),
-                "notes": s("Only if there is more to know"),
-                "repeats": { "type": "string", "enum": ["daily", "weekly", "every two weeks", "monthly", "yearly"] },
-                "on_days": { "type": "array", "items": { "type": "string" }, "description": "With weekly: the days, like Tuesday" },
-                "until": s("With repeats: the last day it may be on"),
-                "not_on": { "type": "array", "items": { "type": "string" }, "description": "With repeats: days it is left out" },
-                "remind_minutes_before": { "type": "integer" }
-            }, "required": ["title", "date"] } },
-            "name": s("Optional: the file's name, like pottery.ics")
-        },
-        "required": ["events"]
-    }))
+    let days = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+    let mut one = json!({
+        "title": s("What it is, like Pottery class"),
+        "date": s("The first day, like 2027-01-12"),
+        "start": s("Like 6:00 PM; leave out only for a whole day"),
+        "end": s("Like 7:30 PM; leave out when they didn't say"),
+        "last_day": s("Only for one that goes on for days: its last day"),
+        "place": s("Only if they said where"),
+        "notes": s("Only if there is more to know"),
+        "repeats": { "type": "string", "enum": ["daily", "weekly", "every two weeks", "monthly", "yearly"] },
+        "on_days": days("With weekly: the days, like Tuesday"),
+        "until": s("With repeats: the last day it may be on"),
+        "not_on": days("With repeats: days it is left out"),
+        "remind_minutes_before": { "type": "integer" }
+    });
+    // One event lies open: a small model left the list around it away.
+    one["more_events"] = json!({ "type": "array", "items": { "type": "object", "properties": one.clone(), "required": ["title", "date"] }, "description": "Only for several: the second event and the rest, each with the same fields" });
+    one["name"] = s("Optional: the file's name, like pottery.ics");
+    ("Make a calendar file (.ics) the person opens with their calendar or phone: appointments, birthdays, a class that comes back every week. Give only what they said.", json!({ "type": "object", "properties": one, "required": ["title", "date"] }))
 }
 
 /// A day, in days since 1970. One without its year is in `year`.
@@ -113,11 +111,16 @@ fn event(v: &Value, this_year: i64) -> Result<(String, String), String> {
     let year = civil_from_days(first).0;
     let time = |k: &str| t(k).map(read_time).transpose().map_err(bad);
     let (from, to) = (time("start")?, time("end")?);
+    if from.is_none() && to.is_some() {
+        return Err(bad("it has an end and no start: give both times.".into()));
+    }
     let every = t("repeats").map(str::to_lowercase).unwrap_or_default();
     if !["", "daily", "weekly", "every two weeks", "monthly", "yearly"].contains(&every.as_str()) {
         return Err(bad("repeats is daily, weekly, every two weeks, monthly or yearly.".into()));
     }
-    let listed = |k: &str| -> Vec<String> { match &v[k] { Value::String(s) => s.split(';').map(str::to_string).collect(), v => v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() } };
+    let listed = |k: &str| -> Vec<String> { match &v[k] {
+        Value::String(s) if s.trim().starts_with('[') => serde_json::from_str(s).unwrap_or_default(),
+        Value::String(s) => s.split(';').map(str::to_string).collect(), v => v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() } };
     let mut on: Vec<usize> = listed("on_days").iter().flat_map(|d| crate::localai_schedule::read_days(d)).map(|d| d as usize).filter(|d| *d < 7).collect();
     on.sort_unstable();
     on.dedup();
@@ -198,9 +201,16 @@ fn event(v: &Value, this_year: i64) -> Result<(String, String), String> {
 pub fn tool(ctx: &Ctx, v: &Value) -> Outcome {
     let err = |e: String| Outcome { result: json!({ "error": e }), words: "Couldn't make the calendar file".into(), file: None };
     let year = civil_from_days(crate::localai_days::today()).0;
-    let given = match &v["events"] { Value::Array(a) => a.clone(), Value::Object(_) => vec![v["events"].clone()], _ => Vec::new() };
+    let several = |k: &str| -> Vec<Value> { match &v[k] { Value::Array(a) => a.clone(), Value::Object(_) => vec![v[k].clone()], Value::String(s) => serde_json::from_str(s).unwrap_or_default(), _ => Vec::new() } };
+    let mut given: Vec<Value> = Some(v.clone()).filter(|v| v["title"].is_string()).into_iter().collect();
+    for e in several("events").into_iter().chain(several("more_events")) {
+        // The first one again in the list of the others.
+        if !given.iter().any(|g| ["title", "date", "start"].iter().all(|k| g[*k] == e[*k])) {
+            given.push(e);
+        }
+    }
     if given.is_empty() {
-        return err("There is no event in events.".into());
+        return err("Say what it is in title and when in date.".into());
     }
     let all: Result<Vec<_>, _> = given.iter().map(|e| event(e, year)).collect();
     let all = match all {
@@ -228,6 +238,8 @@ mod tests {
         let (e, say) = event(&json!({ "title": "Pottery, class", "date": "2027-01-12", "start": "6:00 PM", "end": "7:30 PM", "repeats": "weekly", "on_days": ["Tuesday"], "until": "March 30, 2027", "not_on": ["February 16"] }), 2026).unwrap();
         assert_eq!(e, "BEGIN:VEVENT\nSUMMARY:Pottery\\, class\nDTSTART:20270112T180000\nDTEND:20270112T193000\nRRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270330T235900\nEXDATE:20270216T180000\nEND:VEVENT");
         assert_eq!(say, "Pottery, class: weekly, 6:00 PM to 7:30 PM, first on Tuesday, January 12, 2027, 11 times, the last on Tuesday, March 30, 2027; not on Tuesday, February 16, 2027");
+        assert_eq!(event(&json!({ "title": "Pottery, class", "date": "2027-01-12", "start": "6:00 PM", "end": "7:30 PM", "repeats": "weekly", "on_days": "[\"Tuesday\"]", "until": "2027-03-30", "not_on": "[\"2027-02-16\"]" }), 2026).unwrap().0, e);
+        assert!(event(&json!({ "title": "x", "date": "2027-01-12", "end": "7 PM" }), 2026).unwrap_err().contains("no start"));
         // A day it isn't on, and a day there isn't.
         for (k, v2) in [("not_on", json!(["2027-02-17"])), ("date", json!("2027-02-30")), ("until", json!("2027-01-01"))] {
             let mut v = json!({ "title": "Class", "date": "2027-01-12", "start": "18:00", "repeats": "weekly", "until": "2027-03-30" });

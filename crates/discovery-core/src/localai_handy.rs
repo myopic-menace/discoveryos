@@ -289,7 +289,7 @@ fn work(ctx: &Ctx, v: &Value, room: &Path) -> Result<(Vec<PathBuf>, Value), Stri
         "zip" => |n| !n.is_empty(),
         _ => return Err("do is join_into_pdf, keep_pages, a_file_for_each_page, change_pictures or zip.".into()),
     };
-    let mut names: Vec<String> = match &v["files"] { Value::String(s) => vec![s.clone()], f => f.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+    let mut names: Vec<String> = match &v["files"] { Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| vec![s.clone()]), f => f.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
     names.retain(|n| !n.trim().is_empty());
     let dropped: Vec<String> = ctx.chat.msgs.iter().rev().filter(|m| m.user && !m.attachments.is_empty()).map(|m| m.attachments.iter().map(|a| a.name.clone()).filter(|n| fits(n)).collect::<Vec<_>>()).find(|l| !l.is_empty()).unwrap_or_default();
     if names.is_empty() {
