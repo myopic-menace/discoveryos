@@ -1,7 +1,7 @@
 ---
 name: understand-my-data
 description: "When I share a table or spreadsheet and ask what is in it or what stands out."
-match: @sheet + analyze|analyse|what stands out|insights|trends|trend|patterns|pattern|look at|what do you see|tell me about|interesting|summar*|sum up|what does ; analyze|analyse + data|table|spreadsheet|csv|numbers|survey ; what stands out|trends in|patterns in + data|table|spreadsheet|csv|numbers|survey|file
+match: @sheet + analyze|analyse|what stands out|insights|trends|trend|patterns|pattern|what do you see|tell me about|interesting|summar*|sum up|what does ; analyze|analyse + data|table|spreadsheet|csv|numbers|survey ; what stands out|trends in|patterns in + data|table|spreadsheet|csv|numbers|survey|file
 not: spending|expenses|bank statement|convert|sort|make a spreadsheet|create a spreadsheet|blood
 ---
 

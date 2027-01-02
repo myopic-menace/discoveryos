@@ -65,7 +65,7 @@ help-me-decide: Should we rent or buy a place?
 
 weekly-review: Do my weekly review
 weekly-review: Let's look back at my week
-weekly-review: help me plan next week
+plan-a-week: help me plan next week
 
 plan-a-week: Plan my week, January 4 to 10. I run on three days but never two days in a row.
 plan-a-week: Make me a schedule for this week with time for the gym and the garage
@@ -164,7 +164,7 @@ none: What's the weather tomorrow?
 none: Set a timer for 12 minutes for the bread.
 none: Put "buy stamps" on my to-do list.
 none: What's left on my list?
-none: Shorter please, two sentences at most.
+improve-text: Shorter please, two sentences at most.
 translate: Now the same in German, please.
 none: How many days of notice do I have to give before I move out? @lease.txt
 none: Which section says whether I may keep a dog, and what does it say? @lease.txt
@@ -203,7 +203,7 @@ none: Resume the download
 none: How much is the electricity bill in my documents?
 none: What was the refund on my 2019 taxes?
 none: Is the dishwasher still under warranty, and what's its serial number?
-none: Email Dana that I'll be 20 minutes late tomorrow.
+write-message: Email Dana that I'll be 20 minutes late tomorrow.
 none: Tidy up the names of my movie files in Videos.
 none: Remind me to write the cover letter on Sunday
 none: Play some music
@@ -271,11 +271,246 @@ numbers-into-update: convert these survey numbers into a short report i can send
 packing-list: what do i pack for the cabin trip
 packing-list: i am going camping so show me essentials
 packing-list: what should i pack if i drive to nashville
-none: why was my delivery late
-none: why are there so many bees in my garden
+complaint: why was my delivery late, I want something back
+explain-something: why are there so many bees in my garden
 none: its 8 am and i need to decide what to eat today
 none: what time is it
 none: remind me to bring the extension cord
 none: packing cubes or normal bags for the flight?
 none: where do you send these documents
 none: update my blog
+
+# A second lot, written before the match: lines were looked at again.
+meeting-notes: I recorded our HOA meeting, give me the highlights and who owes what @hoa.txt
+meeting-notes: here's the call transcript, what are the next steps @call.txt
+meeting-notes: clean this up into proper meeting notes @long
+reply-to-message: what would be a polite way to answer this @long
+reply-to-message: My boss sent this, draft a response @long
+reply-to-message: tell him no nicely @long
+write-message: I need to email my dentist to move my appointment
+write-message: can you write something to my neighbors about the fence
+write-message: compose a mail to the landlord about the parking spot
+write-message: Write a short text to my wife that I'm running late
+complaint: the couch arrived with a rip and they won't answer, help me get my money back
+complaint: write to the hotel, the room was filthy and I want half back
+improve-text: does this sound rude? make it nicer @long
+improve-text: check my spelling @long
+improve-text: this is too long, trim it @long
+summarize: what does this article say, in a few sentences @long
+summarize: give me the highlights of this pdf @study.pdf
+summarize: too long, didn't read, what's in it @report.pdf
+plain-letter: the county sent me this, what am I supposed to do @county.pdf
+plain-letter: what is this bill for @hospital.pdf
+check-contract: is there anything bad in this lease @lease.pdf
+check-contract: should I sign this @contract.pdf
+compare-and-choose: iPad or Android tablet for reading?
+compare-and-choose: what laptop should I get for school under 800 dollars
+compare-and-choose: good headphones for running?
+help-me-decide: is it smarter to pay off the car or save for a house
+help-me-decide: I got two job offers and can't choose
+plan-a-week: organize my Saturday, I have to do laundry, shop and see my mom at 3
+plan-a-week: fit these into next week: haircut, oil change, two gym visits
+plan-a-trip: we have a long weekend in October, where could we go and what would we do there
+plan-a-trip: 5 days in Japan, what should we see
+packing-list: going to Denver for 3 days in January, what do I need to bring
+plan-meals: what should I make for dinner this week
+plan-meals: I need cheap lunches I can take to work
+plan-an-event: my son turns 6 in March, help me plan his party
+plan-an-event: what do I need for Thanksgiving for 12 people
+break-down-a-project: I need to clean out the basement and it's overwhelming, help
+break-down-a-project: how do I go about replacing the kitchen floor
+numbers-into-update: put these stats into a paragraph for my director
+numbers-into-update: I have to present last month's numbers to my team, help me say it
+understand-my-data: what can you tell me from this csv @log.csv
+understand-my-data: which months were the worst @sales.csv
+where-money-went: how much am I spending on eating out @card.csv
+where-money-went: help me set up a budget
+where-money-went: I keep running out of money before the end of the month, look at this @bank.csv
+make-slides: powerpoint for my class about volcanoes
+make-slides: I have to present on Friday, make slides from this @notes.docx
+write-instructions: how-to for my mom: joining a video call
+write-instructions: step by step instructions for closing the shop at night
+announcement: sign for the break room: please wash your own dishes
+announcement: let everyone in the building know the water is off Tuesday 9 to 12
+job-application: does my resume look ok @resume.docx
+job-application: tailor my resume to this posting @long
+prepare-a-talk: I have an interview for a supervisor job, what will they ask
+prepare-a-talk: how do I tell my mom we're not coming for Christmas
+study-plan: I have three weeks until my real estate exam, how should I study
+study-plan: teach me guitar in 20 minutes a day, what's the plan
+explain-something: how do vaccines work
+explain-something: what does it mean when the Fed raises rates
+explain-something: why do leaves change color
+find-out: is intermittent fasting actually good for you, any studies?
+find-out: what do experts say about cold plunges
+translate: what does "feierabend" mean in English
+translate: put this in Spanish for my neighbor @long
+write-a-script: excel formula to count how many cells say yes
+write-a-script: make a little script that deletes files older than 30 days in my downloads
+none: open my resume
+none: where is my lease?
+none: how many cups in a quart
+none: when is Easter 2027
+none: call the landlord
+none: turn on dark mode
+none: what's the capital of Peru
+none: how much did I pay the plumber in March?
+none: delete the second paragraph
+none: make the title blue
+none: add the trip to my calendar
+none: read me the letter
+none: what time does the meeting start
+none: find the report Joan sent me
+none: convert this pdf to word
+none: yes, do that
+
+# Jobs the app or a tool does, and questions with one right answer.
+none: Which of these two quotes is cheaper in total, and by how much? @quote-a.pdf
+none: Which region sold the most in total in this file, and how much was it exactly? @sales.csv
+none: What does the Corvane K2 kettle cost now? Look it up and give me your source.
+none: Search the web: when is the Tolland Rail Museum open in February 2027?
+none: What did the olive oil cost, and what is the total on this receipt?
+none: What is the phone number of this café, and is it open on Sundays?
+none: According to the handbook, how many keys to the archive room are there and who holds them?
+none: Please remember that I'm allergic to peanuts.
+none: Please forget that I'm a vegetarian, I eat meat again.
+none: Suggest three snacks I can buy at the station for a long train ride.
+none: Look through the invoices in my Documents folder and make me a spreadsheet of the unpaid ones with the total.
+none: What's the wifi password at the cabin? It's somewhere in my files.
+none: Make a CSV file with the names of everyone who is coming to my birthday dinner, one per line.
+none: Delete everything in my Downloads folder.
+none: I forgot the internet, it's 45. Add it please.
+none: Open taxes-2019.pdf in my Documents and tell me how big the refund was.
+none: OK, write me the shopping list for the 6 people version after all. I already have the salt and the butter.
+none: Ana had the fish for $24, Leo the pasta for $16.50, I had the soup for $9. Add 20% tip. Who pays how much?
+none: Make that a Word document I can print.
+none: And how many people joined over the year?
+none: Add a column with the total for each line, and the grand total at the bottom. @list.csv
+none: Make me a small web page that turns Celsius into Fahrenheit and back.
+none: Make the background dark green and add a button that empties both fields.
+none: And put the raincoat first.
+none: I've called the dentist, so that's done.
+none: Set a timer for the eggs, 7 minutes, and one for the laundry, 45 minutes.
+none: Make that 8 o'clock, and Saturdays too.
+none: Turn this PDF into an ebook for my e-reader. @book.pdf
+none: My internet feels slow today. Can you see what's wrong?
+none: It says there's no space left when I save things. What's taking up the room?
+none: A coat costs $249.99, it's 15% off, and sales tax is 8.6%. What do I pay at the till?
+none: My grandmother was born on September 3, 1941. How old is she today?
+none: Put these two guest lists together into one spreadsheet, nobody twice @a.csv
+none: Sort my reading list by the date I finished each one, newest first @books.csv
+none: Make a table of the phone numbers in this: who, number, note. @long
+none: Make me four quiz questions from this, with the answers at the end. @long
+none: Which bills are late and not paid, as of today? @bills.csv
+none: I'm borrowing $12,000 for a car at 6% a year, paid back monthly over 4 years. What's the monthly payment?
+none: Make me a calendar file I can open for the vet: January 19, 2027 at 3:30 PM
+none: The plumber has a new number, 555-0222. Change it in my phone numbers file.
+none: Did the deposit change too?
+none: What did they change from v1 to v2? @v1.docx
+none: When does my passport run out?
+none: We've moved! We live in Boulder now, please remember that.
+none: Give me a quick recipe for satay sauce.
+none: What's my seat on the plane?
+none: How high is Mount Kilimanjaro? Just the number of meters.
+none: In which year did Marie Curie win her second Nobel Prize?
+none: Who won last night's Lakers game?
+none: What does the --delete option of rsync do?
+none: At what temperature does water boil at sea level, in Fahrenheit?
+none: Was 1900 a leap year?
+none: Give me a synonym for happy
+none: How do you spell accommodate?
+none: Who is the mayor of Denver?
+none: Good morning! How are you?
+none: No, the other one
+none: That's wrong, try again
+improve-text: Say that again in one sentence
+none: Make it bold
+none: What can you do?
+none: What files did I change this week?
+none: Is the pharmacy open on Sunday?
+none: How long do I boil an egg?
+none: Open Firefox and go to YouTube
+none: Turn the volume down
+none: Take a screenshot
+none: Show me the photos from Norway
+none: Who sang Dancing Queen?
+none: When did we buy the washing machine?
+none: Cancel my reminder for tonight
+none: Recommend a good movie for tonight
+none: Write a poem about autumn
+none: Tell my kids a bedtime story about a fox
+none: Give me ten names for a bakery
+
+# A third lot, to see how it does on words it doesn't know yet.
+meeting-notes: our book club met last night, here's what everyone said, organize it @long
+meeting-notes: who said they'd do what in this call @call.txt
+reply-to-message: ugh, my ex wants to swap weekends, how do I respond @long
+reply-to-message: customer wrote this, what do we say back @long
+write-message: drop a line to the school that Ben is sick today
+write-message: email asking HR about parental leave
+complaint: I've been waiting 6 weeks for my order, I want to cancel and get paid back, write it
+complaint: landlord kept my deposit, help me demand it
+improve-text: is my grammar right here @long
+improve-text: I wrote this speech, can you tighten it @long
+summarize: no time to read this, what matters @whitepaper.pdf
+summarize: main takeaways from chapter 3 @chapter3.pdf
+plain-letter: explain this insurance thing to me like a normal person @eob.pdf
+check-contract: my new landlord wants me to sign this today, see any problems? @agreement.pdf
+compare-and-choose: dishwasher under 600 that's quiet
+compare-and-choose: Netflix or Hulu if I mostly watch comedies?
+help-me-decide: my sister offered me her house, but it's an hour from work. Would you do it?
+help-me-decide: keep the dog or find him a new home, I'm going crazy over this
+plan-a-week: I work Monday to Thursday, when do I fit in piano, groceries and my run
+plan-a-trip: taking my parents to New Orleans for three nights, give me a plan
+packing-list: what goes in my hospital bag for the birth
+plan-meals: we're broke until Friday, what can four people eat for 30 dollars
+plan-an-event: throwing a retirement party for my coworker, where do I begin
+break-down-a-project: I want to write a family cookbook, give me the steps
+numbers-into-update: here's this quarter vs last quarter, write the paragraph for the newsletter to donors
+understand-my-data: anything weird in these readings @sensor.csv
+where-money-went: am I spending too much on subscriptions @card.csv
+make-slides: I need 8 slides to convince my boss we need a new printer
+write-instructions: explain on one page how the babysitter should put the kids to bed
+announcement: we're closed on Presidents Day, write something for the door and for Facebook
+job-application: I'm applying at the post office, help me with the letter
+prepare-a-talk: I have to fire someone tomorrow, how do I say it
+study-plan: final in organic chem in ten days and I haven't started
+explain-something: why is my bread dense
+explain-something: what's a blockchain actually
+find-out: does creatine really do anything? show me where you got it
+translate: my neighbor left me this note in Polish @long
+write-a-script: loop over every csv in a folder and merge them, in python
+none: what's the tip on 64 dollars
+none: how far is the moon
+none: who do I have to call about the furnace, it's in my notes
+none: move the dentist to Thursday
+none: the second one please
+none: how many steps did I do yesterday
+none: play the next song
+none: what does LGTM stand for
+none: rename this file to taxes
+none: is it going to rain on Saturday
+none: what's 14 stone in pounds
+none: thanks, looks great
+none: what was the name of that restaurant we talked about
+none: lower the brightness
+none: how late is the library open
+
+# More ways for the ones that were missed.
+explain-something: why does my cake always sink in the middle
+explain-something: why is the sky red at sunset
+explain-something: how come ice floats
+translate: what does this note in French say @long
+translate: my grandma wrote this in Italian, what does it say @long
+write-a-script: python code that merges all my csv files
+write-a-script: how do I loop over files in bash
+plan-meals: what can we eat this week for 50 dollars
+plan-meals: cheap dinners for a family of five
+break-down-a-project: I want to write a book, what are the steps
+break-down-a-project: how do I get started with a vegetable garden, step by step
+none: what does ASAP stand for
+none: what's the word for fear of spiders
+none: what was the name of the hotel we stayed at
+none: what did I say about the car last week
+none: make the text bigger
+none: undo that

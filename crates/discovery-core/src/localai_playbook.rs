@@ -9,6 +9,13 @@
 //! way. So guides aren't listed in a chat's instructions and cost nothing in
 //! any other chat. The person's own skills come first.
 //!
+//! The words alone know less than half of what people type. For the rest the
+//! small search model (localai_index.rs), when it is on this computer, says
+//! which of the asks in localai_playbook_asks.txt a question is closest to;
+//! many of those are for no guide at all. What it makes of them comes along
+//! ready made, so only the question itself is read, in a few hundredths of a
+//! second on the processor.
+//!
 //! How a line is written: ways are split by " ; ", each way has parts joined
 //! by " + " that must all be there, and a part has choices split by "|". A
 //! choice is whole words; "summar*" is a beginning. "@file" is an attachment,
@@ -16,7 +23,24 @@
 
 use crate::localai::{self, Chat, Msg, Prefs};
 use crate::localai_skills::{self as skills, Skill};
+use crate::localai_index;
+use crate::util::held;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Everyday asks, each with its guide or "none", and what the search model
+/// makes of them: DIMS numbers each, in the same order. The test
+/// `write_down_the_asks` makes the second from the first.
+const ASKS: &str = include_str!("localai_playbook_asks.txt");
+const NUMBERS: &[u8] = include_bytes!("localai_playbook_asks.bin");
+/// How alike a question and an ask must be, and how many asks have a say.
+const NEAR: f32 = 0.68;
+const SAY: usize = 5;
+/// The longest a question waits to hear which guide is its own.
+const WAIT: Duration = Duration::from_secs(3);
 
 /// From this many letters on, a question carries a text it is about.
 const LONG: usize = 420;
@@ -36,10 +60,10 @@ fn plain(s: &str) -> String {
 }
 
 /// What is asked stands before or after a text that is pasted in, not in it.
-fn ask_of(text: &str) -> String {
+fn bare_ask(text: &str) -> String {
     let text = text.trim();
     if text.chars().count() < LONG && text.lines().filter(|l| !l.trim().is_empty()).count() < 4 {
-        return plain(text);
+        return text.to_string();
     }
     let parts: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let (first, last) = (parts.first().copied().unwrap_or(""), parts.last().copied().unwrap_or(""));
@@ -48,14 +72,14 @@ fn ask_of(text: &str) -> String {
     // a name, and notes with one more note.
     let asks = last.ends_with('?') || ["please", "can you", "could you", "make", "write", "sum", "turn", "give me", "tell me", "explain", "what", "help"].iter().any(|w| last.to_lowercase().starts_with(w));
     let tail: String = if parts.len() > 1 && asks && last.chars().count() < 300 { last.to_string() } else { String::new() };
-    plain(&format!("{head} {tail}"))
+    format!("{head} {tail}").trim().to_string()
 }
 
 impl Said {
     fn of(m: &Msg) -> Said {
         let files = || m.attachments.iter().filter(|a| !a.image);
         Said {
-            ask: ask_of(&m.text),
+            ask: plain(&bare_ask(&m.text)),
             long: m.text.chars().count() >= LONG,
             file: files().next().is_some(),
             sheet: files().any(|a| crate::localai_read::is_table(&a.name) || [".xlsx", ".ods", ".xls"].iter().any(|e| a.name.to_lowercase().ends_with(e))),
@@ -90,17 +114,124 @@ impl Said {
     }
 }
 
-/// The guide for a request, out of these.
+fn not_a_job(ask: &str) -> bool {
+    [" skill ", " skills ", " remind me ", " set a timer ", " guide for local ai ", " to do list "].iter().any(|w| ask.contains(w)) || [" open ", " where is ", " where s ", " read me "].iter().any(|w| ask.starts_with(w))
+}
+
+/// The guide for a request, out of these, by its words.
 fn pick<'a>(guides: &'a [Skill], m: &Msg) -> Option<&'a Skill> {
     if m.text.len() < 8 {
         return None;
     }
     let said = Said::of(m);
     // About the playbook, a reminder or the computer, not a job to write up.
-    if [" skill ", " skills ", " remind me ", " set a timer ", " guide for local ai "].iter().any(|w| said.ask.contains(w)) {
+    if not_a_job(&said.ask) {
         return None;
     }
     guides.iter().filter(|k| said.fit(&k.not) == 0).map(|k| (said.fit(&k.fits), k)).filter(|(n, _)| *n > 0).max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name))).map(|(_, k)| k)
+}
+
+/// A question as the search model gets it: the ask, and what came with it.
+fn in_numbers(ask: &str, long: bool, file: bool, sheet: bool) -> String {
+    let with = if sheet { " (with a table)" } else if file { " (with a document)" } else if long { " (with a long text)" } else { "" };
+    format!("task: classification | query: {ask}{with}")
+}
+
+/// The asks: whose guide each is for, its words, and what comes with it.
+fn asks() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    ASKS.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).filter_map(|l| {
+        let (name, ask) = l.split_once(": ")?;
+        let (ask, with) = ask.split_once(" @").unwrap_or((ask, ""));
+        Some((name, ask, with))
+    })
+}
+
+/// After eight bytes that say which asks they were made from.
+fn numbers() -> &'static [u8] {
+    NUMBERS.get(8..).unwrap_or(&[])
+}
+
+/// Whose asks these numbers are closest to: a few of the nearest have a say,
+/// the nearer the more.
+fn closest(q: &[f32], skip: Option<usize>) -> Option<&'static str> {
+    let mut all: Vec<(f32, &str)> = asks().zip(numbers().chunks_exact(localai_index::DIMS)).enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, ((name, ..), n))| {
+        let (mut dot, mut len) = (0.0, 0.0);
+        for (a, b) in q.iter().zip(n) {
+            let b = f32::from(*b as i8);
+            dot += a * b;
+            len += b * b;
+        }
+        (dot / len.sqrt().max(1.0), name)
+    }).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.truncate(SAY);
+    let mut say: HashMap<&str, f32> = HashMap::new();
+    for (near, name) in &all {
+        *say.entry(name).or_default() += near.max(0.0).powi(12);
+    }
+    let (name, _) = say.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(a.0)))?;
+    (name != "none" && all.iter().any(|(near, n)| *n == name && *near >= NEAR)).then_some(name)
+}
+
+/// What was said of a question holds for the whole answer, also when it
+/// came too late to be of use.
+static SAID: Mutex<Vec<(String, Option<&'static str>, Instant)>> = Mutex::new(Vec::new());
+/// Not asked again for a while when the search model isn't there.
+static MISSING: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn here() -> bool {
+    // Ordinary tests never reach for a model that may be on this computer.
+    if cfg!(test) && std::env::var_os("DISCOVERY_TEST_MEANING").is_none() {
+        return false;
+    }
+    held(&MISSING).is_none_or(|t| t.elapsed() > Duration::from_secs(600))
+}
+
+fn numbers_of(text: String) -> Option<Vec<f32>> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let got = localai_index::embed(&[text], &AtomicBool::new(false));
+        if got.is_err() {
+            *held(&MISSING) = Some(Instant::now());
+        }
+        let _ = tell.send(got.ok().and_then(|mut v| v.pop()));
+    });
+    told.recv_timeout(WAIT).ok().flatten()
+}
+
+/// The search model is brought into memory while a question is being typed,
+/// so that the question needn't wait for it.
+pub fn get_ready() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = held(&LAST);
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(200)) || !here() {
+        return;
+    }
+    *last = Some(Instant::now());
+    std::thread::spawn(|| numbers_of("task: classification | query: hello".into()));
+}
+
+/// The guide's name by what the question means.
+fn by_meaning(m: &Msg) -> Option<&'static str> {
+    let ask = bare_ask(&m.text);
+    let words: Vec<String> = ask.to_lowercase().split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
+    // A word or two, and plain orders for a tool, aren't worth the wait.
+    if words.len() < 4 || ["open", "delete", "rename", "play", "cancel", "add", "stop", "undo", "move"].contains(&words[0].as_str()) || !here() {
+        return None;
+    }
+    let said = Said::of(m);
+    let text = in_numbers(&ask, said.long, said.file, said.sheet);
+    if let Some(s) = held(&SAID).iter().find(|s| s.0 == text && s.2.elapsed() < Duration::from_secs(1800)) {
+        return s.1;
+    }
+    let got = numbers_of(text.clone()).and_then(|q| closest(&q, None));
+    let mut all = held(&SAID);
+    all.retain(|s| s.0 != text);
+    if all.len() >= 32 {
+        all.remove(0);
+    }
+    all.push((text, got, Instant::now()));
+    got
 }
 
 /// Does this chat go by guides at all? Spoken answers have a form of their
@@ -134,9 +265,15 @@ pub fn guide_for(home: &Path, prefs: &Prefs, chat: &Chat) -> Option<Skill> {
     if let Some(k) = pick(&guides, m) {
         return Some(k.clone());
     }
-    let back = chat.msgs[..i].last().filter(|a| !a.user && a.files.is_empty() && a.text.trim_end().ends_with('?') && a.text.len() < 600)?;
-    let asked = chat.msgs[..i].iter().rev().find(|q| q.user && !q.not_theirs)?;
-    (m.text.len() < 300 && !m.text.trim_end().ends_with('?') && !back.stopped && !other(&asked.text)).then(|| pick(&guides, asked).cloned()).flatten()
+    let meant = (!not_a_job(&plain(&m.text))).then(|| by_meaning(m)).flatten();
+    let by_name = |n: &str| guides.iter().find(|k| k.name == n).cloned();
+    let answers = m.text.len() < 300 && !m.text.trim_end().ends_with('?') && chat.msgs[..i].last().is_some_and(|a| !a.user && !a.stopped && a.files.is_empty() && a.text.trim_end().ends_with('?') && a.text.len() < 600);
+    if let Some(asked) = chat.msgs[..i].iter().rev().find(|q| q.user && !q.not_theirs).filter(|q| answers && !other(&q.text)) {
+        if let Some(k) = pick(&guides, asked).cloned().or_else(|| by_name(by_meaning(asked)?)) {
+            return Some(k);
+        }
+    }
+    by_name(meant?)
 }
 
 /// The guide for this request's model: local ones only. The big online ones
@@ -159,7 +296,6 @@ pub fn note(k: &Skill) -> localai::ToolNote {
 mod tests {
     use super::*;
     use crate::localai::Attachment;
-    use std::collections::BTreeMap;
 
     fn guides() -> Vec<Skill> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs/usr/share/discovery/skills");
@@ -170,35 +306,76 @@ mod tests {
         skills::read_dir(&dir, true)
     }
 
-    /// Everyday ways of asking for each job, and asks that only sound like one.
+    fn msg(ask: &str, with: &str) -> Msg {
+        let mut m = Msg::ask(ask);
+        if with == "long" {
+            m.text = format!("{ask}\n\n{}", "The boats run all year and the harbor is open every day. ".repeat(12));
+        } else if !with.is_empty() {
+            m.attachments.push(Attachment { name: with.into(), ..Default::default() });
+        }
+        m
+    }
+
+    /// By the words alone a request gets its own guide or none, hardly ever
+    /// another one. Each ask against all the others, by what they mean: most
+    /// get theirs. Shows what went wrong with --nocapture.
     #[test]
     fn a_request_gets_the_guide_it_is_for() {
         let gs = guides();
         if gs.is_empty() {
             return eprintln!("no image files in this source copy; skipped");
         }
-        let list = include_str!("localai_playbook_asks.txt");
-        let (mut right, mut all, mut wrong) = (0, 0, Vec::new());
-        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-        for l in list.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-            let (want, ask) = l.split_once(": ").expect("name: ask");
-            let (ask, file) = match ask.split_once(" @") { Some((a, f)) => (a, f), None => (ask, "") };
-            let mut m = Msg::ask(ask);
-            if file == "long" {
-                m.text = format!("{ask}\n\n{}", "The boats run all year and the harbor is open every day. ".repeat(12));
-            } else if !file.is_empty() {
-                m.attachments.push(Attachment { name: file.into(), ..Default::default() });
+        let (mut words, mut wrong, mut both, mut jobs, mut all) = (0, 0, 0, 0, 0);
+        let mut seen: Vec<&str> = Vec::new();
+        for (i, (want, ask, with)) in asks().enumerate() {
+            assert!(want == "none" || gs.iter().any(|g| g.name == want), "no guide called {want}");
+            let m = msg(ask, with);
+            let by_words = pick(&gs, &m).map_or("none", |k| k.name.as_str());
+            let n: Vec<f32> = numbers()[i * localai_index::DIMS..][..localai_index::DIMS].iter().map(|b| f32::from(*b as i8)).collect();
+            let n = localai_index::shorten(&n);
+            let got = if by_words != "none" { by_words } else if not_a_job(&plain(ask)) { "none" } else { closest(&n, Some(i)).unwrap_or("none") };
+            seen.push(want);
+            (all, jobs) = (all + 1, jobs + usize::from(want != "none"));
+            words += usize::from(want != "none" && by_words == want);
+            if by_words != "none" && by_words != want {
+                wrong += 1;
+                println!("words: {ask}: {by_words}, not {want}");
             }
-            let got = pick(&gs, &m).map_or("none", |k| k.name.as_str());
-            *seen.entry(want).or_default() += 1;
-            all += 1;
-            if got == want { right += 1 } else { wrong.push(format!("{ask}: {got}, not {want}")) }
+            if got == want { both += 1 } else { println!("{ask}: {got}, not {want}") }
         }
-        println!("{right} of {all}\n{}", wrong.join("\n"));
-        for g in &gs {
-            assert!(g.fits.is_empty() || seen.contains_key(g.name.as_str()), "no ask for {}", g.name);
+        println!("by words {words} of {jobs} ({wrong} wrong), with the meaning {both} of {all}");
+        assert!(gs.iter().all(|g| seen.contains(&g.name.as_str())));
+        assert!(wrong <= 4 && words * 2 > jobs && both * 100 > all * 85, "{wrong} {words} {both}");
+    }
+
+    /// Makes localai_playbook_asks.bin: run it after changing the asks.
+    /// cargo test -p discovery-core write_down_the_asks -- --ignored
+    #[test]
+    #[ignore = "needs the search model"]
+    fn write_down_the_asks() {
+        let all: Vec<String> = asks().map(|(_, ask, with)| {
+            let s = Said::of(&msg(ask, with));
+            in_numbers(ask, s.long, s.file, s.sheet)
+        }).collect();
+        let mut out: Vec<u8> = print_of(ASKS).to_vec();
+        for some in all.chunks(48) {
+            for n in localai_index::embed(some, &AtomicBool::new(false)).unwrap() {
+                let most = n.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                out.extend(n.iter().map(|x| (x / most * 127.0).round() as i8 as u8));
+            }
         }
-        assert!(wrong.is_empty());
+        std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/localai_playbook_asks.bin"), out).unwrap();
+    }
+
+    /// The numbers belong to these asks: a line put in the middle would give
+    /// every ask after it the numbers of its neighbor.
+    #[test]
+    fn every_ask_has_its_numbers() {
+        assert!(NUMBERS.len() == 8 + asks().count() * localai_index::DIMS && NUMBERS[..8] == print_of(ASKS), "the asks were changed: run write_down_the_asks");
+    }
+
+    fn print_of(t: &str) -> [u8; 8] {
+        t.bytes().filter(|b| *b != b'\r').fold(14_695_981_039_346_656_037u64, |h, b| (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211)).to_le_bytes()
     }
 
     /// Their own skill, a switch, an answer to what was asked back, a spoken

@@ -2,7 +2,7 @@
 name: write-message
 description: "When I want an email or message written from a few facts."
 match: write|draft|compose|help me write|word + email|e mail|text message|message to|note to|thank you note|text to|invitation|invite|apology
-not: reply|complain|complaint|refund|cover letter|send it|code|script|error message|commit message
+not: reply|complain|complaint|refund*|cover letter|send it|code|script|error message|commit message
 ---
 
 1. Say in the first sentence what it is about or what I need from them.

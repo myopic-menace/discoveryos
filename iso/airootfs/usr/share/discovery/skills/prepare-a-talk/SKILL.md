@@ -1,7 +1,7 @@
 ---
 name: prepare-a-talk
 description: "When I prepare for an interview, a hard conversation or a negotiation."
-match: interview|negotiate|negotiation|difficult conversation|hard conversation|ask for a raise|asking for a raise|talk to my boss|tell my boss|confront|performance review|bring up with|tell my + prepare|practice|practise|help|how do i|how should i|what should i|questions|tips
+match: interview|negotiate|negotiation|difficult conversation|hard conversation|for a raise|asking for a raise|give me a raise|talk to my boss|tell my boss|confront|performance review|bring up with|tell my + prepare|practice|practise|help|how do i|how should i|what should i|questions|tips
 not: interview with a vampire|watch|transcript|article|email|letter|write
 ---
 

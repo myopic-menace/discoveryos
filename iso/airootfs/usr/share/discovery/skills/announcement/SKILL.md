@@ -2,7 +2,7 @@
 name: announcement
 description: "When I want a notice, sign, post or announcement."
 match: notice|announcement|announce|sign for|flyer text|social media post|facebook post|instagram post|linkedin post|newsletter|bulletin|post about|post for + write|draft|make|create|word|help|need
-not: two weeks notice|resignation|notice period|picture|image|infographic|poster|eviction|post office
+not: last quarter|two weeks notice|resignation|notice period|picture|image|infographic|poster|eviction|post office
 ---
 
 1. Put what matters most in the headline: what happens, and when. Somebody who reads only that should know enough.

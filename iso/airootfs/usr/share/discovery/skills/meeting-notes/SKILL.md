@@ -2,7 +2,7 @@
 name: meeting-notes
 description: "When I want notes, a summary or the tasks from a meeting, call or transcript."
 match: meeting|call|transcript|standup|huddle|the minutes + summar*|notes|into minutes|recap|sum up|write up|tasks|action items|to dos|decided|decisions|decision ; what did we agree|what did we decide|what was decided|who has to do what|who does what ; action items ; clean up my notes|tidy up my notes|tidy my notes ; key takeaways|takeaways|recap|sum up|summarize|main points + meeting|call|presentation|update|sync|session|workshop|interview|@long
-not: schedule|invite|invitation|remind me|agenda for|set up a meeting|plan a meeting|takeaway food|score|last season
+not: schedule|invite|invitation|remind me|agenda for|set up a meeting|plan a meeting|takeaway food|score|last season|in my notes
 ---
 
 1. Start with one sentence: what the meeting was about and the main outcome.

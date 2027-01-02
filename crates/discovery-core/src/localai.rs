@@ -3813,6 +3813,9 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
         return;
     }
     if known_remote_ollama(&model.id) { return; }
+    if !after && load_prefs(home).tool_on("skills") {
+        crate::localai_playbook::get_ready();
+    }
     let url = answers_at();
     let mut quiet = |_: &str| {};
     if !ollama_loaded(&model.id) {
