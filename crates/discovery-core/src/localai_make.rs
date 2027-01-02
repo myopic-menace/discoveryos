@@ -1152,6 +1152,17 @@ fn amount_in(cell: &str) -> Option<f64> {
     (!rest.contains('%') && !rest.chars().any(|x| x.is_ascii_digit())).then(|| crate::localai_read::number(n.trim_end_matches(['.', ',']))).flatten()
 }
 
+/// "Painting (5 hours @ $40/hour)": "5 hours" and "$40/hour".
+fn so_many_at(cell: &str) -> Option<(String, String)> {
+    let c = cell.to_lowercase();
+    let (a, b) = ["@", " at ", " x ", " \u{d7} "].iter().find_map(|w| c.split_once(w))?;
+    let (a, b) = (a.trim(), b.trim());
+    let from = a.rfind(['(', ':', ',', ';']).map_or(0, |i| i + 1);
+    let from = from + a[from..].find(|c: char| c.is_ascii_digit())?;
+    let to = b.find([')', ';']).unwrap_or(b.len());
+    (b.starts_with(['$', '\u{20ac}', '\u{a3}']) && a[from..].split_whitespace().count() <= 2).then(|| (a[from..].to_string(), b[..to].to_string()))
+}
+
 /// An invoice's lines and what stands under them: 6 hours at $85 were $560,
 /// and the tax and the total went by that. The right numbers are told at
 /// once. None for a table that isn't plainly one.
@@ -1159,11 +1170,15 @@ fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
     let bare = |c: &str| c.trim().trim_matches(['*', '_', ':', ' ']).to_lowercase();
     let head: Vec<Vec<String>> = rows.first()?.iter().map(|h| bare(h).split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect()).collect();
     let col = |w: &[&str], not: &[usize]| (0..head.len()).find(|c| !not.contains(c) && head[*c].iter().any(|x| w.contains(&x.as_str())));
-    let price = col(&["price", "rate", "each"], &[])?;
-    let pieces = col(&["quantity", "qty", "hours", "units", "pieces"], &[price])?;
-    let line = (0..head.len()).rev().find(|c| ![price, pieces].contains(c) && head[*c].iter().any(|x| ["total", "amount", "sum", "subtotal", "cost"].contains(&x.as_str())))?;
+    // Without columns for them: "Painting (5 hours @ $40/hour)".
+    let price = col(&["price", "rate", "each"], &[]);
+    let pieces = col(&["quantity", "qty", "hours", "units", "pieces"], &[price.unwrap_or(usize::MAX)]);
+    if price.is_some() != pieces.is_some() {
+        return None;
+    }
+    let line = (0..head.len()).rev().find(|c| ![price, pieces].contains(&Some(*c)) && (*c > 0) && head[*c].iter().any(|x| ["total", "amount", "sum", "subtotal", "cost"].contains(&x.as_str())))?;
     // A discount or a tax on each line, a price for a dozen or for 100.
-    if head.iter().flatten().any(|x| ["discount", "disc", "tax", "vat", "fee"].contains(&x.as_str())) || head[price].iter().any(|x| x == "dozen" || x.chars().any(|c| c.is_ascii_digit())) {
+    if head.iter().flatten().any(|x| ["discount", "disc", "tax", "vat", "fee"].contains(&x.as_str())) || price.is_some_and(|p| head[p].iter().any(|x| x == "dozen" || x.chars().any(|c| c.is_ascii_digit()))) {
         return None;
     }
     let show = |n: f64| format!("{n:.2}");
@@ -1176,12 +1191,23 @@ fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
             under = i;
             break;
         }
+        let t = amount_in(r.get(line)?)?;
+        let both = match (pieces, price) {
+            (Some(q), Some(p)) => (r.get(q)?.to_lowercase(), r.get(p)?.to_lowercase()),
+            _ => match r.iter().take(line).find_map(|c| so_many_at(c)) {
+                Some(b) => b,
+                None => {
+                    sum += t;
+                    lines += 1;
+                    continue;
+                }
+            },
+        };
         // 30 minutes at $60 an hour, 24 at $5 a dozen.
-        let both = (r.get(pieces)?.to_lowercase(), r.get(price)?.to_lowercase());
         if ["min", "day", "week", "month", "dozen"].iter().any(|u| both.0.contains(u) != both.1.contains(u) && (both.0.contains(u) || !both.1.contains("each"))) {
             return None;
         }
-        let (q, p, t) = (amount_in(r.get(pieces)?)?, amount_in(r.get(price)?)?, amount_in(r.get(line)?)?);
+        let (q, p) = (amount_in(&both.0)?, amount_in(&both.1)?);
         let right = cents(q * p);
         if (right - t).abs() > 0.011 {
             off.push(format!("\u{201c}{}\u{201d} is {} x {} = {}, not {}", r.iter().find(|c| !c.trim().is_empty())?.trim().trim_matches('*'), crate::localai_tools::fmt_num(q), crate::localai_tools::fmt_num(p), show(right), show(t)));
@@ -1248,6 +1274,13 @@ fn an_invoice_adds_up() {
     }
     let right = t.replace("$560.00 |", "$510.00 |").replace("$610.00", "$560.00").replace("$48.80", "$44.80").replace("$658.80", "$604.80");
     assert!(wrong_bill_in(&right).is_none(), "{:?}", wrong_bill_in(&right));
+    // The hours changed in the words, and the sums left as they were.
+    let bill = "| Description | Amount |\n|---|---|\n| Painting services (7 hours @ $40/hour) | $200 |\n| Paint materials | $75 |\n| **Total** | **$275** |\n";
+    let w = wrong_bill_in(bill).unwrap();
+    assert!(w.contains("is 7 x 40 = 280.00, not 200.00") && w.contains("\u{201c}Total\u{201d} is 355.00, not 275.00"), "{w}");
+    for ok in [bill.replace("7 hours", "5 hours"), bill.replace("$200", "$280").replace("$275", "$355"), bill.replace("(7 hours @ $40/hour)", "on 2 days, 7 to 9"), bill.replace("7 hours @ $40/hour", "90 minutes at $40/hour")] {
+        assert!(wrong_bill_in(&ok).is_none(), "{:?}\n{ok}", wrong_bill_in(&ok));
+    }
     // What isn't plainly one: a discount ends it, and so does a word for a number.
     for ok in [
         right.replace("| Sales Tax (8%) | | | $44.80 |", "| Discount | | | $20.00 |").replace("$604.80", "$540.00"),
