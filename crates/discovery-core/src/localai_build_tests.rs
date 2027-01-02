@@ -593,6 +593,98 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn a_screens_own_function_takes_the_old_ones_place() {
+    let file = "const a = 1;\naddScreen({\n  id: 'b',\n  draw(el) {\n    el.append(list([{ draw: 1 }]));\n  },\n  actions: () => []\n});\n";
+    let new = "  draw(el, data) {\n    if (!a) {\n      return;\n    }\n    el.append(button('Add', go));\n  },\n";
+    assert_eq!(swap_member(file, new).unwrap(), "const a = 1;\naddScreen({\n  id: 'b',\n  draw(el, data) {\n    if (!a) {\n      return;\n    }\n    el.append(button('Add', go));\n  },\n  actions: () => []\n});\n");
+    assert_eq!(swap_member(file, "  actions: () => button('Add', go),\n").unwrap(), file.replace("() => []", "() => button('Add', go)"));
+    // Two of that name, one that isn't there, more than one, a beginning only.
+    assert_eq!(swap_member(&format!("{file}{file}"), new), None);
+    assert_eq!(swap_member(file, "  close() {\n  },\n"), None);
+    assert_eq!(swap_member(file, "  draw(el) {\n  },\n  actions: () => []\n"), None);
+    assert_eq!(swap_member(file, "  draw(el) {\n    one();\n"), None);
+}
+
+#[test]
+fn a_new_screen_that_no_test_opens_is_noticed() {
+    let f = |t: &[(&str, &str)]| t.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Files>();
+    let base = f(&[("a.js", "addScreen({ id: 'a', name: 'List', icon: 'list', draw: () => [] });\n")]);
+    let mut now = base.clone();
+    now.insert("b.js".into(), "addScreen({\n  id: 'b',\n  name: 'Always',\n  draw() {}\n});\n".into());
+    now.insert("tests-02.js".into(), "test('x', async t => {\n  await t.tap('Add');\n});\n".into());
+    assert!(unopened(&base, &now, "tests-02.js").unwrap().contains("opens its screen \u{201c}Always\u{201d}: each starts on \u{201c}List\u{201d}"));
+    assert_eq!(unopened(&base, &base, "tests-02.js"), None);
+    now.insert("tests-02.js".into(), "test('x', async t => {\n  await t.tap('Always');\n});\n".into());
+    assert_eq!(unopened(&base, &now, "tests-02.js"), None);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_button_behind_an_open_window_is_found() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat', onclick: () => form('Change', [{ name: 'name', label: 'Name' }], { name: 'Hat' }, () => {}) }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\n".into());
+    let (home, stop) = (std::env::temp_dir().join("forge-behind"), AtomicBool::new(false));
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.failed.len() == 1 && t.failed[0].1.contains("is behind the window that stands open"), "{t:?}");
+    let x = steps_righted(&f["tests-01.js"], &[t.failed[0].1.as_str()]).unwrap();
+    f.insert("tests-01.js".into(), x);
+    assert!(try_page(&home, &p, &f, &stop).unwrap().passed == 1);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_button_on_another_screen_is_found() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat' }]), actions: () => button('Add', () => toast('New')) });\naddScreen({ id: 'b', name: 'Always', icon: 'heart', title: 'Always', draw: () => list([{ title: 'Keys' }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\ntest('not there', async t => {\n  await t.tap('Shoes');\n});\ntest('lacking', async t => {\n  await t.tap('Always');\n  await t.tap('Add');\n});\n".into());
+    let (home, stop) = (std::env::temp_dir().join("forge-screen"), AtomicBool::new(false));
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.failed.len() == 3 && t.failed[2].1.contains("\u{201c}Always\u{201d}, which the test opened") && !likely_the_test(&t.failed[2].1) && t.failed[0].1.contains("is on the screen \u{201c}Always\u{201d}") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    let all: Vec<&str> = t.failed.iter().map(|x| x.1.as_str()).collect();
+    f.insert("tests-01.js".into(), steps_righted(&f["tests-01.js"], &all).unwrap());
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.passed == 1 && t.failed.len() == 2, "{t:?}");
+}
+
+#[test]
+fn a_picture_is_asked_only_what_nothing_measures() {
+    // As the 9B said it of a screen without a fault.
+    for no in ["The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable", "The 'Unchecked' label has no visual indicator (e.g., checkbox or icon) to show its state.", "The 'Check' button is plain text with no icon or visual cue to indicate it's an interactive action button."] {
+        assert!(!only_seen(no), "{no}");
+    }
+    assert!(only_seen("The labels under the chart are cut off.") && only_seen("The price says \u{201c}NaN\u{201d}."));
+}
+
+#[test]
+fn a_failure_finds_its_test() {
+    let t = "test('one', async t => {\n  await t.see('a');\n});\ntest(\"two\", async t => {\n  await t.see('b');\n});\n";
+    let (name, text) = test_of(t, "Test \u{201c}two\u{201d}: \u{201c}b\u{201d} should be on the screen").unwrap();
+    assert_eq!((name.as_str(), text), ("two", "test(\"two\", async t => {\n  await t.see('b');\n});"));
+    assert!(test_of(t, "Test \u{201c}three\u{201d}: no").is_none());
+    let test = "test('two', async t => {\n  await t.see('Off');\n  await t.tap('Go');\n  await t.see('Off');\n});\n";
+    let said = "Test \u{201c}two\u{201d}: \u{201c}Off\u{201d} should be on the screen and is not. The screen says: \u{201c}Lamp / On\u{201d} But \u{201c}Off\u{201d} was there just before \u{201c}Go\u{201d} was pressed, so the press worked and changed it. New on the screen: \u{201c}On\u{201d}, \u{201c}Stop\u{201d}. If that is what the button is for, the test looks for the old words, and should look for the new ones.";
+    assert_eq!(new_since(said), ["On", "Stop"]);
+    assert_eq!(looks_for(test, said, "On").unwrap(), test.replace("  await t.see('Off');\n});", "  await t.see('On');\n});"));
+    assert!(likely_the_test("if that is what the button is for, the test looks for the old words, and should look for the new ones. (Before that\u{2026})") && !likely_the_test("\u{201c}b\u{201d} should be on the screen and is not."));
+}
+
+#[test]
+fn steps_in_the_wrong_order_are_put_right_without_the_model() {
+    let was = "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Item', 'Shoes');\n  await t.tap('Save');\n  await t.tap('Delete');\n  await t.gone('Shoes');\n});\ntest('it asks', async t => {\n  await t.tap('Add');\n  await t.tap('Save'); // closes\n  await t.see('Category');\n});\n";
+    let gone = "Test \u{201c}it goes\u{201d}: \u{201c}Delete\u{201d} comes up only once the line \u{201c}Shoes\u{201d} is pressed: the test needs await t.tap(\u{201c}Shoes\u{201d}) before it, nothing else.";
+    let shut = "Test \u{201c}it asks\u{201d}: \u{201c}Category\u{201d} should be on the screen and is not. The screen says: \u{201c}List\u{201d} It was in the window that closed when \u{201c}Save\u{201d} was pressed, so nothing was missing there.";
+    let now = steps_righted(was, &[gone, shut]).unwrap();
+    assert!(now.contains("  await t.tap('Save');\n  await t.tap('Shoes');\n  await t.tap('Delete');"), "{now}");
+    assert!(now.contains("  await t.tap('Add');\n  await t.see('Category');\n  await t.tap('Save'); // closes\n});"), "{now}");
+    // What isn't about the order is left to the model.
+    assert_eq!(steps_righted(was, &["Test \u{201c}it goes\u{201d}: \u{201c}Shoes\u{201d} should be gone from the screen and is still there, in \u{201c}Shoes\u{201d}."]), None);
+    assert_eq!(steps_righted(&was.replace("  await t.gone", "  await t.tap('Delete');\n  await t.gone"), &[gone]), None);
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);
@@ -711,7 +803,7 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
     f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(t.passed == 1 && t.failed[0].1.contains("the screen \u{201c}A\u{201d}, where the app opens"), "{t:?}");
+    assert!(t.passed == 1 && t.failed[0].1.contains("is on the screen \u{201c}Lists\u{201d}: the test needs"), "{t:?}");
     // And `await` where it can't be is named, not the bracket after it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "function n() {\n  const l = (await keptFiles()).filter(x => x);\n}\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => empty('x') });\n".into());
@@ -1024,6 +1116,7 @@ fn a_function_written_whole_over_its_first_lines() {
 #[test]
 fn an_answer_that_only_talks_is_noticed() {
     let talk = "Wait, the row is reset on saving. ".repeat(160);
+    assert!(all_talk(&format!("### EDIT: a.js\n{talk}")) && !all_talk(&format!("### EDIT: a.js\n<<<<<<< SEARCH\n{talk}")) && !all_talk(&format!("### EDIT: a.js\nThe name was wrong.\n```js\n{talk}")));
     assert!(all_talk(&talk) && !all_talk(&talk[..2900]) && all_talk(&format!("### Cause Analysis\n{talk}")) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
 }
 
@@ -1297,6 +1390,17 @@ fn find_and_replace_with_as_notes_are_read() {
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(f["a-screen.js"].trim(), "start();\n    one(2,\n      two);\n  end(3);");
     assert!(f["tests-01.js"].contains("t.see('y')"));
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn what_a_press_took_away_is_said() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("bag.js".into(), "addScreen({ id: 'bag', name: 'Bag', icon: 'list', title: 'Bag', draw: () => list([{ title: 'Hat', value: load('on', false) ? 'Checked' : 'Unchecked', right: button(load('on', false) ? 'Uncheck' : 'Check', () => { save('on', !load('on', false)); redraw(); }, 'quiet') }]) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Unchecked');\n  await t.tap('Check');\n  await t.see('Unchecked');\n});\ntest('never there', async t => {\n  await t.tap('Check');\n  await t.see('Shoes');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-press"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.failed.len() == 2 && t.failed[0].1.contains("was there just before \u{201c}Check\u{201d} was pressed") && new_since(&t.failed[0].1) == ["Checked", "Uncheck"] && !t.failed[1].1.contains("just before"), "{t:?}");
 }
 
 #[test]

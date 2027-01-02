@@ -729,6 +729,10 @@ pub trait Desk {
     fn line_open(&self, _file: &str) -> bool {
         false
     }
+    /// The words chosen in the app in front. None where that can't be told.
+    fn chosen(&mut self, _app: &str) -> Option<String> {
+        None
+    }
     /// Did this file of theirs change since then, and what is in it now, when
     /// it is a short text?
     fn now_in(&self, _file: &str, _t: i64) -> Option<(bool, Option<String>)> {
@@ -1544,6 +1548,9 @@ impl Desk for Cosmic {
         let mut last = [b'\n'];
         let read = fs::File::open(self.home.join(file)).and_then(|mut f| f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut last)));
         read.is_ok() && last != [b'\n']
+    }
+    fn chosen(&mut self, app: &str) -> Option<String> {
+        crate::localai_words::chosen(&mut || self.act(&Step { action: "key".into(), keys: "ctrl+c".into(), app: app.into(), ..Default::default() }, 0, 0).is_ok())
     }
 
     fn now_in(&self, file: &str, t: i64) -> Option<(bool, Option<String>)> {
@@ -2712,6 +2719,20 @@ fn on_the_page(s: &Step) -> bool {
     (app.contains("text editor") || app == "cosmic edit") && !["find", "search", "replace", "name", "box", "dialog"].iter().any(|w| contains_word(&t, w))
 }
 
+/// A click at "the end of the file", or a key there that only reaches the end
+/// of a line: it hit the line numbers, saw nothing change and went round and
+/// round (Qwen3 VL 8B). Ctrl + End gets there from anywhere.
+fn goes_to_the_end(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    let keys = || matches!(key_codes(&s.keys).as_deref(), Some([107] | [29, 107]));
+    (s.action == "click" && s.keys.is_empty() || s.action == "key" && keys()) && on_the_page(s)
+        && (["end", "bottom"].iter().any(|e| ["file", "document", "text", "page", "note", "list"].iter().any(|w| t.contains(&format!("{e} of the {w}")) || t.contains(&format!("{e} of {w}"))))
+            || ["after", "below", "under"].iter().any(|w| t.contains(&format!("{w} the last line"))))
+}
+
+/// Said after that: the screen may look the same.
+const AT_THE_END: &str = " (the cursor is after the last words now: type what goes there)";
+
 /// "Change Tuesday's 9 to 11", and it is about to type 11: what that takes
 /// the place of. It was typed beside the 9, or under everything (Qwen3 VL 8B).
 fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
@@ -2736,8 +2757,22 @@ fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
     })
 }
 
+/// What to type over the words that are chosen, so that only the old one goes:
+/// a double-click on the space beside the 9 chose "at 9", and "11" took the
+/// place of both. None when the old one isn't among them, or more than once.
+fn over_the_chosen(got: &str, old: &str, new: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    let mut at = low.match_indices(old).filter(|(i, _)| edge(low[..*i].chars().next_back()) && edge(low[i + old.len()..].chars().next())).map(|(i, _)| i);
+    let (i, more) = (at.next()?, at.next());
+    (more.is_none() && low.len() == got.len() && !got.contains('\n')).then(|| format!("{}{}{}", &got[..i], new.trim(), &got[i + old.len()..]))
+}
+
 /// Said when the word that is to go wasn't chosen first.
 const CHOOSE_FIRST: &str = "choose what goes first";
+
+/// Said when the double-click hit another word.
+const WRONG_ONE: &str = "the last double_click";
 
 /// Said after words typed over a word that was chosen.
 const IN_ITS_PLACE: &str = " (it took the place of the word that was chosen: that change is made)";
@@ -2910,6 +2945,16 @@ fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -
         "key" => key_codes(&now.keys).as_deref() == Some(&[28]) && last.is_some_and(|l| l.action == "type" && l.app == FILE_DIALOG && !l.text.contains('\n')),
         _ => false,
     }
+}
+
+/// A click on a word of the page in a text editor: it puts the cursor there or
+/// chooses the word, also "to replace it with 11". A question of the editor's
+/// own, its menus and its buttons are another matter.
+fn chooses_words(open: &Option<Vec<Win>>, now: &Step) -> bool {
+    let t = now.target.to_lowercase();
+    matches!(now.action.as_str(), "click" | "double_click") && now.undoable == Some(true) && on_the_page(now) && now.y.is_some_and(|y| y >= 80.0)
+        && !["button", "menu", "tab", "icon", "window", "close", "save", "delete", "discard", "don't", "yes", "no", "ok"].iter().any(|w| contains_word(&t, w))
+        && !open.iter().flatten().any(|w| w.front && w.dialog)
 }
 
 /// Ctrl + S in a text editor, when the person said to save: their own words
@@ -3118,7 +3163,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         };
         if let (Some((old, last)), Some(new)) = (&before, &seen) {
             // Saving mostly shows nothing: the file says that it worked.
-            let saved = s.done.last().is_some_and(|d| d.contains(SAVED));
+            let saved = s.done.last().is_some_and(|d| d.contains(SAVED) || d.ends_with(AT_THE_END));
             if last.action != "wait" && last.action != "other_screen" && !saved && same_screen(old, new) {
                 idle += 1;
                 if took.as_ref().is_some_and(|t| t.action == "type") {
@@ -3243,6 +3288,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
             // Done, with a part left by its own account: not yet.
             None if x.action == "done" && !x.left.is_empty() => Err(format!("The job isn't done yet, you said this is left: {}", clip(&x.left, 160))),
+            // There already, and it wants to go there again.
+            None if goes_to_the_end(&x) && s.done.last().is_some_and(|d| d.ends_with(AT_THE_END)) => Err("The cursor is at the end of the text already. Your next step has action type, with the words that go there".into()),
             None => Ok(x),
         });
         let mut step = match step {
@@ -3253,6 +3300,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 second = Some((s.steps, Step { keys: String::new(), x: None, y: None, number: None, ..x }));
                 first
             }
+            Ok(x) if goes_to_the_end(&x) => Step { action: "key".into(), keys: "ctrl+end".into(), target: "the end of the text".into(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) if x.action == "type" && two_in_one(&x).is_some() => {
                 let (now, then) = two_in_one(&x).unwrap_or((x, Step::default()));
                 second = Some((s.steps, then));
@@ -3578,7 +3626,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step) || saves_as_asked(s, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step) || saves_as_asked(s, &step) || chooses_words(&open, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -3656,6 +3704,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 // In a text editor the page has the keyboard already. A click
                 // beside the line numbers takes it away, and nothing typed
                 // after that arrives; and "add it at the end" is a key.
+                let mut whole = None;
                 if step.action == "type" && on_the_page(&step) {
                     let first = !s.done.iter().any(|d| d.starts_with("Type ") && d.contains(&step.app));
                     // The word that was just chosen goes, wherever it is.
@@ -3664,6 +3713,18 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                         (step.x, step.y) = (None, None);
                         // Enter after it would break the line in two.
                         step.text.truncate(step.text.trim_end_matches('\n').len());
+                        if let Some((old, got)) = takes_the_place_of(s, &step.text).and_then(|o| Some((o, desk.chosen(&step.app)?))) {
+                            whole = over_the_chosen(&got, &old, &step.text);
+                            if whole.is_none() {
+                                let got = clip(got.trim(), 60);
+                                if s.done.iter().filter(|d| d.contains(WRONG_ONE)).count() >= 2 {
+                                    return End::Failed(format!("It couldn't choose \u{201c}{old}\u{201d} to change it, so that is still as it was.{}", so_far(s)));
+                                }
+                                before = None;
+                                s.done.push(format!("(not done: {WRONG_ONE} chose \u{201c}{got}\u{201d}, not \u{201c}{old}\u{201d}. Your next step has action double_click, right on the middle of the \u{201c}{old}\u{201d} that is meant)"));
+                                continue;
+                            }
+                        }
                     } else if at_the_end(s) && (first || replaced || step.x.is_some()) {
                         let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
                         (step.x, step.y) = (None, None);
@@ -3680,7 +3741,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 }
                 // Off the line numbers, for a click that stays.
                 let off = if step.action == "type" && on_the_page(&step) && step.x.is_some_and(|x| x <= 30.0) { 90 } else { 0 };
-                desk.act(&step, x + off, y).map(|()| true)
+                // What is noted stays as the model gave it.
+                let sent = whole.map(|text| Step { text, ..step.clone() });
+                desk.act(sent.as_ref().unwrap_or(&step), x + off, y).map(|()| true)
             }
         };
         match did {
@@ -3746,6 +3809,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             w
         };
         let w = if step.action == "type" && replaced && on_the_page(&step) { format!("{w}{IN_ITS_PLACE}") } else { w };
+        let w = if goes_to_the_end(&step) { format!("{w}{AT_THE_END}") } else { w };
         let w = match &with {
             Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
             Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
@@ -5527,6 +5591,17 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_word_to_replace_is_no_question() {
+        let on = |target: &str, y: f64| Step { action: "double_click".into(), app: "COSMIC Text Editor".into(), target: target.into(), why: "Clicking '9' to replace it with '11'".into(), x: Some(107.0), y: Some(y), undoable: Some(true), ..Default::default() };
+        let nine = on("the '9' in 'Tuesday: dentist at 9'", 100.0);
+        assert!(needs_ok(&nine, false) && chooses_words(&None, &nine));
+        for other in [on("the File menu", 100.0), on("Discard changes", 500.0), on("Replace all", 200.0), on("notes", 30.0), Step { undoable: None, ..nine.clone() }, Step { app: "Firefox".into(), ..nine.clone() }] {
+            assert!(!chooses_words(&None, &other), "{other:?}");
+        }
+        assert!(!chooses_words(&Some(vec![Win { front: true, dialog: true, ..Default::default() }]), &nine));
+    }
+
+    #[test]
     fn a_word_that_takes_anothers_place() {
         let s = |t: &str| Session { task: t.into(), ..Default::default() };
         let job = "Open notes.txt, and add the line Wednesday: dentist at 10 after the last line, and change Tuesday's 9 to 11, then save it";
@@ -5546,6 +5621,65 @@ mod tests {
         assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
         assert!(s.done[2].ends_with(IN_ITS_PLACE) && !s.done[3].ends_with(IN_ITS_PLACE) && s.done[4].contains(TYPED_ALREADY), "{:?}", s.done);
         assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && !d.did[1].contains("Enter") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+    }
+
+    /// A double-click on the space beside the 9 chose "at 9", and "dentist at
+    /// 9" became "dentist 11".
+    #[test]
+    fn only_the_old_word_goes() {
+        assert_eq!(over_the_chosen("at 9", "9", "11").as_deref(), Some("at 11"));
+        assert_eq!(over_the_chosen("9", "9", "11").as_deref(), Some("11"));
+        assert_eq!(over_the_chosen("Monday", "monday", "Friday").as_deref(), Some("Friday"));
+        for other in ["at", "19", "9 or 9", "9\n"] {
+            assert_eq!(over_the_chosen(other, "9", "11"), None, "{other}");
+        }
+        /// Each double-click chooses the next of these.
+        struct Chooses(Vec<&'static str>, Vec<String>);
+        impl Desk for Chooses {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.1.push(if s.action == "type" { s.text.clone() } else { s.action.clone() });
+                Ok(())
+            }
+            fn chosen(&mut self, _: &str) -> Option<String> {
+                (!self.0.is_empty()).then(|| self.0.remove(0).to_string())
+            }
+        }
+        let two = r#"{"action":"double_click","app":"Text Editor","target":"the 9 on Tuesday","x":120,"y":110,"undoable":true,"left":"more"}"#;
+        let new = r#"{"action":"type","text":"11","app":"Text Editor","undoable":true,"left":"more"}"#;
+        let go = |chosen: Vec<&'static str>, steps: Vec<&'static str>| {
+            let mut d = Chooses(chosen, vec![]);
+            let mut s = Session { task: "change Tuesday's 9 to 11".into(), front: "Text Editor".into(), ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (d.1, s.done, end)
+        };
+        let (did, done, _) = go(vec!["at 9"], vec![two, new]);
+        assert_eq!(did, ["double_click", "at 11"]);
+        assert!(done.iter().any(|d| d.starts_with("Type \u{201c}11\u{201d}") && d.ends_with(IN_ITS_PLACE)), "{done:?}");
+        // Another word: nothing is typed over it, and it is told which one.
+        let (did, done, _) = go(vec!["Tuesday", "9"], vec![two, new, two, new]);
+        assert_eq!(did, ["double_click", "double_click", "11"], "{done:?}");
+        assert!(done.iter().any(|d| d.contains("chose \u{201c}Tuesday\u{201d}, not \u{201c}9\u{201d}")), "{done:?}");
+        let (did, _, end) = go(vec!["Tuesday"; 9], vec![two, new, new, new, new]);
+        assert!(did == ["double_click"] && matches!(&end, End::Failed(e) if e.contains("still as it was")), "{did:?} {end:?}");
+    }
+
+    /// It clicked beside the line numbers for the end of the file, three times.
+    #[test]
+    fn the_end_of_a_text_is_reached_by_its_key() {
+        let at = |action: &str, keys: &str, target: &str| Step { action: action.into(), keys: keys.into(), target: target.into(), app: "COSMIC Text Editor".into(), x: Some(10.0), y: Some(100.0), ..Default::default() };
+        assert!(goes_to_the_end(&at("click", "", "the end of the file (line 3)")) && goes_to_the_end(&at("key", "end", "end of file")) && goes_to_the_end(&at("click", "", "empty space below the last line")));
+        for other in [at("click", "", "the end of line 2"), at("click", "", "the 9 on Tuesday"), at("click", "shift", "the end of the file"), at("key", "enter", "end of file"), at("double_click", "", "the end of the text"), Step { app: "Firefox".into(), ..at("click", "", "the end of the page") }] {
+            assert!(!goes_to_the_end(&other), "{other:?}");
+        }
+        let click = r#"{"action":"click","app":"Text Editor","target":"the end of the file (line 3)","x":10,"y":100,"undoable":true,"left":"more"}"#;
+        let mut d = Told::new(&[("Text Editor", true)]);
+        let mut s = Session { task: "write eggs under it".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![click, click, r#"{"action":"type","text":"eggs","app":"Text Editor","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(d.did.len() == 2 && d.did[0].contains("Ctrl + End") && d.did[1].starts_with("Type"), "{:?}", d.did);
+        assert!(s.done[0].ends_with(AT_THE_END) && s.done[1].contains("at the end of the text already"), "{:?}", s.done);
     }
 
     /// It said "saved", with the note as it was before (Qwen3 VL 8B).

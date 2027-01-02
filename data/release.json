@@ -1,6 +1,17 @@
 {
-  "version": "5.183",
+  "version": "5.184",
   "history": [
+    {
+      "version": "5.184",
+      "date": "2027-01-02",
+      "changes": [
+        "Local AI at the computer finds the end of a note at once, and no longer asks before it replaces a word you wanted changed",
+        "Local AI checks that only the word you wanted changed is chosen before it types over it",
+        "Forge: when only a test is wrong, a small model no longer writes the whole app again",
+        "Forge: a button missing from a screen is named and added",
+        "Forge: small models no longer see faults in a picture of an app that is fine"
+      ]
+    },
     {
       "version": "5.183",
       "date": "2027-01-02",
