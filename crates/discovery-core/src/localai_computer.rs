@@ -2446,6 +2446,15 @@ fn takes_it_along(s: &Session, step: &Step) -> Option<&'static str> {
     Some(keys)
 }
 
+/// Two clicks on the file it is to copy or move would open it ("Select
+/// invoice.txt to copy it", and a double click; Qwen3 VL 8B): one chooses it.
+fn only_chooses(s: &Session, step: &Step) -> bool {
+    step.action == "double_click"
+        && !contains_word(&step.why.to_lowercase(), "open")
+        && !s.done.iter().any(|d| d.starts_with("Press Ctrl + V"))
+        && takes_it_along(s, &Step { action: "click".into(), ..step.clone() }).is_some()
+}
+
 fn saves(s: &Step) -> bool {
     matches!(key_codes(&s.keys).as_deref(), Some([29, 31]))
 }
@@ -3390,6 +3399,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 now
             }
             Ok(x) if opens_in_files(&x) || front.as_ref().is_some_and(|w| w.app == FILE_DIALOG) && a_folder(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if only_chooses(s, &x) => Step { action: "click".into(), undoable: Some(true), ..x },
             Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
@@ -5814,6 +5824,14 @@ mod tests {
         ] {
             assert_eq!(takes_it_along(&s(task), &step), None, "{task} {step:?}");
         }
+        // Two clicks would open it, and ask for an OK on the way.
+        let twice = |why: &str, target: &str| Step { action: "double_click".into(), why: why.into(), ..click(target) };
+        let copy = s("Copy invoice.txt from Downloads into Documents with the Files app");
+        assert!(only_chooses(&copy, &twice("Select invoice.txt to copy it", "invoice.txt")));
+        assert!(!only_chooses(&copy, &twice("Open invoice.txt to look at it", "invoice.txt")));
+        assert!(!only_chooses(&copy, &twice("Go to Documents", "Documents")));
+        let went = Session { done: vec!["Press Ctrl + V in COSMIC Files".into()], ..copy };
+        assert!(!only_chooses(&went, &twice("Look at invoice.txt", "invoice.txt")));
     }
 
     /// A double-click on the space beside the 9 chose "at 9", and "dentist at
