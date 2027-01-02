@@ -157,6 +157,8 @@ pub enum Msg {
     AppDrives(Vec<discovery_core::appdrive::Seen>),
     WifiToggle,
     WifiScan,
+    /// The connection came or went, by cable or from the panel.
+    Net(bool),
     Nets(Vec<Network>, bool),
     WifiPick(String),
     WifiPw(String),
@@ -1094,13 +1096,20 @@ impl App {
                 self.check_power();
             }
             Msg::Booted(online, zone) => {
-                self.online = online;
+                // Asked as the window opened, maybe before the cable was ready: Msg::Net knows better about "no".
+                self.online |= online;
                 if let (Some(id), false) = (zone, self.zone_edited) {
                     if let Some(z) = probe::zones().into_iter().find(|z| z.id == id) {
                         self.zone_time = probe::time_in(&z.id);
                         self.zone = Some(z);
                         self.zone_auto = true;
                     }
+                }
+            }
+            Msg::Net(online) => {
+                let was = std::mem::replace(&mut self.online, online);
+                if online && !was && !self.zone_edited {
+                    return self.boot();
                 }
             }
             Msg::WifiToggle => {
@@ -1446,7 +1455,14 @@ impl App {
             },
             Msg::Restart => {
                 if !self.demo {
-                    let _ = Command::new("systemctl").arg("reboot").status();
+                    // Straight away: everything is written and the new drive is
+                    // closed. Where the stick's system didn't fit in memory, an
+                    // orderly shutdown still reads from the stick, and the page
+                    // says to pull that out: it then hung on a black screen (5.177).
+                    let now = Command::new("sudo").args(["-n", "systemctl", "reboot", "--force", "--force"]).status();
+                    if !now.is_ok_and(|s| s.success()) {
+                        let _ = Command::new("systemctl").arg("reboot").status();
+                    }
                 }
                 return iced::exit();
             }
@@ -1478,6 +1494,7 @@ impl App {
         // Drives with a backup are looked for until the installation starts.
         if !self.demo && !self.apps_only && !matches!(self.step, Step::Installing | Step::Done | Step::Failed | Step::Repair) {
             subs.push(bring::plugs());
+            subs.push(more::connection());
         }
         if self.step == Step::Installing {
             let cfg = self.config();
@@ -2455,6 +2472,19 @@ mod tests {
         let _ = a.update(Msg::AppDrives(vec![]));
         assert!(a.picked_words().ends_with("to download after you restart."));
         assert!(a.first_start_words().contains("online"));
+    }
+
+    #[test]
+    fn a_connection_that_comes_late_is_noticed() {
+        let mut a = App::new();
+        a.online = false;
+        let _ = a.update(Msg::Net(true));
+        assert!(a.online);
+        // The question from when the window opened is answered last.
+        let _ = a.update(Msg::Booted(false, None));
+        assert!(a.online);
+        let _ = a.update(Msg::Net(false));
+        assert!(!a.online);
     }
 
     #[test]
