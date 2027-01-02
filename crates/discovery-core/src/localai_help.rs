@@ -31,7 +31,15 @@ pub struct Guide {
 }
 
 /// Everyday words and what the guide says for them.
-const SAME: [(&str, &str); 67] = [
+const SAME: [(&str, &str); 75] = [
+    ("airpod", "headphone bluetooth"),
+    ("chrome", "store install"),
+    ("exe", "windows program bottles"),
+    ("split", "side tiling"),
+    ("user", "user account"),
+    ("encrypted", "encryption encrypted password"),
+    ("friend", "remote help"),
+    ("remotely", "remote help"),
     ("internet", "wifi network online"),
     ("wireless", "wifi"),
     ("laptop", "computer"),
@@ -304,8 +312,8 @@ fn about_this(ask: &str) -> bool {
         return false;
     }
     let asks = ask.contains('?')
-        || ["how ", "how's ", "where", "what", "which", "why", "can ", "could ", "can i", "can you tell", "is there", "is it", "do i", "does", "i can't", "i cant", "i cannot", "my ", "help"].iter().any(|w| t.trim_start().starts_with(&plain(w).replace('\'', " ")))
-        || has(&["doesn t work", "don t work", "isn t working", "not working", "won t", "stopped working", "broken", "fails", "failed", "error", "aren t", "can t", "didn t"]);
+        || ["how ", "how's ", "where", "what", "which", "why", "can ", "could ", "can i", "can you tell", "is there", "is it", "do i", "does", "i can't", "i cant", "i cannot", "my ", "help", "is my", "is this", "there is no", "there s no", "no sound", "are my"].iter().any(|w| t.trim_start().starts_with(&plain(w).replace('\'', " ")))
+        || has(&["doesn t work", "don t work", "isn t working", "not working", "won t", "stopped working", "broken", "fails", "failed", "error", "aren t", "can t", "didn t", "is slow", "so slow", "keeps", "drains", "blurry", "is loud", "so loud", "frozen", "freezes", "crashes", "is missing", "is gone", "disappeared"]);
     if !asks {
         return false;
     }
@@ -319,6 +327,7 @@ fn about_this(ask: &str) -> bool {
         "sign in screen", "launcher", "panel", "dock", "workspace", "workspaces", "tiling", "dictation", "dictate", "microphone", "mouse", "mouse buttons", "keyboard", "keyboard layout", "colemak", "hotspot", "tv hotspot", "jellyfin", "kiwix", "disk space",
         "drive", "hard drive", "ssd", "backup", "backups", "back up my", "back up files", "back up this", "an app", "apps", "app permissions", "permissions", "terminal", "sudo", "steam", "proton", "controller", "android app", "android apps", "apk", "waydroid", "distrobox", "updates", "an update", "the update", "last update", "an upgrade",
         "package", "packages", "snapshot", "icons", "mouse pointer", "cursor", "monitor", "monitors", "second screen", "refresh rate", "vpn", "firewall", "swap", "hibernate", "battery", "charge limit", "webcam", "smart card", "cac", "scheduler",
+        "windows program", "windows programs", "exe", "install chrome", "a browser", "no sound", "the sound", "speakers", "airpods", "headphones", "headset", "second user", "another user", "user account", "encrypted", "side by side", "split screen", "two windows", "zip file", "zip files", "files with my phone", "photos from my phone", "from my phone", "roll back", "remotely", "fan is loud", "fan is so loud", "fans are loud", "fan so loud", "while asleep", "night light", "blue light", "my password", "my screen",
         "remote help", "bug report", "report a bug", "startup menu", "recovery", "reinstall", "factory reset", "external drive", "deleted file", "older version", "previous version", "earlier version", "offline", "zen", "keyring", "sleep mode", "file history",
     ]);
     here || topic
@@ -369,7 +378,7 @@ mod tests {
     }
 
     /// Everyday questions, and words that must be in what goes with them.
-    const ASKED: [(&str, &str); 62] = [
+    const ASKED: [(&str, &str); 86] = [
         ("How do I go back to the previous version?", "discovery back"),
         ("The last update broke something, what now?", "discovery back"),
         ("how do i undo installing a package", "discovery undo"),
@@ -432,6 +441,30 @@ mod tests {
         ("I forgot my drive password, what can I do on this laptop?", "There's no recovery"),
         ("what happens if the power goes out during an update", "power cut"),
         ("Which version of DiscoveryOS do I have?", "discovery about"),
+        ("how to connect my airpods", "Settings \u{203a} Bluetooth"),
+        ("my wifi keeps dropping on this laptop", "Fix my computer"),
+        ("how do I set up my printer", "print window by itself"),
+        ("how do I take a screenshot", "Print Screen"),
+        ("can I run windows programs here", "Bottles"),
+        ("how do I install chrome", "COSMIC Store"),
+        ("how do I uninstall an app", "Uninstall"),
+        ("there is no sound from my speakers", "Sound"),
+        ("how do I add a second user", "Settings \u{203a} Users"),
+        ("is my laptop encrypted", "encrypted"),
+        ("battery drains fast while asleep", "Sleep"),
+        ("fan is loud on this laptop", "fan"),
+        ("how do I see two windows side by side", "Super + Y"),
+        ("how do I let someone help me remotely", "Set up remote help"),
+        ("how do I report a problem with discoveryos", "Help and guide \u{203a} Report a bug"),
+        ("how do I open a zip file", "Extract"),
+        ("how do I get photos from my phone", "appears in Files"),
+        ("how do I make local ai forget something", "Memory and taste"),
+        ("which model should I use in local ai", "Quick on this computer"),
+        ("local ai is slow", "Quick on this computer"),
+        ("how do I stop local ai from going online", "Offline only"),
+        ("can I roll back two versions", "discovery back 2"),
+        ("how do I move discoveryos to a new computer", "Bring your files back"),
+        ("how do I make my dock smaller", "Desktop \u{203a} Panel"),
     ];
 
     #[test]
@@ -466,6 +499,10 @@ mod tests {
             "Is it going to rain tomorrow?",
             "how many cups are in 2 liters",
             "Summarize the document I attached",
+            "Help from a friend moving house, what should I offer?",
+            "How do I split the screen door?",
+            "Who is the fan favorite on the show?",
+            "How do I change my Netflix password?",
         ] {
             assert_eq!(with(&g, no), None, "{no}");
         }
