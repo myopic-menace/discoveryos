@@ -2919,7 +2919,7 @@ fn from_the_dock(s: &Step, desk: &dyn Desk) -> Option<String> {
 fn a_folder(s: &Step) -> bool {
     let t = s.target.to_lowercase();
     s.action == "click" && held(s).is_none() && contains_word(&t, "folder")
-        && !["new", "create", "menu", "button", "icon", "sidebar", "side bar", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
+        && !["new", "create", "menu", "button", "icon", "box", "field", "up"].iter().any(|w| contains_word(&t, w))
 }
 
 /// "Type Garden" with the keys ctrl+shift+n beside it: first the keys that put
