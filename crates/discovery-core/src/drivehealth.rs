@@ -354,7 +354,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< ours
     fn smartctl_failure_bits_cannot_be_hidden_by_normal_attributes() {
         // smartctl exit bit 4: a current prefailure attribute at/below its
         // threshold, even if overall SMART status still reports PASSED.
@@ -370,7 +369,9 @@ mod tests {
         // An NVMe temperature-only failure is still a temperature note.
         let s = parse_smart(r#"{"smartctl":{"exit_status":8},"smart_status":{"passed":false},"nvme_smart_health_information_log":{"critical_warning":2}}"#);
         assert_eq!(smart_check(&s).unwrap().level, Level::Note);
-=======
+    }
+
+    #[test]
     fn partial_smart_attributes_are_not_proof_of_health() {
         let s = parse_smart(r#"{"nvme_smart_health_information_log":{"percentage_used":3,"media_errors":0}}"#);
         assert_eq!(smart_check(&s).unwrap().level, Level::Note);
@@ -382,7 +383,6 @@ mod tests {
         assert_eq!(smart_check(&s).unwrap().level, Level::Good);
         let s = parse_smart(r#"{"nvme_smart_health_information_log":{"critical_warning":0}}"#);
         assert_eq!(smart_check(&s).unwrap().level, Level::Good);
->>>>>>> theirs
     }
 
     #[test]
