@@ -90,6 +90,11 @@ def s_play(r):
     logs(r)
 
 
+def further(was, now):
+    """playerctl adds the moment since it asked to a film that says it plays, so a hair further is still standing."""
+    return bool(was and now) and float(now) - float(was) > 0.5
+
+
 def play_keys(r):
     """The play key goes to what played last, not to something paused before it."""
     say(r, "the service", "systemctl --user status discovery-play-keys --no-pager | head -12; cat /usr/share/dbus-1/services/*playerctld*; gst-inspect-1.0 va 2>&1 | grep -v MESA | head -12")
@@ -99,7 +104,7 @@ def play_keys(r):
     def moves():
         was = at("phone"), at("tv")
         time.sleep(1.5)
-        return tuple(a != b for a, b in zip(was, (at("phone"), at("tv"))))
+        return tuple(further(a, b) for a, b in zip(was, (at("phone"), at("tv"))))
 
     for on in (False, True):
         desk(r, f"systemctl --user {'start' if on else 'stop'} discovery-play-keys; cd ~; for n in phone.mp4 tv.ts; do (setsid cosmic-player ~/Videos/$n > /tmp/p.log 2>&1 &); sleep 4; [ $n != phone.mp4 ] || {{ playerctl pause; sleep 1; }}; done")
@@ -140,7 +145,7 @@ def s_keys(r):
     def moves():
         was = desk(r, "playerctl position")[1].strip()
         time.sleep(1.2)
-        return was != desk(r, "playerctl position")[1].strip()
+        return further(was, desk(r, "playerctl position")[1].strip())
 
     r.expect(moves(), "the film plays")
     r.m.key("audioplay")
