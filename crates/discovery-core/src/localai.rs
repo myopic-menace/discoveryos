@@ -4873,6 +4873,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 let ok = result["error"].is_null();
                 made_file |= ok;
                 file_failed = !ok;
+                // "Here's the content:" and all of it, and then it's a file.
+                if let Some(left) = (ok && !aside && name == "save_file").then(|| without_the_file(&text, &args, asked_of(&req.chat))).flatten() {
+                    if before.ends_with(&format!("{text}\n\n")) {
+                        before.truncate(before.len() - text.len() - 2);
+                        before.push_str(&left);
+                        before.push_str("\n\n");
+                    }
+                    emit(Event::TakeBack(std::mem::replace(&mut text, left)));
+                    if !text.is_empty() {
+                        emit(Event::Text(text.clone()));
+                    }
+                }
             }
             made_file |= name == "make_book" && result["error"].is_null();
             // Saved in an app on the screen, or by a command: that is a file
@@ -5298,6 +5310,52 @@ fn asks_to_look(chat: &Chat) -> Option<&'static str> {
 /// Does this answer end with the report of a plan that was carried out?
 fn carried_out(text: &str) -> bool {
     ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| text.contains(w))
+}
+
+/// What the person wrote last.
+fn asked_of(chat: &Chat) -> &str {
+    chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| m.text.as_str())
+}
+
+/// What it said before it saved a file, without the whole text of that file
+/// in a block: the file stands under the answer. Code stays, and so does
+/// what they asked to see.
+fn without_the_file(text: &str, args: &Value, ask: &str) -> Option<String> {
+    let (name, content) = (args["name"].as_str()?.to_lowercase(), args["content"].as_str()?);
+    let page = ["docx", "odt", "pdf", "pptx", "xlsx", "csv", "ics", "md", "epub"].iter().any(|e| name.ends_with(&format!(".{e}")));
+    if !page || ask.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["show", "here", "chat", "see", "code"].contains(&w)) {
+        return None;
+    }
+    let (start, rest) = text.split_once("```")?;
+    let (_, rest) = rest.split_once('\n')?;
+    let (block, end) = rest.split_once("\n```")?;
+    if end.contains("```") {
+        return None;
+    }
+    let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let there: std::collections::HashSet<&str> = content.lines().map(str::trim).collect();
+    if lines.len() < 4 || lines.iter().filter(|l| there.contains(*l)).count() * 5 < lines.len() * 4 {
+        return None;
+    }
+    // "Here's the content:" goes with it.
+    let mut start = start.trim_end();
+    if start.ends_with(':') {
+        start = start.rfind(['.', '!', '?', '\n']).map_or("", |i| &start[..=i]).trim_end();
+    }
+    Some(format!("{start}\n\n{}", end.trim()).trim().to_string())
+}
+
+#[test]
+fn a_saved_file_isnt_written_out_above_it() {
+    let page = "# Plan\n\n## Week 1\n**Cleaner: Ana**\n- Dust\n- Mop\n";
+    let said = format!("I'll make a plan for 4 weeks. Here's the content:\n\n```markdown\n{page}```\n");
+    let args = |n: &str| json!({ "name": n, "content": page });
+    assert_eq!(without_the_file(&said, &args("plan.xlsx"), "Make a plan").as_deref(), Some("I'll make a plan for 4 weeks."));
+    assert_eq!(without_the_file(&format!("```\n{page}```"), &args("plan.pdf"), "Make a plan").as_deref(), Some(""));
+    assert_eq!(without_the_file(&said, &args("plan.pdf"), "Make a plan and show it to me"), None);
+    assert_eq!(without_the_file(&said, &args("plan.py"), "Make a plan"), None);
+    assert_eq!(without_the_file("Run this:\n```\na\nb\nc\nd\n```\n", &args("plan.pdf"), "Make a plan"), None);
+    assert_eq!(without_the_file("Let me look.", &args("plan.pdf"), "Make a plan"), None);
 }
 
 /// The end of an answer without the tables and paragraphs that already stand
@@ -7979,6 +8037,27 @@ mod tests {
         assert!(fs::read_to_string(h.join("Documents/phone numbers.txt")).unwrap().contains("555-0177"), "only once it is said OK to");
         let s = go("What did I tell you about the boiler last time?", vec![json!({ "content": "I can't see that." })]);
         assert!(s.contains("Use earlier chats"), "{s}");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The whole plan in the answer, and then saved as a file: once is enough.
+    #[test]
+    fn what_was_saved_is_taken_out_of_the_answer() {
+        let h = std::env::temp_dir().join(format!("discovery-saved-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let page = "# Cleaning plan\n\nWeek 1: Ana\n\nWeek 2: Ben\n\nWeek 3: Cleo\n\nWeek 4: Ana\n";
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let _seen = stand_in(vec![json!({ "content": format!("I'll write a plan for four weeks. Here it is:\n\n```markdown\n{page}```"), "tool_calls": [{ "function": { "name": "save_file", "arguments": { "name": "plan.docx", "content": page } } }] }), json!({ "content": "The plan is saved as plan.docx." })]);
+        let chat = Chat { id: "once".into(), msgs: vec![Msg::ask("Make a Word document with a cleaning plan for four weeks. Ana, Ben and Cleo take turns.")], ..Default::default() };
+        let mut a = Msg::default();
+        run(&Request { home: h.clone(), chat, model, carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => a.text.push_str(&t),
+            Event::TakeBack(t) => a.take_back(&t),
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert_eq!(a.text.trim(), "I'll write a plan for four weeks.\n\nThe plan is saved as plan.docx.");
         let _ = fs::remove_dir_all(&h);
     }
 
