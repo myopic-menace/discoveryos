@@ -458,7 +458,7 @@ fn small_things_go_as_a_person_means_them() {
     // A row goes by its words, whatever button is inside it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Road Trip'], a => ({ title: a, detail: '0 songs', onclick: () => toast('Opened'), right: iconButton('edit', 'Edit ' + a, () => toast('Changing')) })) });\n".into());
-    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); await t.tap('Edit Road Trip right now'); await t.see('Changing'); });\n".into());
+    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); await t.tap('Edit Road Trip right now'); await t.see('Changing'); await t.see('Edit Road Trip'); await t.gone('Edit Road'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
     // Choices as { value, label }, picked by their words or their place.
