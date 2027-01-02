@@ -5,8 +5,8 @@ match: weekly update|monthly update|status update|status report|weekly report|mo
 not: update for windows|software update|update for my phone|system update|every monday|every friday|every week|numbers file|phone numbers
 ---
 
-1. First sentence: the one thing that matters most, with its number ("Open cases fell from 412 to 350, the lowest since June").
-2. Then 3 to 5 points. Each has the number now, the number before, and the change worked out (up 18, or 12%). Put what got worse in as plainly as what got better.
+1. First sentence: the one thing that matters most, with its number now and the one before.
+2. Then 3 to 5 points. Each has the number now, the number before, and the change worked out, as a number and in percent. Put what got worse in as plainly as what got better.
 3. Say why only if I told you why. Otherwise write "cause not known yet" for a big change, never a guess that sounds like a fact.
 4. Mark anything odd: a total that doesn't match its parts, a number that is missing, a percentage of something tiny.
 5. End with what happens next, or what you need from the reader, if I said so.
