@@ -114,7 +114,8 @@ pub fn named(text: &str, today: i64) -> Option<String> {
         let name = MONTHS[m as usize - 1];
         format!("{} is {} {d}, {y}{}", DAYS[(n + 3).rem_euclid(7) as usize], name[..1].to_uppercase() + &name[1..], if how_long { away(n - today) } else { String::new() })
     }).collect();
-    Some(format!("(By the calendar: {}{between}.)", words.join("; ")))
+    let exact = if how_long { " The app counted these days exactly: give these numbers." } else { "" };
+    Some(format!("(By the calendar: {}{between}.{exact})", words.join("; ")))
 }
 
 /// "120 days (that is 17 weeks and 1 day)".
@@ -153,7 +154,7 @@ mod tests {
         assert!(n("30 December to 2 January").contains("December 30, 2026"));
         assert!(n("born 2000-02-29").contains("Tuesday is February 29, 2000"));
         assert!(n("by 5 May at the latest").contains("Wednesday is May 5, 2027"));
-        assert_eq!(n("How many days until May 1, 2027?"), "(By the calendar: Saturday is May 1, 2027, 120 days (that is 17 weeks and 1 day) from today.)");
+        assert_eq!(n("How many days until May 1, 2027?"), "(By the calendar: Saturday is May 1, 2027, 120 days (that is 17 weeks and 1 day) from today. The app counted these days exactly: give these numbers.)");
         assert!(n("How long since December 31?").contains("2026, 1 day ago"));
         assert!(n("How many days from March 3 to March 20, 2027").contains("2 weeks and 3 days"), "{}", n("How many days from March 3 to March 20, 2027"));
         // From June to September: only its ends.

@@ -2602,6 +2602,10 @@ pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::
             Ok(json!({ "from": date_cmd(&d, "%Y-%m-%d")?, "change": c, "result": date_cmd(&spec, "%Y-%m-%d")?, "weekday": date_cmd(&spec, "%A")? }))
         }
         "between" => {
+            // Without it both were today, and "0 days" was no answer.
+            if other.trim().is_empty() {
+                return Err("between needs other_date too, like 2027-05-01.".into());
+            }
             let o = date_words(other)?;
             let (from, to) = (date_cmd(&d, "%Y-%m-%d")?, date_cmd(&o, "%Y-%m-%d")?);
             let days = days_between(&from, &to).ok_or("I couldn't work out those dates.")?;

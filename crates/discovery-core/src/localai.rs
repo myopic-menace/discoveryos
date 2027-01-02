@@ -2809,6 +2809,12 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if let Some(s) = crate::localai_read::loan(&c.msgs[i].text).filter(|_| !req.model.online && !c.msgs[i].not_theirs) {
         t.push_str(&format!("\n\n{s}"));
     }
+    if !req.model.online && !c.msgs[i].not_theirs {
+        let ask = &c.msgs[i].text;
+        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask)].into_iter().flatten() {
+            t.push_str(&format!("\n\n{s}"));
+        }
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -2909,7 +2915,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text);
+                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x));
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
