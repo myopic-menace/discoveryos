@@ -768,10 +768,14 @@ pub fn export_project(home: &Path, p: &Project, to: &Path) -> Result<usize> {
     fs::write(dir.join("Instructions.md"), format!("# {}\n\n{}\n", p.name, p.instructions))?;
     let mut n = 0;
     for c in list_chats(home).into_iter().filter(|c| c.project == p.id) {
-        if let Some(chat) = load_chat(home, &c.id) {
-            let f = tools::unique(&dir.join(format!("{}.md", tools::safe_name(&format!("{}.x", chat.title)).trim_end_matches(".x"))));
-            fs::write(f, chat_markdown(&chat))?;
-            n += 1;
+        let f = tools::unique(&dir.join(format!("{}.md", tools::safe_name(&format!("{}.x", c.title)).trim_end_matches(".x"))));
+        match load_chat(home, &c.id) {
+            Some(chat) => {
+                fs::write(f, chat_markdown(&chat))?;
+                n += 1;
+            }
+            // Missing without a word, nobody would know before the project is deleted.
+            None => fs::write(f, "This chat could not be read, so it is not in this copy.\n")?,
         }
     }
     // The project's files go in a folder of their own, so a file called

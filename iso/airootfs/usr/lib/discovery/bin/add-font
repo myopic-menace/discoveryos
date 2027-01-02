@@ -16,11 +16,13 @@ for f in "$@"; do
         to=${to%.*}-$(sha256sum -- "$f" | head -c 8).${f##*.}
         [ ! -e "$to" ] || { had+=("$name"); continue; }
     fi
-    if mkdir -p "$fonts" && cp -- "$f" "$to" 2>/dev/null; then
-        chmod 644 "$to"
+    # Under its own name only when it is whole: a font of nothing, after a power
+    # cut, would stand in the way of the real one.
+    new=$fonts/.${to##*/}.part
+    if mkdir -p "$fonts" && cp -- "$f" "$new" 2>/dev/null && chmod 644 "$new" && sync -- "$new" && mv -- "$new" "$to"; then
         names+=("$name")
     else
-        rm -f -- "$to"
+        rm -f -- "$new"
         bad+=("${f##*/}")
     fi
 done

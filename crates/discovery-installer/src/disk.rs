@@ -936,8 +936,18 @@ pub fn ntfs_problem_from(out: &str) -> String {
     }
 }
 
+/// Is Windows only asleep on this partition (Fast Startup, hibernation)?
+pub fn ntfs_asleep(node: &str) -> bool {
+    discovery_core::ntfs::left(Path::new(node)) == Some(discovery_core::ntfs::Left::Asleep)
+}
+
 /// Ask how small a Windows partition can go. `node` must be a block device.
 pub fn probe_ntfs(node: &str) -> (u64, String) {
+    // ntfsresize has words for a Windows that is only asleep, but never looks:
+    // it made the drive smaller under it, and threw its log away (found for 5.187).
+    if ntfs_asleep(node) {
+        return (0, ntfs_problem_from("hibernated"));
+    }
     match util::run(&["ntfsresize", "--info", "--no-progress-bar", node]) {
         Ok(o) => {
             let all = format!("{}\n{}", o.out, o.err);

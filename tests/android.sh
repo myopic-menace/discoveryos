@@ -50,4 +50,10 @@ wait "$b"
 [ "$(wc -l < "$INSTALL_LOG")" = 1 ] || { echo 'FAIL: app store installed more than once'; exit 1; }
 [ "$(wc -l < "$HOME/.local/state/discovery/android-apps-installed")" = 1 ]
 [ "$(cat "$d/one" "$d/two" | grep -c 'Android app stores are ready')" = 1 ]
+# One that Android turns down is tried three times, not every minute for good.
+rm "$HOME/.local/state/discovery/android-apps-installed"; : > "$INSTALL_LOG"
+printf '#!/bin/sh\nexit 0\n' > "$d/sleep"
+sed -i 's/^.bin.sleep 0.3$/echo "ERROR: no"/' "$d/waydroid"
+timeout 20 bash iso/airootfs/usr/lib/discovery/bin/android-pending
+[ "$(wc -l < "$INSTALL_LOG")" = 3 ] || { echo 'FAIL: a broken app store was not given up'; exit 1; }
 echo "android: ok"

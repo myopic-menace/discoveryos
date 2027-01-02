@@ -22,6 +22,10 @@ command -v waydroid >/dev/null || exit 0
 # (not the wait for Android), and re-read the completion file while locked.
 exec 9>"$DONE.lock" || exit 1
 
+# One that Android turns down (a download cut short) was tried again every
+# minute for as long as someone was signed in: three times, then at the next
+# sign-in.
+declare -A tries=()
 while :; do
     # Asking Waydroid starts its Python client: only when Android's container
     # is there at all (a quick look; 5.48). Before, an Android that was never
@@ -31,6 +35,8 @@ while :; do
         flock -x 9 || exit 1
         [ -n "$(left)" ] || exit 0
         while IFS= read -r f; do
+            [ "${tries[$f]:-0}" -lt 3 ] || continue
+            tries[$f]=$((${tries[$f]:-0} + 1))
             # Waydroid can print an error and still end as if all went well:
             # then it is tried again a minute later.
             if out=$(waydroid app install "$f" 2>&1) && ! grep "ERROR" <<<"$out" >/dev/null; then
@@ -42,6 +48,9 @@ while :; do
             exit 0
         fi
         flock -u 9 || exit 1
+        more=
+        while IFS= read -r f; do [ "${tries[$f]:-0}" -ge 3 ] || more=1; done < <(left)
+        [ -n "$more" ] || exit 0
     fi
     sleep 60
 done

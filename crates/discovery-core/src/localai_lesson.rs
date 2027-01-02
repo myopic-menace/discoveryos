@@ -701,7 +701,8 @@ fn on_page(page: &str, quote: &str) -> bool {
 fn resting_on(words: &str, quote: &str, page: &str) -> (usize, usize, usize) {
     const BESIDE: usize = 160;
     let q = bare(quote);
-    let at = page.find(&q).unwrap_or(0);
+    // Not there to the letter: there is nothing around it either.
+    let Some(at) = page.find(&q) else { return (0, 0, words.split(' ').count()) };
     let from = page[..at].char_indices().rev().nth(BESIDE).map_or(0, |(i, _)| i);
     let end = (at + q.len()).min(page.len());
     let to = page[end..].char_indices().nth(BESIDE).map_or(page.len(), |(i, _)| end + i);
@@ -1196,6 +1197,12 @@ mod tests {
             one(CHARGE, "Protons are positive and electrons are negative.", "fill", "A proton has a ____ charge.", &[], "positive"),
             one(APART, "Count the protons and you know the element.", "choice", "What tells elements apart?", &["Protons", "Color"], "protons"),
         ]
+    }
+
+    #[test]
+    fn a_quote_that_is_not_on_the_page_rests_on_nothing() {
+        let page = "\u{e9}\u{20ac}".repeat(300);
+        assert_eq!(resting_on("The sun is hot", "a quote from elsewhere that is long enough", &page), (0, 0, 4));
     }
 
     #[test]

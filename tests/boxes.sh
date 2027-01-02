@@ -158,6 +158,13 @@ rm "$state/arch.apps" "$state/arch.used"
 : > "$HOME/boxlog"
 aur
 if grep -q 'paru-bin' "$HOME/boxlog"; then exit 1; fi
+# Unused for months it goes, but not while the clock may be years ahead.
+touch "$HOME/made"; rm -f "$HOME/.local/share/applications/arch-"*; : > "$state/arch.bins"
+touch -d '90 days ago' "$state/arch.used"
+DISCOVERY_CLOCK_CHECKED="$t/no" box --tidy
+test -e "$HOME/made"
+DISCOVERY_CLOCK_CHECKED="$t" box --tidy
+test ! -e "$HOME/made"
 # A home/data directory with spaces is ordinary; recognise a system-only
 # package from its complete archive path rather than fragments of the path.
 export XDG_DATA_HOME="$t/data with spaces"

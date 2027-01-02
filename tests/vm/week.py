@@ -3,6 +3,8 @@ that no window of DiscoveryOS is about. Two screens, sleep, USB sticks of every
 kind, a phone on a cable, a printer on the network, programs from websites.
 The person types on a Colemak keyboard throughout.
 """
+import base64
+import os
 import shlex
 import time
 
@@ -595,4 +597,46 @@ def s_sound(r):
     r.healthy("with sound")
 
 
-SCENARIOS = {"week-screenshots": s_screenshots, "week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps, "week-files": s_files}
+def s_windows_drive(r):
+    """A drive shared with Windows while Windows is only asleep on it: nothing is written to it, however it is opened, at a start too."""
+    at_home(r)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ntfs-log.py"), "rb") as f:
+        r.m.ok(f"echo {base64.b64encode(f.read()).decode()} | base64 -d > /var/tmp/ntfs-log.py")
+    r.m.make_stick("games", 2)
+    part = r.m.plug("games") + "1"
+    r.m.ok(KINDS["ntfs"].replace("DEV", part[:-1]), wait=120)
+    r.m.ok(f"udevadm settle; ntfs-3g {part} /mnt && echo 'high score' > /mnt/save.txt && umount /mnt && python3 /var/tmp/ntfs-log.py {part} 2.0; sync; udevadm trigger --settle {part}")
+    say(r, "how it was left", f"discovery ntfs-check --how {part}", person=False)
+    r.m.ok(f"mkdir -p /mnt/Games; echo \"UUID=$(blkid -s UUID -o value {part})  /mnt/Games  ntfs3  defaults,noatime,uid=1000,gid=1000,umask=022,windows_names,nofail,x-systemd.device-timeout=10s,x-gvfs-show  0 0  # discovery-drive\" >> /etc/fstab; grep Games /etc/fstab; systemctl daemon-reload")
+    whole = lambda: r.m.ok(f"sync; blockdev --flushbufs {part}; sha256sum < {part}", wait=200)
+    how = lambda at="/mnt/Games": r.m.run(f"findmnt -rno FSTYPE,OPTIONS {at}")[1]
+    before = whole()
+    # What the driver does by itself: the reason for all this.
+    say(r, "the driver alone", f"cp --reflink=never {part} /var/tmp/copy; L=$(losetup -f --show /var/tmp/copy); mount -i -t ntfs3 $L /mnt/Games; findmnt -n /mnt/Games; umount /mnt/Games; losetup -d $L; rm /var/tmp/copy", person=False)
+    say(r, "opened", "mount /mnt/Games", person=False)
+    r.expect(" ro," in how(), "a drive Windows is asleep on opens to read only")
+    r.expect("high score" in r.m.run("cat /mnt/Games/save.txt")[1], "and can be read")
+    r.expect(r.m.run("touch /mnt/Games/new")[0] != 0, "nothing can be written to it")
+    r.expect("can only be read right now" in r.m.run("discovery doctor")[1], "the computer check says why")
+    r.m.ok("umount /mnt/Games")
+    got, said = say(r, "opened, as Files does", f"timeout 60 gio mount -d {part} 2>&1; findmnt -rno TARGET,FSTYPE,OPTIONS | grep -E 'media|Games'")
+    r.expect(" ro," in said, "Files opens it to read only too")
+    say(r, "let go", f"gio mount -e '/run/media/test/My Passport' || umount /mnt/Games", person=False)
+    r.m.run(f"umount {part}")
+    r.expect(whole() == before, "not one byte on it was changed")
+    r.restart()
+    sign_in(r)
+    r.expect(" ro," in how(), "at a start it opens to read only")
+    # Windows let go of it, then it is pulled out of this computer while in use.
+    r.m.ok(f"umount /mnt/Games; part=$(blkid -L 'My Passport'); python3 /var/tmp/ntfs-log.py $part 1.1; mount /mnt/Games")
+    r.expect(" rw," in how() and r.m.run("echo more > /mnt/Games/more.txt; sync")[0] == 0, "once Windows let go of it, it is written to as ever")
+    r.m.pull("games")
+    time.sleep(4)
+    r.m.run("umount -l /mnt/Games")
+    part = r.m.plug("games") + "1"
+    time.sleep(4)
+    say(r, "how it was left", f"discovery ntfs-check --how {part}; mount /mnt/Games", person=False)
+    r.expect(" rw," in how() and "high score" in r.m.run("cat /mnt/Games/save.txt")[1], "pulled out while in use here, it opens again by itself")
+
+
+SCENARIOS = {"week-windows-drive": s_windows_drive, "week-screenshots": s_screenshots, "week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps, "week-files": s_files}

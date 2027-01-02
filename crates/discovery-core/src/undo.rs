@@ -87,7 +87,10 @@ pub fn prune(l: &Layout) {
         util::log("undo: skipped pruning because the system version inventory is unavailable");
         return;
     }
-    for id in expired(&points, &versions, util::now_unix()) {
+    // With a clock that may be years ahead, none goes for its age.
+    let times: Vec<i64> = points.iter().map(|p| p.time).collect();
+    let now = Some(util::now_unix()).filter(|n| util::may_age(*n, &times)).or(times.first().copied()).unwrap_or(0);
+    for id in expired(&points, &versions, now) {
         drop_point(l, &id);
     }
     // Copies without a note (an interrupted run) are of no use. One made in

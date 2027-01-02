@@ -24,4 +24,5 @@ is "$(run "$font")" "NOTE You already have Sample Hand"
 echo junk >"$d/torn.ttf"
 is "$(run "$d/torn.ttf")" "NOTE torn.ttf could not be added"
 [ ! -e "$mine/torn.ttf" ] || { echo "FAIL: a broken file was kept"; exit 1; }
+[ -z "$(find "$mine" -name '.*')" ] || { echo "FAIL: a half font was left"; exit 1; }
 echo "fonts: ok"
