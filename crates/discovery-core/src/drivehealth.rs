@@ -19,6 +19,8 @@ use serde_json::Value;
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Smart {
     pub passed: Option<bool>,
+    /// A current pre-failure attribute is at or below its threshold.
+    pub prefail_threshold: bool,
     /// NVMe: percent of the rated life used (can pass 100).
     pub used_percent: Option<u64>,
     pub spare: Option<u64>,
@@ -44,8 +46,13 @@ pub fn parse_smart(json: &str) -> Smart {
     let n = |x: &Value| x.as_u64();
     let nv = &v["nvme_smart_health_information_log"];
     let attr = |id: u64| v["ata_smart_attributes"]["table"].as_array().and_then(|t| t.iter().find(|a| a["id"].as_u64() == Some(id))).and_then(|a| a["raw"]["value"].as_u64());
+    // smartctl's exit status is a bitmask: bit 3 is failed overall status,
+    // bit 4 is a current pre-failure attribute at/below threshold.
+    // https://www.smartmontools.org/static/doxygen/smartctl_8h_source.html
+    let flags = v["smartctl"]["exit_status"].as_u64().unwrap_or(0);
     Smart {
-        passed: v["smart_status"]["passed"].as_bool(),
+        passed: if flags & 8 != 0 { Some(false) } else { v["smart_status"]["passed"].as_bool() },
+        prefail_threshold: flags & 16 != 0,
         used_percent: n(&nv["percentage_used"]),
         spare: n(&nv["available_spare"]),
         spare_threshold: n(&nv["available_spare_threshold"]),
@@ -67,6 +74,9 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
     // for any of them. On its own, 2 means too hot (or too cold) right now,
     // which passes by itself and says nothing about wear.
     let only_temperature = s.critical_warning == Some(2);
+    if s.prefail_threshold {
+        return Some(Check::problem("A drive health measurement has reached its failure threshold", backup));
+    }
     if s.passed == Some(false) && !only_temperature {
         return Some(Check::problem("The drive reports that it is failing", backup));
     }
@@ -332,6 +342,24 @@ mod tests {
         assert_eq!(smart_check(&sata).unwrap().level, Level::Note);
         let pending = Smart { passed: Some(true), pending: Some(2), ..Default::default() };
         assert_eq!(smart_check(&pending).unwrap().level, Level::Problem);
+    }
+
+    #[test]
+    fn smartctl_failure_bits_cannot_be_hidden_by_normal_attributes() {
+        // smartctl exit bit 4: a current prefailure attribute at/below its
+        // threshold, even if overall SMART status still reports PASSED.
+        let s = parse_smart(r#"{"smartctl":{"exit_status":16},"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":5,"raw":{"value":0}},{"id":197,"raw":{"value":0}}]}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Problem);
+        // A failed SMART status may be reported via the exit flags even
+        // when the JSON health-status object is unavailable.
+        let s = parse_smart(r#"{"smartctl":{"exit_status":8}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Problem);
+        // Historic attribute failures alone are not current threshold failures.
+        let s = parse_smart(r#"{"smartctl":{"exit_status":32},"smart_status":{"passed":true}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Good);
+        // An NVMe temperature-only failure is still a temperature note.
+        let s = parse_smart(r#"{"smartctl":{"exit_status":8},"smart_status":{"passed":false},"nvme_smart_health_information_log":{"critical_warning":2}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Note);
     }
 
     #[test]
