@@ -1818,6 +1818,13 @@ impl Eyes for LocalEyes {
     }
 }
 
+/// Has this thinking begun to say the same things over and over? Nothing new
+/// comes of it then, and it goes on until its room runs out.
+fn in_circles(thought: &str) -> bool {
+    let from = thought.len().saturating_sub(80);
+    from > 0 && thought.get(from..).is_some_and(|end| thought.matches(end).count() >= 3)
+}
+
 impl LocalEyes {
     fn answer_in(&self, model: &str, lead: bool, question: &str, png: Option<&[u8]>, form: &Value, stop: &AtomicBool) -> Option<Value> {
         let mut m = json!({ "role": "user", "content": question });
@@ -1844,7 +1851,7 @@ impl LocalEyes {
         // Loading it can fail for a moment, when another model still holds
         // the memory: once more, then its own words are told.
         for last in [false, true] {
-            let (mut out, mut wrong) = (String::new(), String::new());
+            let (mut out, mut wrong, mut thought) = (String::new(), String::new(), String::new());
             // Some models go on with empty lines after the answer.
             let whole = AtomicBool::new(false);
             // Pause, or the mouse being taken, needn't wait for the answer.
@@ -1866,8 +1873,13 @@ impl LocalEyes {
                     if let Ok(v) = serde_json::from_str::<Value>(l) {
                         out.push_str(v["message"]["content"].as_str().unwrap_or(""));
                         wrong.push_str(v["error"].as_str().unwrap_or(""));
-                        if v["done_reason"] == "length" && out.trim().is_empty() {
+                        thought.push_str(v["message"]["thinking"].as_str().unwrap_or(""));
+                        let round = out.trim().is_empty() && in_circles(&thought);
+                        if round || v["done_reason"] == "length" && out.trim().is_empty() {
                             out = NO_ROOM.into();
+                        }
+                        if round {
+                            whole.store(true, Ordering::Relaxed);
                         }
                         if out.trim_end().ends_with('}') && serde_json::from_str::<Value>(&out).is_ok() {
                             whole.store(true, Ordering::Relaxed);
@@ -2462,6 +2474,9 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
 
 /// Said to the model when it types a lone number into a calculator.
 const WHOLE_SUM: &str = "type the whole sum in one go";
+
+/// Said after a whole sum was typed there.
+const ITS_ANSWER: &str = " (the number the calculator shows now is the answer to that sum: go on with it)";
 
 fn half_a_sum(s: &Step) -> bool {
     let t = s.text.trim();
@@ -3290,6 +3305,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
         // The keys alone don't say what they moved, and it moved it back.
         let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
+        // The answer takes the sum's place, and it took that for a wrong number.
+        let w = if new_sum(&step) && step.text.ends_with('\n') { format!("{w}{ITS_ANSWER}") } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
@@ -5182,11 +5199,19 @@ mod tests {
     }
 
     #[test]
+    fn thinking_in_circles_is_noticed() {
+        let (a, b) = ("The input field is the top bar, so x is 500 and y is 80, and the action is to type into it. ", "Wait, maybe the field is the text box. Let's look at the screenshot once more, it shows a display. ");
+        assert!(!in_circles("") && !in_circles(a) && !in_circles(&format!("{a}{b}{a}{b}")));
+        assert!(in_circles(&format!("{a}{b}{a}{b}{a}{b}")));
+        assert!(!in_circles(&"\u{e9}a".repeat(20)));
+    }
+
+    #[test]
     fn a_sum_is_typed_whole() {
         let mut d = Told::new(&[("Calculator", true)]);
         let mut s = Session { task: "work out 64.50 times 0.18".into(), opened: vec!["Calculator".into()], ..Default::default() };
         run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"type","app":"Calculator","text":"64.50","keys":"enter","undoable":true}"#, r#"{"action":"type","app":"Calculator","text":"64.50*0.18","keys":"enter","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
-        assert!(s.done[0].contains(WHOLE_SUM) && d.did[0].contains("Ctrl + A") && d.did[1].contains("64.50*0.18"), "{:?} {:?}", d.did, s.done);
+        assert!(s.done[0].contains(WHOLE_SUM) && s.done[1].ends_with(ITS_ANSWER) && d.did[0].contains("Ctrl + A") && d.did[1].contains("64.50*0.18"), "{:?} {:?}", d.did, s.done);
         assert!(!half_a_sum(&Step { action: "type".into(), app: "Text Editor".into(), text: "64".into(), ..Default::default() }));
     }
 
