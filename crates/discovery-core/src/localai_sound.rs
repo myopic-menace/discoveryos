@@ -619,7 +619,7 @@ fn sentences_of(v: &serde_json::Value, from: f32, side: usize) -> Vec<Line> {
         }
     }
     for l in &mut out {
-        l.text = l.text.trim().to_string();
+        l.text = voice::spaced(l.text.trim());
     }
     out.retain(|l| l.text.chars().any(char::is_alphanumeric));
     out

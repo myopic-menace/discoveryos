@@ -102,6 +102,26 @@ fn sort(t: &mut Table, c: usize, last: bool, back: bool) -> bool {
     true
 }
 
+/// "Give me this list with only the people who haven't paid": two names came
+/// in the chat, no file, and their streets were gone.
+pub fn wants_it_back(name: &str, ask: &str) -> Option<String> {
+    let q = format!(" {} ", ask.to_lowercase().replace('\u{2019}', "'"));
+    let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
+    let thing = ["list", "table", "sheet", "spreadsheet", "file"];
+    let back = thing.iter().any(|t| ["this", "the", "my", "a new", "the new"].iter().any(|d| has(&[&format!(" give me {d} {t} "), &format!(" make me {d} {t} "), &format!(" send me {d} {t} "), &format!(" want {d} {t} "), &format!(" need {d} {t} ")])))
+        || has(&[" as a file", " as a spreadsheet", " file back", " list back", " table back", " sheet back"]);
+    // "Take the mug out of this price list": "I can't edit that", "shall I?".
+    let first = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).find(|w| !["please", "can", "could", "would", "you", "now", "and", "then", "ok", "hi", "hey"].contains(w)).unwrap_or("");
+    if ["take", "remove", "delete", "add", "change", "split", "replace", "raise", "lower", "increase", "rename", "fix", "update", "round", "swap", "cross", "reorder", "group"].contains(&first) && !has(&[" in the chat", " just tell", " just show", " word ", " pdf", " document", " slide"]) {
+        return Some(format!("(From the app, not the person: {name} was dropped into this chat, so you can change it right now, with no plan and without asking. For a few rows call edit_file with the name {name}: a whole row in find, and the new row in replace, or nothing to take it out. When every row changes, call save_file with that name and all rows.)"));
+    }
+    if !back || has(&[" in the chat", " just tell", " just show", " word ", " pdf", " document", " slide", " of names", " how many", " the total of"]) {
+        return None;
+    }
+    let (stem, end) = name.rsplit_once('.')?;
+    Some(format!("(From the app, not the person: they want the table itself back as a file. Call save_file with the name {stem}-new.{}, and give it the heading row and every row that belongs, each with all its cells.)", if end.eq_ignore_ascii_case("csv") { "csv" } else { "xlsx" }))
+}
+
 /// The list as it was asked for, when it is to be sorted or put together
 /// from several files with the same columns.
 pub fn ready(files: &[(&str, &str)], ask: &str) -> Option<String> {
@@ -156,6 +176,17 @@ mod tests {
         assert!(s.contains("6 rows") && s.contains("Name,Phone\nRuth Adeyemi") && s.ends_with("Lena Park,555-0110\n)"), "{s}");
         assert!(ready(&f, "Who is in both lists?").is_none());
         assert!(ready(&[("a", a), ("b", "Name,Email\nx,y\nz,w\n")], "merge these").is_none());
+    }
+
+    #[test]
+    fn a_table_is_wanted_back() {
+        for (q, yes) in [("Give me this list with only the people who haven't paid yet.", true), ("Raise all my prices by 5% and give me the new price list as a file.", true), ("Who hasn't paid yet?", false), ("Give me a list of names", false), ("Give me the file as a PDF", false), ("Give me the total of the second column", false)] {
+            assert_eq!(wants_it_back("members.csv", q).is_some(), yes, "{q}");
+        }
+        for q in ["Take the mug out of this price list.", "Split the name into a first name and a last name column, and keep the rest.", "Could you add a row for Ines?"] {
+            assert!(wants_it_back("prices.csv", q).is_some_and(|s| s.contains("without asking")), "{q}");
+        }
+        assert!(wants_it_back("m.xlsx", "I need the list back").unwrap().contains("m-new.xlsx"));
     }
 
     #[test]

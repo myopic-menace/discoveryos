@@ -99,8 +99,10 @@ fn passages(t: &str) -> Vec<(usize, usize)> {
 /// The passages that go best with `ask`, in the order they stand in the text
 /// and at most `most` bytes in all; ones that touch become one. Rare words
 /// count for more than ones that are everywhere. `near`: how close each
-/// passage is in meaning, where that is known.
-fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>) -> Vec<(usize, usize)> {
+/// passage is in meaning, where that is known. `always`: so many of the
+/// closest count even when none is close. "A parrot" came first under
+/// "Birds", and was dropped for not being near enough.
+fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>, always: usize) -> Vec<(usize, usize)> {
     let want = telling(ask);
     if want.is_empty() {
         return Vec::new();
@@ -138,9 +140,12 @@ fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     // Places in the two lists are added up, not scores, which don't compare:
     // what leads either list comes early.
-    let mut by_meaning: Vec<(f32, (usize, usize))> = all.iter().filter_map(|(p, _)| Some((*near.get(&p.0)?, *p))).filter(|n| n.0 >= NEAR).collect();
+    let mut by_meaning: Vec<(f32, (usize, usize))> = all.iter().filter_map(|(p, _)| Some((*near.get(&p.0)?, *p))).collect();
+    by_meaning.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let close = by_meaning.iter().take_while(|n| n.0 >= NEAR).count();
+    by_meaning.truncate(close.max(always));
+    by_meaning.retain(|n| n.0 >= NEAR / 2.0);
     if !by_meaning.is_empty() {
-        by_meaning.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut both: HashMap<(usize, usize), f64> = HashMap::new();
         for (i, p) in scored.iter().map(|s| s.1).enumerate().chain(by_meaning.iter().map(|s| s.1).enumerate()) {
             *both.entry(p).or_default() += 1.0 / (4.0 + i as f64);
@@ -224,7 +229,7 @@ fn cut_to_fit(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     end = passages(t).iter().map(|p| p.0).find(|a| t.len() - a <= (most / 6).max(PASSAGE)).unwrap_or(end);
     let (mut head, mut upto) = start(letters(most / 3));
     let near = if telling(ask).is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
-    let picked = best(&t[..end], ask, upto, most / 2, &near);
+    let picked = best(&t[..end], ask, upto, most / 2, &near, 3);
     if picked.is_empty() {
         (head, upto) = start(letters(most * 5 / 6));
     }
@@ -270,7 +275,7 @@ pub fn about(t: &str, ask: &str, most: usize) -> String {
     };
     let near = if want.is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
     let close = |p: &(usize, usize)| near.iter().any(|(at, n)| (p.0..p.1).contains(at) && *n >= NEAR + 0.08);
-    let parts: Vec<String> = best(t, ask, 0, most, &near).into_iter().filter(|p| hits(p) >= enough || close(p)).map(|(a, b)| t[a..b].trim().to_string()).collect();
+    let parts: Vec<String> = best(t, ask, 0, most, &near, 0).into_iter().filter(|p| hits(p) >= enough || close(p)).map(|(a, b)| t[a..b].trim().to_string()).collect();
     parts.join("\n[\u{2026}]\n")
 }
 
@@ -284,7 +289,7 @@ pub fn taste(t: &str, ask: &str, most: usize) -> String {
     let head = crate::library::clip(t, most / 4).0;
     let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
     let mut out = head;
-    let picked = best(t, ask, upto, most * 3 / 4, &HashMap::new());
+    let picked = best(t, ask, upto, most * 3 / 4, &HashMap::new(), 0);
     if picked.is_empty() {
         return crate::library::clip(t, most).0;
     }
@@ -305,7 +310,7 @@ pub fn part(t: &str, looking_for: &str, from: usize, most: usize) -> Value {
         // Exactly these words first, wherever they are.
         let (hay, needle) = (plain(t), plain(looking_for.trim()));
         let exact = hay.matches(&needle).count();
-        let found = best(t, looking_for, 0, most, &if t.len() > most { meaning::near(t, &passages(t), looking_for) } else { HashMap::new() });
+        let found = best(t, looking_for, 0, most, &if t.len() > most { meaning::near(t, &passages(t), looking_for) } else { HashMap::new() }, 0);
         if found.is_empty() {
             return json!({ "characters_in_all": total, "found": false, "note": format!("Nothing about \u{201c}{}\u{201d} was found. Try other words, or read on with from_character.", looking_for.trim()) });
         }
@@ -755,6 +760,53 @@ fn a_loan_is_worked_out() {
     }
 }
 
+#[test]
+fn a_timesheet_is_added_up_in_hours() {
+    let t = "Name,Date,Start,End,Break (min)\nMia,2027-01-04,09:00,17:00,30\nLeo,2027-01-04,08:30,14:45,0\nMia,2027-01-05,10:00,18:30,45\nLeo,2027-01-06,09:15,17:00,30\nMia,2027-01-07,09:00,13:00,0\n";
+    let s = sums(t, "How many hours did Mia and Leo each work?").unwrap();
+    assert!(s.contains("19.25") && s.contains("13.5") && s.contains("32.75"), "{s}");
+    let s = sums(&"Day,In,Out\nMon,9:00 AM,5:30 PM\nTue,10 PM,6 AM\nWed,9:00 AM,1:00 PM\nThu,8:15 AM,12:00 PM\n".to_string(), "How many hours was I there?").unwrap();
+    assert!(s.contains("sum 24.25"), "{s}");
+    // A break nobody can tell the size of, and times that aren't.
+    for t in ["Name,Start,End,Break\nMia,9:00,17:00,1\nLeo,9:00,17:00,0.5\nAda,9:00,17:00,1\nBo,9:00,17:00,1\n", "Trip,From,To\nA,Ulm,Bonn\nB,Ulm,Kiel\nC,Bonn,Ulm\nD,Ulm,Jena\n"] {
+        assert!(!sums(t, "How long?").unwrap_or_default().contains("Hours"), "{t}");
+    }
+}
+
+/// The hours of each row of a timesheet: a start, an end, perhaps a break.
+/// Models read 8:30 to 14:45 as 6.15, and forgot the breaks.
+fn hours_worked(names: &[String], rows: &[Vec<String>]) -> Option<Vec<f64>> {
+    let has = |n: &str, w: &[&str]| n.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    let only = |w: &[&str]| { let c: Vec<usize> = (0..names.len()).filter(|c| has(&names[*c], w)).collect(); (c.len() == 1).then(|| c[0]) };
+    if names.iter().any(|n| has(n, &["hours", "worked", "duration", "length"])) {
+        return None;
+    }
+    let (from, to) = (only(&["start", "started", "from", "begin", "begins", "in", "arrived"])?, only(&["end", "ended", "ends", "to", "until", "out", "finish", "finished", "left", "stop"])?);
+    let breaks = names.iter().position(|n| has(n, &["break", "breaks", "lunch", "pause"]));
+    let clock = |x: &str| -> Option<f64> {
+        let x = x.trim().to_lowercase().replace('.', "");
+        let (x, half) = ["am", "pm"].iter().find_map(|h| x.strip_suffix(h).map(|r| (r.trim().to_string(), *h))).unwrap_or((x, ""));
+        let mut p = x.split(':').map(|p| p.parse::<u32>().ok());
+        let (h, m) = (p.next()??, p.next().unwrap_or(if half.is_empty() { None } else { Some(0) })?);
+        (h < 25 && m < 60 && (half.is_empty() || (1..=12).contains(&h))).then(|| f64::from(match half { "pm" => h % 12 + 12, "am" => h % 12, _ => h } * 60 + m))
+    };
+    let off = |x: &str| -> Option<f64> {
+        let x = x.trim().to_lowercase();
+        if x.contains(':') {
+            return clock(&x);
+        }
+        let x = ["minutes", "mins", "min", "m"].iter().find_map(|u| x.strip_suffix(u)).unwrap_or(&x).trim();
+        // "0.5" would be half an hour, and "1" nobody knows.
+        if matches!(x, "" | "-" | "no" | "none") { Some(0.0) } else { x.parse::<f64>().ok().filter(|n| *n == 0.0 || (5.0..=240.0).contains(n)) }
+    };
+    rows.iter().map(|r| {
+        let at = |c: usize| r.get(c).map_or("", |x| x.as_str());
+        let (a, b) = (clock(at(from))?, clock(at(to))?);
+        let all = if b < a { b + 1440.0 - a } else { b - a } - breaks.map_or(Some(0.0), |c| off(at(c)))?;
+        (0.0..=960.0).contains(&all).then(|| (all / 60.0 * 100.0).round() / 100.0)
+    }).collect()
+}
+
 /// How the sums of just the rows a question is about begin.
 pub const NAMED: &str = "Rows this question names";
 
@@ -764,7 +816,7 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
     let mut rows = crate::localai_slides::read_cells(t.trim_start(), between);
     rows.retain(|r| r.iter().any(|c| !c.trim().is_empty()));
-    let names: Vec<String> = rows.first()?.iter().map(|c| c.trim().to_string()).collect();
+    let mut names: Vec<String> = rows.first()?.iter().map(|c| c.trim().to_string()).collect();
     if names.iter().any(|n| number(n).is_some()) || names.iter().filter(|n| !n.is_empty()).count() < 2 {
         return None;
     }
@@ -777,6 +829,14 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     let n = rows.len();
     if n < 4 || rows.iter().filter(|r| r.len() == names.len()).count() * 10 < n * 9 {
         return None;
+    }
+    let timed = hours_worked(&names, &rows);
+    if let Some(h) = &timed {
+        for (r, h) in rows.iter_mut().zip(h) {
+            r.resize(names.len(), String::new());
+            r.push(h.to_string());
+        }
+        names.push("Hours".into());
     }
     let cell = |r: &Vec<String>, c: usize| r.get(c).map_or(String::new(), |x| x.trim().to_string());
     let (mut numbers, mut kinds, mut days, mut words_in) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -811,6 +871,9 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     }
     let show = |x: f64| crate::localai_tools::fmt_num((x * 1e6).round() / 1e6);
     let mut parts = vec![format!("{n} rows{}", if own_total { " (without the total the table has itself)" } else { "" })];
+    if timed.is_some() {
+        parts.push("Hours, worked out by the app for each row: from start to end, less the break".into());
+    }
     for &c in numbers.iter().take(5) {
         let all: Vec<f64> = rows.iter().filter_map(|r| number(&cell(r, c))).collect();
         let sum: f64 = all.iter().sum();
@@ -854,8 +917,9 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     if !only.is_empty() || !not.is_empty() {
         let fits = |r: &&Vec<String>| !not.iter().any(|(c, x)| cell(r, *c) == *x) && only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
         let hit: Vec<&Vec<String>> = rows.iter().filter(fits).collect();
-        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).chain(not.iter().map(|(c, x)| format!("{} not {x}", names[*c]))).collect();
+        let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).chain(not.iter().map(|(c, x)| if only.is_empty() { format!("all but {x}") } else { format!("{} not {x}", names[*c]) })).collect();
         let what = what.join(" and ");
+        let what = if only.is_empty() { format!("{what}; the total without it is this one") } else { what };
         let each: Vec<String> = numbers.iter().take(5).map(|&c| { let all: Vec<f64> = hit.iter().filter_map(|r| number(&cell(r, c))).collect(); format!("sum of {} {}, average {}", names[c], show(all.iter().sum()), show((all.iter().sum::<f64>() / all.len().max(1) as f64 * 100.0).round() / 100.0)) }).collect();
         parts.insert(0, format!("{NAMED} ({what}): {} rows, {}", hit.len(), each.join("; ")));
     }
@@ -898,6 +962,31 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
             }
             let list: Vec<String> = list.into_iter().map(|(k, (v, m))| format!("{k} {} ({m} rows)", show(v))).collect();
             parts.push(format!("sum of {} by {}{}: {}", names[c], if by_month { "month of " } else { "" }, names[g], list.join(", ")));
+        }
+    }
+    // "Which month was the best overall?": across, where only down was added up.
+    let mut ready = String::new();
+    let across = ["overall", "in total", "all together", "altogether", "combined", "best", "worst", "total for every", "total for each", "totals for every", "totals for each", "total per", "totals per", "total of every", "total of each", "row total", "row totals", "total column", "column with the total", "column for the total", "total in every", "total in each"].iter().any(|w| said.contains(&format!(" {w} ")));
+    let adds_up = |c: &usize| !["price", "rate", "percent", "average", "avg", "age", "score", "grade", "total", "sum", "qty", "quantity", "balance", "temperature", "test"].iter().any(|w| names[*c].to_lowercase().contains(w)) && !names[*c].contains('%');
+    let label = (0..names.len()).find(|c| words_in.contains(c) || days.contains(c));
+    if let Some(l) = label.filter(|_| across && not.is_empty() && only.is_empty() && !own_total && n <= 200 && numbers.len() > 1 && numbers.iter().all(adds_up)) {
+        let of = |r: &Vec<String>| numbers.iter().filter_map(|c| number(&cell(r, *c))).sum::<f64>();
+        let all: Vec<(String, f64)> = rows.iter().map(|r| (cell(r, l), of(r))).collect();
+        let most = all.iter().fold(&all[0], |a, b| if b.1 > a.1 { b } else { a });
+        let least = all.iter().fold(&all[0], |a, b| if b.1 < a.1 { b } else { a });
+        let list = if n <= 31 { format!("{}. ", all.iter().map(|(k, v)| format!("{k} {}", show(*v))).collect::<Vec<_>>().join(", ")) } else { String::new() };
+        let what = numbers.iter().map(|c| names[*c].as_str()).collect::<Vec<_>>().join(" + ");
+        parts.insert(0, format!("Each row added up ({what}): {list}The most: {} {}, the least: {} {}, all together {}", most.0, show(most.1), least.0, show(least.1), show(all.iter().map(|x| x.1).sum())));
+        // Asked for in the file: the whole table, so no row is typed wrong.
+        if n <= 60 && ["add", "put", "make", "give", "include", "insert"].iter().any(|w| said.contains(&format!(" {w} "))) && names.len() == rows[0].len() {
+            let tidy = |x: &str| if x.contains([',', '"']) { format!("\"{}\"", x.replace('"', "\"\"")) } else { x.to_string() };
+            let row = |r: Vec<String>, end: &str| format!("{},{end}\n", r.iter().map(|x| tidy(x)).collect::<Vec<_>>().join(","));
+            ready.push_str(&row(names.clone(), "Total"));
+            for r in &rows {
+                ready.push_str(&row((0..names.len()).map(|c| cell(r, c)).collect(), &show(of(r))));
+            }
+            let last = (0..names.len()).map(|c| if c == l { "Total".into() } else if numbers.contains(&c) { show(rows.iter().filter_map(|r| number(&cell(r, c))).sum()) } else { String::new() }).collect();
+            ready.push_str(&row(last, &show(all.iter().map(|x| x.1).sum())));
         }
     }
     // A bank's list, where a name has too few rows to be a kind: what comes
@@ -948,6 +1037,9 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     // out. What it is about stands last, where it isn't missed.
     if let Some(p) = about.filter(|_| out.len() > 400) {
         out.push_str(&format!("So for this question, already added up: {p}."));
+    }
+    if !ready.is_empty() {
+        out.push_str(&format!("If they want these totals in the file, this is the whole table with them; save it with save_file as it is:\n{ready}"));
     }
     Some(format!("{})", out.trim_end()))
 }
@@ -1047,8 +1139,15 @@ mod tests {
         assert!(s.contains("(region North and date in month 01): 1 rows, sum of amount 10"), "{s}");
         assert!(sums("day,kind,n\n2026-01-03,a,10\n,a,2\n2026-01-09,b,3\n2026-02-02,b,4\n", "a in january").is_none_or(|s| !s.contains("NaN")));
         assert!(!sums(t, "What does it say?").unwrap().contains("this question names"));
+        // Across the columns, when they ask for the best month overall.
+        let t = "Month,Shop,Market,Online\nJanuary,1200,310,455\nFebruary,980,265,610\nMarch,1430,420,390\nApril,1105,515,720\n";
+        let s = sums(t, "Which month was the best overall?").unwrap();
+        assert!(s.contains("(Shop + Market + Online): January 1965, February 1855, March 2240, April 2340. The most: April 2340, the least: February 1855, all together 8400") && !s.contains("whole table"), "{s}");
+        let s = sums(t, "Add a total for every month and a total row at the bottom.").unwrap();
+        assert!(s.contains("Month,Shop,Market,Online,Total\nJanuary,1200,310,455,1965\n") && s.contains("\nTotal,4715,1510,2175,8400)"), "{s}");
+        assert!(!sums(t, "What does it say?").unwrap().contains("added up (") && !sums("item,qty,price\na,1,2\nb,2,3\nc,3,4\nd,1,1\n", "What is the total for each item?").is_some_and(|s| s.contains("added up (")));
         let s = sums("what,amount\nRent,900\nFood,312.40\nBus,48\nCinema,22\n", "Biggest first please, and without the rent.").unwrap();
-        assert!(s.contains("(what not Rent): 3 rows, sum of amount 382.4"), "{s}");
+        assert!(s.contains("(all but Rent; the total without it is this one): 3 rows, sum of amount 382.4"), "{s}");
         let s = sums(t, "How much in the North, except in June?").unwrap();
         assert!(!s.contains(NAMED), "{s}");
         // Its own total isn't counted twice, and labels aren't added up.

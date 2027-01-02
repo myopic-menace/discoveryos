@@ -1,6 +1,7 @@
 //! Settings: its parts, as COSMIC's own cards and rows.
 
 use super::*;
+use discovery_core::localai_review as review;
 use cosmic::iced::widget::{column, row};
 
 impl App {
@@ -64,7 +65,7 @@ impl App {
                 let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
                 let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
                 let about_you = self.prefs.about.trim();
-                let first = vec![
+                let mut first = vec![
                     self.listed("Model for new chats", ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())), None),
                     self.fold("about-you", "About you", if about_you.is_empty() { "Nothing yet".into() } else { about_you.to_string() }, || {
                         column![
@@ -76,6 +77,15 @@ impl App {
                     }),
                     self.about("Morning brief", "", "The day, the weather and what finished overnight. Your town is in Tools \u{203a} Weather.", vec![ui::flip(self.prefs.morning_brief, Msg::PrefBrief)]),
                 ];
+                // Who reads over what a quicker model wrote, where there is someone who can.
+                let readers = review::readers(&self.models);
+                if !readers.is_empty() && self.models.iter().filter(|m| !m.online).count() > 1 {
+                    let mut who: Vec<(String, String)> = readers.iter().map(|m| (m.id.clone(), m.label())).collect();
+                    who.push((review::NOBODY.into(), "Nobody".into()));
+                    let cur = who.iter().position(|w| w.0 == self.prefs.reviewer).unwrap_or(0);
+                    let names: Vec<String> = who.iter().map(|w| w.1.clone()).collect();
+                    first.insert(1, self.listed("Reads answers over", ui::choose(names, Some(cur), move |i| Msg::PrefReviewer(who[i].0.clone())), None));
+                }
                 c = c.push(section("", first));
                 let apps = extras::apps(&self.home);
                 if !apps.is_empty() {
