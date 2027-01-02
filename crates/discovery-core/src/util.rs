@@ -91,6 +91,11 @@ pub fn log(msg: &str) {
     if let Ok(mut g) = LOG.lock() {
         if let Some(f) = g.as_mut() {
             let _ = writeln!(f, "[{}] {}", fmt_time(now_unix(), "%Y-%m-%d %H:%M:%S", true), msg);
+        } else if !msg.starts_with("run: ") && std::env::var_os("JOURNAL_STREAM").is_some() {
+            // A background service without a log file of its own: the system's
+            // log has it then. These lines used to go nowhere, and a fault at
+            // every start went unnoticed for months (AppArmor, 5.46 to 5.178).
+            eprintln!("{msg}");
         }
     }
 }
@@ -164,7 +169,11 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         err: String::from_utf8_lossy(&o.stderr).into_owned(),
     };
     if out.code != 0 {
-        log(&format!("  exit {}: {}", out.code, out.err.trim()));
+        match out.err.trim() {
+            // Said nothing: most often just its answer ("no, it is not running").
+            "" => log(&format!("run: that gave {}", out.code)),
+            err => log(&format!("'{}' gave {}: {err}", describe(argv), out.code)),
+        }
     }
     Ok(out)
 }

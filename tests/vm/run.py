@@ -1910,6 +1910,7 @@ def s_everyday(r):
     print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
     # What the logs hold after all of that.
     print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
+    print("\n== what DiscoveryOS's own services noted\n" + r.m.run("journalctl -b --no-pager -o cat _COMM=discovery | cut -c1-260 | sort | uniq -c | sort -rn | head -150")[1])
     print("\n== the person's log\n" + "\n".join(i for i in desk(r, "journalctl --user -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | tail -150")[1].splitlines() if not NOISE.search(i)))
     print(desk(r, "systemctl --user --failed --no-pager; systemctl --failed --no-pager; tail -40 /var/log/discovery/discovery.log")[1])
     r.healthy("after an everyday round")
