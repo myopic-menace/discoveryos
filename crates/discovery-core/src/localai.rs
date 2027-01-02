@@ -3269,7 +3269,10 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         t.push_str(&format!("\n\n{s}"));
     }
     let names: Vec<&str> = m.attachments.iter().filter(|a| !a.image).map(|a| a.name.as_str()).collect();
-    if let Some(s) = crate::localai_translate::hint(&names, &m.text).filter(|_| tools) {
+    let every: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+    if let Some(s) = crate::localai_handy::hint(&every, &m.text).filter(|_| tools) {
+        t.push_str(&format!("\n\n{s}"));
+    } else if let Some(s) = crate::localai_translate::hint(&names, &m.text).filter(|_| tools) {
         t.push_str(&format!("\n\n{s}"));
     } else if let Some(s) = crate::localai_tables::hint(&tables, &m.text).filter(|_| tools) {
         t.push_str(&format!("\n\n{s}"));
@@ -4098,7 +4101,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "check_computer" {
         emit(Event::Status("Looking for the cause\u{2026}".into()));
     }
-    if matches!(name, "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
+    if matches!(name, "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
     let steered = ctx.trail.borrow_mut().steers_away(ctx.chat, name, args);
@@ -4898,7 +4901,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if name == "propose_plan" {
                 plan_failed = !result["error"].is_null();
             }
-            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
+            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
                 let ok = result["error"].is_null();
                 made_file |= ok;
                 file_failed = !ok;
@@ -5412,7 +5415,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
-    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", crate::localai_cues::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
@@ -5497,7 +5500,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
         return Some(NotDone::Change);
     }
-    if did && !used(&["edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
+    if did && !used(&["edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
     if asked.is_empty() && chat.project.is_empty() && made_up_source(text, chat) {
@@ -5562,7 +5565,7 @@ fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&st
     // "Done, I've updated it to 8", and the job or the timer was as before.
     let newest = || chat.msgs.iter().rev().take(6).flat_map(|m| m.tools.iter().rev()).find_map(|x| ["schedule_job", "set_timer"].into_iter().find(|w| x.name == *w));
     let begins: String = t.trim_start().chars().take(160).collect();
-    if tools::changes_the_last(q) && !used(&["schedule_job", "set_timer", "today_list", "edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "propose_plan"]) && ["done", "updated", "changed", "moved", "it's now", "is now", "set to", "set for", "switched", "i'll "].iter().any(|w| begins.contains(w)) {
+    if tools::changes_the_last(q) && !used(&["schedule_job", "set_timer", "today_list", "edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "propose_plan"]) && ["done", "updated", "changed", "moved", "it's now", "is now", "set to", "set for", "switched", "i'll "].iter().any(|w| begins.contains(w)) {
         if let Some(tool) = newest() {
             return Some(NotDone::When(tool));
         }

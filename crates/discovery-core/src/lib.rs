@@ -88,6 +88,7 @@ pub mod localai_ahead;
 pub mod localai_amounts;
 pub mod localai_cues;
 pub mod localai_events;
+pub mod localai_handy;
 pub mod localai_lists;
 pub mod localai_tables;
 pub mod localai_apps;

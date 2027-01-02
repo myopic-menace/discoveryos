@@ -2717,12 +2717,13 @@ pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
 /// A file of this chat, or one in their shared folders by its path, byte for
 /// byte. `is` says which names will do; without a name the newest of them.
 pub fn file_bytes(ctx: &Ctx, name: &str, is: &dyn Fn(&str) -> bool) -> Result<(PathBuf, Vec<u8>), String> {
-    let p = match files(ctx).into_iter().filter(|p| is(&name_of(p))).find(|p| name.trim().is_empty() || name_of(p).eq_ignore_ascii_case(name.rsplit('/').next().unwrap_or("").trim())) {
+    let dropped = ctx.chat.msgs.iter().rev().flat_map(|m| m.files.iter().map(PathBuf::from).chain(m.attachments.iter().map(|a| PathBuf::from(&a.path))).collect::<Vec<_>>());
+    let p = match files(ctx).into_iter().chain(dropped).filter(|p| is(&name_of(p))).find(|p| name.trim().is_empty() || name_of(p).eq_ignore_ascii_case(name.rsplit('/').next().unwrap_or("").trim())) {
         Some(p) => p,
         None if name.contains('/') || name.starts_with('~') => crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home).existing(name, ctx.home)?,
         None => return Err(format!("There is no file called {name} in this chat.")),
     };
-    if !is(&name_of(&p)) || fs::metadata(&p).map_or(true, |m| !m.is_file() || m.len() > 20_000_000) {
+    if !is(&name_of(&p)) || fs::metadata(&p).map_or(true, |m| !m.is_file() || m.len() > 300_000_000) {
         return Err(format!("{} can't be used for this.", name_of(&p)));
     }
     let b = fs::read(&p).map_err(|e| e.to_string())?;
