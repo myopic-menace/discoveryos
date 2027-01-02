@@ -520,6 +520,45 @@ pub fn sums_inside(t: &str, ask: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.join("\n"))
 }
 
+/// "Sam: book the hall" in the notes of a meeting, asked for "my tasks,
+/// I'm Sam": the lines that are theirs. Small models take everybody's.
+/// None when no one in the list is named in the question.
+pub fn whose(t: &str, ask: &str) -> Option<String> {
+    let lines: Vec<(&str, &str)> = t.lines().filter_map(|l| {
+        let l = l.trim().trim_start_matches(|c: char| matches!(c, '-' | '*' | '\u{2022}' | '[' | ']') || c.is_whitespace());
+        let (who, what) = l.split_once(':')?;
+        let who = who.trim().trim_matches('*').trim();
+        let words = who.split_whitespace().count();
+        ((1..=2).contains(&words) && who.chars().next().is_some_and(char::is_uppercase) && who.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'' | '\u{2019}' | '.')) && !what.trim_matches([' ', '*']).is_empty()).then_some((who, l))
+    }).collect();
+    let said = |n: &str| ask.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| w == n);
+    let theirs = |who: &str| said(who.split_whitespace().next().unwrap_or(who));
+    let mut names: Vec<&str> = lines.iter().map(|l| l.0).collect();
+    names.sort_unstable();
+    names.dedup();
+    let named: Vec<&str> = names.iter().copied().filter(|n| theirs(n)).collect();
+    let [one] = named[..] else { return None };
+    // "Date: …, Place: …" are no people, and one of them may be in a question.
+    if names.len() < 2 || lines.len() < 3 || !(ask.contains(&format!("I'm {one}")) || ask.contains(&format!("I\u{2019}m {one}")) || ask.contains(&format!("I am {one}")) || ask.contains(&format!("name is {one}")) || ask.contains(&format!("{one}'s")) || ask.contains(&format!("{one}\u{2019}s")) || ask.contains(&format!("for {one}"))) {
+        return None;
+    }
+    let all: Vec<String> = lines.iter().filter(|l| l.0 == one).take(20).map(|l| format!("\u{201c}{}\u{201d}", l.1)).collect();
+    Some(format!("For {one} there are only these: {}. The other lines are for other people: leave them out if only {one}'s are asked for.", all.join(", ")))
+}
+
+#[test]
+fn only_their_own_lines() {
+    let t = "Garden group, January 2\n- Sam: order the seed catalog\n- Mei: call the city about the tap\n- Sam: book the hall for March 6\n- Otto: sweep the shed\n";
+    for ask in ["Put my tasks from the notes on my to-do list. I'm Sam.", "What are Sam's tasks?", "my name is Sam, what do I have to do?"] {
+        let w = whose(t, ask).unwrap();
+        assert!(w.contains("seed catalog") && w.contains("the hall") && !w.contains("tap") && !w.contains("shed"), "{w}");
+    }
+    assert!(whose(t, "Put the tasks from the notes on my to-do list.").is_none());
+    assert!(whose(t, "I'm Ana, what are my tasks?").is_none());
+    assert!(whose("Date: May 4\nPlace: the hall\nTime: noon\n", "What's the Date?").is_none());
+    assert!(whose("Sam: a\nMei: b\nOtto: c\n", "Compare Sam's and Mei's").is_none());
+}
+
 /// The sums of a file by its name: a table, or the tables in a document.
 pub fn worked_out(name: &str, t: &str, ask: &str) -> Option<String> {
     if is_table(name) {

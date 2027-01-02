@@ -1244,6 +1244,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::worked_out(&a("path"), t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
+            if let Some(s) = v["text"].as_str().filter(|_| name == "read_file").and_then(|t| crate::localai_read::whose(t, own_words(ctx.chat).next_back().unwrap_or(""))) {
+                v["whose"] = json!(s);
+            }
             // A file dropped into the chat, looked for in their folders.
             let n = Path::new(&if a("path").is_empty() { a("name") } else { a("path") }).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let made_here = || ctx.chat.msgs.iter().flat_map(|m| m.files.iter()).cloned().chain(ctx.trail.borrow().made.iter().map(|m| m.0.display().to_string())).any(|f| Path::new(&f).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&n)));
@@ -1279,7 +1282,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             // Small models read the file they are to change, and then say
             // they have no tool for it.
             if name == "read_file" && v["text"].is_string() && g.writable(&a("path"), ctx.home).is_ok() && asks_for_change(own_words(ctx.chat).next_back().unwrap_or("")) {
-                v["to_change_it"] = json!("Call propose_plan now, with a write_file step: this path, and the whole new text of the file with only what was asked changed. The person then presses Do it.");
+                v["to_change_it"] = json!(if onto_the_list(own_words(ctx.chat).next_back().unwrap_or("")) { "This file stays as it is. What they want goes on their to-do list: call today_list with action add, once for each to-do." } else { "Call propose_plan now, with a write_file step: this path, and the whole new text of the file with only what was asked changed. The person then presses Do it." });
             }
             let short = |p: String| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
             let words = match name {
@@ -1759,6 +1762,22 @@ fn each_to_do(text: &str) -> Vec<String> {
         let each = parts.len() > 1 && parts.iter().all(|p| p.split_whitespace().count() > 1 && p.split(' ').next().is_some_and(|w| DO.contains(&w.to_lowercase().as_str())));
         if each { parts } else { vec![l.clone()] }
     }).collect()
+}
+
+/// "Put my tasks from the notes on my to-do list": the list changes, and the
+/// notes don't.
+fn onto_the_list(t: &str) -> bool {
+    let t = t.to_lowercase();
+    let list = ["on my to-do list", "on my to do list", "on my todo list", "to my to-do list", "to my to do list", "to my todo list", "to my to-dos", "on my today list", "to my today list"];
+    list.iter().any(|w| t.contains(w)) && ["put ", "add "].iter().any(|w| t.contains(w)) && !["change", "remove", "delete", "take ", "cross", "rewrite", "update", "edit", "rename", "replace"].iter().any(|w| t.contains(w))
+}
+
+#[test]
+fn the_list_changes_and_the_notes_dont() {
+    assert!(onto_the_list("Put my tasks from Meeting notes.txt in Documents on my to-do list. I'm Sam."));
+    for no in ["Add a line to notes.txt: call Mei", "Add milk to my to-do list and remove it from shopping.txt", "Put the list in notes.txt"] {
+        assert!(!onto_the_list(no), "{no}");
+    }
 }
 
 /// Do these words ask for something to be changed?
