@@ -1,0 +1,34 @@
+#!/bin/bash
+# A font opened with a double-click is added to the person's own fonts
+# (5.183; nothing happened before). Every app, those from the store too, looks
+# there. Nothing that is there is replaced by something else.
+set -u
+note() { notify-send -a "DiscoveryOS" "$1" "$2" 2>/dev/null || echo "$1: $2"; }
+fonts=${XDG_DATA_HOME:-$HOME/.local/share}/fonts
+names=() had=() bad=()
+for f in "$@"; do
+    # The name it goes by in an app's list of fonts; no name, no font.
+    name=$(fc-scan --format '%{family[0]}\n' -- "$f" 2>/dev/null | head -n1)
+    if [ -z "$name" ]; then bad+=("${f##*/}"); continue; fi
+    to=$fonts/${f##*/}
+    if [ -e "$to" ]; then
+        cmp -s -- "$f" "$to" && { had+=("$name"); continue; }
+        to=${to%.*}-$(sha256sum -- "$f" | head -c 8).${f##*.}
+        [ ! -e "$to" ] || { had+=("$name"); continue; }
+    fi
+    if mkdir -p "$fonts" && cp -- "$f" "$to" 2>/dev/null; then
+        chmod 644 "$to"
+        names+=("$name")
+    else
+        rm -f -- "$to"
+        bad+=("${f##*/}")
+    fi
+done
+say() { printf '%s\n' "$@" | sort -u | paste -sd, | sed 's/,/, /g'; }
+if [ "${#names[@]}" -gt 0 ]; then
+    fc-cache "$fonts" 2>/dev/null
+    note "$(say "${names[@]}") added to your fonts" "Apps that are open see it after they are closed and opened again."
+elif [ "${#had[@]}" -gt 0 ]; then
+    note "You already have $(say "${had[@]}")" "It is in your fonts."
+fi
+[ "${#bad[@]}" -eq 0 ] || { note "${bad[0]} could not be added" "It may be damaged, or your drive is full."; exit 1; }

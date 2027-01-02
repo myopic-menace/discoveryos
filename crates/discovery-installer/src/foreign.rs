@@ -26,6 +26,9 @@ pub enum Kind {
     /// A letter, a table or slides.
     Office,
     Book,
+    /// A photo as the camera took it.
+    Raw,
+    Torrent,
 }
 
 impl Kind {
@@ -34,6 +37,8 @@ impl Kind {
         match self {
             Kind::Office => Some("collabora"),
             Kind::Book => Some("foliate"),
+            Kind::Raw => Some("darktable"),
+            Kind::Torrent => Some("fragments"),
             _ => None,
         }
     }
@@ -50,6 +55,8 @@ pub fn kind_of(file: &Path) -> Option<Kind> {
         "appimage" => Kind::AppImage,
         "doc" | "docx" | "docm" | "odt" | "rtf" | "xls" | "xlsx" | "xlsm" | "ods" | "ppt" | "pptx" | "ppsx" | "odp" => Kind::Office,
         "epub" | "mobi" | "azw" | "azw3" | "fb2" | "cbz" => Kind::Book,
+        "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" => Kind::Raw,
+        "torrent" => Kind::Torrent,
         _ => {
             use std::io::Read;
             let mut head = [0u8; 11];
@@ -186,6 +193,8 @@ fn view(w: &Win) -> Element<'_, Msg> {
         Kind::AppImage => ("Program from a website", "is a program in one file. It can run here."),
         Kind::Office => ("Document", "needs an office app."),
         Kind::Book => ("Book", "needs a book reader."),
+        Kind::Raw => ("Camera photo", "is a photo as the camera took it, and needs an app that develops it."),
+        Kind::Torrent => ("Torrent", "needs an app that downloads it."),
     };
     let opens = w.kind.opener().is_some();
     let head = match &w.app {
@@ -206,6 +215,7 @@ fn view(w: &Win) -> Element<'_, Msg> {
         text(match (&w.app, w.have) {
             _ if w.kind == Kind::Office => "It opens Word, Excel and PowerPoint files. Other office apps are in Ground Control \u{203a} Change your apps.".into(),
             _ if w.kind == Kind::Book => "Other readers are in Ground Control \u{203a} Change your apps.".into(),
+            _ if opens => "It comes from the app store, is checked, and updates by itself.".into(),
             (Some(a), true) => format!("{} is in your apps already, and updates by itself.", a.name),
             (Some(a), false) => format!("{} It comes from the app store, is checked, and updates by itself.", if w.same { format!("{} is here too.", a.name) } else { format!("{} does the same job here.", a.name) }),
             _ if w.kind == Kind::AppImage => "Only run it if you trust the website it came from: nobody has checked it, it can read your files, and it does not update by itself. The store may have the same app.".into(),
@@ -299,7 +309,7 @@ mod tests {
 
     #[test]
     fn downloads_are_known_for_what_they_are() {
-        for (f, k) in [("a/ZoomInstaller.EXE", Kind::Windows), ("x.msi", Kind::Windows), ("Spotify.dmg", Kind::Mac), ("discord-0.1.deb", Kind::OtherLinux), ("Obsidian-1.8.AppImage", Kind::AppImage), ("Letter.DOCX", Kind::Office), ("book.epub", Kind::Book)] {
+        for (f, k) in [("a/ZoomInstaller.EXE", Kind::Windows), ("x.msi", Kind::Windows), ("Spotify.dmg", Kind::Mac), ("discord-0.1.deb", Kind::OtherLinux), ("Obsidian-1.8.AppImage", Kind::AppImage), ("Letter.DOCX", Kind::Office), ("book.epub", Kind::Book), ("IMG_1.CR2", Kind::Raw), ("linux.torrent", Kind::Torrent)] {
             assert_eq!(kind_of(Path::new(f)), Some(k), "{f}");
         }
         let d = std::env::temp_dir().join(format!("discovery-foreign-{}", std::process::id()));
@@ -313,7 +323,7 @@ mod tests {
     #[test]
     fn the_apps_that_open_documents_are_in_the_list() {
         let c = Catalog::built_in();
-        for k in [Kind::Office, Kind::Book] {
+        for k in [Kind::Office, Kind::Book, Kind::Raw, Kind::Torrent] {
             assert!(c.apps().any(|a| Some(a.id.as_str()) == k.opener() && !a.flatpak.is_empty()), "{k:?}");
         }
     }
