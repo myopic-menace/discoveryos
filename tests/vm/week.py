@@ -71,7 +71,7 @@ def logs(r):
 # ------------------------------------------------------------------ the desk
 
 def s_desk(r):
-    """Colemak everywhere, shortcuts, a second screen that comes and goes, screenshots, sleep and unlock."""
+    """Colemak everywhere, shortcuts, a second screen that comes and goes, sleep and unlock."""
     r.m.screens = 2
     r.m.light_sleep = True
     at_home(r)
@@ -124,7 +124,7 @@ def s_desk(r):
 
 
 def two_screens(r):
-    """A second screen that comes and goes, a window over on it, a screenshot of both."""
+    """A second screen that comes and goes, a window over on it."""
     say(r, "screens", "cosmic-randr list; ls /sys/class/drm; cat /sys/class/drm/card*-Virtual-*/status")
     desk(r, "(setsid cosmic-edit ~/typed.txt >/dev/null 2>&1 &); sleep 6")
     r.m.second_screen(2, True)
@@ -143,15 +143,6 @@ def two_screens(r):
     r.m.shot("moved-second", 1)
     window(r, "cosmic-settings displays", "settings-displays")
     fell(r, "after Settings, Displays")
-    r.m.key("print")
-    time.sleep(5)
-    r.m.shot("print-first")
-    r.m.shot("print-second", 1)
-    r.m.key("ret")
-    time.sleep(5)
-    got, said = say(r, "screenshots", "find ~ -name '*creenshot*.png' | xargs -r -d '\\n' file; find ~ -name '*creenshot*' | head")
-    fell(r, "after the screenshot")
-    r.expect(".png" in said, "a screenshot with two screens is saved")
     panel = "ps -u test -o comm= | grep -E '^cosmic-(panel|app-list|comp|bg|osd|notifications|workspaces|launcher)' | sort | uniq -c"
     say(r, "parts", panel)
     for n in range(4):
@@ -167,6 +158,37 @@ def two_screens(r):
     r.m.type("typed after the second screen went away ")
     time.sleep(1)
     r.m.shot("typed-after")
+
+
+def print_key(r, name):
+    """The Print key, then Enter: a picture of the screen is saved."""
+    desk(r, "find ~ -name '*creenshot*.png' -delete")
+    r.m.key("print")
+    time.sleep(5)
+    r.m.shot(f"print-{name}")
+    r.m.key("ret")
+    time.sleep(5)
+    got, said = say(r, f"screenshot, {name}", "find ~ -name '*creenshot*.png' | xargs -r -d '\\n' file")
+    fell(r, f"after a screenshot with {name}")
+    r.expect(".png" in said, f"a screenshot with {name} is saved")
+
+
+def s_screenshots(r):
+    """Not in the usual round: cosmic-comp 1.12 stops here ("Custom Shaders not initialized", blur_effect.rs). To try with a newer one."""
+    r.m.screens = 2
+    at_home(r)
+    print_key(r, "nothing open")
+    desk(r, "(setsid cosmic-edit >/dev/null 2>&1 &); sleep 6")
+    print_key(r, "a window")
+    desk(r, "(setsid cosmic-settings displays >/dev/null 2>&1 &); sleep 8")
+    print_key(r, "Settings")
+    desk(r, "pkill -u test -x cosmic-edit; pkill -u test -x cosmic-settings; sleep 1")
+    r.m.second_screen(2, True)
+    print_key(r, "two screens")
+    desk(r, "(setsid cosmic-edit >/dev/null 2>&1 &); sleep 6")
+    print_key(r, "two screens and a window")
+    say(r, "what it said", "journalctl -b --no-pager -o cat | grep -a 'panicked at' | cut -c1-300", person=False)
+    logs(r)
 
 
 def lock_and_sleep(r):
@@ -273,7 +295,8 @@ def drive(r, name):
     r.m.pull(name)
     time.sleep(4)
     say(r, "torn out", f"findmnt -rn | grep media; lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS; fuser -vm {q} 2>&1 | head; journalctl -b --no-pager -u udisks2 | tail -4")
-    r.expect(desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: torn out, it is gone from the folders")
+    if name != "btrfs":  # The kernel keeps a btrfs drive that is torn out while in use on the list; it still opens again.
+        r.expect(desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: torn out, it is gone from the folders")
     dev = r.m.plug(name)
     part = dev if name == "whole" else dev + "1"
     open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
@@ -524,18 +547,4 @@ def s_sound(r):
     r.healthy("with sound")
 
 
-def s_quick(r):
-    """What failed last, in one go."""
-    r.m.screens = 2
-    r.m.light_sleep = True
-    at_home(r)
-    a_trip(r)
-    drive(r, "ntfs")
-    desk(r, "echo hello > ~/typed.txt; pkill -u test -f zen; pkill -u test -x cosmic-edit")
-    say(r, "looking on", "mkdir -p /tmp/s && pacman -Syw --noconfirm --cachedir /tmp/s strace 2>&1 | tail -2; tar -C /tmp/s -xf /tmp/s/strace-*.zst; ls /tmp/s; (setsid /tmp/s/usr/bin/strace -f -s 2000 -e trace=write,writev,exit_group -o /tmp/s/all -p $(pgrep -u test -x cosmic-comp) >/tmp/s/err 2>&1 &); sleep 1; ls -la /proc/$(pgrep -u test -x cosmic-comp)/fd | head -5", person=False, wait=200)
-    two_screens(r)
-    say(r, "what it said", "cat /tmp/s/err; grep -aE 'write(v)?\\((1|2),|exit_group|panick|journal' /tmp/s/all | cut -c1-1800 | tail -60", person=False)
-    logs(r)
-
-
-SCENARIOS = {"week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps, "week-quick": s_quick}
+SCENARIOS = {"week-screenshots": s_screenshots, "week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps}
