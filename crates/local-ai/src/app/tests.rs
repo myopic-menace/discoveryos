@@ -1438,12 +1438,12 @@ fn a_job_is_set_changed_and_removed_in_settings() {
 fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     let mut a = app("voice");
     // The microphone button: what was heard lands in the box, to check.
-    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    a.voice = Some(Voice::new(false, Phase::Hearing));
     let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
     assert!(a.voice.is_none());
     assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
     // Heard but no words: it says so instead of going quiet.
-    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    a.voice = Some(Voice::new(false, Phase::Hearing));
     let _ = a.update(Msg::HeardText(Ok(String::new())));
     assert!(a.voice.is_none());
     assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
@@ -1461,7 +1461,7 @@ fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     }
     a.notice = None;
     // Voice mode draws its own panel.
-    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
+    a.voice = Some(Voice::new(true, Phase::Speaking));
     whole(&a);
     let _ = a.update(Msg::VoiceMode);
     assert!(a.voice.is_none(), "End leaves voice mode");
@@ -1474,6 +1474,54 @@ fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     let _ = a.update(Msg::Rate(1, Some(true)));
     assert_eq!(a.chat.msgs[1].liked, None);
     assert!(extras::ratings(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_was_said_is_never_thrown_away_or_cut_in_two() {
+    let mut a = app("voice-whole");
+    // The button pressed again, when they have finished: it asks for what was
+    // said so far instead of letting go of it.
+    a.voice = Some(Voice::new(false, Phase::Listening));
+    let _ = a.update(Msg::Mic);
+    let v = a.voice.as_ref().expect("still there for the words");
+    assert!(v.enough.load(Ordering::Relaxed) && !v.stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Heard(Heard::Ended));
+    assert!(a.voice.is_none() && a.notice.is_none(), "nothing was said: it just stops");
+    // The words go where the cursor is.
+    a.draft = text_editor::Content::with_text("Write to about the fence.");
+    a.draft.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 8 }, selection: None });
+    a.write_in("Anna");
+    assert_eq!(a.draft.text().trim_end(), "Write to Anna about the fence.");
+    a.draft.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 9 }, selection: Some(text_editor::Position { line: 0, column: 13 }) });
+    a.write_in("Zo\u{eb} and Bo");
+    assert_eq!(a.draft.text().trim_end(), "Write to Zo\u{eb} and Bo about the fence.");
+    // A box nobody has clicked in: at the end.
+    a.draft = text_editor::Content::with_text("Dear Anna,");
+    a.write_in("hello.");
+    assert_eq!(a.draft.text().trim_end(), "Dear Anna, hello.");
+    // In a talk, half a sentence waits for its end.
+    a.chat.msgs.clear();
+    a.voice = Some(Voice::new(true, Phase::Hearing));
+    let _ = a.update(Msg::HeardText(Ok("I would like to change the".into())));
+    assert!(a.chat.msgs.is_empty(), "not asked yet");
+    let n = a.voice.as_ref().unwrap().wait;
+    let _ = a.update(Msg::Heard(Heard::Started));
+    let _ = a.update(Msg::HalfOver(n));
+    assert_eq!(a.voice.as_ref().unwrap().half.as_deref(), Some("I would like to change the"), "they went on talking");
+    // A cough is not the end of it either.
+    let _ = a.update(Msg::Heard(Heard::Nothing));
+    assert!(a.voice.as_ref().unwrap().half.is_some());
+    a.models.clear();
+    let _ = a.update(Msg::HeardText(Ok("color of the door.".into())));
+    assert_eq!(a.draft.text().trim_end(), "Dear Anna, hello. I would like to change the color of the door.");
+    // Nothing more came: it is asked as it is.
+    a.draft = text_editor::Content::new();
+    a.voice = Some(Voice::new(true, Phase::Hearing));
+    let _ = a.update(Msg::HeardText(Ok("so what about the".into())));
+    let n = a.voice.as_ref().unwrap().wait;
+    let _ = a.update(Msg::HalfOver(n));
+    assert_eq!(a.draft.text().trim_end(), "so what about the");
     let _ = std::fs::remove_dir_all(&a.home);
 }
 

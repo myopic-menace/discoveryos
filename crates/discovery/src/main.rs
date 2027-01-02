@@ -7463,7 +7463,7 @@ fn launcher_ask() -> Result<u8> {
                     // Copy a command line (or any line) to the clipboard.
                     if let Some((_, lines, _)) = &answered {
                         if let Some(l) = lines.get((n - 10) as usize) {
-                            if let Ok(mut c) = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn() {
+                            if let Ok(mut c) = std::process::Command::new("wl-copy").args(["--type", "text/plain"]).stdin(std::process::Stdio::piped()).spawn() {
                                 if let Some(mut i) = c.stdin.take() {
                                     let _ = i.write_all(l.trim_start_matches("$ ").as_bytes());
                                 }

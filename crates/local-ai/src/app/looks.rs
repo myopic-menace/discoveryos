@@ -758,7 +758,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     }, talk);
     add("now-recording", |a, _| a.recording = Some(recorder(&a.home)), talk);
     add("now-throwaway", |a, _| { a.recording = Some(recorder(&a.home)); a.recording_sure = true; a.recording_trouble = Some(discovery_core::mic::Problem::Unplugged.what()); }, talk);
-    add("now-voice", |a, _| { a.level = 0.5; a.voice = Some(Voice { live: true, stop: Default::default(), speaking: Default::default(), phase: Phase::Listening, before: None }); }, talk);
+    add("now-voice", |a, _| { a.level = 0.5; a.voice = Some(Voice::new(true, Phase::Listening)); }, talk);
     add("now-notes", |a, _| {
         a.chat.msgs[0].attachments = vec![ai::Attachment { name: "Recording, Thursday, December 24, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
         a.chat.msgs[1].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
