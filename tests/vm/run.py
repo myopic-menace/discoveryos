@@ -2406,8 +2406,9 @@ def main():
     import comeback  # these use this file
     import first_day
     import stress
+    import laptop
     import week
-    SCENARIOS.update({**stress.SCENARIOS, **comeback.SCENARIOS, **week.SCENARIOS, **first_day.SCENARIOS})
+    SCENARIOS.update({**stress.SCENARIOS, **comeback.SCENARIOS, **week.SCENARIOS, **laptop.SCENARIOS, **first_day.SCENARIOS})
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
