@@ -191,11 +191,24 @@ fn in_pieces(wav: &Path) -> Vec<PathBuf> {
     if out.is_empty() { whole } else { out }
 }
 
+/// The engine leaves out a space here and there: "on$42.60", "week'cause".
+pub(crate) fn spaced(t: &str) -> String {
+    let mut out = String::with_capacity(t.len() + 4);
+    for (i, c) in t.char_indices() {
+        let glued = c == '$' || c == '\'' && t[i..].to_lowercase().starts_with("'cause");
+        if glued && out.ends_with(char::is_alphanumeric) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// sherpa-onnx prints one JSON line per file, with the words under "text".
 pub fn heard_text(out: &str) -> String {
     out.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())
-        .filter_map(|v| v["text"].as_str().map(|s| s.trim().to_string()))
+        .filter_map(|v| v["text"].as_str().map(|s| spaced(s.trim())))
         .fold(String::new(), |mut all, next| {
             // A piece that was cut in the middle of a sentence gets a full
             // stop all the same ("my sister. who lives").
@@ -366,6 +379,37 @@ pub fn is_echo(heard: &str, said: &str) -> bool {
     let s: std::collections::HashSet<String> = words(said).into_iter().chain(words(&aloud(said))).collect();
     let hits = h.iter().filter(|w| s.contains(*w)).count();
     hits * 10 >= h.len() * 7
+}
+
+/// Words that aren't for the model (5.180): each got an answer of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aside {
+    /// "Mm-hmm": they are listening.
+    Along,
+    /// "Stop", "never mind", "okay, thanks": enough of this answer.
+    Stop,
+    /// "Goodbye": the talk is over.
+    End,
+}
+
+/// What is said to somebody who is talking, and isn't a question.
+pub fn aside(said: &str) -> Option<Aside> {
+    let w: String = said.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let all: Vec<&str> = w.split_whitespace().collect();
+    if all.is_empty() || all.len() > 7 {
+        return None;
+    }
+    const ALONG: [&str; 27] = ["mm", "mhm", "mmhmm", "hmm", "hm", "uh", "huh", "um", "ah", "aha", "oh", "yeah", "yep", "yes", "yup", "okay", "ok", "right", "sure", "wow", "cool", "nice", "great", "interesting", "really", "alright", "true"];
+    if all.iter().all(|x| ALONG.contains(x)) {
+        return Some(Aside::Along);
+    }
+    let w = all.iter().filter(|x| !ALONG.contains(x) && !matches!(**x, "please" | "now" | "just" | "no" | "hey" | "local" | "ai" | "for")).copied().collect::<Vec<_>>().join(" ");
+    match w.as_str() {
+        "i see" | "got it" | "i know" | "makes sense" | "that makes sense" => Some(Aside::Along),
+        "stop" | "stop stop" | "stop stop stop" | "stop it" | "stop that" | "stop there" | "stop talking" | "stop speaking" | "you can stop" | "be quiet" | "quiet" | "silence" | "shut up" | "enough" | "that's enough" | "that is enough" | "never mind" | "nevermind" | "never mind that" | "cancel" | "cancel that" | "forget it" | "wait" | "wait wait" | "hold on" | "hang on" | "pause" | "thanks" | "thank you" | "thanks stop" | "thank you stop" | "stop thanks" | "stop thank you" | "got it thanks" | "got it thank you" | "that's enough thanks" | "that's enough thank you" => Some(Aside::Stop),
+        "bye" | "bye bye" | "goodbye" | "good bye" | "thanks bye" | "thank you bye" | "thanks goodbye" | "thank you goodbye" | "that's all" | "that is all" | "that'll be all" | "that's all thanks" | "that's all thank you" | "thanks that's all" | "thank you that's all" | "stop listening" | "end the conversation" | "good night" | "goodnight" | "we're done" | "i'm done" => Some(Aside::End),
+        _ => None,
+    }
 }
 
 /// The microphone as 16 kHz mono 16-bit sound, from PipeWire.
@@ -574,6 +618,19 @@ pub fn speakable(md: &str) -> String {
         let s = s.split_whitespace().map(site_only).filter(|w| !w.chars().all(picture_sign)).collect::<Vec<_>>().join(" ");
         // The line in "taxes_2026.pdf" is part of the name.
         let c: Vec<char> = s.chars().collect();
+        // "42.60 * 0.15" and "4 x 6": the star was left out, and both numbers
+        // were said one after the other (5.180).
+        let times = |i: usize| {
+            let side = |j: Option<usize>, back: bool| {
+                let mut j = j;
+                while let Some(k) = j.filter(|k| c.get(*k) == Some(&' ')) {
+                    j = if back { k.checked_sub(1) } else { Some(k + 1) };
+                }
+                j.and_then(|k| c.get(k)).is_some_and(|x| x.is_ascii_digit() || matches!(x, '(' | ')' | '$'))
+            };
+            matches!(c[i], '*' | 'x') && side(i.checked_sub(1), true) && side(Some(i + 1), false) && (c[i] == '*' || c[i - 1] == ' ')
+        };
+        let c: Vec<char> = (0..c.len()).flat_map(|i| if times(i) { if c[i] == 'x' && !c.contains(&'=') { "by" } else { " times " }.chars().collect() } else { vec![c[i]] }).collect();
         let inside = |i: usize| i > 0 && c[i - 1].is_alphanumeric() && c.get(i + 1).is_some_and(|x| x.is_alphanumeric());
         let s: String = c.iter().enumerate().filter(|(i, c)| !matches!(c, '*' | '`' | '#') && (**c != '_' || inside(*i)) && !picture_sign(**c)).map(|(_, c)| *c).collect();
         let s = signs_as_words(s.trim());
@@ -823,6 +880,24 @@ fn skip(wav: &Path, time: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_left_out_space_is_put_in() {
+        for (heard, is) in [("a 15% tip on$42.60?", "a 15% tip on $42.60?"), ("this week'cause", "this week 'cause"), ("It's $5, isn't it?", "It's $5, isn't it?"), ("because", "because")] {
+            assert_eq!(super::spaced(heard), is);
+        }
+    }
+
+    #[test]
+    fn words_to_a_talker_are_no_questions() {
+        use super::{aside, Aside::*};
+        for (said, is) in [("Mm-hmm.", Along), ("Yeah, okay.", Along), ("Oh, I see.", Along), ("Stop.", Stop), ("Okay, stop.", Stop), ("Stop, stop!", Stop), ("No, never mind.", Stop), ("Okay, thank you.", Stop), ("That\u{2019}s enough for now.", Stop), ("Goodbye.", End), ("Okay, that's all, thanks.", End)] {
+            assert_eq!(aside(said), Some(is), "{said}");
+        }
+        for said in ["", "No.", "Stop the timer.", "What about Athens?", "Stop. What about Athens?", "Cancel the meeting.", "Wait ten minutes.", "Really good bread?", "Thank you for the recipe, now for four people."] {
+            assert_eq!(aside(said), None, "{said}");
+        }
+    }
+
+    #[test]
     fn a_held_voice_goes_on_where_it_was() {
         let f = std::env::temp_dir().join(format!("skip-{}.wav", std::process::id()));
         let samples: Vec<i16> = (0..16000).map(|i| i as i16).collect();
@@ -889,6 +964,9 @@ mod tests {
     fn answers_are_said_without_their_marks() {
         let md = "## Planting\nStart **tomatoes** in [late March](https://x.org).\n\n- Keep them warm\n- Light\n\n```python\nprint(1)\n```\n| a | b |\n|---|---|";
         assert_eq!(speakable("That is $340 \\times 3 = 1{,}020$, or $x^2$."), "That is 340 times 3 = 1,020, or x squared.");
+        for (written, said) in [("42.60 * 0.15 = 6.39", "42.60  times  0.15 = 6.39."), ("A 4 x 6 card", "A 4 by 6 card."), ("3 x 4 = 12", "3 times 4 = 12."), ("2*3", "2 times 3."), ("It's **12** now", "It's 12 now."), ("**2** x", "2 x.")] {
+            assert_eq!(speakable(written).replace("  ", " "), said.replace("  ", " "), "{written}");
+        }
         assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
         assert_eq!(speakable("Two:\n| a | b |\n|---|---|\n| 1 | 2 |\nDone."), "Two: There's a table in the chat. Done.");
         assert_eq!(speakable("See https://www.example.com/a/b?c=1, or (http://plums.org/x). \u{1f600} Nice \u{2705}"), "See example.com, or (plums.org). Nice.");

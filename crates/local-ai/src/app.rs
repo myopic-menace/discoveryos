@@ -4061,6 +4061,64 @@ impl App {
                         if self.stepped_aside {
                             return Task::none();
                         }
+                        // Not for the model either: "mm-hmm", "stop", "goodbye".
+                        // And a card that waits is answered by a yes or a no.
+                        let alone = self.voice.as_ref().is_some_and(|v| v.half.is_none() && !v.talking && v.hearing == 0);
+                        // "Yes, go ahead" to a card that waits, as when it is typed
+                        // (5.180: the model was asked instead). Said while its voice
+                        // is heard, "yeah" only means that they are listening.
+                        let no = || (voice::aside(&t) == Some(voice::Aside::Stop) && !t.to_lowercase().contains("thank")).then_some(false);
+                        if let Some(yes) = pc::yes_or_no(&t).or_else(no).filter(|_| alone && !(over_voice && voice::aside(&t).is_some()) && self.busy.is_none()) {
+                            let answer = if self.computer.is_some() && !self.computer_running {
+                                Some(Msg::Computer(yes))
+                            } else if let Some(p) = self.plan.as_ref().filter(|_| !self.plan_running) {
+                                Some(match yes {
+                                    true if act::by_word(p) => Msg::PlanDo,
+                                    true => Msg::SpeechFailed("This one needs a press on \u{201c}Do it\u{201d}.".into()),
+                                    false => Msg::PlanSkip,
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(m) = answer {
+                                if let Some(mut sp) = self.speaker.take() {
+                                    sp.hush();
+                                }
+                                if let Some(v) = &mut self.voice {
+                                    v.before = None;
+                                    v.phase = Phase::Listening;
+                                }
+                                return self.update(m);
+                            }
+                        }
+                        let under_way = over_voice || self.busy.is_some();
+                        match voice::aside(&t).filter(|_| alone) {
+                            Some(voice::Aside::Along) if over_voice => {
+                                self.carry_on_speaking();
+                                return self.wait_for_more();
+                            }
+                            Some(voice::Aside::Stop) if under_way => {
+                                if let Some(mut sp) = self.speaker.take() {
+                                    sp.hush();
+                                }
+                                if let Some(b) = &self.busy {
+                                    b.store(true, Ordering::Relaxed);
+                                }
+                                if let Some(v) = &mut self.voice {
+                                    v.before = None;
+                                    v.phase = Phase::Listening;
+                                }
+                                return Task::none();
+                            }
+                            Some(voice::Aside::End) => {
+                                if let Some(b) = &self.busy {
+                                    b.store(true, Ordering::Relaxed);
+                                }
+                                self.end_voice();
+                                return Task::none();
+                            }
+                            _ => {}
+                        }
                         // Real words over it: stop saying the answer, and stop writing it.
                         if let Some(v) = &mut self.voice {
                             v.before = None;

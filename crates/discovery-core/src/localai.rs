@@ -2709,7 +2709,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         s.push_str("\nBe honest about guesses: when an answer gives facts you didn't get from a tool, a file, a recording or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.");
     }
     if chat.spoken {
-        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail.");
+        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail. When you laid out a plan, say in one sentence what it does and ask whether to go ahead.");
     }
     if chat.phone {
         s.push_str("\nThe person is away from the computer and reads your answer on their phone, in a chat app: keep it short, with short paragraphs and no tables.");
