@@ -63,8 +63,8 @@ class Machine:
         # A graphics card that draws for itself (virgl). It needs a screen to
         # draw on: run under xvfb-run. Without it, the desktop finds no
         # graphics card it can use, and COSMIC draws with the processor.
-        self.tablet = False  # a pointer that goes straight to a place (comeback.py)
         self.graphics = False
+        self.tablet = False  # a pointer that goes straight to a place (comeback.py)
         self.proc = None
         self.buf = b""
         self.n = 0
