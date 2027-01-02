@@ -115,7 +115,7 @@ class Machine:
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
              "-device", "qemu-xhci,id=xhci",
              *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else
-                 ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={self.screens}", "-display", "none"] if self.screens > 1 else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
+                 ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={self.screens}", "-display", "none", *(i for n in range(2, self.screens + 1) for i in ("-vnc", f"unix:{self.dir}/screen{n},display=video0,head={n - 1}"))] if self.screens > 1 else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
              *(["-global", "ICH9-LPC.disable_s3=1"] if self.light_sleep else []),
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
@@ -242,10 +242,28 @@ class Machine:
         self.qmp("device_del", id=f"u-{name}")
         time.sleep(3)
 
-    def screen(self, n, on):
-        """A second screen is connected, or taken away (the kernel's own switch for it)."""
-        self.ok(f"echo {'on' if on else 'detect'} > $(ls -d /sys/class/drm/card*-Virtual-{n} | head -1)/status; "
-                "for c in /sys/class/drm/card?; do echo change > $c/uevent; done")
+    def screen(self, n, on, size=(1600, 900)):
+        """Screen `n` is plugged in, or taken away. A window onto it that says how big it is does that (VNC's own message)."""
+        import socket
+        import struct
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(10)
+        s.connect(f"{self.dir}/screen{n}")
+        try:
+            f = s.makefile("rb")
+            f.read(12)
+            s.sendall(b"RFB 003.008\n")
+            f.read(f.read(1)[0])
+            s.sendall(b"\x01")
+            f.read(4)
+            s.sendall(b"\x01")
+            head = f.read(24)
+            f.read(struct.unpack(">I", head[20:24])[0])
+            w, h = size if on else (0, 0)
+            s.sendall(struct.pack(">BxHHBx", 251, w, h, 1) + struct.pack(">IHHHHI", 0, 0, 0, w, h, 0))
+            time.sleep(1)
+        finally:
+            s.close()
         time.sleep(4)
 
     # ------------------------------------------------------------ screen and keys

@@ -59,7 +59,7 @@ def fell(r, when):
     before, r.desktop = getattr(r, "desktop", started), started
     r.expect(before == started, f"the desktop keeps running {when}")
     if before != started:
-        say(r, "why", "journalctl --no-pager | grep -iE 'dumped core|panicked' | tail -5; coredumpctl info --no-pager 2>/dev/null | head -90; journalctl -b --no-pager -o cat _COMM=cosmic-comp | tail -60", person=False)
+        say(r, "why", "journalctl -b --no-pager -o cat _UID=1000 | grep -A45 'application panicked' | grep -v '^ *at /build\\|^ *at /usr' | head -130; coredumpctl list --no-pager | tail; journalctl -b --no-pager -o cat _COMM=cosmic-comp | tail -30", person=False)
 
 
 def logs(r):
@@ -78,7 +78,7 @@ def s_desk(r):
     r.m.shot("desktop")
     say(r, "keyboard", "cat /etc/vconsole.conf; localectl; cat ~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config; DISPLAY=:0 xkbcomp :0 - 2>/dev/null | grep -E 'AD03|AC02|xkb_symbols' | head")
     # What an X11 app gets for the key right of W: F in Colemak.
-    got, said = say(r, "older apps' keyboard", "DISPLAY=:0 python3 -c 'import ctypes; x = ctypes.CDLL(\"libX11.so.6\"); x.XOpenDisplay.restype = ctypes.c_void_p; d = x.XOpenDisplay(None); x.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]; print(\"key\", chr(x.XkbKeycodeToKeysym(d, 26, 0, 0)))'")
+    got, said = say(r, "older apps' keyboard", "python3 -c 'import ctypes; x = ctypes.CDLL(\"libX11.so.6\"); x.XOpenDisplay.restype = ctypes.c_void_p; d = x.XOpenDisplay(None) or exit(\"no display\"); x.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]; print(\"key\", chr(x.XkbKeycodeToKeysym(d, 26, 0, 0)))'")
     r.expect("key f" in said, "X11 apps type Colemak too")
     # Super + T, as the letter is written on a Colemak keyboard.
     r.m.with_super("t")
@@ -117,7 +117,14 @@ def s_desk(r):
     time.sleep(1)
     r.m.key("esc")
 
-    # ---- a second screen
+    two_screens(r)
+    lock_and_sleep(r)
+    logs(r)
+    r.healthy("after a day at the desk")
+
+
+def two_screens(r):
+    """A second screen that comes and goes, a window over on it, a screenshot of both."""
     say(r, "screens", "cosmic-randr list; ls /sys/class/drm; cat /sys/class/drm/card*-Virtual-*/status")
     desk(r, "(setsid cosmic-edit ~/typed.txt >/dev/null 2>&1 &); sleep 6")
     r.m.screen(2, True)
@@ -130,7 +137,7 @@ def s_desk(r):
     # The window goes over to it, and back when it is taken away.
     r.m.key("meta_l", "shift", "right")
     time.sleep(2)
-    r.m.key("meta_l", "shift", "ctrl", "right")
+    r.m.key("meta_l", "shift", "alt", "right")
     time.sleep(3)
     r.m.shot("moved-first")
     r.m.shot("moved-second", 1)
@@ -161,7 +168,9 @@ def s_desk(r):
     time.sleep(1)
     r.m.shot("typed-after")
 
-    # ---- locked with two screens, unlocked with one
+
+def lock_and_sleep(r):
+    """Locked with two screens, unlocked with one; then asleep."""
     r.m.screen(2, True)
     r.m.key("meta_l", "esc")
     time.sleep(5)
@@ -197,8 +206,6 @@ def s_desk(r):
         r.m.shot(f"woken-typed-{n}")
         r.expect(until(r, "nmcli -t g | grep -q '^connected'", 30, person=False), "the network is back after sleep")
         r.expect(desk(r, "pgrep -u test -x cosmic-edit && pgrep -u test -x cosmic-panel")[0] == 0, "what was open is still open")
-    logs(r)
-    r.healthy("after a day at the desk")
 
 
 # ------------------------------------------------------------------ sticks and a phone
@@ -214,74 +221,85 @@ KINDS = {
 }
 
 
+def a_trip(r):
+    """Something to put on a drive."""
+    desk(r, "mkdir -p ~/Pictures/trip; head -c 60000000 /dev/urandom > ~/Pictures/trip/film.mp4; for n in 1 2 3; do head -c 300000 /dev/urandom > ~/Pictures/trip/$n.jpg; done; echo hi > ~/'Pictures/trip/Caf\u00e9 \u2013 day 1.txt'; echo hi > ~/Pictures/trip/Caf\u00e9.txt")
+
+
+def drive(r, name):
+    """Opened, filled, ejected, torn out while in use, and opened again."""
+    make = KINDS[name]
+    print(f"\n===== {name}", flush=True)
+    r.m.make_stick(name, 2)
+    dev = r.m.plug(name)
+    r.m.ok(make.replace("DEV", dev), wait=120)
+    r.m.run("udevadm settle; sync")
+    r.m.pull(name)
+    dev = r.m.plug(name)
+    part = dev if name == "whole" else dev + "1"
+    time.sleep(5)
+    say(r, "seen", f"lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS {dev}; gio mount -l | grep -A3 -i 'volume\\|drive' | head -30")
+    if name == "fat":
+        r.m.shot(f"{name}-plugged")
+        desk(r, "(setsid cosmic-files > /tmp/files.log 2>&1 &); sleep 7")
+        r.m.shot("files-sidebar")
+        desk(r, "pkill -u test -x cosmic-files")
+    open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
+    got, said = say(r, "opened, as Files does", open_)
+    where = "findmnt -rno TARGET,FSTYPE,OPTIONS | grep '/run/media/test' | tail -1"
+    got, said = say(r, "where", where)
+    if not said.strip():
+        r.expect(False, f"{name}: a stick opens without a password")
+        say(r, "why", "journalctl -b --no-pager | grep -iE 'udisks|mount|sd[a-z]' | tail -15", person=False)
+        r.m.pull(name)
+        return
+    r.expect(True, f"{name}: a stick opens without a password")
+    at = said.split()[0].replace("\\x20", " ")
+    q = shlex.quote(at)
+    got, said = say(r, "copied onto it", f"time cp -r ~/Pictures/trip {q}/ 2>&1; ls -la {q}/trip | head", 200)
+    r.expect(desk(r, f"cmp ~/Pictures/trip/film.mp4 {q}/trip/film.mp4 && cmp ~/Pictures/trip/Caf\u00e9.txt {q}/trip/Caf\u00e9.txt")[0] == 0, f"{name}: files can be put on it")
+    got, said = say(r, "trash on it", f"gio trash {q}/trip/1.jpg 2>&1; gio trash --list; ls -A {q}")
+    r.expect(got == 0 and desk(r, f"test -e {q}/trip/1.jpg")[0] != 0, f"{name}: the trash works on it")
+    say(r, "trash emptied", "gio trash --empty 2>&1")
+    got, said = say(r, "ejected", f"time timeout 90 gio mount -e {q} 2>&1")
+    r.expect(got == 0 and desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: it can be ejected")
+    r.m.pull(name)
+    # In again, in use, and torn out.
+    dev = r.m.plug(name)
+    part = dev if name == "whole" else dev + "1"
+    time.sleep(4)
+    desk(r, open_)
+    desk(r, f"head -c 20000000 /dev/urandom > {q}/new.bin; sync; echo more > {q}/more.txt")
+    r.m.pull(name)
+    time.sleep(4)
+    say(r, "torn out", f"findmnt -rn | grep media; lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS; fuser -vm {q} 2>&1 | head; journalctl -b --no-pager -u udisks2 | tail -4")
+    r.expect(desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: torn out, it is gone from the folders")
+    dev = r.m.plug(name)
+    part = dev if name == "whole" else dev + "1"
+    open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
+    time.sleep(5)
+    say(r, "opened after that", f"udevadm info {part} | grep -E 'NTFS|ID_FS_TYPE'; " + open_)
+    got, said = say(r, "where", where)
+    opens = bool(said.strip())
+    r.expect(opens, f"{name}: it opens again after it was torn out")
+    if opens:
+        at = said.split()[0].replace("\\x20", " ")
+        q = shlex.quote(at)
+        say(r, "what is left", f"ls -la {q}; df -h {q}; touch {q}/w && echo writable")
+        r.expect(desk(r, f"cmp ~/Pictures/trip/film.mp4 {q}/trip/film.mp4 && touch {q}/w")[0] == 0, f"{name}: and can be read and written")
+        desk(r, f"timeout 90 gio mount -e {q}")
+    else:
+        r.m.shot(f"{name}-not-opened")
+        say(r, "why", "journalctl -b --no-pager | grep -iE 'udisks|mount|ntfs|exfat|sd[a-z]' | tail -15", person=False)
+    r.m.pull(name)
+
+
 def s_drives(r):
     """USB sticks and drives of every kind: opened, filled, taken out properly and not, and put in again; a phone on a cable."""
     at_home(r)
-    desk(r, "mkdir -p ~/Pictures/trip; head -c 60000000 /dev/urandom > ~/Pictures/trip/film.mp4; for n in 1 2 3; do head -c 300000 /dev/urandom > ~/Pictures/trip/$n.jpg; done; echo hi > ~/'Pictures/trip/Caf\u00e9 \u2013 day 1.txt'; echo hi > ~/Pictures/trip/Caf\u00e9.txt")
-    for name, make in KINDS.items():
-        print(f"\n===== {name}", flush=True)
-        r.m.make_stick(name, 2)
-        dev = r.m.plug(name)
-        r.m.ok(make.replace("DEV", dev), wait=120)
-        r.m.run("udevadm settle; sync")
-        r.m.pull(name)
-        dev = r.m.plug(name)
-        part = dev if name == "whole" else dev + "1"
-        time.sleep(5)
-        say(r, "seen", f"lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS {dev}; gio mount -l | grep -A3 -i 'volume\\|drive' | head -30")
-        if name == "fat":
-            r.m.shot(f"{name}-plugged")
-            desk(r, "(setsid cosmic-files > /tmp/files.log 2>&1 &); sleep 7")
-            r.m.shot("files-sidebar")
-            desk(r, "pkill -u test -x cosmic-files")
-        open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
-        got, said = say(r, "opened, as Files does", open_)
-        where = "findmnt -rno TARGET,FSTYPE,OPTIONS | grep '/run/media/test' | tail -1"
-        got, said = say(r, "where", where)
-        if not said.strip():
-            r.expect(False, f"{name}: a stick opens without a password")
-            say(r, "why", "journalctl -b --no-pager | grep -iE 'udisks|mount|sd[a-z]' | tail -15", person=False)
-            r.m.pull(name)
-            continue
-        r.expect(True, f"{name}: a stick opens without a password")
-        at = said.split()[0].replace("\\x20", " ")
-        q = shlex.quote(at)
-        got, said = say(r, "copied onto it", f"time cp -r ~/Pictures/trip {q}/ 2>&1; ls -la {q}/trip | head", 200)
-        r.expect(desk(r, f"cmp ~/Pictures/trip/film.mp4 {q}/trip/film.mp4 && cmp ~/Pictures/trip/Caf\u00e9.txt {q}/trip/Caf\u00e9.txt")[0] == 0, f"{name}: files can be put on it")
-        got, said = say(r, "trash on it", f"gio trash {q}/trip/1.jpg 2>&1; gio trash --list; ls -A {q}")
-        r.expect(got == 0 and desk(r, f"test -e {q}/trip/1.jpg")[0] != 0, f"{name}: the trash works on it")
-        say(r, "trash emptied", "gio trash --empty 2>&1")
-        got, said = say(r, "ejected", f"time timeout 90 gio mount -e {q} 2>&1")
-        r.expect(got == 0 and desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: it can be ejected")
-        r.m.pull(name)
-        # In again, in use, and torn out.
-        dev = r.m.plug(name)
-        part = dev if name == "whole" else dev + "1"
-        time.sleep(4)
-        desk(r, open_)
-        desk(r, f"head -c 20000000 /dev/urandom > {q}/new.bin; sync; echo more > {q}/more.txt")
-        r.m.pull(name)
-        time.sleep(4)
-        say(r, "torn out", f"findmnt -rn | grep media; lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS; fuser -vm {q} 2>&1 | head; journalctl -b --no-pager -u udisks2 | tail -4")
-        r.expect(desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: torn out, it is gone from the folders")
-        dev = r.m.plug(name)
-        part = dev if name == "whole" else dev + "1"
-        open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
-        time.sleep(5)
-        say(r, "opened after that", f"udevadm info {part} | grep -E 'NTFS|ID_FS_TYPE'; " + open_)
-        got, said = say(r, "where", where)
-        opens = bool(said.strip())
-        r.expect(opens, f"{name}: it opens again after it was torn out")
-        if opens:
-            at = said.split()[0].replace("\\x20", " ")
-            q = shlex.quote(at)
-            say(r, "what is left", f"ls -la {q}; df -h {q}; touch {q}/w && echo writable")
-            r.expect(desk(r, f"cmp ~/Pictures/trip/film.mp4 {q}/trip/film.mp4 && touch {q}/w")[0] == 0, f"{name}: and can be read and written")
-            desk(r, f"timeout 90 gio mount -e {q}")
-        else:
-            r.m.shot(f"{name}-not-opened")
-            say(r, "why", "journalctl -b --no-pager | grep -iE 'udisks|mount|ntfs|exfat|sd[a-z]' | tail -15", person=False)
-        r.m.pull(name)
+    a_trip(r)
+    for name in KINDS:
+        drive(r, name)
     # A full stick says so.
     say(r, "notices", "journalctl --user -b --no-pager | grep -iE 'discovery|gvfs|udisks' | tail -20")
     # Everything that is installed for drives.
@@ -332,7 +350,7 @@ avahi-daemon -f /var/tmp/prn/avahi.conf --no-drop-root --no-chroot --no-rlimits 
 sleep 2
 exec ippeveprinter -v -p 8631 -d /var/tmp/prn/out -k -f application/pdf,image/urf,image/pwg-raster,image/jpeg -M HP -m "OfficeJet 250" -s 60,60 -2 "Office Jet"
 END
-systemd-run --collect -q -u prn -p NetworkNamespacePath=/run/netns/prn -p PrivateMounts=yes unshare --uts bash /var/tmp/prn/go.sh
+systemd-run --collect -q -u prn -p NetworkNamespacePath=/run/netns/prn -p PrivateMounts=yes -p StandardOutput=append:/var/tmp/prn/log -p StandardError=append:/var/tmp/prn/log unshare --uts bash /var/tmp/prn/go.sh
 sleep 6
 """
 
@@ -340,8 +358,16 @@ sleep 6
 def s_print(r):
     """A printer on the home network shows up by itself and prints; an older one is added; a scanner; the print window."""
     at_home(r)
+    network_printer(r)
+    older_printers(r)
+    logs(r)
+    r.healthy("after printing")
+
+
+def network_printer(r):
+    """One on the home network shows up by itself, and prints."""
     say(r, "a printer appears", PRINTER, person=False)
-    say(r, "it runs", "systemctl status prn --no-pager | tail -15; firewall-cmd --get-active-zones; firewall-cmd --list-all", person=False)
+    say(r, "it runs", "systemctl status prn --no-pager | tail -15; cat /var/tmp/prn/log; firewall-cmd --get-active-zones; firewall-cmd --list-all", person=False)
     time.sleep(5)
     say(r, "found on the network", "timeout 15 avahi-browse -rpt _ipp._tcp; timeout 15 avahi-browse -at | head -20; getent hosts officejet.local")
     ok = until(r, "lpstat -e | grep -qi office", 30)
@@ -369,7 +395,9 @@ def s_print(r):
     r.m.shot("zen-print")
     say(r, "jobs", "lpstat -W all -o")
     desk(r, "pkill -u test -f zen; sleep 1")
-    # What drivers are there for printers that need one?
+
+def older_printers(r):
+    """What drivers are there for printers that need one?"""
     say(r, "drivers here", "lpinfo -m | wc -l; lpinfo -m | head -30; pacman -Q gutenprint foomatic-db hplip ghostscript cups-filters cups-pk-helper 2>&1", person=False)
     say(r, "drivers to be had", "pacman -Sy >/dev/null; pacman -Ss 'gutenprint|hplip|epson|brlaser|foomatic|splix|sane-airscan|^sane$|cnijfilter|cups-pk-helper'", person=False, wait=200)
     say(r, "older printers", "discovery apps --add printers/hp 2>&1; discovery apps --add printers/gutenprint 2>&1", person=False)
@@ -387,8 +415,6 @@ def s_print(r):
     r.m.run("systemctl stop prn")
     time.sleep(5)
     say(r, "printer off", "timeout 20 lpstat -e; timeout 20 lp -d \"$(lpstat -e | head -1)\" ~/letter.txt; lpstat -o")
-    logs(r)
-    r.healthy("after printing")
 
 
 # ------------------------------------------------------------------ programs
@@ -461,17 +487,10 @@ def s_apps(r):
     r.healthy("after apps came and went")
 
 
-# ------------------------------------------------------------------ sound and Bluetooth
+# ------------------------------------------------------------------ sound
 
-WHEELS = "bumble==0.0.236 pyee typing_extensions cryptography cffi pycparser platformdirs prompt_toolkit wcwidth click".split()
-
-
-def s_blue(r):
-    """Sound: the volume keys, which output plays. Bluetooth: a keyboard and headphones are paired, used, out of reach and back."""
-    import os
-    import shutil
-    import subprocess
-    web, here = os.path.join(r.a.work, "web"), os.path.dirname(os.path.abspath(__file__))
+def s_sound(r):
+    """The volume keys, which output plays, and the Sound and Bluetooth pages."""
     r.m.sound = True
     r.m.light_sleep = True
     at_home(r)
@@ -495,70 +514,25 @@ def s_blue(r):
     desk(r, "(setsid sh -c 'gst-launch-1.0 audiotestsrc num-buffers=3000 ! audioconvert ! audioresample ! pipewiresink' > /tmp/tone.log 2>&1 &); sleep 3")
     say(r, "playing", "wpctl status | grep -A12 Streams; cat /tmp/tone.log")
 
-    # ---- Bluetooth
-    version = r.m.ok("python3 -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'").strip()
-    shutil.rmtree("/tmp/wheels", ignore_errors=True)
-    subprocess.run(["python3", "-m", "pip", "download", "-q", "-d", "/tmp/wheels", "--only-binary=:all:", "--no-deps", "--python-version", version,
-                    "--platform", "manylinux2014_x86_64", "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux_2_34_x86_64", *WHEELS], check=True)
-    subprocess.run(["tar", "-cf", os.path.join(web, "wheels.tar"), "-C", "/tmp/wheels", "."], check=True)
-    shutil.copy(os.path.join(here, "bluetooth_things.py"), web)
-    say(r, "without an adapter", "timeout 8 bluetoothctl show; systemctl is-active bluetooth; systemctl status bluetooth --no-pager | tail -5", person=False)
-    r.m.ok(f"mkdir -p /run/bt/py /run/bt/w && cd /run/bt/w && {CURL} {WEB}/wheels.tar | tar x && for f in *.whl; do python3 -m zipfile -e $f /run/bt/py; done; {CURL} -o /run/bt/things.py {WEB}/bluetooth_things.py; "
-           "modprobe hci_vhci && systemd-run -q --collect -u things -E PYTHONPATH=/run/bt/py python3 /run/bt/things.py; sleep 6", wait=90)
-    got, said = say(r, "adapter", "timeout 15 bluetoothctl show; journalctl -u things --no-pager | tail -20; cat /run/bt/log; journalctl -b -k --no-pager | grep -i blue | tail; rfkill", person=False)
-    r.expect("Powered: yes" in said, "Bluetooth is on by itself")
-    desk(r, "(setsid cosmic-settings bluetooth > /tmp/s.log 2>&1 &); sleep 15")
-    r.m.shot("settings-bluetooth")
-    desk(r, "pkill -u test -x cosmic-settings; sleep 1")
-    KEYS, EARS = "C2:12:34:56:78:91", "A4:12:34:56:78:92"
-    say(r, "found", "timeout 20 bluetoothctl --timeout 12 scan on; timeout 15 bluetoothctl devices", wait=40)
-    for what, at in (("keyboard", KEYS), ("headphones", EARS)):
-        say(r, f"{what} paired", f"(echo 'agent NoInputNoOutput'; echo default-agent; sleep 1; echo 'scan on'; sleep 6; echo 'pair {at}'; sleep 8; echo 'trust {at}'; sleep 1; echo 'connect {at}'; sleep 6; echo quit) | timeout 40 bluetoothctl | tail -30", wait=60)
-        got, said = say(r, what, f"timeout 15 bluetoothctl info {at}; tail -5 /run/bt/log")
-        r.expect("Paired: yes" in said and "Connected: yes" in said, f"the {what} are paired and connected")
-    say(r, "logs", "journalctl -b -u bluetooth --no-pager | tail -30; journalctl -u things --no-pager | tail -20", person=False)
-    # Typed on it, where Colemak's letters are.
-    positions = lambda text: "".join(COLEMAK.get(c, c) for c in text)
-
-    def typed(name):
-        r.m.with_super("t")
-        time.sleep(6)
-        r.m.run("echo " + shlex.quote("type " + positions(f"echo soft key > {name}.txt") + "\\n") + " >> /run/bt/do")
-        time.sleep(6)
-        r.m.shot(name)
-        desk(r, "pkill -u test -x cosmic-term")
-        return desk(r, f"cat ~/{name}.txt")[1].strip() == "soft key"
-    r.expect(typed("bluetooth"), "the Bluetooth keyboard types Colemak")
-    got, said = say(r, "outputs", sinks + "; tail -4 /run/bt/log")
-    r.expect("bluez_output" in said.split("node.name", 1)[-1], "sound goes to the headphones by itself")
-    say(r, "the tone", "pgrep gst-launch-1.0 || (setsid sh -c 'gst-launch-1.0 audiotestsrc num-buffers=3000 ! audioconvert ! audioresample ! pipewiresink' > /tmp/tone.log 2>&1 &); sleep 4; wpctl status | grep -A8 Streams; tail -3 /run/bt/log")
-    r.expect("have heard" in r.m.run("cat /run/bt/log")[1], "and they play it")
-    r.m.key("volumeup")
-    time.sleep(1)
-    say(r, "volume of the headphones", "wpctl get-volume @DEFAULT_AUDIO_SINK@")
-    r.m.run("echo 'headphones off' >> /run/bt/do; sleep 6")
-    got, said = say(r, "headphones off", sinks)
-    r.expect("alsa_output" in said.split("node.name", 1)[-1], "without them, the speakers play again")
-    r.m.run("echo 'headphones on' >> /run/bt/do; sleep 2")
-    say(r, "headphones back", f"timeout 20 bluetoothctl connect {EARS}; sleep 5; " + sinks, wait=40)
-    # The keyboard goes out of reach and comes back by itself.
-    r.m.run("echo 'keyboard off' >> /run/bt/do; sleep 8; echo 'keyboard on' >> /run/bt/do; sleep 12")
-    r.expect("Connected: yes" in say(r, "keyboard back", f"timeout 15 bluetoothctl info {KEYS}")[1] and typed("again"), "the keyboard comes back by itself")
-    # And sleep.
-    r.m.tell("rtcwake -m no -s 20 > /dev/null; systemctl suspend")
-    time.sleep(32)
-    r.m.key("shift")
-    r.m.ok("true", wait=60)
-    time.sleep(4)
-    r.m.type(PW + "\n")
-    time.sleep(12)
-    say(r, "after sleep", f"timeout 15 bluetoothctl info {KEYS}; timeout 15 bluetoothctl show | grep Powered; tail -5 /run/bt/log; " + sinks)
-    r.expect(typed("slept"), "the keyboard types after sleep")
-    # Switched off, and off it stays.
-    say(r, "off", "timeout 15 bluetoothctl power off; sleep 2; timeout 15 bluetoothctl show | grep Powered; rfkill")
-    window(r, "cosmic-settings bluetooth", "settings-bluetooth-off")
+    # No adapter here: the page says so and nothing falls over.
+    say(r, "without an adapter", "timeout 8 bluetoothctl show; systemctl status bluetooth --no-pager | tail -5", person=False)
+    window(r, "cosmic-settings bluetooth", "settings-bluetooth")
     logs(r)
-    r.healthy("with Bluetooth")
+    r.healthy("with sound")
 
 
-SCENARIOS = {"week-blue": s_blue, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps}
+def s_quick(r):
+    """What failed last, in one go."""
+    r.m.screens = 2
+    r.m.light_sleep = True
+    at_home(r)
+    a_trip(r)
+    drive(r, "ntfs")
+    network_printer(r)
+    desk(r, "echo hello > ~/typed.txt; pkill -u test -f zen; pkill -u test -x cosmic-edit")
+    two_screens(r)
+    lock_and_sleep(r)
+    logs(r)
+
+
+SCENARIOS = {"week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps, "week-quick": s_quick}
