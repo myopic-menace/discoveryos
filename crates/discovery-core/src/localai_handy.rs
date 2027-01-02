@@ -43,7 +43,7 @@ fn wanted(names: &[&str], ask: &str) -> Option<&'static str> {
     if (pdfs > 1 || pictures > 0) && pdfs + pictures == names.len() && has(&["pdf"]) && (has(&["into one", "in one", "together", "merge", "combine", "join", "a single", "one pdf", "one file"]) || pictures > 0 && has(&["as a pdf", "into a pdf", "to a pdf", "to pdf", "make a pdf"])) {
         return Some("join_into_pdf");
     }
-    if pdfs == 1 && names.len() == 1 && has(&["page"]) && has(&["only", "take out", "extract", "remove", "delete", "without", "pull out", "split", "separate", "save page", "just page", "leave out"]) {
+    if pdfs == 1 && names.len() == 1 && has(&["page"]) && has(&["only", "take out", "extract", "remove", "delete", "without", "pull out", "split", "separate", "save page", "just page", "leave out", "get rid", "keep", " into its own", "cut "]) || pdfs == 1 && names.len() == 1 && has(&["page"]) && has(&["take ", "get "]) && has(&[" out"]) {
         return Some("keep_pages");
     }
     if pictures > 0 && pictures == names.len() && has(&["smaller", "resize", "shrink", "compress", " kb", "kb ", "under ", " mb", "to jpg", "to png", "into jpg", "into png", "as jpg", "as png", "as a jpg", "as a png", "a jpg", "a png", "jpeg", "convert", "rotate", "turn it ", "sideways", "upside down", "pixels"]) {
@@ -88,6 +88,35 @@ pub fn describe() -> (&'static str, Value) {
         },
         "required": ["do"]
     }))
+}
+
+/// "The lease goes first", "merge the W2 and the interest": the files in the
+/// order they say, where that is plain. Else as they are.
+fn in_their_order(names: Vec<String>, ask: &str) -> Vec<String> {
+    let q = ask.to_lowercase();
+    let words = |n: &str| -> Vec<String> { let n = n.rsplit('/').next().unwrap_or(n); n.rsplit_once('.').map_or(n, |x| x.0).to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1 || w.chars().all(|c| c.is_ascii_digit())).filter(|w| !matches!(*w, "the" | "and" | "of" | "my" | "pdf")).map(str::to_string).collect() };
+    let all: Vec<Vec<String>> = names.iter().map(|n| words(n)).collect();
+    // Words that only one of the files has.
+    let own = |i: usize| all[i].iter().filter(|w| all.iter().filter(|o| o.contains(w)).count() == 1).cloned().collect::<Vec<_>>();
+    let at = |t: &str, i: usize| own(i).iter().filter_map(|w| t.match_indices(w.as_str()).find(|(k, m)| !t[..*k].ends_with(char::is_alphanumeric) && !t[k + m.len()..].starts_with(char::is_alphanumeric)).map(|x| x.0)).min();
+    let told = |mark: &str| -> Option<usize> {
+        let end = q.find(mark)?;
+        let from = q[..end].rfind(['.', ',', ';', ':', '(', '\n']).map_or(0, |i| i + 1);
+        let hit: Vec<usize> = (0..names.len()).filter(|i| at(&q[from..end], *i).is_some()).collect();
+        // "the lease and then the rules first": nobody knows.
+        if let [i] = hit[..] { Some(i) } else { None }
+    };
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    let (first, last) = (["goes first", "comes first", "should be first", "should come first", "should go first", "first", "at the front", "in front", "at the start"].iter().find_map(|m| told(m)), ["goes last", "comes last", "last", "at the end"].iter().find_map(|m| told(m)));
+    if first.is_some() || last.is_some() {
+        order.sort_by_key(|i| if Some(*i) == first { 0 } else if Some(*i) == last { 2 } else { 1 });
+    } else if names.len() > 1 {
+        let places: Option<Vec<usize>> = (0..names.len()).map(|i| at(&q, i)).collect();
+        if let Some(p) = places {
+            order.sort_by_key(|i| p[*i]);
+        }
+    }
+    order.into_iter().map(|i| names[i].clone()).collect()
 }
 
 /// "2-4, 7" of so many pages.
@@ -298,6 +327,10 @@ fn work(ctx: &Ctx, v: &Value, room: &Path) -> Result<(Vec<PathBuf>, Value), Stri
     if names.is_empty() || names.len() > MOST_FILES {
         return Err(if names.is_empty() { "Say which files, by their names.".into() } else { format!("That is more than {MOST_FILES} files at once.") });
     }
+    if what == "join_into_pdf" {
+        let ask = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+        names = in_their_order(names, &ask);
+    }
     // Two of the three they dropped in: one was forgotten.
     let forgot: Vec<String> = if matches!(what, "join_into_pdf" | "zip") && names.iter().all(|n| dropped.contains(n)) { dropped.iter().filter(|d| !names.contains(d)).cloned().collect() } else { Vec::new() };
     let mut all: Vec<(String, Vec<u8>)> = Vec::new();
@@ -409,6 +442,7 @@ mod tests {
             (&["a.pdf", "b.pdf"][..], "Put these two PDFs into one.", Some("join_into_pdf")),
             (&["a.jpg", "b.png"], "Make one PDF of these photos", Some("join_into_pdf")),
             (&["a.pdf"], "I only need pages 2 and 3 of this", Some("keep_pages")),
+            (&["a.pdf"], "Take page 2 out of this PDF please.", Some("keep_pages")),
             (&["a.jpg"], "Make this smaller, under 500 KB", Some("change_pictures")),
             (&["a.png"], "Convert this to a JPG", Some("change_pictures")),
             (&["a.docx", "b.csv"], "Put these in a zip file", Some("zip")),
@@ -419,6 +453,15 @@ mod tests {
         ] {
             assert_eq!(wanted(n, q), w, "{q}");
         }
+    }
+
+    #[test]
+    fn the_order_they_say() {
+        let go = |n: &[&str], q: &str| in_their_order(n.iter().map(|x| x.to_string()).collect(), q).join("|");
+        assert_eq!(go(&["House rules.pdf", "Lease.pdf"], "Can you combine these two into one PDF? The lease goes first."), "Lease.pdf|House rules.pdf");
+        assert_eq!(go(&["Documents/Interest.pdf", "Documents/W2.pdf", "Cover.pdf"], "Merge them, with the cover at the end"), "Documents/Interest.pdf|Documents/W2.pdf|Cover.pdf");
+        assert_eq!(go(&["Interest.pdf", "W2.pdf"], "Merge W2.pdf and Interest.pdf"), "W2.pdf|Interest.pdf");
+        assert_eq!(go(&["Scan 2.pdf", "Scan 1.pdf"], "Put these in one PDF"), "Scan 2.pdf|Scan 1.pdf");
     }
 
     #[test]
