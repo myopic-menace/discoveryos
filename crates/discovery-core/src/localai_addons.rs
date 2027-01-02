@@ -982,11 +982,7 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
         progress(fs::metadata(to).map(|m| m.len()).unwrap_or(0));
         match child.try_wait() {
             Ok(Some(s)) => {
-                let mut said = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = e.read_to_string(&mut said);
-                }
+                let said = child.stderr.take().map(util::all_of).unwrap_or_default();
                 return Ok(util::curl_code(s.code().unwrap_or(1), &said));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(300)),

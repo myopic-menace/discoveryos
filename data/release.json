@@ -11,6 +11,8 @@
         "“Undo that” brings back what Local AI last changed, and it knows the apps, folders and settings of this computer",
         "Apps made in Forge have quiet screens from the first version, and each one is used for a few seconds and mended before you get it. Plans take half as long, and a change to an app is tried by pressing the new button",
         "Local AI at the computer remembers what it cut or copied and which folder is open, so moving a file ends where you wanted it",
+        "Settings, skills and add-ons stay whole after a power cut, folders closed to Local AI stay closed even if a settings file is damaged, and Health check says when backups have stopped",
+        "Forge apps keep what you entered when a later version adds something, and an update says when some apps couldn't be updated",
         "A timer is really cancelled when you ask, “put this first in a list” puts it first, and a sheet always gets its grand total",
         "Recipes written in one sentence are scaled right, also later in the chat",
         "Brave, Vivaldi and Opera tell Local AI the names of their buttons from their next start, so it clicks the right one"

@@ -1271,6 +1271,11 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     if kind == Kind::Native {
         said_twice(&mut out, w);
     }
+    if kind == Kind::Cosmic {
+        for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".rs") && *n != "src/main.rs" && f.get(*n) != Some(t)) {
+            *t = native::grows(t);
+        }
+    }
     (out, wrong)
 }
 
@@ -1794,6 +1799,9 @@ impl Work<'_> {
                 // Without this it was told what breaks in an app of nothing but tests.
                 if p.kind.web() && !nothing && told.is_empty() && next.keys().all(|n| is_test(n)) {
                     told.push(format!("Only the tests came through, none of the app's files. Write each under a line `### FILE: {file}` of its own, outside of the code block, with its code in a block below it."));
+                }
+                if p.version > 0 || p.kind == Kind::Own {
+                    told.extend(native::forgets(base, &next));
                 }
                 let mut tried = None;
                 let before = best.as_ref().map(|b| b.0.score());

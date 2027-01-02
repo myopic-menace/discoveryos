@@ -2063,8 +2063,7 @@ impl Bar {
         let (to, out) = (child.stdin.take()?, child.stdout.take()?);
         let (tx, says) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            use std::io::BufRead;
-            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            for l in crate::util::lines_of(out) {
                 let _ = tx.send(l);
             }
         });
@@ -2177,8 +2176,7 @@ impl Notice {
             if let Some(out) = c.stdout.take() {
                 let me = n.clone();
                 std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    for l in crate::util::lines_of(out) {
                         if clicked(&l).is_some_and(|id| id == me.lock().id) {
                             stop_now();
                         }

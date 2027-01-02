@@ -218,13 +218,7 @@ fn start(program: &str, args: &[String], tx: mpsc::UnboundedSender<JobMsg>) -> s
         .spawn()?;
     let stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
     let err = child.stderr.take();
-    let errs = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut e) = err {
-            let _ = e.read_to_string(&mut s);
-        }
-        s
-    });
+    let errs = std::thread::spawn(move || err.map(util::all_of).unwrap_or_default());
     let out = child.stdout.take();
     std::thread::spawn(move || {
         if let Some(out) = out {

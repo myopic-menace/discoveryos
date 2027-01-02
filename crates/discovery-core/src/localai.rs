@@ -554,20 +554,17 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
 pub fn tidy_old(home: &Path, keep_days: u32) {
-    tidy_old_when(home, keep_days, Path::new("/run/systemd/timesync/synchronized").exists());
+    tidy_old_when(home, keep_days, util::may_age);
 }
 
-fn tidy_old_when(home: &Path, keep_days: u32, clock_is_right: bool) {
+fn tidy_old_when(home: &Path, keep_days: u32, may: impl Fn(i64, &[i64]) -> bool) {
     if keep_days == 0 || !prefs_readable(home) {
         return;
     }
     let now = util::now_unix();
     let cut = now - keep_days as i64 * 86_400;
     let chats = list_chats(home);
-    // A computer whose clock woke up years ahead (an empty clock battery)
-    // would find every chat too old. Two months without one chat: only once
-    // the time is known to be right.
-    if !clock_is_right && !chats.iter().any(|c| (now - c.updated).abs() < 60 * 86_400) {
+    if !may(now, &chats.iter().map(|c| c.updated).collect::<Vec<_>>()) {
         return;
     }
     for c in chats {
@@ -6298,7 +6295,7 @@ mod tests {
         fs::write(&path, r#"{"id":"unreadable","title":"Old","updated":1,"msgs":"not a transcript"}"#).unwrap();
         assert_eq!(list_chats(&h).len(), 1);
         assert!(load_chat(&h, "unreadable").is_none());
-        tidy_old_when(&h, 30, true);
+        tidy_old_when(&h, 30, |_, _| true);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&h);
     }
@@ -6333,9 +6330,9 @@ mod tests {
         keep.updated = 1;
         save_chat(&h, &keep).unwrap();
         // Every chat too old at once: that may be the clock, not the chats.
-        tidy_old_when(&h, 30, false);
+        tidy_old_when(&h, 30, |n, t| util::may_age_when(n, t, false, None));
         assert_eq!(list_chats(&h).len(), 2);
-        tidy_old_when(&h, 30, true);
+        tidy_old_when(&h, 30, |_, _| true);
         let left = list_chats(&h);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, c.id);
@@ -6431,7 +6428,7 @@ mod tests {
         old.updated = 1;
         save_json(&chats_dir(&h).join(format!("{}.json", chat.id)), &old).unwrap();
         fs::write(data_dir(&h).join("prefs.json"), "not json").unwrap();
-        tidy_old_when(&h, 365, true);
+        tidy_old_when(&h, 365, |_, _| true);
         assert!(load_chat(&h, &chat.id).is_some());
         let _ = fs::remove_dir_all(&h);
     }

@@ -412,11 +412,7 @@ pub(crate) fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -
     if status.success() {
         return Ok((0, String::new()));
     }
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        use std::io::Read;
-        let _ = e.read_to_string(&mut err);
-    }
+    let err = child.stderr.take().map(util::all_of).unwrap_or_default();
     Ok((status.code().unwrap_or(-1), err.trim().lines().last().unwrap_or("").to_string()))
 }
 
