@@ -138,6 +138,9 @@ impl Pad {
                 _ => "",
             }));
         }
+        if last.is_none() && at.is_none() {
+            s.push_str("All of it is ticked off. If nothing else is left of the job, your next step has action done.\n");
+        }
         if last.is_some() && at.is_none() {
             s.push_str("The last step was taken. Look whether the job is done now. Begin these steps again only if the job is for more than one thing.\n");
         }
@@ -161,6 +164,17 @@ impl Pad {
         for p in &mut self.parts {
             let w = p.what.to_lowercase();
             if ["make", "create", "add", "new"].iter().any(|v| w.starts_with(v)) && w.contains("folder") && w.contains(&name) && !name.is_empty() && !["move ", "copy ", "put "].iter().any(|v| w.contains(v)) {
+                p.done = true;
+            }
+        }
+    }
+
+    /// A file was pasted where it goes: the part that asked for it is done.
+    pub fn file_went(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        for p in &mut self.parts {
+            let w = p.what.to_lowercase();
+            if (w.starts_with("move") || w.starts_with("copy") || w.starts_with("put")) && !name.is_empty() && w.contains(&name) {
                 p.done = true;
             }
         }
