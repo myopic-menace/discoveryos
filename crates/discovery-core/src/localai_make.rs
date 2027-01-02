@@ -2684,9 +2684,11 @@ fn their_sheet(ctx: &Ctx, p: &Path) -> Option<String> {
 /// A table of this chat by its name, or one in their shared folders by its
 /// path, as text.
 pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
-    let table = |p: &Path| crate::localai_read::is_table(&name_of(p)) || ext_of(&name_of(p)) == "json";
+    let table = |p: &Path| crate::localai_read::is_table(&name_of(p)) || matches!(ext_of(&name_of(p)).as_str(), "json" | "pdf");
+    let pdf = ctx.chat.msgs.iter().rev().flat_map(|m| &m.attachments).map(|a| PathBuf::from(&a.path)).find(|p| ext_of(&name_of(p)) == "pdf" && name_of(p).eq_ignore_ascii_case(name.trim()));
     let here = if name.trim().is_empty() { files(ctx).into_iter().find(|p| table(p)).ok_or_else(|| "Say which file, by its name.".to_string()) } else { find(ctx, name) };
     let p = match here {
+        _ if pdf.is_some() => pdf.unwrap_or_default(),
         Ok(p) => p,
         Err(e) if name.contains('/') || name.starts_with('~') => {
             let text = ctx.cache.shared(ctx.home, name, ctx.stop).map_err(|x| format!("{e} And in their folders: {}", x.words()))?;
@@ -2701,6 +2703,10 @@ pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
         Some(w) => fs::read_to_string(w).map_err(|e| e.to_string())?,
         None => their_sheet(ctx, &p).ok_or_else(|| format!("{} can't be read.", name_of(&p)))?,
     };
+    if ext_of(&name_of(&p)) == "pdf" {
+        let rows = crate::localai_tables::pdf_rows(&text).ok_or_else(|| format!("The app can't be sure of the columns in {}: read it and make the file with save_file.", name_of(&p)))?;
+        return Ok((p, rows));
+    }
     if ext_of(&name_of(&p)) == "json" {
         let rows = crate::localai_tables::json_rows(&text).ok_or_else(|| format!("{} isn't a list of things with the same parts, so it makes no table.", name_of(&p)))?;
         return Ok((p, rows));

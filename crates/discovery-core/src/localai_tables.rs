@@ -462,6 +462,86 @@ pub fn json_rows(text: &str) -> Option<String> {
     Some(words(&Table { rows: rows.iter().map(|r| head.iter().map(|h| r.iter().find(|c| c.0 == *h).map(|c| c.1.clone()).unwrap_or_default()).collect()).collect(), head, total: None }))
 }
 
+/// A table in a PDF, by where its cells stand on the page. None where it
+/// isn't sure: text in two columns, a cell over two lines, no heading.
+pub fn pdf_rows(text: &str) -> Option<String> {
+    struct Cell { from: usize, to: usize, t: String }
+    let cut = |l: &str| -> Vec<Cell> {
+        let (mut out, mut c): (Vec<Cell>, Option<Cell>) = (Vec::new(), None);
+        let mut gap = 0;
+        for (i, x) in l.chars().enumerate() {
+            if x.is_whitespace() {
+                gap += 1;
+                continue;
+            }
+            if gap > 1 {
+                out.extend(c.take());
+            }
+            let d = c.get_or_insert(Cell { from: i, to: i, t: String::new() });
+            if gap == 1 && !d.t.is_empty() {
+                d.t.push(' ');
+            }
+            d.t.push(x);
+            d.to = i + 1;
+            gap = 0;
+        }
+        out.extend(c);
+        out
+    };
+    let all: Vec<Vec<Cell>> = text.split(['\n', '\u{c}']).map(cut).filter(|l| !l.is_empty()).collect();
+    let n = all.iter().map(Vec::len).max().filter(|n| (2..=14).contains(n))?;
+    let at = all.iter().position(|l| l.len() == n)?;
+    let head = &all[at];
+    let figure = |t: &str| t.chars().filter(char::is_ascii_digit).count() * 2 > t.chars().filter(|c| !c.is_whitespace()).count();
+    if head.iter().any(|c| figure(&c.t) || c.t.chars().count() > 40) {
+        return None;
+    }
+    let said = |l: &[Cell]| l.iter().map(|c| c.t.clone()).collect::<Vec<_>>().join(" ");
+    let above: Vec<String> = all[..=at].iter().map(|l| said(l)).collect();
+    let page = |t: &str| { let w: Vec<&str> = t.split_whitespace().filter(|w| !matches!(w.to_lowercase().as_str(), "page" | "of" | "/" | "-")).collect(); !w.is_empty() && w.len() < 3 && w.iter().all(|w| w.chars().all(|c| c.is_ascii_digit() || c == '/')) };
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    // What is only right when no row comes after it.
+    let mut under = false;
+    for l in &all[at + 1..] {
+        let t = said(l);
+        if page(&t) || above.contains(&t) {
+            continue;
+        }
+        if l.len() == 1 {
+            under = true;
+            continue;
+        }
+        if under {
+            return None;
+        }
+        let mut r = vec![String::new(); n];
+        let mut ends = vec![0; n];
+        let mut last: Option<(usize, usize)> = None;
+        for c in l {
+            let (k, _) = head.iter().enumerate().map(|(i, h)| (i, h.from.abs_diff(c.from).min(h.to.abs_diff(c.to)))).min_by_key(|x| x.1)?;
+            // Two in one place.
+            if last.is_some_and(|(p, _)| p >= k) {
+                return None;
+            }
+            last = Some((k, c.to));
+            r[k] = c.t.clone();
+            ends[k] = c.to;
+        }
+        // One that runs over the place of the next, which then seems empty.
+        if (1..n).any(|k| r[k].is_empty() && ends[k - 1] > head[k].from + 1) {
+            return None;
+        }
+        rows.push(r);
+    }
+    let size: usize = rows.iter().flatten().map(|c| c.chars().count()).sum();
+    let whole = rows.iter().filter(|r| r.iter().all(|c| !c.is_empty())).count();
+    let figures = (0..n).any(|c| rows.iter().filter(|r| r[c].chars().any(|c| c.is_ascii_digit())).count() * 10 > rows.len() * 7);
+    if rows.len() < 2 || size > rows.len() * n * 28 || n < 3 && !figures || n == 2 && whole * 10 < rows.len() * 8 {
+        return None;
+    }
+    Some(words(&Table { head: head.iter().map(|c| c.t.clone()).collect(), rows, total: None }))
+}
+
 /// Rows as JSON: a number stays one, a code like 007 stays as it is written.
 fn as_json(t: &Table) -> String {
     let cell = |c: &str| match c.parse::<f64>() {
@@ -481,8 +561,8 @@ fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
         return None;
     }
     match n.rsplit('.').next()? {
-        "json" if has(&["csv"]) => Some("csv"),
-        "json" if has(&["spreadsheet", "excel", "xlsx", "a table", "a sheet"]) => Some("xlsx"),
+        "json" | "pdf" if has(&["csv"]) => Some("csv"),
+        "json" | "pdf" if has(&["spreadsheet", "excel", "xlsx", "a table", "a sheet"]) => Some("xlsx"),
         "csv" | "tsv" if has(&["spreadsheet", "excel", "xlsx"]) && has(&["into ", "convert", "as a", "as an", "to excel", "to xlsx"]) => Some("xlsx"),
         "xlsx" | "xls" | "ods" if has(&["csv"]) => Some("csv"),
         "csv" | "tsv" | "xlsx" | "xls" | "ods" if has(&["json"]) => Some("json"),
@@ -492,7 +572,7 @@ fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
 
 /// Is there a table in this chat, or one asked about?
 pub fn offered(ctx: &Ctx) -> bool {
-    let is = |n: &str| crate::localai_read::is_table(n) || n.to_lowercase().ends_with(".json");
+    let is = |n: &str| crate::localai_read::is_table(n) || n.to_lowercase().ends_with(".json") || n.to_lowercase().ends_with(".pdf") && ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| other_kind(n, &m.text).is_some());
     ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image && is(&a.name)) || m.files.iter().any(|f| is(f)))
         || ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| { let t = m.text.to_lowercase(); [".csv", ".xlsx", "spreadsheet", "csv file", "excel"].iter().any(|w| t.contains(w)) && ["file", "folder", "documents", "downloads"].iter().any(|w| t.contains(w)) })
 }
@@ -541,7 +621,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let here = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (parts, did) = match change(t.clone(), v) {
         Err(e) if several && e.starts_with("Nothing was asked") => (vec![(String::new(), t)], String::new()),
-        Err(e) if e.starts_with("Nothing was asked") && (kind_of(&wanted).is_some_and(|k| k != here) || here == "json") => (vec![(String::new(), t)], "the same rows as another kind of file".into()),
+        Err(e) if e.starts_with("Nothing was asked") && (kind_of(&wanted).is_some_and(|k| k != here) || here == "json" || here == "pdf") => (vec![(String::new(), t)], "the same rows as another kind of file".into()),
         r => r?,
     };
     let did = if several { format!("put {} files together{}{did}", names.len(), if did.is_empty() { "" } else { "; " }) } else { did };
@@ -593,6 +673,21 @@ mod tests {
         }
         for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
             assert_eq!(other_kind(name, ask), kind, "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_table_in_a_pdf_is_read_by_its_places() {
+        let t = "Nursery price list, spring 2027\n\nPlant               Pot        Price\nLavender            12 cm      $6.50\nClimbing rose       3 l       $24.00\nSage                           $3.80\n\nPage 1 of 2\n\u{c}Plant               Pot        Price\nMaple, red          10 l   $1,129.00\n\nPrices include tax.\n";
+        assert_eq!(pdf_rows(t).unwrap(), "Plant,Pot,Price\nLavender,12 cm,$6.50\nClimbing rose,3 l,$24.00\nSage,,$3.80\n\"Maple, red\",10 l,\"$1,129.00\"\n");
+        for (no, why) in [
+            ("The first column of a page that goes on   and the second one of it, which is\nas long as this line and has no numbers   about as long as the other one was\nin it at all, so it is not a table here   which is how a paper is often set.\n", "two columns of text"),
+            ("Plant          Price\nLavender and   $6.50\nmore of it\nSage           $3.80\n", "a cell over two lines"),
+            ("1    2    3\n4    5    6\n7    8    9\n", "no heading"),
+            ("Just a letter.\nWith lines.\n", "no table"),
+            ("Plant       Pot     Price\nJapanese maple 10 l  $12\nSage        9 cm    $3\n", "one runs into the next"),
+        ] {
+            assert!(pdf_rows(no).is_none(), "{why}: {:?}", pdf_rows(no));
         }
     }
 

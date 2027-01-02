@@ -3247,6 +3247,8 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                     tables.push((&a.name, x.clone()));
                 } else if a.name.to_lowercase().ends_with(".json") && x.len() < 2_000_000 {
                     tables.extend(crate::localai_tables::json_rows(&x).map(|t| (a.name.as_str(), t.into())));
+                } else if a.name.to_lowercase().ends_with(".pdf") && x.len() < 400_000 && ["spreadsheet", "excel", "csv", "xlsx"].iter().any(|w| m.text.to_lowercase().contains(w)) {
+                    tables.extend(crate::localai_tables::pdf_rows(&x).map(|t| (a.name.as_str(), t.into())));
                 }
                 let ends = crate::localai_days::runs_out(&m.text, &x, asked_on);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
