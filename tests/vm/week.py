@@ -319,7 +319,7 @@ def drive(r, name):
 
 def s_drives(r):
     """USB sticks and drives of every kind: opened, filled, taken out properly and not, and put in again; a phone on a cable."""
-    at_home(r)
+    at_home(r, packages=("gvfs-gphoto2", "gvfs-afc"))  # an upgrade brings these (upgrade-packages.txt)
     a_trip(r)
     for name in KINDS:
         drive(r, name)
