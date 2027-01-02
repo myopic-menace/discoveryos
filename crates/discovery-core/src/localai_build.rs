@@ -1526,6 +1526,44 @@ fn without_kit_parts(js: &str) -> String {
     if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
 }
 
+/// What the browser saw speaks for the app and against the test.
+fn likely_the_test(said: &str) -> bool {
+    [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| said.contains(w))
+}
+
+/// The words a press brought onto the screen, as the browser lists them.
+fn new_since(said: &str) -> Vec<String> {
+    let Some(l) = said.split_once(" New on the screen: ").and_then(|x| x.1.split_once(" If that is what the button is for")) else { return Vec::new() };
+    l.0.split('\u{201c}').skip(1).filter_map(|x| x.split_once('\u{201d}')).map(|x| x.0.to_string()).filter(|w| !w.contains(['\'', '\\', '\n'])).collect()
+}
+
+/// A test that looks for other words after the press that changed them.
+fn looks_for(test: &str, said: &str, words: &str) -> Option<String> {
+    let old = said.split_once("\u{201d}: \u{201c}")?.1.split_once('\u{201d}')?.0;
+    let by = said.split_once(" was there just before \u{201c}")?.1.split_once("\u{201d} was pressed")?.0;
+    let holds = |l: &str, what: &str, w: &str| ['\'', '"', '`'].iter().any(|q| l.contains(&format!("t.{what}({q}{w}{q}")));
+    let mut lines: Vec<String> = test.lines().map(String::from).collect();
+    let press = lines.iter().position(|l| holds(l, "tap", by))?;
+    let at = press + 1 + lines[press + 1..].iter().position(|l| holds(l, "see", old))?;
+    // Pressed again in between: which of them it was isn't said.
+    if lines[press + 1..at].iter().any(|l| l.contains("t.tap(")) {
+        return None;
+    }
+    lines[at] = ['\'', '"', '`'].iter().fold(lines[at].clone(), |l, q| l.replace(&format!("t.see({q}{old}{q}"), &format!("t.see({q}{words}{q}")));
+    Some(lines.join("\n") + "\n")
+}
+
+/// The name of the test a failure is about, and the test itself.
+fn test_of<'a>(tests: &'a str, said: &str) -> Option<(String, &'a str)> {
+    let name = said.split_once("Test \u{201c}")?.1.split_once("\u{201d}: ")?.0;
+    let from = ['\'', '"', '`'].iter().find_map(|q| {
+        let head = format!("test({q}{name}{q}");
+        if tests.starts_with(&head) { Some(0) } else { tests.find(&format!("\n{head}")).map(|n| n + 1) }
+    })?;
+    let to = tests[from..].find("\n});").map(|n| from + n + 4)?;
+    Some((name.to_string(), &tests[from..to]))
+}
+
 /// Tests whose only mistake is the order of their steps, as the browser found
 /// them: a button behind a line that wasn't pressed first, or a look for
 /// something in a window that was closed just before. Nothing is taken out.
@@ -2319,6 +2357,7 @@ impl Work<'_> {
         } else {
             Vec::new()
         };
+        let mut doubted: Vec<Vec<String>> = Vec::new();
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
@@ -2437,6 +2476,48 @@ impl Work<'_> {
                             (now, t) = (f.clone(), u.clone());
                         }
                     }
+                    // Only a test seems to be wrong: that alone is asked, without the
+                    // app beside it, which a small model else writes out again.
+                    let doubt: Vec<String> = t.failed.iter().map(|x| x.1.clone()).collect();
+                    if p.kind.web() && t.broken.is_empty() && doubt.len() <= 2 && !doubt.is_empty() && t.failed.iter().all(|x| x.0 == own && likely_the_test(&x.1)) && !doubted.contains(&doubt) {
+                        doubted.push(doubt.clone());
+                        let mut f = now.clone();
+                        for d in &doubt {
+                            let Some((name, test)) = f.get(&own).and_then(|t| test_of(t, d)).map(|(n, t)| (n, t.to_string())) else { continue };
+                            let new = new_since(d);
+                            if !new.is_empty() {
+                                let mut all = new.clone();
+                                all.push("none".into());
+                                let shape = json!({"type":"object","properties":{"words":{"type":"string","enum":all}},"required":["words"]});
+                                let q = format!("A part of an app: {}\n{does}\nA test of it, run in a browser:\n```\n{test}\n```\nWhat happened:\n{d}\n\nWhich of the new words on the screen show that the press did what the part says? \"none\" when it did something else. Answer with JSON only: {{\"words\":\"\"}}", it.title);
+                                let (a, _) = self.ask(&[msg("user", q)], false, Some(&shape), &doing("putting it right"))?;
+                                let a: Value = serde_json::from_str(a.trim()).unwrap_or_default();
+                                if let Some(x) = a["words"].as_str().filter(|w| new.iter().any(|n| n == w)).and_then(|w| looks_for(&test, d, w)) {
+                                    let joined = tests_joined(&f[&own], &x);
+                                    f.insert(own.clone(), joined);
+                                }
+                                continue;
+                            }
+                            // In the order of the letters: it is written in that order.
+                            let shape = json!({"type":"object","properties":{"cause":{"type":"string","maxLength":200},"is_wrong":{"type":"string","enum":["app","test"]},"steps":{"type":"array","items":{"type":"string"}}},"required":["cause","is_wrong","steps"]});
+                            let q = format!("A part of an app was written, and tests for it, which a program runs in a browser. One doesn't pass.\n\nThe part: {}\n{does}\nThe test:\n```\n{test}\n```\nWhat happened:\n{d}\n\nWhat is wrong? \"app\" when the app doesn't do what the part says. \"test\" when it does, and the test looks for the wrong words or at the wrong moment. Then \"steps\" is the test put right: all its lines between the first and the last, one by one as code, the same but for what was wrong. Else \"steps\" is empty. Answer with JSON only: {{\"cause\":\"one short sentence\",\"is_wrong\":\"app or test\",\"steps\":[\"await t.tap('\u{2026}');\"]}}", it.title);
+                            let (a, _) = self.ask(&[msg("user", q)], false, Some(&shape), &doing("putting it right"))?;
+                            let a: Value = serde_json::from_str(a.trim()).unwrap_or_default();
+                            let steps: Vec<&str> = a["steps"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("test(") && *s != "});").collect();
+                            let new = format!("{}\n  {}\n}});", test.lines().next().unwrap_or(""), steps.join("\n  "));
+                            let looks = ["t.see(", "t.same(", "t.gone(", "t.before(", "t.check("].iter().any(|w| new.contains(w));
+                            if a["is_wrong"] == "test" && looks && test_of(&format!("{new}\n"), d).is_some_and(|x| x.0 == name) {
+                                let joined = tests_joined(&f[&own], &new);
+                                f.insert(own.clone(), joined);
+                            }
+                        }
+                        if f != now {
+                            let u = self.tried(p, &f)?.without(&known);
+                            if u.score() < t.score() {
+                                (now, t) = (f, u);
+                            }
+                        }
+                    }
                     // Too much on a screen is told once: it works all the same.
                     t.looks.retain(|l| !l.contains(page::TOO_MUCH) || !self.seen.contains(&l.as_bytes().to_vec()));
                     self.seen.extend(t.looks.iter().filter(|l| l.contains(page::TOO_MUCH)).map(|l| l.as_bytes().to_vec()));
@@ -2485,7 +2566,7 @@ impl Work<'_> {
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
                 // What the browser found out by itself is more than a general
                 // word about it, which only sets a small model wondering.
-                let known_cause = tried.as_ref().is_some_and(|t| t.broken.is_empty() && !t.failed.is_empty() && t.failed.iter().all(|f| [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| f.1.contains(w))));
+                let known_cause = tried.as_ref().is_some_and(|t| t.broken.is_empty() && !t.failed.is_empty() && t.failed.iter().all(|f| likely_the_test(&f.1)));
                 let helps = if known_cause { String::new() } else { guide::help(self.home, p, &said) };
                 said.push_str(&helps);
                 // What didn't get in comes first: the tests below mostly fail over it.

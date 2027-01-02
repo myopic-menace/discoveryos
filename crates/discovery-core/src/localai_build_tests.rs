@@ -593,6 +593,19 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn a_failure_finds_its_test() {
+    let t = "test('one', async t => {\n  await t.see('a');\n});\ntest(\"two\", async t => {\n  await t.see('b');\n});\n";
+    let (name, text) = test_of(t, "Test \u{201c}two\u{201d}: \u{201c}b\u{201d} should be on the screen").unwrap();
+    assert_eq!((name.as_str(), text), ("two", "test(\"two\", async t => {\n  await t.see('b');\n});"));
+    assert!(test_of(t, "Test \u{201c}three\u{201d}: no").is_none());
+    let test = "test('two', async t => {\n  await t.see('Off');\n  await t.tap('Go');\n  await t.see('Off');\n});\n";
+    let said = "Test \u{201c}two\u{201d}: \u{201c}Off\u{201d} should be on the screen and is not. The screen says: \u{201c}Lamp / On\u{201d} But \u{201c}Off\u{201d} was there just before \u{201c}Go\u{201d} was pressed, so the press worked and changed it. New on the screen: \u{201c}On\u{201d}, \u{201c}Stop\u{201d}. If that is what the button is for, the test looks for the old words, and should look for the new ones.";
+    assert_eq!(new_since(said), ["On", "Stop"]);
+    assert_eq!(looks_for(test, said, "On").unwrap(), test.replace("  await t.see('Off');\n});", "  await t.see('On');\n});"));
+    assert!(likely_the_test("if that is what the button is for, the test looks for the old words, and should look for the new ones. (Before that\u{2026})") && !likely_the_test("\u{201c}b\u{201d} should be on the screen and is not."));
+}
+
+#[test]
 fn steps_in_the_wrong_order_are_put_right_without_the_model() {
     let was = "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Item', 'Shoes');\n  await t.tap('Save');\n  await t.tap('Delete');\n  await t.gone('Shoes');\n});\ntest('it asks', async t => {\n  await t.tap('Add');\n  await t.tap('Save'); // closes\n  await t.see('Category');\n});\n";
     let gone = "Test \u{201c}it goes\u{201d}: \u{201c}Delete\u{201d} comes up only once the line \u{201c}Shoes\u{201d} is pressed: the test needs await t.tap(\u{201c}Shoes\u{201d}) before it, nothing else.";
@@ -1321,7 +1334,7 @@ fn what_a_press_took_away_is_said() {
     f.insert("bag.js".into(), "addScreen({ id: 'bag', name: 'Bag', icon: 'list', title: 'Bag', draw: () => list([{ title: 'Hat', value: load('on', false) ? 'Checked' : 'Unchecked', right: button(load('on', false) ? 'Uncheck' : 'Check', () => { save('on', !load('on', false)); redraw(); }, 'quiet') }]) });\n".into());
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Unchecked');\n  await t.tap('Check');\n  await t.see('Unchecked');\n});\ntest('never there', async t => {\n  await t.tap('Check');\n  await t.see('Shoes');\n});\n".into());
     let t = try_page(&std::env::temp_dir().join("forge-press"), &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(t.failed.len() == 2 && t.failed[0].1.contains("was there just before \u{201c}Check\u{201d} was pressed") && !t.failed[1].1.contains("just before"), "{t:?}");
+    assert!(t.failed.len() == 2 && t.failed[0].1.contains("was there just before \u{201c}Check\u{201d} was pressed") && new_since(&t.failed[0].1) == ["Checked", "Uncheck"] && !t.failed[1].1.contains("just before"), "{t:?}");
 }
 
 #[test]
