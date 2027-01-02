@@ -521,6 +521,8 @@ fn style_nobody_asked_for_is_not_planned() {
     let mut p = vec![piece(&["travel.js", "travel.css"]), piece(&["defaults.js"]), piece(&["travel.css"])];
     without_styling(&mut p);
     assert_eq!(p.iter().map(|p| p.files.clone()).collect::<Vec<_>>(), [["travel.js"], ["defaults.js"]]);
+    let said = r#"{"pieces":[{"title":"List","does":["Shows what to pack.","File: travel.js"],"files":["travel.js"]}]}"#;
+    assert_eq!(read_plan(said, 3, Kind::Desktop).unwrap().1[0].does, ["Shows what to pack."]);
     let mut p = vec![piece(&["a.css"])];
     without_styling(&mut p);
     assert_eq!(p[0].files, ["a.css"]);

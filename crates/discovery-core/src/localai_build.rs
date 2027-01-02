@@ -1664,9 +1664,16 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
         }
         let list = |k: &str| x[k].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
         let files = list("files").into_iter().map(|n| if kind.web() { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n }).filter(|n| fits(kind, n).is_ok()).collect();
-        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
+        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty() && !names_a_file(d)).collect(), files, ..Default::default() });
     }
     (!out.is_empty()).then_some((v, out))
+}
+
+/// "File: travel.js" among what a piece does: nothing for the person who
+/// reads the plan.
+fn names_a_file(d: &str) -> bool {
+    let t = d.trim().to_lowercase();
+    ["file:", "files:"].iter().any(|w| t.starts_with(w)) && t.len() < 120
 }
 
 /// A piece that only says that there is none to make: a model fills in the
