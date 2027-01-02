@@ -674,7 +674,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| wider_rows(content).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -1038,6 +1038,21 @@ fn on_one_line(text: &str) -> Option<String> {
     let rows = slides::read_csv(text);
     let full = rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).count();
     (full == 1 && rows[0].len() > 5).then(|| "All of it stands on one line, so it is a single row. Call save_file again with the heading on the first line and every row on a line of its own, each with as many cells as the heading.".into())
+}
+
+/// A page of headings and lists saved as a spreadsheet: all of it lands in
+/// the first column, or breaks at every comma.
+fn page_as_sheet(text: &str) -> Option<String> {
+    let heads = text.lines().filter(|l| l.trim_start_matches('#').starts_with(' ') && l.starts_with('#')).count();
+    (heads >= 2 && !text.lines().any(|l| l.trim_start().starts_with('|'))).then(|| "This is a page of text with headings and lists, not a spreadsheet. Call save_file again under the same name with only a table: the names of the columns on the first line, then one row on a line for each thing (each week, each person, each item), with commas between the cells. No headings with #, no lists, no text around it.".into())
+}
+
+#[test]
+fn a_page_is_no_spreadsheet() {
+    assert!(page_as_sheet("# Plan (4 weeks)\n\n**Turns:** Ana, Ben\n\n## Week 1: Monday, January 4\n**Cleaner:** Ana\n- Kitchen\n").is_some());
+    for ok in ["Week,Who\n1,Ana\n2,Ben\n", "#,Who\n1,Ana\n", "# Plan\nWeek,Who\n1,Ana\n", "# A\n| a | b |\n|---|---|\n| 1 | 2 |\n## B\n"] {
+        assert!(page_as_sheet(ok).is_none(), "{ok}");
+    }
 }
 
 /// "Aziz, Omar, 555-0121" under Name and Phone: the comma in a name made
