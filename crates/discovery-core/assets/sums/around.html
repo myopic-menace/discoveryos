@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TITLE</title>
+<style>
+:root{color-scheme:light dark;--ink:#1b2321;--bg:#fbfcfb;--accent:#23695a;--line:#00000020;--fill:#0000000d}
+@media (prefers-color-scheme:dark){:root{--ink:#f2f5f4;--bg:#0f1514;--accent:#8fd8c3;--line:#ffffff2b;--fill:#ffffff17}}
+*{box-sizing:border-box}
+body{font:17px/1.5 system-ui,sans-serif;max-width:440px;margin:0 auto;padding:28px 20px 48px;background:var(--bg);color:var(--ink)}
+h1{font-size:20px;font-weight:600;margin:0}
+output{display:block;min-height:110px;margin:4px 0 18px}
+output b{display:block;font-size:52px;line-height:1.2;font-weight:300;color:var(--accent);overflow-wrap:anywhere}
+output b.long{font-size:30px}
+output span{display:block;opacity:.75}
+label,summary{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:56px;border-top:1px solid var(--line)}
+summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+summary::after{content:"\203a";font-size:22px;transition:transform .15s}details[open]>summary::after{transform:rotate(90deg)}
+input,select{font:inherit;color:inherit;width:7.5em;min-height:40px;padding:6px 12px;text-align:right;border:0;border-radius:10px;background:var(--fill)}
+select{width:auto;max-width:60%}
+input[type=checkbox],input[type=radio]{width:24px;min-height:24px;accent-color:var(--accent)}
+input[type=date],input[type=time],input[type=text]{width:10.5em}
+input[type=number]{appearance:textfield;-moz-appearance:textfield}input::-webkit-inner-spin-button{display:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+fieldset{border:0;margin:0;padding:0}legend{padding:14px 0 4px;font-weight:600}
+</style></head><body>
+<h1>TITLE</h1>
+<output></output>
+FORM
+<script>
+SUM
+</script>
+<script>
+(() => {
+  const form = document.querySelector('form'), out = document.querySelector('output'), key = 'sum:' + document.title;
+  const boxes = [...form.elements].filter(e => e.name && !['submit', 'button', 'reset'].includes(e.type));
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem(key)) || {}; } catch (e) {}
+  const ticked = e => e.type === 'checkbox' || e.type === 'radio', id = e => e.type === 'radio' ? e.name + '=' + e.value : e.name;
+  for (const e of boxes) {
+    if (e.type === 'number') e.step = 'any';
+    if (!(id(e) in kept)) continue;
+    if (ticked(e)) e.checked = kept[id(e)]; else e.value = kept[id(e)];
+  }
+  const odd = x => /\bNaN\b|Infinity|undefined/.test(x);
+  const draw = () => {
+    const v = {}, now = {};
+    for (const e of boxes) {
+      now[id(e)] = ticked(e) ? e.checked : e.value;
+      if (e.type === 'radio') { if (e.checked) v[e.name] = e.value; else v[e.name] ??= ''; }
+      else v[e.name] = e.type === 'checkbox' ? e.checked : e.type === 'number' || e.type === 'range' ? Number(e.value) || 0 : e.value;
+    }
+    // "3 gallon(s)" in plain words, and no more than what is worth reading.
+    const plain = x => x.replace(/([\d.,]*\d) (\w+)\(s\)/g, (_, n, w) => n + ' ' + w + (Number(n) === 1 ? '' : 's'));
+    const r = [work(v)].flat().map(x => plain(String(x ?? ''))).filter(Boolean).slice(0, 4);
+    // A box still empty: a dash, not "NaN".
+    out.replaceChildren(...(r.length && !odd(r[0]) ? r.filter(x => !odd(x)) : ['\u2013']).map((x, i) => {
+      const e = document.createElement(i ? 'span' : 'b');
+      e.textContent = x;
+      if (!i && x.length > 14) e.className = 'long';
+      return e;
+    }));
+    try { localStorage.setItem(key, JSON.stringify(now)); } catch (e) {}
+  };
+  form.addEventListener('input', draw);
+  form.addEventListener('submit', e => e.preventDefault());
+  draw();
+})();
+</script>
+</body></html>

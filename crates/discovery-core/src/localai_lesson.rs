@@ -579,6 +579,26 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
     if main.text.len() > 2 * THIN && stops.len() < MOST_LESSONS && !stops.iter().any(|s| s.page.eq_ignore_ascii_case(&main.title)) {
         stops.insert(0, Stop { title: capital(topic), question: format!("{}?", capital(topic)), page: main.title.clone(), book: main.book.clone(), link: main.link.clone(), done: false });
     }
+    // "Acids and bases": the atom, hydrogen, the proton, the ion and bases,
+    // and no acids. Each half of the subject gets its page.
+    let halves: Vec<&str> = [" and ", " & ", " vs ", " versus "].iter().find_map(|w| topic.split_once(*w)).map(|(a, b)| vec![a.trim(), b.trim()]).unwrap_or_default();
+    if !stops.is_empty() && halves.iter().all(|h| (1..=2).contains(&h.split_whitespace().count())) {
+        let of = |h: &str, s: &Stop| telling(h).iter().all(|w| telling(&format!("{} {}", s.page, s.title)).contains(w));
+        for h in &halves {
+            if stops.iter().any(|s| of(h, s)) {
+                continue;
+            }
+            let Some(p) = [h.to_string(), stem(h)].iter().flat_map(|t| [capital(t), t.clone()]).find_map(|t| shelf.named(&t).filter(|p| is_about(h, p) && p.text.len() >= THIN && !stops.iter().any(|s| s.page.eq_ignore_ascii_case(&p.title)))) else { continue };
+            // With the other half, after what both of them need.
+            let mut at = stops.iter().position(|s| halves.iter().any(|x| x != h && of(x, s))).unwrap_or(stops.len());
+            if stops.len() >= MOST_LESSONS {
+                let Some(i) = stops.iter().position(|s| !halves.iter().any(|x| of(x, s))) else { continue };
+                stops.remove(i);
+                at -= usize::from(i < at);
+            }
+            stops.insert(at, Stop { title: capital(h), question: format!("{}?", capital(h)), page: p.title, book: p.book, link: p.link, done: false });
+        }
+    }
     if stops.is_empty() {
         return Err(No::NotThere);
     }
@@ -1186,6 +1206,18 @@ mod tests {
         for t in ["Teach me how to tie a tie", "teach me to cook", "Teach me this", "Write a lesson plan on volcanoes for my class", "What did the lesson on fractions say?", "Teach me about my files", "I learned a lesson about trust", "teach me", "\u{e9}\u{e9}\u{e9}\u{e9}", "Teach me about\nthese notes"] {
             assert_eq!(wants(t), None, "{t}");
         }
+    }
+
+    #[test]
+    fn both_halves_of_a_subject_get_a_lesson() {
+        let long = |t: &str| -> &'static str { Box::leak(t.repeat(80).into_boxed_str()) };
+        let shelf = Books(vec![("Base (chemistry)", long("A base takes protons from acids, and bases are bitter. ")), ("Acid", long("An acid gives away protons to a base. ")), ("Atom", long("An atom is a small piece of matter with acids and bases made of it. "))]);
+        let answer = json!({ "lessons": [{ "title": "The atom", "question": "What is an atom?", "page": "Atom" }, { "title": "Bases", "question": "What makes something a base?", "page": "Base (chemistry)" }] });
+        let l = plan("acids and bases", &shelf, &mut |_, _| Ok(answer.to_string()), &mut |_| {}).unwrap();
+        assert_eq!(l.stops.iter().map(|s| s.page.as_str()).collect::<Vec<_>>(), ["Atom", "Acid", "Base (chemistry)"]);
+        // A name with "and" in it has no halves to look up.
+        let l = plan("atom", &shelf, &mut |_, _| Ok(answer.to_string()), &mut |_| {}).unwrap();
+        assert_eq!(l.stops.len(), 2);
     }
 
     #[test]

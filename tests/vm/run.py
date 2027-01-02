@@ -382,42 +382,23 @@ def bad_update(what):
         root = f"/run/discovery/top/@sys/{new}"
         r.m.ok("discovery >/dev/null; " + cmd.format(root=root) + "; sync")
         r.m.off()
-        tries = 0
-        if what in ("desktop", "greeter"):
-            # The screen stays dark: it has to restart by itself until the old version is back.
-            r.m.start()
-            while tries < 6:
-                tries += 1
-                r.m.up(password=PW, wait=300)
-                v = r.version()
-                r.say(f"start {tries} runs {v}")
-                if v == old:
-                    break
-                time.sleep(20)
-                r.m.shot(f"bad-{tries}")
-        while what not in ("desktop", "greeter"):
-            tries += 1
-            r.check(tries <= 5, f"start {tries} after the bad update ({why})")
-            r.m.start()
-            try:
-                r.m.up(password=PW, wait=100)
-            except Trouble as e:
-                r.say(f"start {tries} got nowhere ({e}); holding the power button")
-                r.m.shot(f"stuck-{tries}")
-                r.m.pull_plug()
-                continue
+        # Switched on once. From there on nobody touches it: it has to restart
+        # by itself until the old version is back (until 5.179 someone had to
+        # hold the power button for some of these).
+        r.m.start()
+        begun, seen = time.time(), 0
+        while True:
+            r.m.up(password=PW, wait=400)
             v = r.version()
+            r.say(f"{time.time() - begun:.0f} s: {v} runs")
             if v == old:
                 break
-            r.m.run("systemctl is-system-running --wait", wait=200)
-            print(r.m.run("systemctl status --no-pager display-manager discovery-health | head -40; systemctl list-jobs; ls /efi/EFI/Linux")[1])
-            time.sleep(5)
-            r.m.shot(f"bad-{tries}")
-            r.say(f"start {tries}: the broken version runs; switching off")
-            r.m.run("sync")
-            r.m.pull_plug()
+            seen += 1
+            r.check(seen < 4, "the broken version has three tries")
+            time.sleep(20)
+            r.m.shot(f"bad-{seen}")
         r.settled()
-        r.check(tries == 4, f"back on the old version by itself at start {tries}")
+        r.check(time.time() - begun < 900, f"back on the old version by itself after {time.time() - begun:.0f} s")
         r.files_ok("after a bad update")
         r.healthy("after a bad update")
         print(r.m.run("discovery failed-update; discovery")[1])

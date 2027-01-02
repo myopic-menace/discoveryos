@@ -566,19 +566,21 @@ pub fn udisks_smart(drive_info: &str) -> Smart {
         return Smart::default();
     }
     let mut s = Smart::default();
-    if let Some(f) = get("SmartFailing:") {
-        s.passed = Some(f != "true");
-    }
+    s.passed = match get("SmartFailing:").as_deref() {
+        Some("true") => Some(false),
+        Some("false") => Some(true),
+        _ => None,
+    };
     if let Some(n) = get("SmartNumBadSectors:").and_then(|v| v.parse::<u64>().ok()) {
         s.reallocated = Some(n);
     }
     if let Some(w) = get("SmartCriticalWarning:") {
         s.critical_warning = Some(if w.is_empty() || w == "[]" { 0 } else { 1 });
     }
-    if s.passed.is_none() && s.critical_warning.is_none() && s.reallocated.is_none() {
-        // An NVMe drive UDisks reads: it answered, with nothing wrong.
-        s.critical_warning = Some(0);
-    }
+    // SmartUpdated says when data was read, not whether the controller
+    // reported healthy. Only the explicit empty SmartCriticalWarning array
+    // is a clear NVMe health assessment:
+    // https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.NVMe.Controller.html
     s
 }
 
@@ -1239,6 +1241,14 @@ mod tests {
         let none = tmp("nobat");
         put(&none.join("ACAD"), &[("type", "Mains\n")]);
         assert_eq!(battery_at(&none), None);
+    }
+
+    #[test]
+    fn udisks_timestamp_is_not_a_health_assessment() {
+        let status = "  org.freedesktop.UDisks2.NVMe.Controller:\n    SmartUpdated:               1765700000\n";
+        assert!(drivehealth::smart_check(&udisks_smart(status)).is_none());
+        let unknown = "  org.freedesktop.UDisks2.Drive.Ata:\n    SmartFailing:               unknown\n    SmartUpdated:               1765700000\n";
+        assert!(drivehealth::smart_check(&udisks_smart(unknown)).is_none());
     }
 
     #[test]
