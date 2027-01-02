@@ -736,6 +736,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         a.saved.insert(f.display().to_string(), "/home/x/Downloads/Tip calculator.html".into());
         let _ = a.update(Msg::RowMenu(Popup::File, 1, f.display().to_string()));
     }, talk);
+    add("now-undo", |a, _| a.can_undo = Some("u1".into()), talk);
     add("now-plan", |a, _| {
         let s = |action: &str, path: &str, to: &str, subject: &str, text: &str| act::Step { action: action.into(), path: path.into(), to: to.into(), subject: subject.into(), text: text.into() };
         a.plan = Some(act::Plan { summary: "Put the bills in order and tell Sam".into(), steps: vec![s("make_folder", "/home/x/Documents/Bills/2026", "", "", ""), s("move", "/home/x/Downloads/Electric bill December.pdf", "/home/x/Documents/Bills/2026/Electric bill December.pdf", "", ""), s("send_email", "", "Sam <sam@example.org>", "The electric bill", "Hi Sam,\n\nThe electric bill went up by $14 a month.\n\nThanks"), s("run_command", "", "", "", "ls -la ~/Documents/Bills/2026")], made: 1 });
@@ -887,6 +888,7 @@ fn draw_every_screen() {
         ("nomodels".into(), Box::new(|| { let mut a = super::tests::app("draw"); a.models.clear(); a.loaded = true; a }), None),
         ("chat".into(), Box::new(|| talked("draw")), None),
         ("at-chat".into(), Box::new(|| talked("draw")), None),
+        ("undo".into(), Box::new(|| { let mut a = used("draw"); a.chat.msgs = vec![Turn { user: true, text: "Turn on dark mode and set the volume to 30".into(), ..Default::default() }, Turn { text: "The dark look is on. The volume is at 30% now.".into(), ..Default::default() }]; a.can_undo = Some("u".into()); a.reparse(); a }), None),
         ("quick-model".into(), Box::new(|| { let mut a = used("draw"); a.chat.model = a.models[1].id.clone(); a }), Some(Msg::Popup(Popup::Model))),
         ("odd".into(), Box::new(|| { let mut a = used("draw"); a.models[0].online = true; a.chat.research = true; a.chat.tools_off = vec!["memory".into(), "weather".into()]; a }), None),
         ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),

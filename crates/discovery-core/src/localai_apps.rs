@@ -198,6 +198,22 @@ pub fn is_own(a: &App) -> bool {
     a.id == "org.discoveryos.LocalAI"
 }
 
+fn best<'a>(all: &'a [App], f: &dyn Fn(&App) -> bool) -> Option<&'a App> {
+    all.iter().filter(|a| f(a)).max_by_key(|a| (a.chosen, std::cmp::Reverse(a.name.len())))
+}
+
+/// The app that is called just this, or the one for what it says ("the
+/// calculator"). Nothing that is only like it.
+pub fn called<'a>(all: &'a [App], name: &str) -> Option<&'a App> {
+    let n = plain(name);
+    if n.is_empty() {
+        return None;
+    }
+    best(all, &|a| plain(&a.name) == n || a.id.eq_ignore_ascii_case(name.trim()))
+        .or_else(|| kind(&n).and_then(|k| best(all, &|a| is_kind(a, k))))
+        .or_else(|| best(all, &|a| !a.generic.is_empty() && plain(&a.generic) == n))
+}
+
 /// Which app does this name mean?
 pub fn find<'a>(all: &'a [App], name: &str) -> Option<&'a App> {
     let n = plain(name);
@@ -205,10 +221,8 @@ pub fn find<'a>(all: &'a [App], name: &str) -> Option<&'a App> {
         // Nothing left of "the app": there is none by that name.
         return None;
     }
-    let by = |f: &dyn Fn(&App) -> bool| all.iter().filter(|a| f(a)).max_by_key(|a| (a.chosen, std::cmp::Reverse(a.name.len())));
-    by(&|a| plain(&a.name) == n || a.id.eq_ignore_ascii_case(name.trim()))
-        .or_else(|| kind(&n).and_then(|k| by(&|a| is_kind(a, k))))
-        .or_else(|| by(&|a| !a.generic.is_empty() && plain(&a.generic) == n))
+    let by = |f: &dyn Fn(&App) -> bool| best(all, f);
+    called(all, name)
         .or_else(|| {
             // Whole words only: "Files" isn't "ProFiles".
             let has = |hay: &str, x: &str| format!(" {hay} ").contains(&format!(" {x} "));
@@ -286,6 +300,87 @@ fn with_telling(launcher: &str) -> Option<String> {
     done.then_some(out)
 }
 
+/// Browsers from Flathub that read a file of switches when they start, and
+/// that file's name.
+const SWITCHED: [(&str, &str); 3] = [("com.brave.Browser", "brave-flags.conf"), ("com.vivaldi.Vivaldi", "vivaldi-flags.conf"), ("com.opera.Opera", "opera-flags.conf")];
+/// Tells the page's names, leaving out what only screen readers need.
+const TELLS_ALWAYS: &str = "--force-renderer-accessibility=basic";
+const LISTENED: &str = "ACCESSIBILITY_ENABLED=1";
+
+/// While Use the computer is on, these browsers tell what is on a page
+/// however they are started, also by the person: a browser that was open
+/// already told nothing, and then every button had to be found in a picture.
+/// Counts from the browser's next start. With it off, only what was added
+/// here is taken away again.
+pub fn keep_telling(home: &Path, on: bool) {
+    let noted = crate::localai::data_dir(home).join("telling.json");
+    let ours: Vec<String> = crate::localai_mend::list(&noted);
+    if !on && ours.is_empty() {
+        return;
+    }
+    let all = if on { apps(home) } else { Vec::new() };
+    let mut now = Vec::new();
+    for (app, file) in SWITCHED {
+        let had = ours.iter().any(|o| o == app);
+        let want = on && all.iter().any(|a| a.id == app && a.path.to_string_lossy().contains("/flatpak/"));
+        if want && !had && on_its_own(home, app, file) {
+            continue;
+        }
+        if had || want {
+            let _ = line_in(&home.join(".var/app").join(app).join("config").join(file), None, TELLS_ALWAYS, want);
+            let _ = line_in(&home.join(".local/share/flatpak/overrides").join(app), Some("[Environment]"), LISTENED, want);
+        }
+        if want {
+            now.push(app);
+        }
+    }
+    if ours != now {
+        let _ = fs::create_dir_all(crate::localai::data_dir(home)).map(|()| crate::util::write_atomic(&noted, serde_json::to_string(&now).unwrap_or_default().as_bytes(), 0o600));
+    }
+}
+
+/// Did the person set one of these up themselves? Then it stays theirs.
+fn on_its_own(home: &Path, app: &str, file: &str) -> bool {
+    let has = |p: PathBuf, w: &str| fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with(w)));
+    has(home.join(".var/app").join(app).join("config").join(file), TELLS) || has(home.join(".local/share/flatpak/overrides").join(app), "ACCESSIBILITY_ENABLED")
+}
+
+/// Put a line into a file (under this heading, if it has them), or take it
+/// out again. Everything else in it stays as it is.
+fn line_in(path: &Path, heading: Option<&str>, line: &str, there: bool) -> crate::util::Result<()> {
+    let old = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut lines: Vec<&str> = old.lines().collect();
+    if lines.iter().any(|l| l.trim() == line) == there {
+        return Ok(());
+    }
+    if there {
+        match heading {
+            None => lines.push(line),
+            Some(h) => match lines.iter().position(|l| l.trim() == h) {
+                Some(i) => lines.insert(i + 1, line),
+                None => lines.extend([h, line]),
+            },
+        }
+    } else {
+        lines.retain(|l| l.trim() != line);
+        // A heading with nothing under it was put there with the line.
+        if let Some(i) = heading.and_then(|h| lines.iter().position(|l| l.trim() == h)).filter(|i| lines[i + 1..].iter().find(|l| !l.trim().is_empty()).is_none_or(|l| l.starts_with('['))) {
+            lines.remove(i);
+        }
+    }
+    if lines.iter().all(|l| l.trim().is_empty()) {
+        return fs::remove_file(path).map_err(Into::into);
+    }
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    crate::util::write_atomic(path, (lines.join("\n") + "\n").as_bytes(), 0o644)
+}
+
 /// Open a web page in this browser.
 pub fn open_with(a: &App, url: &str) -> Result<(), String> {
     start(Command::new("gio").arg("launch").arg(telling(a).as_deref().unwrap_or(&a.path)).arg(url), &a.name)
@@ -307,7 +402,7 @@ pub fn browser_in<'a>(all: &'a [App], words: &str) -> Option<&'a App> {
         .map(|(_, a)| a)
 }
 
-fn start(c: &mut Command, what: &str) -> Result<(), String> {
+pub(crate) fn start(c: &mut Command, what: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|_| format!("{what} couldn't be opened."))?;
     // It hands the app over and ends; one that doesn't is left to itself.
@@ -328,7 +423,7 @@ fn start(c: &mut Command, what: &str) -> Result<(), String> {
 // ------------------------------------------------------------ what was asked
 
 /// Said before what is really asked for.
-const POLITE: [&str; 25] = [
+pub(crate) const POLITE: [&str; 25] = [
     "help me ", "please ", "hey ", "ok ", "okay ", "now ", "then ", "and ", "also ", "next ", "first ", "just ", "can you ", "could you ", "would you ", "will you ", "local ai ", "i want you to ", "i need you to ", "i'd like you to ", "id like you to ", "go ahead and ", "try to ", "use my computer to ", "use the computer to ",
 ];
 
@@ -533,7 +628,7 @@ fn opens_a_name(text: &str) -> bool {
 
 /// "Open youtube.com", "go to https://...": a site to put on the screen, not
 /// one to read and tell about, which needs no screen.
-fn asks_for_a_site(t: &str) -> bool {
+pub(crate) fn asks_for_a_site(t: &str) -> bool {
     if words_of(t).any(|w| matches!(w, "summarize" | "summarise" | "summary" | "tell" | "explain" | "what" | "what's" | "read" | "how" | "why" | "compare")) {
         return false;
     }
@@ -591,6 +686,39 @@ mod tests {
         let f = "[Desktop Entry]\nExec=/usr/bin/flatpak run --branch=stable --command=brave --file-forwarding com.brave.Browser @@u %U @@\n";
         assert!(with_telling(f).unwrap().contains("com.brave.Browser --force-renderer-accessibility @@u %U @@\n"));
         assert!(with_telling("[Desktop Entry]\nExec=/usr/lib/firefox/firefox %u\n").is_none());
+    }
+
+    #[test]
+    fn browsers_tell_while_the_computer_is_used_and_no_longer() {
+        let h = std::env::temp_dir().join(format!("telling-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let entries = h.join(".local/share/flatpak/exports/share/applications");
+        fs::create_dir_all(&entries).unwrap();
+        for a in ["com.brave.Browser", "com.vivaldi.Vivaldi"] {
+            fs::write(entries.join(format!("{a}.desktop")), "[Desktop Entry]\nType=Application\nName=B\nExec=b\n").unwrap();
+        }
+        let flags = h.join(".var/app/com.brave.Browser/config/brave-flags.conf");
+        let over = h.join(".local/share/flatpak/overrides/com.brave.Browser");
+        // Vivaldi was set up by the person: theirs, on and off.
+        let theirs = h.join(".local/share/flatpak/overrides/com.vivaldi.Vivaldi");
+        fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        fs::create_dir_all(flags.parent().unwrap()).unwrap();
+        fs::write(&theirs, "[Environment]\nACCESSIBILITY_ENABLED=1\n").unwrap();
+        fs::write(&flags, "--ozone-platform=wayland\n").unwrap();
+        fs::write(&over, "[Context]\nfilesystems=home;\n").unwrap();
+        for _ in 0..2 {
+            keep_telling(&h, true);
+            assert_eq!(fs::read_to_string(&flags).unwrap(), "--ozone-platform=wayland\n--force-renderer-accessibility=basic\n");
+            assert_eq!(fs::read_to_string(&over).unwrap(), "[Context]\nfilesystems=home;\n[Environment]\nACCESSIBILITY_ENABLED=1\n");
+        }
+        for _ in 0..2 {
+            keep_telling(&h, false);
+            assert_eq!(fs::read_to_string(&flags).unwrap(), "--ozone-platform=wayland\n");
+            assert_eq!(fs::read_to_string(&over).unwrap(), "[Context]\nfilesystems=home;\n");
+            assert_eq!(fs::read_to_string(&theirs).unwrap(), "[Environment]\nACCESSIBILITY_ENABLED=1\n");
+        }
+        assert!(!h.join(".var/app/com.vivaldi.Vivaldi").exists() && !h.join(".var/app/com.opera.Opera").exists());
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]

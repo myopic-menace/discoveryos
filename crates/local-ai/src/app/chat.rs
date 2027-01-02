@@ -677,6 +677,9 @@ impl App {
             if !m.text.trim().is_empty() {
                 acts.push(quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))));
             }
+            if last && self.can_undo.is_some() {
+                acts.push(quiet("Undo", Some(Msg::Undo)));
+            }
             if last {
                 if self.can_retry() {
                     acts.push(quiet("Try again", Some(Msg::Retry)));
@@ -697,7 +700,7 @@ impl App {
             }
         }
         // An answer that isn't whole says so, and what to do about it with it.
-        let stay = last && (self.popup == Popup::AskOther || m.cut || m.stopped || !m.error.is_empty());
+        let stay = last && (self.can_undo.is_some() || self.popup == Popup::AskOther || m.cut || m.stopped || !m.error.is_empty());
         near(c, (!acts.is_empty()).then(|| ui::buttons(acts)), 8.0, stay)
     }
 
