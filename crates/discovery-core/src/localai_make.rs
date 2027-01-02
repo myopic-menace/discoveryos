@@ -674,7 +674,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| wider_rows(content).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| wider_rows(content).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -1128,6 +1128,126 @@ fn total_in_words(rows: &[Vec<String>]) -> Option<String> {
     (off && !sums.is_empty()).then(|| format!("The last row says \u{201c}{one}\u{201d}, and the rows above it add up to {}. Put each total in its own cell, under the numbers it is for.", sums.iter().map(|(h, s)| format!("{} for \u{201c}{h}\u{201d}", crate::localai_tools::fmt_num((s * 100.0).round() / 100.0))).collect::<Vec<_>>().join(", ")))
 }
 
+/// "$85/hr" is 85, "6 hours" is 6, "**$560.00**" is 560. None for two
+/// numbers in one cell.
+fn amount_in(cell: &str) -> Option<f64> {
+    let c = cell.trim().trim_matches(['*', '_']).trim().trim_start_matches(['$', '\u{20ac}', '\u{a3}']).trim_start();
+    let end = c.find(|x: char| !x.is_ascii_digit() && !matches!(x, '.' | ',')).unwrap_or(c.len());
+    let (n, rest) = c.split_at(end);
+    (!rest.contains('%') && !rest.chars().any(|x| x.is_ascii_digit())).then(|| crate::localai_read::number(n.trim_end_matches(['.', ',']))).flatten()
+}
+
+/// An invoice's lines and what stands under them: 6 hours at $85 were $560,
+/// and the tax and the total went by that. The right numbers are told at
+/// once. None for a table that isn't plainly one.
+fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
+    let bare = |c: &str| c.trim().trim_matches(['*', '_', ':', ' ']).to_lowercase();
+    let head: Vec<Vec<String>> = rows.first()?.iter().map(|h| bare(h).split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect()).collect();
+    let col = |w: &[&str], not: &[usize]| (0..head.len()).find(|c| !not.contains(c) && head[*c].iter().any(|x| w.contains(&x.as_str())));
+    let price = col(&["price", "rate", "each"], &[])?;
+    let pieces = col(&["quantity", "qty", "hours", "units", "pieces"], &[price])?;
+    let line = (0..head.len()).rev().find(|c| ![price, pieces].contains(c) && head[*c].iter().any(|x| ["total", "amount", "sum", "subtotal", "cost"].contains(&x.as_str())))?;
+    // A discount or a tax on each line, a price for a dozen or for 100.
+    if head.iter().flatten().any(|x| ["discount", "disc", "tax", "vat", "fee"].contains(&x.as_str())) || head[price].iter().any(|x| x == "dozen" || x.chars().any(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    let show = |n: f64| format!("{n:.2}");
+    let cents = |n: f64| (n * 100.0).round() / 100.0;
+    let (mut sum, mut lines, mut off) = (0.0, 0, Vec::new());
+    let mut under = rows.len();
+    for (i, r) in rows.iter().enumerate().skip(1).filter(|(_, r)| r.iter().any(|c| !c.trim().is_empty())) {
+        let name = r.iter().map(|c| bare(c)).find(|c| !c.is_empty())?;
+        if ["subtotal", "sub total", "sub-total", "total", "tax", "sales tax", "vat", "grand total", "net", "amount due"].iter().any(|w| name.starts_with(w)) {
+            under = i;
+            break;
+        }
+        // 30 minutes at $60 an hour, 24 at $5 a dozen.
+        let both = (r.get(pieces)?.to_lowercase(), r.get(price)?.to_lowercase());
+        if ["min", "day", "week", "month", "dozen"].iter().any(|u| both.0.contains(u) != both.1.contains(u) && (both.0.contains(u) || !both.1.contains("each"))) {
+            return None;
+        }
+        let (q, p, t) = (amount_in(r.get(pieces)?)?, amount_in(r.get(price)?)?, amount_in(r.get(line)?)?);
+        let right = cents(q * p);
+        if (right - t).abs() > 0.011 {
+            off.push(format!("\u{201c}{}\u{201d} is {} x {} = {}, not {}", r.iter().find(|c| !c.trim().is_empty())?.trim().trim_matches('*'), crate::localai_tools::fmt_num(q), crate::localai_tools::fmt_num(p), show(right), show(t)));
+        }
+        sum += right;
+        lines += 1;
+    }
+    if lines == 0 {
+        return None;
+    }
+    let (sub, mut all) = (cents(sum), cents(sum));
+    for r in &rows[under..] {
+        let Some(name) = r.iter().map(|c| bare(c)).find(|c| !c.is_empty()) else { continue };
+        let Some(said) = r.iter().skip(1).rev().find(|c| !c.trim().is_empty()).and_then(|c| amount_in(c)) else { break };
+        let right = if name.contains("incl") {
+            break;
+        } else if name.contains("tax") && !name.starts_with("total") || name.starts_with("vat") {
+            let Some(pc) = r.iter().flat_map(|c| c.split(|x: char| x.is_whitespace() || matches!(x, '(' | ')' | '*' | ':'))).find_map(|w| w.strip_suffix('%')?.parse::<f64>().ok()) else { break };
+            let t = cents(sub * pc / 100.0);
+            all = cents(all + t);
+            t
+        } else if ["subtotal", "sub total", "sub-total", "net"].iter().any(|w| name.starts_with(w)) {
+            sub
+        } else if ["total", "grand total", "amount due"].iter().any(|w| name.starts_with(w)) {
+            all
+        } else {
+            // A discount, a deposit: what it does to the rest isn't known.
+            break;
+        };
+        if (right - said).abs() > 0.011 {
+            off.push(format!("\u{201c}{}\u{201d} is {}, not {}", r.iter().find(|c| !c.trim().is_empty())?.trim().trim_matches('*'), show(right), show(said)));
+        }
+    }
+    (!off.is_empty()).then(|| format!("The sums in the table are wrong: {}. Put each of these right in the file, and where the text says them.", off.join("; ")))
+}
+
+/// The same for the tables of a document in Markdown.
+fn wrong_bill_in(text: &str) -> Option<String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for l in text.lines().chain([""]) {
+        match l.trim().strip_prefix('|') {
+            Some(r) => {
+                let cells: Vec<String> = r.strip_suffix('|').unwrap_or(r).split('|').map(|c| c.trim().to_string()).collect();
+                if !cells.iter().all(|c| c.chars().all(|c| "-: ".contains(c)) && !c.is_empty()) {
+                    rows.push(cells);
+                }
+            }
+            None if rows.is_empty() => {}
+            None => match wrong_bill(&rows) {
+                Some(w) => return Some(w),
+                None => rows.clear(),
+            },
+        }
+    }
+    None
+}
+
+#[test]
+fn an_invoice_adds_up() {
+    let t = "# Invoice 41\n\n| Description | Rate/Price | Quantity | Total |\n|---|---|---|---|\n| Cabling | $85/hr | 6 hours | $560.00 |\n| Wall Plates | $12.50/each | 4 units | $50.00 |\n| **Subtotal** | | | **$610.00** |\n| Sales Tax (8%) | | | $48.80 |\n| **Total Due** | | | **$658.80** |\n\nThanks.\n";
+    let w = wrong_bill_in(t).unwrap();
+    for x in ["\u{201c}Cabling\u{201d} is 6 x 85 = 510.00, not 560.00", "\u{201c}Subtotal\u{201d} is 560.00, not 610.00", "\u{201c}Sales Tax (8%)\u{201d} is 44.80, not 48.80", "\u{201c}Total Due\u{201d} is 604.80, not 658.80"] {
+        assert!(w.contains(x), "{x}: {w}");
+    }
+    let right = t.replace("$560.00 |", "$510.00 |").replace("$610.00", "$560.00").replace("$48.80", "$44.80").replace("$658.80", "$604.80");
+    assert!(wrong_bill_in(&right).is_none(), "{:?}", wrong_bill_in(&right));
+    // What isn't plainly one: a discount ends it, and so does a word for a number.
+    for ok in [
+        right.replace("| Sales Tax (8%) | | | $44.80 |", "| Discount | | | $20.00 |").replace("$604.80", "$540.00"),
+        t.replace("6 hours", "about a day"),
+        t.replace("6 hours", "4-6 hours"),
+        t.replace("6 hours", "360 minutes"),
+        t.replace("$12.50/each", "$12.50/dozen"),
+        t.replace("| Quantity |", "| Quantity | Discount |"),
+        "| Item | Price | Total |\n|---|---|---|\n| A | 5 | 9 |\n".to_string(),
+        "| Hotel | Price a night | Hours open | Total rooms |\n|---|---|---|---|\n| A | $90 | 24 | see page |\n".to_string(),
+    ] {
+        assert!(wrong_bill_in(&ok).is_none(), "{:?}\n{ok}", wrong_bill_in(&ok));
+    }
+}
+
 /// Quantity times price, right in most rows and wrong in one.
 fn wrong_product(rows: &[Vec<String>]) -> Option<String> {
     let wide = rows[0].len();
@@ -1389,6 +1509,8 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     } else { None };
     let missing = if ext_of(&name_of(&from)) == "pptx" { slide_not_added(&asked, &before, &text) } else { None };
     let lost = if sheet { gone_too(&asked, &before, &text).or_else(|| not_added(&asked, &text)) } else { dropped_by(&asked, &before, &text) };
+    // An invoice that added up, or was sent back for it.
+    let bill = if matches!(ext_of(&name_of(&from)).as_str(), "docx" | "pdf" | "md" | "odt") { wrong_bill_in(&text).filter(|_| !first || wrong_bill_in(&before).is_none()) } else { None };
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
@@ -1402,6 +1524,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         m.problems.extend(still.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(missing.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
+        m.problems.extend(bill.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
