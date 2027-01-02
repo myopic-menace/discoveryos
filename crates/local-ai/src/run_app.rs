@@ -211,7 +211,8 @@ mod tests {
         let first = super::only_one(&d, "a");
         assert!(first.is_some() && super::only_one(&d, "a").is_none() && super::only_one(&d, "b").is_some());
         drop(first);
-        assert!(super::only_one(&d, "a").is_some());
+        // A program another test is just starting holds a copy of the lock for a moment.
+        assert!((0..100).any(|_| super::only_one(&d, "a").is_some() || { std::thread::sleep(std::time::Duration::from_millis(50)); false }));
         let _ = std::fs::remove_dir_all(&d);
     }
 
