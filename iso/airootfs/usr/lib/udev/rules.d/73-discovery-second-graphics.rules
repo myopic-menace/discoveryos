@@ -1,0 +1,7 @@
+# DiscoveryOS (5.186): a laptop with built-in graphics and a graphics card.
+# COSMIC puts Steam, and what is started with "Run on the graphics card", on
+# the card, but only when switcheroo-control runs, which nothing started.
+# A computer whose screen is already on its graphics card must not have it:
+# COSMIC 1.12 then puts Steam on the other, slower one. So the service first
+# looks at what the computer started on (bin/second-graphics).
+ACTION!="remove", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TAG=="switcheroo-discrete-gpu", TAG+="systemd", ENV{SYSTEMD_WANTS}+="switcheroo-control.service"

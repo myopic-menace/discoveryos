@@ -1,0 +1,32 @@
+#!/bin/sh
+# DiscoveryOS (build 5.186): is the graphics chip this computer started on a
+# built-in one? Then a graphics card beside it is worth handing games to
+# (exit 0). On a graphics card already, or not known: exit 1. The questions
+# are the ones switcheroo-control asks (its 30-discrete-gpu.rules).
+sys="${DISCOVERY_DRM:-/sys/class/drm}"
+checks="${DISCOVERY_DISCRETE:-/usr/lib/switcheroo-control-check-discrete}"
+look() {
+    for card in "$sys"/card*; do
+        case "${card##*/}" in *-*) continue ;; esac
+        first=; { read -r first < "$card/device/boot_vga"; } 2>/dev/null
+        [ "$first" = 1 ] || continue
+        driver=$(basename "$(readlink -f "$card/device/driver")")
+        case "$driver" in
+            i915)
+                # Intel's built-in graphics always sit at this place.
+                case "$(readlink -f "$card/device")" in */0000:00:02.0) exit 0 ;; esac
+                exit 1 ;;
+            amdgpu | nouveau | xe)
+                [ -x "$checks-$driver" ] || exit 1
+                "$checks-$driver" "${DISCOVERY_DEV:-/dev/dri}/${card##*/}" && exit 1
+                exit 0 ;;
+            *) exit 1 ;;
+        esac
+    done
+}
+# The card can be ready a moment before the built-in graphics.
+for _ in 1 2 3 4 5; do
+    look
+    sleep "${DISCOVERY_PAUSE:-1}"
+done
+exit 1

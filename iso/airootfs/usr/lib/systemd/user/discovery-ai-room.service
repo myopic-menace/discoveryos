@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: Local AI gives the graphics card's memory back when a game starts
+ConditionPathExists=/usr/bin/ollama
+
+[Service]
+# Started with a question to a model on this computer; ends by itself when no
+# model is in memory any more.
+ExecStart=/usr/bin/discovery ai room
+Nice=10
