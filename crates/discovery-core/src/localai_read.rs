@@ -970,7 +970,23 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         x.len() > 1 && (said.contains(&format!(" {x} ")) || said.contains(&format!(" {x}s ")))
     };
     const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
-    let months: Vec<String> = MONTHS.iter().enumerate().filter(|(_, m)| if **m == "may" { said.contains(" in may ") || said.contains(" of may ") } else { said.contains(&format!(" {m} ")) }).map(|(i, _)| format!("-{:02}-", i + 1)).collect();
+    // A named month is not a yearless bucket when the question specifies a year.
+    // Only select a single explicit month/year pair. For comparisons, ranges or
+    // otherwise ambiguous dates, leave the separate YYYY-MM totals below intact.
+    let query_words: Vec<&str> = said.split_whitespace().collect();
+    let is_year = |w: &str| w.len() == 4 && w.parse::<u32>().is_ok_and(|y| (1900..=2199).contains(&y));
+    let years: BTreeSet<&str> = query_words.iter().copied().filter(|w| is_year(w)).collect();
+    let month_year = |m: &str| -> bool {
+        query_words.windows(2).any(|w| (w[0] == m && is_year(w[1])) || (is_year(w[0]) && w[1] == m))
+            || query_words.windows(3).any(|w| w[0] == m && w[1] == "of" && is_year(w[2]))
+    };
+    let mut months: Vec<String> = MONTHS.iter().enumerate().filter(|(_, m)| if **m == "may" { said.contains(" in may ") || said.contains(" of may ") || month_year(m) } else { said.contains(&format!(" {m} ")) }).map(|(i, _)| format!("-{:02}-", i + 1)).collect();
+    let has_year_month = !years.is_empty() && !months.is_empty();
+    let exact_period = has_year_month && years.len() == 1 && months.len() == 1 && MONTHS.iter().any(|m| month_year(m));
+    if exact_period {
+        months[0] = format!("{}{}", years.iter().next().unwrap(), months[0]);
+    }
+    let ambiguous_period = !days.is_empty() && has_year_month && !exact_period;
     let mut only: Vec<(usize, Vec<String>)> = words_in.iter().filter_map(|&c| {
         let v: BTreeSet<String> = rows.iter().map(|r| cell(r, c)).filter(|x| named(x)).collect();
         (!v.is_empty() && v.len() <= 4).then(|| (c, v.into_iter().collect()))
@@ -986,13 +1002,13 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     }
     only.retain(|o| !o.1.is_empty());
     // "Except in June": left to the sums by month below.
-    if MONTHS.iter().any(|m| out_now(m) || out_now(&format!("in {m}"))) {
+    if ambiguous_period || MONTHS.iter().any(|m| out_now(m) || out_now(&format!("in {m}"))) {
         (only, not) = (Vec::new(), Vec::new());
     } else if let Some(d) = days.first().filter(|_| !months.is_empty()) {
         only.push((*d, months));
     }
     if !only.is_empty() || !not.is_empty() {
-        let fits = |r: &&Vec<String>| !not.iter().any(|(c, x)| cell(r, *c) == *x) && only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| x.get(4..).is_some_and(|x| x.starts_with(m.as_str()))) } else { v.contains(&x) } });
+        let fits = |r: &&Vec<String>| !not.iter().any(|(c, x)| cell(r, *c) == *x) && only.iter().all(|(c, v)| { let x = cell(r, *c); if days.contains(c) { v.iter().any(|m| if m.starts_with('-') { x.get(4..).is_some_and(|x| x.starts_with(m.as_str())) } else { x.starts_with(m.as_str()) }) } else { v.contains(&x) } });
         let hit: Vec<&Vec<String>> = rows.iter().filter(fits).collect();
         let what: Vec<String> = only.iter().map(|(c, v)| format!("{}{} {}", names[*c], if days.contains(c) { " in month" } else { "" }, v.iter().map(|x| x.trim_matches('-')).collect::<Vec<_>>().join(" or "))).chain(not.iter().map(|(c, x)| if only.is_empty() { format!("all but {x}") } else { format!("{} not {x}", names[*c]) })).collect();
         let what = what.join(" and ");
@@ -1203,6 +1219,31 @@ mod tests {
         assert!(labelled_rows("x.md", "| a | b |\n|---|---|\n| x | y |\nOther text").is_none());
         assert!(labelled_rows("x.txt", csv).is_none());
         assert!(labelled_rows("x.md", "|").is_none());
+    }
+
+    #[test]
+    fn named_month_respects_the_year() {
+        let t = "Date,Region,Amount\n2025-03-01,North,100\n2025-03-04,South,200\n2026-03-01,North,10\n2026-03-04,South,20\n2026-04-01,North,40\n2026-04-04,South,50\n";
+        let s = worked_out("sales.csv", t, "How much in March 2026?").unwrap();
+        assert!(s.contains("(Date in month 2026-03): 2 rows, sum of Amount 30"), "{s}");
+        let s = worked_out("sales.csv", t, "How much in North in March of 2026?").unwrap();
+        assert!(s.contains("(Region North and Date in month 2026-03): 1 rows, sum of Amount 10"), "{s}");
+        let s = worked_out("sales.csv", t, "How much in March?").unwrap();
+        assert!(s.contains("(Date in month 03): 4 rows, sum of Amount 330"), "{s}");
+        let s = worked_out("sales.csv", t, "Compare March 2025 and April 2026.").unwrap();
+        assert!(!s.contains(NAMED), "{s}");
+        assert!(s.contains("2025-03 300 (2 rows)") && s.contains("2026-04 90 (2 rows)"), "{s}");
+        let s = worked_out("sales.csv", t, "How much in March 2024?").unwrap();
+        assert!(s.contains("(Date in month 2024-03): 0 rows, sum of Amount 0"), "{s}");
+        let s = worked_out("sales.csv", t, "Compare March 2025 with March 2026.").unwrap();
+        assert!(!s.contains(NAMED), "{s}");
+        let s = worked_out("sales.csv", t, "March 2026 and April 2026 combined?").unwrap();
+        assert!(!s.contains(NAMED), "{s}");
+        let may = t.replace("-03-", "-05-");
+        let s = worked_out("sales.csv", &may, "May 2026 total?").unwrap();
+        assert!(s.contains("(Date in month 2026-05): 2 rows, sum of Amount 30"), "{s}");
+        let s = worked_out("sales.csv", &may, "2026 May total?").unwrap();
+        assert!(s.contains("(Date in month 2026-05): 2 rows, sum of Amount 30"), "{s}");
     }
 
     #[test]
