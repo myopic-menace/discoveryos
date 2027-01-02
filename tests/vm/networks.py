@@ -45,10 +45,10 @@ class Router:
         self.on()
         r.m.ok("systemd-run --collect -q -u home-web -p NetworkNamespacePath=/run/netns/home python3 /run/router.py")
         # Not held by the rules for this computer's own copy.
-        loose = "$(command -v aa-exec >/dev/null && echo aa-exec -p unconfined --)"
+        loose = "$([ -d /sys/kernel/security/apparmor ] && command -v aa-exec >/dev/null && echo aa-exec -p unconfined --)"
         r.m.ok(f"systemd-run --collect -q -u home-dns -p NetworkNamespacePath=/run/netns/home {loose} dnsmasq --keep-in-foreground --conf-file=/dev/null "
                "--interface=wlan1 --bind-dynamic --dhcp-range=10.77.0.50,10.77.0.90,5m --address=/#/10.77.0.1 --no-resolv --no-hosts --pid-file= --dhcp-leasefile=/run/home.leases --user=root; sleep 2; "
-               "systemctl is-active home-web home-dns home-wifi || { journalctl -b --no-pager -u home-web -u home-dns -u home-wifi | tail -30; false; }")
+               "[ \"$(systemctl is-active home-web home-dns home-wifi | sort -u)\" = active ] || { journalctl -b --no-pager -u home-web -u home-dns -u home-wifi | tail -30; false; }")
 
     def on(self):
         self.r.m.ok("systemctl reset-failed home-wifi 2>/dev/null; systemd-run --collect -q -u home-wifi -p NetworkNamespacePath=/run/netns/home wpa_supplicant -i wlan1 -c /run/router.conf; sleep 4; "
@@ -63,7 +63,7 @@ class Router:
 
 def join(r, key):
     """As the installer does (probe::connect)."""
-    return r.m.run(f"nmcli dev wifi list --rescan yes >/dev/null; LC_ALL=C nmcli --wait 30 device wifi connect {shlex.quote(WIFI)} password {shlex.quote(key)} 2>&1", wait=90)
+    return r.m.run(f"for n in $(seq 12); do nmcli -t -f SSID dev wifi list --rescan yes | grep -qxF {shlex.quote(WIFI)} && break; sleep 3; done; LC_ALL=C nmcli --wait 30 device wifi connect {shlex.quote(WIFI)} password {shlex.quote(key)} 2>&1", wait=120)
 
 
 def reach(r, want, seconds=40):
@@ -79,7 +79,9 @@ def s_networks(r):
     print(said)
     r.expect(got != 0 and ("ecrets were required" in said or "password" in said), f"a wrong password is known as one: {said.strip()[-200:]}")
     got, said = join(r, KEY)
-    r.check(got == 0, f"the right one joins, after the wrong one: {said.strip()[-300:]}")
+    r.expect(got == 0, f"the right one joins, after the wrong one: {said.strip()[-300:]}")
+    if got:
+        say(r, "why not", "journalctl -b --no-pager -o cat -u NetworkManager -u home-dns -u home-wifi | tail -60; journalctl -b -k --no-pager -o cat | grep DENIED | tail -5", person=False)
     say(r, "joined on the stick", "nmcli -t -e no -f TYPE,FILENAME connection show --active; ls -la /etc/NetworkManager/system-connections; nmcli general", person=False)
     r.install(live=False, autologin=True)
     r.boot()
