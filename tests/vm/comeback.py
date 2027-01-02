@@ -276,7 +276,16 @@ def s_asleep_midway(r):
     time.sleep(30)
     r.say(f"now it is {r.m.qmp('query-status')}")
     r.m.qmp("system_wakeup")
-    print(r.m.run("dmesg | tail -40", wait=200)[1])
+    # The first words after waking get lost on the way, and the virtual
+    # graphics card stays dark (a fault of its own).
+    for go in range(6):
+        time.sleep(5)
+        try:
+            r.m.run("true", wait=15)
+            break
+        except Trouble:
+            r.check(go < 5, "it wakes up again")
+    print(r.m.run("dmesg | grep -v virtio_gpu | tail -30")[1])
     r.m.run("for n in $(seq 600); do [ -s /var/tmp/up.code ] && break; sleep 1; done", wait=700)
     r.expect(r.m.run("cat /var/tmp/up.code")[1].strip() == "0", "the update goes on after sleeping " + bad_lines(r.m.run("tail -c 1500 /var/tmp/up.log")[1]))
     if r.state()["staged"]:
