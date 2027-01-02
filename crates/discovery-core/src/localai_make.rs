@@ -1381,7 +1381,12 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
-    let still = if ext_of(&name_of(&from)) == "pptx" { slide_left_in(&asked, slides::read(&before).slides.len(), slides::read(&text).slides.len()) } else { None };
+    let still = if ext_of(&name_of(&from)) == "pptx" {
+        // Taken out by one change and another put in by the next: counted
+        // from the deck as it was before this answer.
+        let deck = ctx.chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev()).next().filter(|f| !first && ext_of(f) == "pptx").and_then(|f| written(Path::new(f))).and_then(|f| fs::read_to_string(f).ok());
+        slide_left_in(&asked, slides::read(deck.as_deref().unwrap_or(&before)).slides.len(), slides::read(&text).slides.len())
+    } else { None };
     let missing = if ext_of(&name_of(&from)) == "pptx" { slide_not_added(&asked, &before, &text) } else { None };
     let lost = if sheet { gone_too(&asked, &before, &text).or_else(|| not_added(&asked, &text)) } else { dropped_by(&asked, &before, &text) };
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
@@ -2823,6 +2828,23 @@ mod tests {
 
     /// A letter with its own look, changed twice: the look and the second
     /// change stay, and theirs isn't touched.
+    #[test]
+    fn one_slide_out_and_one_in_take_two_changes() {
+        let first = Chat { msgs: vec![localai::Msg::ask("Make a three-slide deck")], ..Default::default() };
+        with("out-and-in", &first, |ctx| {
+            let m = save(ctx, "garden.pptx", "# Garden\n58 members\n\n---\n\n# Shed\n- Done\n\n---\n\n# Snails\n- All the lettuce\n").unwrap();
+            let mut chat = first.clone();
+            chat.msgs.push(localai::Msg { files: vec![m.path.display().to_string()], user: false, text: "Made.".into(), ..Default::default() });
+            chat.msgs.push(localai::Msg::ask("Add a last slide that asks for volunteers, and take out the one about the snails."));
+            let ctx = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+            let change = |f: &str, t: &str| edit(&ctx, "garden.pptx", &[(f.to_string(), t.to_string())]).unwrap();
+            let m = change("# Snails", "");
+            assert!(m.problems.iter().any(|p| p.contains("there is no new slide")), "{:?}", m.problems);
+            let m = change("", "# Volunteers\n- For the compost");
+            assert!(m.problems.is_empty(), "{:?}", m.problems);
+        });
+    }
+
     #[test]
     fn slides_swapped_stay_swapped() {
         let first = Chat { msgs: vec![localai::Msg::ask("Make a three-slide deck")], ..Default::default() };

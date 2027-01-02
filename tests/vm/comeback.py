@@ -273,12 +273,11 @@ def s_asleep_midway(r):
     r.m.ok(f"systemd-run --quiet --unit=vmtest-update -p RemainAfterExit=yes sh -c '{PACKAGES} > /var/tmp/up.log 2>&1; echo $? > /var/tmp/up.code'; rm -f /var/tmp/up.code")
     time.sleep(4)
     r.say("it can sleep: " + r.m.ok("cat /sys/power/state /sys/power/mem_sleep").strip().replace("\n", "; "))
-    r.m.tell("rtcwake -m no -s 30 > /dev/null; systemctl suspend")
+    # Straight to the kernel, as little else helps here: the lid of a laptop
+    # also closes in spite of an update's wish to stay awake.
+    r.m.tell("rtcwake -v -m freeze -s 30 > /var/tmp/sleep.log 2>&1")
     time.sleep(40)
-    try:
-        r.m.qmp("system_wakeup")
-    except Trouble:
-        pass  # awake by its own clock
+    r.m.key("shift")  # its clock does not wake it here, a key does
     # The first words after waking can get lost on the way.
     for go in range(6):
         time.sleep(5)
@@ -287,7 +286,9 @@ def s_asleep_midway(r):
             break
         except Trouble:
             r.check(go < 5, "it wakes up again")
-    print(r.m.run("dmesg | grep -iE 'suspend|PM:|resume' | tail -20")[1])
+    print(r.m.run("cat /var/tmp/sleep.log; dmesg | tail -25")[1])
+    r.expect("suspend exit" in r.m.run("dmesg")[1], "it was asleep")
+    r.say("meanwhile: " + r.m.run("cat /var/tmp/up.code 2>/dev/null || tail -c 300 /var/tmp/up.log")[1].strip())
     r.m.run("for n in $(seq 600); do [ -s /var/tmp/up.code ] && break; sleep 1; done", wait=700)
     r.expect(r.m.run("cat /var/tmp/up.code")[1].strip() == "0", "the update goes on after sleeping " + bad_lines(r.m.run("tail -c 1500 /var/tmp/up.log")[1]))
     if r.state()["staged"]:

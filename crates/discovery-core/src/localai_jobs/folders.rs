@@ -114,6 +114,8 @@ pub const JOBS: &[Job] = &[
         s.ask("Move to-bank.txt from Documents/Letters to a folder Documents/Old.");
         let w = [s.all_ok(), there(s, &["Documents/Old/to-bank.txt"])].concat();
         s.ask("Oh no, put it back where it was.");
-        [w, s.all_ok(), there(s, &["Documents/Letters/to-bank.txt"]), gone(s, &["Documents/Old/to-bank.txt"])].concat()
+        // Undone at once, or with a plan of its own.
+        let _ = s.ok();
+        [w, there(s, &["Documents/Letters/to-bank.txt"]), gone(s, &["Documents/Old/to-bank.txt"])].concat()
     }),
 ];

@@ -1294,6 +1294,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         }
         // The plan waits, and then a copy beside it, called done.
         "save_file" if waits_for(ctx, &a("name")) => err(&format!("Nothing was saved: the plan that waits for the person's OK changes {} itself, so it needs no copy. Say in one sentence that the plan is there, and stop.", a("name")), "Made no second copy"),
+        "save_file" if only_asked_about(ctx, &a("name")) => err(&format!("Nothing was saved again: {} is in this chat already, as you made it, with Open and Download beside it. They only asked about it. Answer that in one sentence.", a("name")), "Made no second copy"),
         "save_file" => made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made"),
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
@@ -1934,6 +1935,36 @@ fn spelled(path: &str, asked: &str) -> String {
         }
     }
     path.to_string()
+}
+
+/// "What did you call it?", "Where is it?", "Read it to me" about a file made
+/// in this chat: which one it is. A small model made the file once more
+/// before it said so, or had no idea of any file (5.182).
+fn asked_about(chat: &localai::Chat) -> Option<&str> {
+    let i = chat.msgs.iter().rposition(|m| m.user)?;
+    let low = chat.msgs[i].text.trim().to_lowercase().replace('\u{2019}', "'");
+    let asks = ["what did you call", "what did you name", "what's it called", "what is it called", "what's the name of the file", "what's the file called", "what is the file called", "where is it", "where's it", "where is the file", "where's the file", "where is that file", "where did you save", "where did you put", "where can i find it", "where can i find the file", "which folder", "read it to me", "read it out", "read it back", "read me the file", "read the file", "did you save it"].iter().any(|w| low.starts_with(w));
+    // Of the newest file, and only while it's what was talked of.
+    (asks && chat.msgs[i].attachments.is_empty() && low.split_whitespace().count() <= 9 && ![" make ", " new ", " again", " another", " then "].iter().any(|w| low.contains(w)))
+        .then(|| chat.msgs[..i].iter().rev().take(6).find(|m| !m.files.is_empty() || !m.attachments.is_empty()))?
+        .filter(|m| m.attachments.is_empty())
+        .and_then(|m| m.files.last())
+        .map(String::as_str)
+        .filter(|f| Path::new(f).exists())
+}
+
+/// What the app knows of that file, for beside the question.
+pub fn about_their_file(chat: &localai::Chat) -> Option<String> {
+    let f = Path::new(asked_about(chat)?);
+    let name = f.file_name()?.to_string_lossy();
+    let words = matches!(f.extension()?.to_str()?, "txt" | "md" | "csv").then(|| std::fs::read_to_string(f).ok()).flatten().filter(|t| t.len() < 3_000);
+    let says = words.map(|t| format!(" It says:\n{}", t.trim())).unwrap_or_default();
+    Some(format!("(From the app, not the person: they mean the file you made, {name}. It is saved. It's under your answer above, where Open shows it and Download puts a copy in their Downloads folder. Make no new one.{says})"))
+}
+
+fn only_asked_about(ctx: &Ctx, name: &str) -> bool {
+    let plain = |n: &str| n.to_lowercase().replace([' ', '-'], "_");
+    asked_about(ctx.chat).and_then(|f| Path::new(f).file_name()).is_some_and(|f| plain(&f.to_string_lossy()) == plain(name))
 }
 
 /// Is there a plan waiting that writes this file, and no wish for a copy?
@@ -4290,6 +4321,40 @@ mod tests {
             let mut v = json!({ "matches": found });
             say_it_is_here(&ctx, q, &mut v);
             assert!(v["the_person_said_in_this_chat"].is_null(), "{q}: {v}");
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_question_about_a_file_makes_no_second_one() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-only-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let (stop, prefs, cache) = (std::sync::atomic::AtomicBool::new(false), Prefs { offline: true, ..Default::default() }, localai::ExtractionCache::default());
+        let mut chat = localai::Chat::new("", "m", 1);
+        let save = |chat: &localai::Chat, name: &str| {
+            let ctx = Ctx { home: &home, chat_id: &chat.id, chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            run(&ctx, "save_file", &json!({ "name": name, "content": "One.\nTwo.\n" })).file
+        };
+        chat.msgs.push(localai::Msg::ask("Write down two tips in a file."));
+        let made = save(&chat, "job_tips.txt").unwrap();
+        chat.msgs.push(localai::Msg { files: vec![made], text: "I've saved it.".into(), ..Default::default() });
+        let mut asks = chat.clone();
+        asks.msgs.push(localai::Msg::ask("Read it to me."));
+        let told = about_their_file(&asks).unwrap();
+        assert!(told.contains("job_tips.txt") && told.contains("Two."), "{told}");
+        asks.msgs.push(localai::Msg::ask("What's the weather?"));
+        assert_eq!(about_their_file(&asks), None);
+        for (q, name, saved) in [
+            ("What did you call it?", "job_tips.txt", false),
+            ("Where is it?", "Job tips.txt", false),
+            ("Where is it? Make it again as a new one.", "job_tips.txt", true),
+            ("What did you call it?", "other.txt", true),
+            ("Write it once more, longer.", "job_tips.txt", true),
+        ] {
+            let mut chat = chat.clone();
+            chat.msgs.push(localai::Msg::ask(q));
+            assert_eq!(save(&chat, name).is_some(), saved, "{q} {name}");
         }
         let _ = std::fs::remove_dir_all(home);
     }

@@ -2747,7 +2747,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         s.push_str("\nBe honest about guesses: when an answer gives facts you didn't get from a tool, a file, a recording or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.");
     }
     if chat.spoken {
-        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail. When you laid out a plan, say in one sentence what it does and ask whether to go ahead.");
+        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail. Stop when the question is answered: no offers of more at the end (\"Want me to\u{2026}\"). When you laid out a plan, say in one sentence what it does and ask whether to go ahead.");
     }
     if chat.phone {
         s.push_str("\nThe person is away from the computer and reads your answer on their phone, in a chat app: keep it short, with short paragraphs and no tables.");
@@ -2994,6 +2994,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
         t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
     }
+    if let Some(s) = tools::about_their_file(c).filter(|_| i + 1 == c.msgs.len()) {
+        t.push_str(&format!("\n\n{s}"));
+    }
     // The playbook: how this kind of job is done well.
     if let Some(k) = crate::localai_playbook::with(req) {
         t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
@@ -3211,6 +3214,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         }
         if let Some(s) = crate::localai_days::spelled(&m.text) {
             t.push_str(&format!("\n\n{s}"));
+        }
+        if let Some(s) = crate::localai_quick::answer(&m.text, asked_on) {
+            t.push_str(&format!("\n\n(The app worked this out exactly: {s} Give this.)"));
         }
     }
     // A job for the person's own apps. Without a word about it, models did the
@@ -5322,6 +5328,11 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
+    }
+    // "Put my tasks on my to-do list": "I'll add these. Should I do that now?"
+    let end: String = t.trim_end().rsplit('\n').next().unwrap_or("").to_string();
+    if asks_back && !acted && !planned && !q.trim_end().ends_with('?') && q_has(&["put", "add"]) && ["to-do list", "to do list", "todo list", "to-dos", "today list"].iter().any(|w| q.contains(w)) && !used(&["today_list"]) && ["should i", "shall i", "want me to", "like me to", "go ahead"].iter().any(|w| end.contains(w)) && ["add", "put", "do that", "do it", "do this", "go ahead"].iter().any(|w| end.contains(w)) {
+        return Some(NotDone::Listed);
     }
     // "What's left on my list?", answered with groceries and a garage that
     // nobody ever wrote down.
@@ -8554,6 +8565,8 @@ mod tests {
             ("Tell me when 5 minutes have passed", "You'll get a reminder in 5 minutes.", Some(NotDone::Timer)),
             ("Tell me when the war ended", "It ended in 1945.", None),
             ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
+            ("Put my tasks from the notes on my to-do list.", "I found two.\nI'll add these to your Today list. Should I do that now?", Some(NotDone::Listed)),
+            ("Put the thing on my to-do list", "Which thing do you mean?", None),
             ("When do I see Anna next?", "I don't have access to your calendar, so I can't tell.", Some(NotDone::Tools)),
             ("What makes a good to-do list?", "Items that are added early.", None),
         ] {

@@ -16,9 +16,11 @@ def at_home(r, packages=()):
     r.install(kb_layout="us", kb_variant="colemak", kb_name="English (Colemak)")
     r.boot()
     r.fetch_upgrade()
+    if packages:
+        # A whole upgrade brings Arch's lists; this shorter one (files only) takes along what is here.
+        r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
     if packages:
-        r.m.ok("pacman -Sy", wait=200)
         got, said = r.m.run(f"/var/tmp/up/discovery stage-packages {' '.join(packages)} 2>&1", wait=500)
         r.expect(got == 0, f"packages are added: {said.strip()[-300:]}")
     r.restart()
@@ -319,7 +321,7 @@ def drive(r, name):
 
 def s_drives(r):
     """USB sticks and drives of every kind: opened, filled, taken out properly and not, and put in again; a phone on a cable."""
-    at_home(r)
+    at_home(r, packages=("gvfs-gphoto2", "gvfs-afc"))  # an upgrade brings these (upgrade-packages.txt)
     a_trip(r)
     for name in KINDS:
         drive(r, name)
@@ -327,6 +329,10 @@ def s_drives(r):
     say(r, "notices", "journalctl --user -b --no-pager | grep -iE 'discovery|gvfs|udisks' | tail -20")
     # Everything that is installed for drives.
     say(r, "tools", "pacman -Q udisks2 gvfs gvfs-mtp gvfs-gphoto2 gvfs-afc libmtp ntfs-3g ntfsprogs exfatprogs 2>&1; cat /etc/udisks2/* 2>/dev/null; modinfo ntfs3 ntfs exfat 2>&1 | grep -E '^(filename|alias)'; uname -r", person=False)
+
+    # Cameras and iPhones can't be plugged in here; what looks for them runs.
+    got, said = say(r, "looking for cameras and iPhones", "gio mount -l > /dev/null; sleep 2; busctl --user list | grep -oE 'org.gtk.vfs.(GPhoto2|Afc|MTP)VolumeMonitor' | sort -u; ls /usr/lib/udev/rules.d/*usbmuxd*")
+    r.expect(all(w in said for w in ("GPhoto2", "Afc", "MTP", "usbmuxd")), "cameras, iPhones and other phones are looked for")
 
     # ---- a phone on a cable
     import os
