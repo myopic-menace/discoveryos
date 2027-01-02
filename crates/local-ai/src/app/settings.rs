@@ -523,7 +523,7 @@ impl App {
                 c = c.push(body("Ask \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Adding waits for your OK, and the earlier version is kept."));
             }
             "skills" => {
-                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|k| k.fits.is_empty()).count();
+                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|k| !k.guide()).count();
                 c = c.push(section("", vec![self.item(if n == 0 { "No skills yet".to_string() } else { format!("{n} skill{}", if n == 1 { "" } else { "s" }) }, "Make, change and switch off skills", Some(btn("Open Skills", Some(Msg::SettingsTab(Tab::Skills)))))]));
             }
             "pictures" => {
@@ -784,7 +784,7 @@ impl App {
         let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
         // The playbook's guides are many, and work by themselves: folded up.
-        let (guides, own): (Vec<sk::Skill>, Vec<sk::Skill>) = skills.into_iter().partition(|k| !k.fits.is_empty());
+        let (guides, own): (Vec<sk::Skill>, Vec<sk::Skill>) = skills.into_iter().partition(sk::Skill::guide);
         let line = |k: &sk::Skill| {
             let on = !self.prefs.skills_off.contains(&k.name);
             let name = k.name.clone();

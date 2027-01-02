@@ -252,7 +252,7 @@ pub fn guide_for(home: &Path, prefs: &Prefs, chat: &Chat) -> Option<Skill> {
         return None;
     }
     let on = skills::on(home, prefs);
-    let (guides, own): (Vec<Skill>, Vec<Skill>) = on.into_iter().partition(|k| !k.fits.is_empty());
+    let (own, guides): (Vec<Skill>, Vec<Skill>) = (on.iter().filter(|k| !k.guide()).cloned().collect(), on.into_iter().filter(|k| !k.fits.is_empty()).collect());
     if skills::called_for(&own, &m.text).is_some() {
         return None;
     }
@@ -388,7 +388,7 @@ mod tests {
         if guides().is_empty() {
             return;
         }
-        std::env::set_var("DISCOVERY_SKILLS_DIR", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs/usr/share/discovery/skills"));
+        skills::TRY.set(Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs/usr/share/discovery/skills")));
         let h = std::env::temp_dir().join(format!("playbook-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&h);
         let mut p = Prefs::default();
@@ -409,6 +409,7 @@ mod tests {
         // Changed by them, it is still picked for the same requests.
         skills::save(&h, "plan-a-trip", "When I want a trip planned.", "1. Trains only.").unwrap();
         assert_eq!(guide_for(&h, &p, &c).unwrap().body, "1. Trains only.");
+        assert!(skills::prompt_lines(&skills::on(&h, &p)).contains("plan-a-trip"));
         // A skill of their own that is called for comes first.
         skills::save(&h, "our-vacation", "When we go away.", "1. Ask my sister.").unwrap();
         assert_eq!(name(&p, &chat(&[("Plan our vacation in Portugal, our way", true)])), "");

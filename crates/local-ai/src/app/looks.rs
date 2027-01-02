@@ -621,10 +621,11 @@ fn skills_and_schedules_look_right() {
     a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() });
     // The playbook, folded up and open, with one guide switched off.
     for n in ["meeting-notes", "numbers-into-update", "where-money-went"] {
-        let d = sk::own_dir(&a.home).join(n);
+        let d = a.home.join("built-in").join(n);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("SKILL.md"), format!("---\nname: {n}\ndescription: \"When I ask\"\nmatch: {n}\nnot: x\n---\n\n1. Do it.\n")).unwrap();
     }
+    std::env::set_var("DISCOVERY_SKILLS_DIR", a.home.join("built-in"));
     a = look("shown skills", a, &mut out);
     a.prefs.skills_off.push("meeting-notes".into());
     a.index = Some(Default::default());

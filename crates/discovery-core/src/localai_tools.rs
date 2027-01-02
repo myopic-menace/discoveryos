@@ -805,7 +805,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     {
         // The playbook's guides come with the question, not by this.
-        let ks: Vec<_> = crate::localai_skills::on(ctx.home, p).into_iter().filter(|k| k.fits.is_empty()).collect();
+        let ks: Vec<_> = crate::localai_skills::on(ctx.home, p).into_iter().filter(|k| !k.guide()).collect();
         if !ks.is_empty() {
             let names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));

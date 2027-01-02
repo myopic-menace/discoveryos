@@ -2790,7 +2790,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if req.model.tools && !c.msgs[i].not_theirs && !c.tools_off.iter().any(|t| t == "skills") {
         let prefs = load_prefs(&req.home);
-        let on = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs) } else { Vec::new() };
+        let on: Vec<_> = if prefs.tool_on("skills") { crate::localai_skills::on(&req.home, &prefs).into_iter().filter(|k| !k.guide()).collect() } else { Vec::new() };
         if let Some(k) = crate::localai_skills::called_for(&on, &c.msgs[i].text) {
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }

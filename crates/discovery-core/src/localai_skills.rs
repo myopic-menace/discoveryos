@@ -36,6 +36,14 @@ pub struct Skill {
     pub not: String,
 }
 
+impl Skill {
+    /// A guide as it came. One they wrote themselves, or changed, is theirs:
+    /// it is listed like any other skill, and picked for its requests too.
+    pub fn guide(&self) -> bool {
+        self.builtin && !self.fits.is_empty()
+    }
+}
+
 /// Most skills listed in a chat, and most characters of a "when to use it" line.
 const MOST_LISTED: usize = 40;
 const LINE: usize = 240;
@@ -46,7 +54,17 @@ pub fn own_dir(home: &Path) -> PathBuf {
     localai::data_dir(home).join("skills")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The built-in skills of one test only: others run beside it.
+    pub(crate) static TRY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 fn builtin_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TRY.with_borrow(Clone::clone) {
+        return d;
+    }
     std::env::var_os("DISCOVERY_SKILLS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/usr/share/discovery/skills"))
 }
 
@@ -219,7 +237,7 @@ pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
     // Guides come with the question they are for.
-    let skills: Vec<&Skill> = skills.iter().filter(|k| k.fits.is_empty()).collect();
+    let skills: Vec<&Skill> = skills.iter().filter(|k| !k.guide()).collect();
     if skills.is_empty() {
         return String::new();
     }
