@@ -249,6 +249,20 @@ def s_upgrade(r):
     r.check(r.m.run("systemctl is-enabled discovery-auto-update.timer")[1].strip() == "disabled", "weekly updates stay off")
     r.check(r.m.run("systemctl is-enabled discovery-doctor.timer")[1].strip() == "enabled", "the other services stay on")
     r.healthy("after going back and forward")
+    profiles_ready(r)
+
+
+def profiles_ready(r):
+    """The start after the first one of a version loads AppArmor's profiles already prepared.
+    5.46 to 5.178 meant to, and compiled them twice at every start, unnoticed."""
+    r.restart()
+    log, kept = (r.m.run(c)[1] for c in ("journalctl -b --no-pager -o cat -u apparmor.service -u discovery-apparmor.service", "cd /var/cache/discovery/apparmor-watch && ls | wc -l && head -3 failed; grep -a ' -$' stamp"))
+    modes = r.m.ok("cat /sys/kernel/security/apparmor/profiles").splitlines()
+    print(log, kept, "\n".join(modes), sep="\n")
+    r.expect("Reloading AppArmor" not in log and "apparmor: " not in log, "AppArmor's profiles load already prepared")
+    held = [m for m in modes if m.endswith("(enforce)")]
+    r.expect(held and all(m.startswith(("avahi", "dnsmasq")) for m in held), f"only the network services are held to their rules {held}")
+    r.expect(sum(m.endswith("(complain)") for m in modes) > 100, "the other programs are watched")
 
 
 def s_full_update(r):

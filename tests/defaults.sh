@@ -153,6 +153,7 @@ check "Open WebUI and its folder helper no longer start by themselves; the libra
 check "a force-quit Open WebUI stays stopped" 'grep -qx "RestartPreventExitStatus=SIGKILL" iso/airootfs/usr/lib/systemd/user/discovery-ai-webui.service'
 check "with AppArmor's switch off, its profiles aren't loaded at a start either" 'grep -qx "ConditionPathExists=!/etc/discovery/apparmor-off" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
 check "whenever AppArmor's profiles load, the service that sets them to watch-only comes along" 'grep -qx "Wants=discovery-apparmor.service" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
+check "without prepared copies AppArmor loads its profiles its own way" 'grep -qx "ExecStart=/bin/sh -c .*discovery apparmor --start || exec /lib/apparmor/apparmor.systemd reload.*" iso/airootfs/usr/lib/systemd/system/apparmor.service.d/50-discovery-switch.conf'
 check "Ollama gives way to the desktop and the network" 'grep -qx "Nice=5" iso/airootfs/usr/lib/systemd/system/ollama.service.d/discovery-share.conf'
 # The login keyring opens at sign-in (5.111): Arch's rule files get the lines once.
 P="$T/etc/pam.d"; mkdir -p "$P"
