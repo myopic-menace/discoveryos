@@ -177,9 +177,10 @@
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
   // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
   const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
+  // A form in draw() is the screen itself: a window there stood in front of everything and came up again with each change.
+  const inPlace = f => { const d = h('div', { class: 'card' }, f); d.place = true; d.close = () => { if (d.isConnected) redraw(); }; D.getElementById('screen').append(d); return d; };
   const form = (title, fields, values, onsave, more) => {
     // `form('New', fields, v => …)`: nothing filled in yet, left out.
-    if (drawing) popped = title;
     if (typeof values === 'function') [values, onsave, more] = [{}, values, onsave];
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
@@ -238,11 +239,11 @@
         if (no) { wrong.textContent = no; if (rest && rest.contains(at)) unfold(true); at.focus(); return; }
         out[n] = v;
       }
-      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
+      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close(); if (d.place && !D.getElementById('toast')) toast('Saved');
     };
     const rest = later.length ? h('div', { class: 'later', hidden: true }, later.map(make)) : null, opener = rest ? h('button', { type: 'button', class: 'item tap opener', onclick: () => unfold(rest.hidden) }, h('div', { class: 'words' }, 'More details'), h('div', { class: 'value' }, later.map(f => f.label).join(', ')), icon('down')) : null;
     const unfold = on => { rest.hidden = !on; opener.setAttribute('aria-expanded', String(on)); };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    const d = (drawing ? inPlace : dialog)(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, drawing && !D.getElementById('screen').hasChildNodes() ? null : h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
     sort(); return d;
   };
 
@@ -251,8 +252,7 @@
   const say = e => { console.error(e); throw e; };
   // A page meant to be given something, opened by its button in the menu.
   const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
-  // A form that a screen opens by being drawn comes up again with every change: the tests say so.
-  let drawing = false, popped = '';
+  let drawing = false;
   const draw = () => { drawing = true; try { paint(); } finally { drawing = false; } };
   const paint = () => {
     draws++; drawn = saves;
@@ -302,6 +302,6 @@
     // On a phone they pick where it goes first, and can think better of it.
     Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
-  K.KEPT = { get saves() { return saves; }, get drawn() { return drawn; }, get popped() { return popped; } };
+  K.KEPT = { get saves() { return saves; }, get drawn() { return drawn; } };
   Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, menu, fold, info, steps, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
 })();

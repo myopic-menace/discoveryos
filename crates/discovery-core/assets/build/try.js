@@ -79,7 +79,7 @@
   const behindLine = async (what, no) => {
     // Behind a window that the test opened and never closed.
     const win = top();
-    if (typeof what === 'string' && win.matches('dialog') && !window.KEPT?.popped) {
+    if (typeof what === 'string' && win.matches('dialog')) {
       const shutter = [...win.querySelectorAll('button')].find(b => /^(cancel|close|ok)$/i.test(words(b)));
       if (!shutter) return no;
       shutter.click(); await wait(80); if (top() !== D.body) return no;
@@ -122,7 +122,6 @@
       const noted = Object.fromEntries(Object.entries(T).map(([k, f]) => [k, ['tap', 'fill'].includes(k) ? (...a) => { did.push((k === 'tap' ? 'pressed ' : 'filled in ') + quote(a[0] instanceof Element ? words(a[0]).slice(0, 30) : a[0])); return f(...a); } : f]));
       meant = []; shut = was = null; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
       try { await Promise.race([run(noted), wait(8000).then(() => { throw new Error('it took longer than 8 seconds'); })]); await wait(80); if (late) throw late; return '[]'; } catch (e) {
-        if (window.KEPT?.popped) meant.push('The window ' + quote(window.KEPT.popped) + ' comes up by itself whenever its screen is drawn, and stands in front of everything. The app is wrong: form() is called in the onclick of a button, never in draw(). A screen that is only a form isn\'t needed.');
         const at = String((e && e.stack) || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
         return JSON.stringify([name, [String((e && e.message) || e) + (did.length > 1 ? ' (Before that it had ' + did.slice(-6).join(', then ') + '.)' : ''), ...meant.slice(-2)].join(' Mind: '), at.join(' ')]); }
     },
