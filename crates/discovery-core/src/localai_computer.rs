@@ -3634,7 +3634,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The keys alone don't say what they moved, and it moved it back.
         let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
         // Files that changed in the last moments, with this key.
-        let w = if step.action == "key" && saves(&step) {
+        let save_button = step.action == "click" && matches!(plain_target(&step).as_str(), "save" | "save button");
+        let w = if step.action == "key" && saves(&step) || save_button {
             desk.settle();
             let files = desk.files_since(pressed, &[]);
             if files.is_empty() { w } else { format!("{w}{SAVED}{})", files[..files.len().min(2)].join(", ")) }
@@ -5766,6 +5767,11 @@ mod tests {
         // The words once more after that don't ask again what comes next.
         let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![t("576", "text input area"), t("sum.txt", "text input area in Save file dialog"), t("576", "text input area")], vec![]), &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(end, End::Done(_)) && d.0.len() == 2 && !s.done[0].contains(SAVED) && s.done[1].contains(SAVED), "{end:?} {:?} {:?}", d.0, s.done);
+        // The same by the button.
+        let save = r#"{"action":"click","app":"Text Editor","target":"Save button","x":700,"y":680,"left":"save it","undoable":true}"#;
+        let (mut d, mut s) = (Names(vec!["sum.txt".into()]), Session { task: "save it as sum.txt".into(), opened: vec!["Text Editor".into()], ..Default::default() });
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![save], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.done[0].contains(SAVED), "{:?}", s.done);
         assert!(a_file_name("sum.txt\n") && !a_file_name("11.61") && !a_file_name("sum") && !a_file_name("a.b\nc.txt"));
     }
 
