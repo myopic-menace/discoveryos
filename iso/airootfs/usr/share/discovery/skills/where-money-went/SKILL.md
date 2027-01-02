@@ -6,8 +6,8 @@ not: federal budget|government|movie|camera|laptop|phone|trip|budget airline|gov
 ---
 
 1. Count each entry once. Leave out transfers between my own accounts and credit card payments, so nothing is counted twice. Refunds count against what was spent.
-2. First line: what came in, what went out, what is left, and for which dates.
-3. Then the groups (home, groceries, eating out, transport, subscriptions, other), biggest first, each with its sum and its share. The groups add up to the total: check that.
+2. First line: what came in, what was really spent (the app worked that out, without savings and less refunds), what was put aside, and for which dates.
+3. Then where it went, biggest first, one line for each name with its sum, as the app worked it out. Make groups (groceries, eating out) only when I ask for them, and add each one up with the calculator.
 4. Name what comes back every month, and anything that looks odd: charged twice, a price that went up, something I may have forgotten.
 5. For a budget: start from what was really spent, cover fixed costs first, and keep the total at or below what comes in.
 6. Say which entries you couldn't place, instead of guessing.

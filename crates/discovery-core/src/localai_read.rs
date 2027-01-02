@@ -855,13 +855,17 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
                 by.entry(cell(r, g)).or_default().push((v, days.first().map_or(String::new(), |d| cell(r, *d))));
             }
         }
-        let again: Vec<String> = by.iter().filter(|(k, v)| !k.is_empty() && v.len() > 1).take(16).map(|(k, v)| {
-            let same = v.iter().all(|x| x.0 == v[0].0);
-            let when: Vec<&str> = v.iter().map(|x| x.1.as_str()).filter(|x| !x.is_empty()).collect();
-            format!("{k} {} ({} times{}{})", show(v.iter().map(|x| x.0).sum()), v.len(), if same { format!(", each {}", show(v[0].0)) } else { String::new() }, if same && when.len() == v.len() && v.len() < 5 { format!(", on {}", when.join(" and ")) } else { String::new() })
-        }).collect();
-        if !again.is_empty() {
-            parts.push(format!("the same {} more than once, sums of {}: {}", names[g], names[c], again.join(", ")));
+        let sum_of = |v: &[(f64, String)]| v.iter().map(|x| x.0).sum::<f64>();
+        let mut list: Vec<(&String, &Vec<(f64, String)>)> = by.iter().filter(|x| !x.0.is_empty()).collect();
+        list.sort_by(|a, b| sum_of(a.1).total_cmp(&sum_of(b.1)));
+        if list.len() <= 24 && list.iter().any(|x| x.1.len() > 1) {
+            let told: Vec<String> = list.iter().map(|(k, v)| {
+                let when: Vec<&str> = v.iter().map(|x| x.1.as_str()).filter(|x| !x.is_empty()).collect();
+                let same = v.len() > 1 && v.iter().all(|x| x.0 == v[0].0);
+                let more = if same && when.len() == v.len() && v.len() < 5 { format!(", each {}, on {}", show(v[0].0), when.join(" and ")) } else if same { format!(", each {}", show(v[0].0)) } else { String::new() };
+                format!("{k} {}{}", show(sum_of(v)), if v.len() > 1 { format!(" ({} times{more})", v.len()) } else { String::new() })
+            }).collect();
+            parts.push(format!("sum of {} by {}: {}", names[c], names[g], told.join(", ")));
         }
         let has = |k: &str, w: &[&str]| k.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
         let sum = |f: &dyn Fn(&str, f64) -> bool| -> f64 { by.iter().flat_map(|(k, v)| v.iter().map(move |x| (k, x.0))).filter(|(k, x)| f(k, *x)).map(|x| x.1).sum() };
@@ -894,10 +898,10 @@ mod tests {
     fn a_banks_list_says_what_came_again_and_what_was_spent() {
         let t = "date,description,amount\n2026-12-01,Salary,2900.00\n2026-12-02,Rent,-1150.00\n2026-12-03,Grocer,-84.20\n2026-12-05,Streamly,-15.99\n2026-12-08,Transfer to savings,-300.00\n2026-12-12,Grocer,-92.10\n2026-12-14,Streamly,-15.99\n2026-12-18,Grocer refund,12.00\n2026-12-20,Bus pass,-60.00\n";
         let s = sums(t, "Where did my money go?").unwrap();
-        assert!(s.contains("Grocer -176.3 (2 times), Streamly -31.98 (2 times, each -15.99, on 2026-12-05 and 2026-12-14)"), "{s}");
+        assert!(s.contains("sum of amount by description: Rent -1150, Transfer to savings -300, Grocer -176.3 (2 times), Bus pass -60, Streamly -31.98 (2 times, each -15.99, on 2026-12-05 and 2026-12-14), Grocer refund 12, Salary 2900"), "{s}");
         assert!(s.contains("really spent, without the 300 put aside or moved and the 12 refunded: 1406.28"), "{s}");
         // A list of bills has neither.
-        assert!(!sums(&t.replace('-', ""), "Where?").is_some_and(|s| s.contains("really spent") || s.contains("more than once")));
+        assert!(!sums(&t.replace('-', ""), "Where?").is_some_and(|s| s.contains("really spent") || s.contains("by description")));
     }
 
     #[test]

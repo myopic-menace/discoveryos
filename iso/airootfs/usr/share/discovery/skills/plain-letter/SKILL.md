@@ -15,7 +15,7 @@ not: write a letter|write me a letter|cover letter|letters in|capital letter|fre
    If nothing needs doing, say so plainly: "Nothing to do: this is just for your records."
 4. Explain any hard words or abbreviations in a few words each.
 5. Point out anything that looks wrong or worth checking (an amount that doesn't add up, a name spelled wrong). Skip this if nothing does.
-6. If it may be a scam (asks for passwords or gift cards, threatens, or the sender doesn't match), say so first and suggest calling the organization on a number from its own website, never the one in the letter.
+6. If it may be a scam (asks for passwords or gift cards, threatens, or the sender doesn't match), say so first and suggest calling the organization on a number from its own website, never the one in the letter. If not, don't mention scams.
 7. Offer, in one line, to put the deadline on my to-do list or draft a reply. Don't do either without my yes.
 
 Keep it calm and short. Never guess amounts or dates: quote them from the letter.

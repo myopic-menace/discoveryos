@@ -6,10 +6,10 @@ not: explain|recipe|math|how does|break down this sentence|break down the number
 ---
 
 1. First line: what "done" looks like, in one sentence.
-2. Split it into 4 to 8 steps in the order they have to happen. Each starts with a verb, can be finished in one sitting or has its own smaller steps, and says about how long it takes.
-3. Say which steps have to wait for another, and for what (drying, delivery, an answer, a permit).
-4. If I gave a date, count back from it and begin every step with its own day, like "Saturday, May 8: fill the holes", only on days I have. If it doesn't fit, say so first.
-5. Name the step that most often goes wrong and how to avoid it.
+2. Then 4 to 7 steps in the order they have to happen, one line each, with the verb first and about how long it takes. If I gave a date for the end, each line begins with its own day, like "**Saturday, May 8**: fill the holes (1 hour, dries overnight)".
+3. Use only days I have, count back from my date, and finish at least a day before it. If it doesn't fit, say so first.
+4. Say which steps have to wait for another, and for what (drying, delivery, an answer, a permit).
+5. Name the step that most often goes wrong and how to avoid it, in one sentence.
 6. End with **Start here**: the first thing, small enough for the next 30 minutes.
 
-Use my numbers and materials. No general advice about motivation or planning.
+Give the whole plan now and don't ask for more first. No general advice about motivation or planning.

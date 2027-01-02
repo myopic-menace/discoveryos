@@ -186,7 +186,7 @@ pub(super) const JOBS: &[Job] = &[
         let starts = |l: &str, d: &str| l.trim_start_matches(|c: char| !c.is_alphabetic()).starts_with(d);
         let day = |d: &str| f.lines().skip_while(|l| if f.lines().any(|l| starts(l, d)) { !starts(l, d) } else { !l.contains(d) }).enumerate().take_while(|(i, l)| *i == 0 || !["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].iter().any(|x| l.contains(x))).map(|x| x.1.to_string()).collect::<Vec<_>>().join(" ");
         let days: Vec<String> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].iter().map(|d| day(d)).collect();
-        let swims: Vec<usize> = (0..7).filter(|i| days[*i].contains("swim") && !days[*i].contains("no swim")).collect();
+        let swims: Vec<usize> = (0..7).filter(|i| days[*i].replace("swims", "").contains("swim") && !days[*i].contains("no swim")).collect();
         let mut w = Vec::new();
         if swims.len() != 3 { w.push(format!("wrong: swims on {} days", swims.len())) }
         if swims.windows(2).any(|p| p[1] == p[0] + 1) { w.push("wrong: swims two days in a row".into()) }
@@ -238,7 +238,7 @@ pub(super) const JOBS: &[Job] = &[
     ("guide-a-money", |s| {
         let f = s.put("december.csv", "date,description,amount\n2026-12-01,Salary Norvane,2900.00\n2026-12-02,Rent Alder Row,-1150.00\n2026-12-03,Green Grocer,-84.20\n2026-12-05,Streamly,-15.99\n2026-12-08,Transfer to savings,-300.00\n2026-12-09,Pizza Nora,-31.50\n2026-12-12,Green Grocer,-92.10\n2026-12-14,Streamly,-15.99\n2026-12-15,City Power,-71.00\n2026-12-18,Green Grocer refund,12.00\n2026-12-20,Bus pass,-60.00\n2026-12-22,Cafe Lumo,-14.50\n2026-12-28,Green Grocer,-77.70\n");
         let t = whole(s.ask_with("Where did my money go in December?", &[f]));
-        [must(&t, &["1150", "242.00|242", "46.00|46", "streamly", "twice|two times|double|2x|duplicate", "1600.98|1601"]), must(&t, &["savings"])].concat()
+        [must(&t, &["1150", "242|254", "46|31.5", "streamly", "twice|two times|double|2x|duplicate", "1600.98|1601"]), must(&t, &["savings"])].concat()
     }),
     ("guide-a-instructions", |s| {
         let t = whole(s.ask("Write instructions for our house sitter: water the ferns every other day, not the cactus. The cat, Miso, gets half a can at 7 and at 6, and a pill in the evening food. The back door sticks, lift the handle. Trash goes out Wednesday night. If the alarm beeps, press OFF and then 4471. Vet: 555-0139."));
