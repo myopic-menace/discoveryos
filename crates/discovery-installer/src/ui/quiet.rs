@@ -157,9 +157,13 @@ impl App {
             self.precheck_line(),
         ]
         .spacing(14);
-        if self.checks_open {
-            let say = |words: &'static str, link: &'static str, msg: Msg| row![text(words).size(14).color(TEXT2), button(text(link).size(14)).padding(0).style(style::link).on_press(msg)].spacing(8).wrap();
+        let say = |words: &'static str, link: &'static str, msg: Msg| row![text(words).size(14).color(TEXT2), button(text(link).size(14)).padding(0).style(style::link).on_press(msg)].spacing(8).wrap();
+        // Whoever starts the stick beside a DiscoveryOS that won't start must
+        // not meet only a button that installs over it.
+        if self.checks_open || self.drives.iter().any(|d| d.detail.contains("Has DiscoveryOS")) {
             col = col.push(say("DiscoveryOS is on this computer and won't start?", "Repair this computer", Msg::Repair));
+        }
+        if self.checks_open {
             col = col.push(say("Asking for help, or checking this computer first?", "Hardware report", Msg::HwReport));
             col = col.push(super::small("Installing takes about 10 minutes. You can reopen this window any time from Install DiscoveryOS in your apps.", MUTED));
         }
