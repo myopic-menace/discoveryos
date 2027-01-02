@@ -2368,6 +2368,12 @@ fn same_step(ok: &Step, now: &Step) -> bool {
 /// Said after ctrl+s, when a file of theirs changed with it.
 const SAVED: &str = " (that worked, it is saved now: ";
 
+/// "sum.txt", alone.
+fn a_file_name(t: &str) -> bool {
+    let t = t.trim();
+    t.chars().count() < 120 && !t.contains('\n') && t.rsplit_once('.').is_some_and(|(a, e)| !a.is_empty() && (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()) && e.contains(|c: char| c.is_ascii_alphabetic()))
+}
+
 fn saves(s: &Step) -> bool {
     matches!(key_codes(&s.keys).as_deref(), Some([29, 31]))
 }
@@ -3271,22 +3277,23 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // only if it isn't they are typed.
         let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
         if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && written.iter().any(same_words)) {
-            // "576" and ctrl+s in one step, with the 576 there already: the
-            // keys are what is left of it.
-            if let Some((n, _)) = second.as_mut() {
-                *n = s.steps.saturating_sub(1);
-                before = None;
-                s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
-                continue;
-            }
-            again += 1;
-            if again == 1 {
-                before = None;
-                s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
-                continue;
-            }
-            if again == 2 {
-                step = Step { action: "done".into(), text: format!("Done. The last step was: {}.", words(&step)), ..Default::default() };
+            let left_keys = second.as_mut().map(|(n, _)| *n = s.steps.saturating_sub(1)).is_some();
+            if s.done.last().is_some_and(|d| d.contains(SAVED)) {
+                // Saved since, and it starts over: is anything left at all?
+                second = None;
+                step = Step { action: "done".into(), text: "Done. It is saved.".into(), ..Default::default() };
+            } else {
+                // "576" and ctrl+s in one step, with the 576 there already:
+                // the keys are what is left of it.
+                again += usize::from(!left_keys);
+                if left_keys || again == 1 {
+                    before = None;
+                    s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
+                    continue;
+                }
+                if again == 2 {
+                    step = Step { action: "done".into(), text: format!("Done. The last step was: {}.", words(&step)), ..Default::default() };
+                }
             }
         }
         // Saved already, and it wants to save again: is anything left at all?
@@ -3631,6 +3638,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             desk.settle();
             let files = desk.files_since(pressed, &[]);
             if files.is_empty() { w } else { format!("{w}{SAVED}{})", files[..files.len().min(2)].join(", ")) }
+        } else if step.action == "type" && step.text.ends_with('\n') && a_file_name(&step.text) {
+            // Its name, typed where a file is saved.
+            desk.settle();
+            let name = step.text.trim().rsplit('/').next().unwrap_or_default().to_string();
+            match desk.files_since(pressed, &[]).into_iter().find(|f| f.contains(&format!("/{name}\u{201d}"))) {
+                Some(f) => format!("{w}{SAVED}{f})"),
+                None => w,
+            }
         } else {
             w
         };
@@ -5728,6 +5743,30 @@ mod tests {
             let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![save, save, save], vec![]), &AtomicBool::new(false), &mut |_| {});
             assert!(matches!(end, End::Done(_)) && d.0.len() == times && s.done[0].contains(SAVED) == works, "{:?} {:?}", d.0, s.done);
         }
+    }
+
+    #[test]
+    fn a_file_named_while_saving_is_saved() {
+        struct Names(Vec<String>);
+        impl Desk for Names {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0.push(words(s));
+                Ok(())
+            }
+            fn files_since(&self, _: i64, _: &[String]) -> Vec<String> {
+                if self.0.iter().any(|d| d.contains("sum.txt")) { vec!["\u{201c}Documents/sum.txt\u{201d} (4 bytes)".into()] } else { vec![] }
+            }
+        }
+        let t = |text: &str, target: &str| -> &'static str { Box::leak(format!(r#"{{"action":"type","app":"Text Editor","target":"{target}","text":"{text}","keys":"enter","left":"save it","undoable":true}}"#).into_boxed_str()) };
+        let mut d = Names(vec![]);
+        let mut s = Session { task: "write 576 and save it as sum.txt".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+        // The words once more after that don't ask again what comes next.
+        let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![t("576", "text input area"), t("sum.txt", "text input area in Save file dialog"), t("576", "text input area")], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(end, End::Done(_)) && d.0.len() == 2 && !s.done[0].contains(SAVED) && s.done[1].contains(SAVED), "{end:?} {:?} {:?}", d.0, s.done);
+        assert!(a_file_name("sum.txt\n") && !a_file_name("11.61") && !a_file_name("sum") && !a_file_name("a.b\nc.txt"));
     }
 
     #[test]
