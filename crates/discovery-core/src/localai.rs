@@ -2940,6 +2940,14 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
     }
+    if !c.temporary && !c.exact && (!req.model.online || c.share_about) {
+        if let Some(s) = mind_this(&memory(&req.home), &c.msgs[i].text) {
+            t.push_str(&format!("\n\n{s}"));
+        }
+    }
+    if !c.exact && !c.msgs[i].not_theirs {
+        t.push_str(&said_before(&c.msgs[..from.min(i)], &c.msgs[i].text, (room / 3).clamp(1_200, 4_000)));
+    }
     let mut left = (room / 3).clamp(1_500, 8_000);
     let mut seen: Vec<&str> = Vec::new();
     // The same switches as the tools for it, and never for an online model.
@@ -2982,6 +2990,54 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         }
     }
     t
+}
+
+/// What they can't eat or take, with a question about food or medicine. In
+/// the instructions alone it was passed over: somebody allergic to peanuts
+/// got a recipe for peanut sauce, without a word (5.179).
+fn mind_this(notes: &[Note], ask: &str) -> Option<String> {
+    let has = |t: &str, all: &[&str]| { let t = format!(" {} ", t.to_lowercase()); all.iter().any(|w| t.contains(w)) };
+    if !has(ask, &["recipe", "cook", " bake", "baking", " eat", "food", "meal", "dinner", "lunch", "breakfast", "supper", "snack", "dessert", "sauce", "soup", "salad", "cake", "cookie", "bread", "restaurant", "menu", "grocer", "ingredient", "drink", "cocktail", "smoothie", "diet", "dish", "picnic", "barbecue", "medicine", "medication", "painkiller", "pill", "tablet", "ibuprofen", "aspirin", "antibiotic", "supplement", "vitamin", "dose", "headache", "sunscreen", "lotion"]) {
+        return None;
+    }
+    let mind: Vec<&str> = notes.iter().filter(|n| has(&n.text, &["allerg", "intoleran", "celiac", "coeliac", "gluten", "lactose", "vegetarian", "vegan", "kosher", "halal", "diabet", "pregnan", "can't eat", "cannot eat", "can't have", "doesn't eat", "don't eat", "blood thinner", "blood pressure", " takes ", "medication", "kidney", "epilep"])).map(|n| n.text.trim().trim_end_matches('.')).take(6).collect();
+    (!mind.is_empty()).then(|| format!("(From the app: you remember this about them: {}. Where it matters to the answer, keep to it, and say in a few words how. If what they ask for goes against it, say that first and offer something that doesn't.)", mind.join("; ")))
+}
+
+/// The very words from the part of a chat that is only kept as notes, when
+/// the question is about them: notes don't hold "the third present".
+fn said_before(before: &[Msg], ask: &str, most: usize) -> String {
+    let want = crate::localai_read::telling(ask);
+    if before.is_empty() || want.is_empty() {
+        return String::new();
+    }
+    let pairs: Vec<String> = before.iter().enumerate().filter(|(_, m)| m.user && !m.not_theirs).map(|(i, m)| {
+        let clip = |t: &str, n: usize| crate::library::clip(t, n).0;
+        let answer = before.get(i + 1).filter(|a| !a.user).map(|a| format!("\nYou: {}", clip(&a.text, 1_500))).unwrap_or_default();
+        format!("They: {}{answer}", clip(&m.text, 900))
+    }).collect();
+    let has: Vec<std::collections::BTreeSet<String>> = pairs.iter().map(|p| crate::localai_read::telling(p).intersection(&want).cloned().collect()).collect();
+    // A word that a good part of the chat has in it tells little.
+    let weight = |w: &String| (1.0 + pairs.len() as f64 / has.iter().filter(|h| h.contains(w)).count().max(1) as f64).ln();
+    let all: f64 = want.iter().map(weight).sum();
+    let mut by: Vec<(f64, usize)> = has.iter().enumerate().map(|(i, h)| (h.iter().map(weight).sum::<f64>() / all, i)).filter(|s| s.0 >= 0.3).collect();
+    // The later of two that fit alike: what was said last counts.
+    by.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let best = by.first().map_or(0.0, |b| b.0);
+    let (mut take, mut used) = (Vec::new(), 0);
+    for (s, i) in by.into_iter().take(4) {
+        if s < best * 0.6 || used + pairs[i].len() > most {
+            break;
+        }
+        used += pairs[i].len();
+        take.push(i);
+    }
+    take.sort();
+    if take.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<&str> = take.into_iter().map(|i| pairs[i].as_str()).collect();
+    format!("\n\n(From the app: this was said earlier in this chat, word for word, oldest first. Use it only if the question is about it.\n{})", parts.join("\n\u{2026}\n"))
 }
 
 /// The long documents of the newest question that are still to be read by
@@ -3655,7 +3711,7 @@ fn sum_up_from(req: &Request, (mut summary, mut from): (String, usize), full: us
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. First what the person said about themselves, their people, plans and decisions, with every name, date, number and code exactly as it was said, and what is still to be done. Then what was asked for and answered, in a few words for each subject, with lists or choices that were offered. Leave out small talk and general advice, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-        let Ok(s) = quick_answer(req, &ask, None, SUMMARY_MOST, stop) else { break };
+        let Ok(s) = quick_answer(req, &ask, None, (room_for(&req.model) / 3).clamp(SUMMARY_MOST / 3, SUMMARY_MOST), stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
             break;
@@ -6182,6 +6238,30 @@ mod tests {
         let p = Prefs { default_model: "small".into(), ..Default::default() };
         assert_eq!(default_model(&all, &p, 16 << 30).unwrap().id, "small");
         assert!(default_model(&[], &Prefs::default(), 0).is_none());
+    }
+
+    #[test]
+    fn what_was_said_early_in_a_long_chat_is_found_again() {
+        let say = |q: &str, a: &str| [Msg::ask(q), Msg { text: a.into(), ..Default::default() }];
+        let mut all: Vec<Msg> = say("Five ideas for a present for my father, numbered.", "1. A pan\n2. A star map\n3. Slippers").to_vec();
+        for i in 0..20 {
+            all.extend(say(&format!("Tell me about baking bread, part {i}"), "Use fresh yeast and take your time."));
+        }
+        let t = said_before(&all, "What was the third present you suggested for my father?", 3_000);
+        assert!(t.contains("3. Slippers") && !t.contains("yeast"), "{t}");
+        assert_eq!(said_before(&all, "How do I fix a tap?", 3_000), "");
+        assert_eq!(said_before(&all[..0], "What was the third present?", 3_000), "");
+        assert_eq!(said_before(&all, "Thanks!", 3_000), "");
+    }
+
+    #[test]
+    fn an_allergy_comes_with_a_recipe() {
+        let n = |t: &str| Note { text: t.into(), when: 0 };
+        let notes = [n("Sam is allergic to peanuts."), n("Sam plays the viola")];
+        let t = mind_this(&notes, "Give me a quick recipe for satay sauce.").unwrap();
+        assert!(t.contains("allergic to peanuts;") || t.contains("allergic to peanuts.") && !t.contains("viola"), "{t}");
+        assert_eq!(mind_this(&notes, "Why are there tides?"), None);
+        assert_eq!(mind_this(&notes[1..], "A recipe for soup"), None);
     }
 
     #[test]

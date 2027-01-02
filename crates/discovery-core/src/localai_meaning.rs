@@ -33,6 +33,8 @@ struct Doc {
 
 static DOCS: Mutex<Vec<Doc>> = Mutex::new(Vec::new());
 static ASKS: Mutex<Vec<(u64, Numbers)>> = Mutex::new(Vec::new());
+/// Which documents are being read, and by whom.
+static READING: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// Not asked again for a while when the model isn't there.
 static MISSING: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -74,23 +76,42 @@ fn kept(t: &str) -> Arc<Mutex<Vec<Numbers>>> {
 }
 
 /// Read on in a document for at most `time`. What is done is kept, so a
-/// stopped one goes on from there.
+/// stopped one goes on from there. While it is being read already (as its
+/// question was typed) this only waits, and never longer than `time`.
 fn read_on(t: &str, passages: &[(usize, usize)], time: Duration, stop: &AtomicBool) -> Arc<Mutex<Vec<Numbers>>> {
     let numbers = kept(t);
     let began = Instant::now();
-    // One at a time: a second question waits for the same passages.
-    let mut have = held(&numbers);
-    while have.len() < passages.len() && began.elapsed() < time && !stop.load(Ordering::Relaxed) {
-        let next: Vec<String> = passages[have.len()..].iter().take(AT_ONCE).map(|p| crate::localai_index::doc_words(&t[p.0..p.1])).collect();
+    let me = key_of((t, std::thread::current().id()));
+    let key = key_of(t);
+    loop {
+        let have = held(&numbers).len();
+        if have >= passages.len() || began.elapsed() >= time || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mine = {
+            let mut at = held(&READING);
+            match at.iter().find(|r| r.0 == key) {
+                Some(r) => r.1 == me,
+                None => {
+                    at.push((key, me));
+                    true
+                }
+            }
+        };
+        if !mine {
+            std::thread::sleep(Duration::from_millis(40));
+            continue;
+        }
+        let next: Vec<String> = passages[have..].iter().take(AT_ONCE).map(|p| crate::localai_index::doc_words(&t[p.0..p.1])).collect();
         match embed(&next, stop) {
-            Ok(n) => have.extend(n),
+            Ok(n) => held(&numbers).extend(n),
             Err(why) => {
                 failed(&why);
                 break;
             }
         }
     }
-    drop(have);
+    held(&READING).retain(|r| *r != (key, me));
     numbers
 }
 
@@ -107,9 +128,8 @@ pub fn has_read(t: &str, passages: usize) -> bool {
         return true;
     }
     let numbers = kept(t);
-    // Being read right now: not finished then.
-    let done = numbers.try_lock().is_ok_and(|n| n.len() >= passages);
-    done
+    let n = held(&numbers).len();
+    n >= passages
 }
 
 /// How close each passage is to the question, by where the passage begins.
