@@ -2282,6 +2282,7 @@ def main():
             shutil.copyfileobj(src, dst)
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
     shutil.copy(a.upgrade, f"{web}/upgrade.tar.gz")
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../damage-btrfs.py"), web)
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
     if a.latest:

@@ -49,8 +49,12 @@ pub struct Opened {
     pub builds: Vec<Build>,
     /// Where people's files are mounted (read-only), for copying them off.
     pub home: String,
-    /// Where the whole system is mounted, for a terminal.
+    /// Where the whole system is mounted, for a terminal. Empty: the drive is
+    /// too damaged for more than reading, so only the files can be had.
     pub target: String,
+    /// What was put right while opening it.
+    #[serde(default)]
+    pub note: String,
 }
 
 /// Pick DiscoveryOS partitions out of `lsblk -J -b -o PATH,SIZE,FSTYPE,LABEL,PARTLABEL,MODEL,TYPE,PKNAME`.
@@ -186,7 +190,11 @@ fn open(dev: &str) -> Result<Opened> {
         dev.to_string()
     };
     let result = (|| -> Result<Opened> {
-        util::run_ok(&["mount", "-o", "noatime", &fs_dev, util::path_str(&l.top)]).ctx("the drive could not be read")?;
+        let Some(note) = open_drive(&fs_dev, &l.top)? else {
+            // Only to be read: the files, and nothing else.
+            util::run_ok(&["mount", "--bind", util::path_str(&l.top.join("@home")), util::path_str(&b.join("home"))]).ctx("your files could not be read")?;
+            return Ok(Opened { home: b.join("home").display().to_string(), ..Opened::default() });
+        };
         if !l.sys_dir().is_dir() {
             bail!("This drive does not hold a DiscoveryOS installation.");
         }
@@ -210,12 +218,42 @@ fn open(dev: &str) -> Result<Opened> {
             }
             let _ = mount_esp(&l, &target, &esp);
         }
-        Ok(Opened { builds: builds(&l), home: b.join("home").display().to_string(), target: target.display().to_string() })
+        Ok(Opened { builds: builds(&l), home: b.join("home").display().to_string(), target: target.display().to_string(), note: note.into() })
     })();
     if result.is_err() {
         close();
     }
     result
+}
+
+/// Open the whole drive at `top`. One that does not open is put right where
+/// that is certain to lose nothing but the last seconds before a power cut,
+/// and what was done is told. None: it can only be read.
+fn open_drive(dev: &str, top: &Path) -> Result<Option<&'static str>> {
+    let at = util::path_str(top).to_string();
+    let open = |how: &str| util::run_ok(&["mount", "-t", "btrfs", "-o", how, dev, &at]);
+    let Err(why) = open("noatime") else { return Ok(Some("")) };
+    util::log(&format!("repair: {dev} does not open: {why}"));
+    const MENDED: &str = "A power cut had damaged the drive. That is put right: restart to start DiscoveryOS.";
+    // Its front page is damaged: there are copies further in (2: one was used).
+    if util::run(&["btrfs", "rescue", "super-recover", "-y", dev]).is_ok_and(|o| o.code == 2) && open("noatime").is_ok() {
+        util::log("repair: the drive's superblock was put back from a copy");
+        return Ok(Some(MENDED));
+    }
+    // Its list of the very last writes is damaged, and it opens without.
+    if open("ro,rescue=nologreplay").is_ok() {
+        util::run_ok(&["umount", &at])?;
+        if util::run_ok(&["btrfs", "rescue", "zero-log", dev]).is_ok() && open("noatime").is_ok() {
+            util::log("repair: the drive's list of its last writes was damaged and was cleared");
+            return Ok(Some(MENDED));
+        }
+    }
+    open("ro,noatime,rescue=usebackuproot,rescue=all").map_err(|_| why).ctx("the drive could not be read")?;
+    util::log("repair: the drive can only be read");
+    if !top.join("@home").is_dir() {
+        bail!("This drive does not hold a DiscoveryOS installation.");
+    }
+    Ok(None)
 }
 
 fn in_rehearsal() -> bool {
@@ -295,6 +333,9 @@ fn need_open(l: &Layout) -> Result<()> {
     if !mounted(&l.top) {
         bail!("Unlock the drive first.");
     }
+    if !mounted(&base().join("target")) {
+        bail!("The drive is too damaged for this. Copy your files off it, then install DiscoveryOS again.");
+    }
     Ok(())
 }
 
@@ -314,7 +355,7 @@ fn start(id: &str) -> Result<Opened> {
     // Picked on purpose, so it is wanted again (as in deploy::go_back).
     st.rejected.retain(|x| x != id);
     st.save(&l)?;
-    Ok(Opened { builds: builds(&l), home: base().join("home").display().to_string(), target: base().join("target").display().to_string() })
+    Ok(Opened { builds: builds(&l), home: base().join("home").display().to_string(), target: base().join("target").display().to_string(), note: String::new() })
 }
 
 fn fix_boot() -> Result<String> {

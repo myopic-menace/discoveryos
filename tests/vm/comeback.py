@@ -58,7 +58,8 @@ def s_old(r):
     r.say(f"a program of one's own: {code} {bad_lines(out, 200)}")
     own = code == 0
     put_upgrade(r)
-    unsigned = "--unsigned" in r.m.run("discovery help 2>&1")[1]
+    # Not in its help: ours is not signed, and builds since 5.84 refuse that.
+    unsigned = r.m.run("grep -q -- --unsigned /usr/bin/discovery")[0] == 0
     file = "/home/test/Downloads/discovery-upgrade-build9.999.tar.gz"
     code, out = r.m.run(f"runuser -l test -c 'echo install | discovery upgrade {file} --yes {'--unsigned' if unsigned else ''}' 2>&1", wait=1500)
     print(out[-3500:])
@@ -116,10 +117,8 @@ def s_net_drops(r):
     """The internet goes while an update or a new build comes in: it ends by itself, says so plainly, and the next go works."""
     on_this_build(r)
     here = r.version()
-    nic = r.m.ok("ip -o route show default | awk '{print $5; exit}'").strip()
     # Slow enough to be cut: about 25 Mbit.
-    r.m.ok(f"tc qdisc add dev {nic} root tbf rate 25mbit burst 64k latency 200ms; modprobe ifb numifs=1; ip link set ifb0 up; tc qdisc add dev {nic} handle ffff: ingress;"
-           f" tc filter add dev {nic} parent ffff: matchall action mirred egress redirect dev ifb0; tc qdisc add dev ifb0 root tbf rate 25mbit burst 256k latency 400ms")
+    r.m.ok("nft 'add table inet vmtest; add chain inet vmtest in { type filter hook input priority 10; }; add rule inet vmtest in iifname != lo meta l4proto tcp limit rate over 3 mbytes/second burst 500 kbytes drop'")
     rng = random.Random(r.a.seed)
 
     def link(up):
@@ -177,7 +176,7 @@ def s_net_drops(r):
         r.m.run("discovery update --cancel", wait=200)
     r.m.ok("umount /usr/share/discovery/release.json")
     # Then a whole one.
-    r.m.ok(f"tc qdisc del dev {nic} root; tc qdisc del dev {nic} ingress")
+    r.m.ok("nft delete table inet vmtest")
     code, out = r.m.run(PACKAGES + " 2>&1", wait=1500)
     r.check(code == 0, f"with the internet there, the update works {'' if code == 0 else bad_lines(out)}")
     if r.state()["staged"]:
@@ -243,10 +242,10 @@ def s_full_packages(r):
             r.expect("full" in out.lower() or "space" in out.lower() or "room" in out.lower(), "it says that the drive is full")
             r.expect(not st["staged"] and not st.get("unfinished"), "nothing half done waits")
         whole(r, f"on a full drive ({left} MB)")
+        r.m.run("discovery update --cancel", wait=200)
         r.restart()
         r.files_ok("on a full drive")
         r.m.ok("rm -f /home/test/filler*; sync", wait=200)
-        r.m.run("discovery update --cancel", wait=200)
     r.m.ok("free=$(df --output=avail -m / | tail -1); fallocate -l $((free - 3000))M /home/test/filler; sync")
     code, out = r.m.run(PACKAGES + " 2>&1", wait=300)
     r.say(f"asked with 3 GB free: {code} {bad_lines(out, 500)}")
@@ -314,6 +313,14 @@ def silent(what):
         r.expect(held == 0, f"back on the old version without anyone holding the power button ({held} times, {tries} starts, {time.time() - t:.0f} s): {why}")
         r.files_ok("after a version that did not start")
         r.healthy("after a version that did not start")
+        for _ in range(3):
+            # One the firmware turns down at once falls through to the old one,
+            # and is written off only when its tries are used up.
+            if "did not start properly" in r.m.run("discovery failed-update")[1]:
+                break
+            print(r.m.run("discovery; ls /efi/EFI/Linux; discovery failed-update")[1])
+            r.restart()
+            r.check(r.version() == old, "the old version starts again")
         r.check("did not start properly" in r.m.run("discovery failed-update")[1], "it says that the update did not start")
         r.m.ok("discovery cleanup --after-boot", wait=300)
         r.check(not any(new in e for e in r.entries()), "the version that did not start is gone")
@@ -359,7 +366,7 @@ def s_damaged_record(r):
     r.expect(code == 0, f"an update is prepared with an empty package date {'' if code == 0 else bad_lines(out, 500)}")
 
 
-OPEN = f"echo '{PW}' | cryptsetup open --key-file - /dev/nvme0n1p2 harm"
+OPEN = f"printf %s '{PW}' | cryptsetup open --key-file - /dev/nvme0n1p2 harm"
 
 
 def stick(r):
@@ -383,13 +390,7 @@ def s_damaged_drive(r):
     r.live()
     dev = json.loads(r.m.ok(f"{r.installer} --repair find"))["ok"][0]["dev"]
     r.m.ok(OPEN.replace("/dev/nvme0n1p2", dev))
-    sup = r.m.ok("btrfs inspect-internal dump-super /dev/mapper/harm | grep -E '^log_root'")
-    log = int(re.search(r"^log_root\s+(\d+)", sup, re.M)[1])
-    r.check(log != 0, f"the cut left writes to be finished at the next start ({log})")
-    places = re.findall(r"physical (\d+)", r.m.ok(f"btrfs inspect-internal map-logical -l {log} /dev/mapper/harm 2>&1 || true") or "")
-    r.say(f"they lie at {places}")
-    for p in places:
-        r.m.ok(f"dd if=/dev/urandom of=/dev/mapper/harm bs=4096 seek={int(p) // 4096} count=4 conv=notrunc,fsync 2>/dev/null")
+    r.say(r.m.ok(f"{CURL} {WEB}/damage-btrfs.py -o /run/damage.py && python3 /run/damage.py log /dev/mapper/harm").strip())
     r.m.ok("cryptsetup close harm; sync")
     r.m.off()
     r.say("starting from the damaged drive")

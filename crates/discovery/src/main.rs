@@ -3369,6 +3369,10 @@ fn restart_helps(entries: &[deploy::Entry], booted: &str) -> bool {
     entries.iter().any(|e| e.id == booted && e.tries_left.is_some()) && entries.iter().any(|e| e.id != booted && !e.staged && e.tries_left.is_none())
 }
 
+/// Seconds a new version's sign-in screen may take to appear, on the slowest
+/// of computers (the unit's own limit is longer).
+const SIGN_IN_WAIT: u64 = 300;
+
 fn started_well() -> Result<u8> {
     let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
     let dm = "display-manager.service";
@@ -3381,14 +3385,20 @@ fn started_well() -> Result<u8> {
         eprintln!("discovery health: a desktop is expected but there is no sign-in screen");
         return Ok(1);
     }
-    let mut waited = 0;
-    while unit_prop(dm, "ActiveState") != "active" {
-        if waited >= 120 || unit_prop(dm, "ActiveState") == "failed" {
+    // This begins early and does not wait for the sign-in screen's turn to
+    // come (5.178): with something before it that never ends, its turn never
+    // came, this check never ran, and the screen went on saying "Starting".
+    let begun = std::time::Instant::now();
+    loop {
+        let now = unit_prop(dm, "ActiveState");
+        if now == "active" {
+            break;
+        }
+        if now == "failed" || begun.elapsed() >= Duration::from_secs(SIGN_IN_WAIT) {
             eprintln!("discovery health: the sign-in screen did not start");
             return Ok(1);
         }
         std::thread::sleep(Duration::from_secs(2));
-        waited += 2;
     }
     let restarts = unit_prop(dm, "NRestarts");
     std::thread::sleep(Duration::from_secs(20));
@@ -5531,6 +5541,23 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if !names.is_empty() {
                 println!("  What stopped: {}", names.join(", "));
             }
+            // An update on its first starts: with nobody there, or nobody who
+            // knows what to pick, its tries run out by themselves and the
+            // version before comes back (5.178).
+            if let (Ok(booted), Ok(())) = (deploy::booted_id(), deploy::ensure_esp(l)) {
+                if restart_helps(&deploy::entries(l), &booted) {
+                    use std::io::Write;
+                    print!("  This version is new: the computer restarts by itself in a minute, and after\n  three tries the version you had before comes back. Press Enter for a menu: ");
+                    std::io::stdout().flush()?;
+                    if !a_key_within(60) {
+                        util::log("nobody answered: restarting");
+                        util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+                        // Ending here would start the menu's stand-in meanwhile.
+                        std::thread::sleep(Duration::from_secs(60));
+                        return Ok(0);
+                    }
+                }
+            }
             println!("  Try 1 first. If it keeps stopping here, 2 goes back to the version before.");
             recovery_menu(l)
         }),
@@ -5561,6 +5588,25 @@ fn yes_no(question: &str, yes: &str, no: &str) -> Result<bool> {
 /// `ends`-th time in a row.
 fn recovery_menu_ends(nothing_behind: bool, ends: u32) -> bool {
     !nothing_behind || ends >= 20
+}
+
+/// Enter was pressed within so many seconds (and is taken). A keyboard that
+/// is not there is one that nobody presses.
+fn a_key_within(secs: u64) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        // SAFETY: one pollfd that lives on the stack.
+        let n = unsafe { libc::poll(&mut p, 1, left.as_millis() as i32) };
+        if n > 0 && p.revents & libc::POLLIN != 0 {
+            let mut a = String::new();
+            return std::io::stdin().read_line(&mut a).is_ok_and(|n| n > 0);
+        }
+        if n != 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    false
 }
 
 fn recovery_menu(_l: &Layout) -> Result<u8> {

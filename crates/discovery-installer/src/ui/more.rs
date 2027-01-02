@@ -370,6 +370,13 @@ impl App {
         // Opened: the things that can be done.
         let busy = r.busy;
         let act = move |label: &'static str, msg: Msg| action_button(label, msg, busy);
+        let rescue = card("Rescue your files", "Opens your home folders in the file manager, read-only, so you can copy them to a USB drive.", act("Open my files", Msg::RepFiles));
+        let done = row![button(style::label("Lock it again and go back", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::RepClose)].spacing(12);
+        if open.target.is_empty() {
+            // The drive can only be read (repair.rs, open_drive).
+            col = col.push(container(text("This drive is damaged. Copy your files off it, then install DiscoveryOS again.").size(14.5)).padding(12).width(Length::Fill).style(style::warn));
+            return col.push(rescue).push(done).into();
+        }
         let mut builds = Column::new().spacing(6);
         for b in &open.builds {
             let mut line = Row::new().spacing(10).align_y(Alignment::Center).push(text(&b.when).size(14.5).width(Length::Fill));
@@ -401,10 +408,10 @@ impl App {
             .style(style::card), style::R_S),
         );
         col = col.push(card("Fix the startup menu", "Puts DiscoveryOS back in this computer's startup menu, for example after another system or a firmware update removed it.", act("Fix it", Msg::RepFix)));
-        col = col.push(card("Rescue your files", "Opens your home folders in the file manager, read-only, so you can copy them to a USB drive.", act("Open my files", Msg::RepFiles)));
+        col = col.push(rescue);
         col = col.push(card("Disks", "Look at the drives and their health.", act("Open Disks", Msg::OpenDisks)));
         col = col.push(card("Terminal", "For experienced users: a terminal inside the installed system.", act("Open a terminal", Msg::RepTerminal)));
-        col.push(row![button(style::label("Lock it again and go back", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::RepClose)].spacing(12)).into()
+        col.push(done).into()
     }
 
     /// The last lines of the detailed log, for "Show details".

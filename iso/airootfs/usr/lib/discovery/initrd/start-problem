@@ -5,9 +5,64 @@
 # Here the person can try again (the password is asked for again) or restart.
 # Added by the 'discovery' mkinitcpio hook; runs as emergency.service.
 
+SYS="${DISCOVERY_SYS:-/sys}"
+RUN="${DISCOVERY_RUN:-/run}"
+
+# The same as systemd's own emergency shell does when it is left: start over.
+start_over() {
+    printf '\n  Starting again...\n\n'
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl reset-failed >/dev/null 2>&1
+    systemctl --job-mode=fail --no-block default
+    exit 0
+}
+
+# The drive the system is on, from the startup settings.
+system_drive() {
+    for word in $(cat "${DISCOVERY_CMDLINE:-/proc/cmdline}"); do
+        case "$word" in
+            root=UUID=*) echo "${DISCOVERY_BY_UUID:-/dev/disk/by-uuid}/${word#root=UUID=}" ;;
+        esac
+    done
+}
+
+# A power cut can damage the drive's list of its very last writes (Btrfs: the
+# log tree). Nothing else is wrong then, yet the drive does not open, at no
+# start, in no version. Without that list it opens, as it was a few seconds
+# before the power went (5.178). Only when exactly this is the matter: it
+# opens without the list, and not with it.
+mend_drive() {
+    [ ! -e "$RUN/discovery-mended" ] || return 1
+    command -v btrfs >/dev/null 2>&1 || return 1
+    dev="$(system_drive)"
+    [ -n "$dev" ] && [ -e "$dev" ] || return 1
+    look="$RUN/discovery-look"
+    mkdir -p "$look"
+    if mount -t btrfs -o ro "$dev" "$look" 2>/dev/null; then
+        umount "$look"
+        return 1
+    fi
+    mount -t btrfs -o ro,rescue=nologreplay "$dev" "$look" 2>/dev/null || return 1
+    umount "$look" || return 1
+    : > "$RUN/discovery-mended"
+    btrfs rescue zero-log "$dev" >/dev/null 2>&1 || return 1
+    echo "<4>discovery: the drive's list of its last writes was damaged and was cleared" > /dev/kmsg
+}
+
+# An update on trial: the boot loader still counts its tries, and there is at
+# least one left to count down to the version before (".../discovery-X+2-1.efi").
+on_trial() {
+    f="$(cat "$SYS"/firmware/efi/efivars/LoaderBootCountPath-* 2>/dev/null | tr -d '\000')"
+    case "$f" in *+*) return 0 ;; *) return 1 ;; esac
+}
+
 plymouth --wait quit >/dev/null 2>&1
 printf '\033c'
-cat <<'EOF'
+if mend_drive; then
+    printf '\n  DiscoveryOS put right what a power cut had left on the drive.\n'
+    start_over
+fi
+cat <<'END'
 
   DiscoveryOS could not finish starting.
 
@@ -16,19 +71,24 @@ cat <<'EOF'
     Press Enter to try again.
     Type r and press Enter to restart the computer.
 
-  If it fails every time, restart and press Space while the computer
-  starts: the menu lists the version you had before the last update.
-
-EOF
-printf '  > '
-read -r answer
+END
+if on_trial; then
+    # Nobody has to know what to do: after its three tries the boot loader
+    # starts the version from before the update (5.178).
+    printf '  This version is new. The computer restarts by itself in a minute, and\n'
+    printf '  after three tries the version you had before comes back.\n\n  > '
+    if ! read -r -t 60 answer; then
+        # (A keyboard that is not there ends the question at once.)
+        sleep 20
+        systemctl reboot
+        exit 0
+    fi
+else
+    printf '  If it fails every time, restart and press Space while the computer\n'
+    printf '  starts: the menu lists the version you had before the last update.\n\n  > '
+    read -r answer
+fi
 case "$answer" in
     r|R) systemctl reboot; exit 0 ;;
 esac
-
-# The same as systemd's own emergency shell does when it is left: start over.
-printf '\n  Starting again...\n\n'
-systemctl daemon-reload >/dev/null 2>&1
-systemctl reset-failed >/dev/null 2>&1
-systemctl --job-mode=fail --no-block default
-exit 0
+start_over
