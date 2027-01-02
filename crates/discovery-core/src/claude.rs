@@ -211,11 +211,10 @@ impl Settings {
     }
     pub fn load_from(shipped: &Path, user: &Path) -> Settings {
         let mut v = defaults();
-        for p in [shipped, user] {
-            if let Some(o) = util::read_opt(p).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-                merge(&mut v, &o);
-            }
+        if let Some(o) = util::read_opt(shipped).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            merge(&mut v, &o);
         }
+        merge(&mut v, &Value::Object(crate::localai_mend::object(user)));
         Settings(v)
     }
     pub fn model(&self, kind: Kind) -> String {
@@ -266,11 +265,10 @@ impl Settings {
 /// Change one of the person's own settings, leaving the rest of their file alone.
 pub fn set_setting(home: &Path, key: &str, value: Value) -> Result<()> {
     let path = user_settings_path(home);
-    let mut v = util::read_opt(&path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({}));
-    if !v.is_object() {
-        v = json!({});
-    }
-    v[key] = value;
+    let _turn = crate::localai_mend::turn(&path.with_extension("lock"))?;
+    // What can be read of a damaged one stays.
+    let (mut v, _) = crate::localai_mend::read_object::<serde_json::Map<String, Value>>(&path)?;
+    v.insert(key.into(), value);
     util::write_atomic(&path, serde_json::to_string_pretty(&v)?.as_bytes(), 0o644)
 }
 
@@ -290,7 +288,7 @@ pub fn this_month() -> String {
 impl Usage {
     pub fn load(home: &Path) -> Usage {
         let month = this_month();
-        let v = util::read_opt(&usage_path(home)).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+        let v = Value::Object(util::read_opt(&usage_path(home)).map(|t| crate::localai_mend::object_in(t.as_bytes()).0).unwrap_or_default());
         if v["month"].as_str() == Some(month.as_str()) {
             Usage { month, spent: v["spent"].as_f64().unwrap_or(0.0), asked: v["asked"].as_u64().unwrap_or(0) }
         } else {
@@ -298,6 +296,8 @@ impl Usage {
         }
     }
     fn add(home: &Path, cost: f64) -> Usage {
+        // Helpers ask at the same time: what one spent must not be lost.
+        let _turn = crate::localai_mend::turn(&usage_path(home).with_extension("lock"));
         let mut u = Usage::load(home);
         u.spent += cost;
         u.asked += 1;
@@ -900,19 +900,27 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
 
 /// The newest chats first. Chats older than CHAT_DAYS are deleted on the way.
 pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
-    let now = util::now_unix();
-    let mut out = Vec::new();
+    chats_at(home, util::now_unix(), util::may_age)
+}
+
+fn chats_at(home: &Path, now: i64, may: impl Fn(i64, &[i64]) -> bool) -> Vec<ChatInfo> {
+    let (mut out, mut old) = (Vec::new(), Vec::new());
     for e in fs::read_dir(chats_dir(home)).into_iter().flatten().flatten() {
         let p = e.path();
         let Some(v) = util::read_opt(&p).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
         let when = v["when"].as_i64().unwrap_or(0);
         if now - when > CHAT_DAYS * 86_400 {
-            let _ = fs::remove_file(&p);
-            continue;
+            old.push(p);
         }
         let id = v["id"].as_str().unwrap_or("").to_string();
         if chat_ok(&id) {
             out.push(ChatInfo { id, title: v["title"].as_str().unwrap_or("").to_string(), when });
+        }
+    }
+    if !old.is_empty() && may(now, &out.iter().map(|c| c.when).collect::<Vec<_>>()) {
+        out.retain(|c| now - c.when <= CHAT_DAYS * 86_400);
+        for p in old {
+            let _ = fs::remove_file(p);
         }
     }
     out.sort_by(|a, b| b.when.cmp(&a.when));
@@ -953,6 +961,47 @@ pub fn commands_in(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Helpers ask at the same time, and the window and the terminal too:
+    /// what was forgotten here went past the monthly limit.
+    #[test]
+    fn nothing_spent_is_forgotten() {
+        let h = std::env::temp_dir().join(format!("dl-spent-{}", std::process::id()));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..10 {
+                        add_usage(&h, 0.01);
+                        crate::localai_online::add_usage(&h, "openai", 3, 1);
+                    }
+                });
+            }
+        });
+        let u = Usage::load(&h);
+        assert_eq!((u.asked, (u.spent * 100.0).round()), (80, 80.0));
+        assert_eq!(crate::localai_online::usage(&h).used["openai"], (240, 80));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// Two settings changed at once are both kept, and a slip in a file
+    /// edited by hand costs only what can't be read.
+    #[test]
+    fn the_other_settings_stay() {
+        let h = std::env::temp_dir().join(format!("dl-claude-set-{}", std::process::id()));
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let h = &h;
+                s.spawn(move || set_setting(h, &format!("k{n}"), json!(n)).unwrap());
+            }
+        });
+        let now = util::read_opt(&user_settings_path(&h)).unwrap();
+        assert!((0..8).all(|n| now.contains(&format!("\"k{n}\""))), "{now}");
+        util::write_atomic(&user_settings_path(&h), b"{\n  \"monthly_limit\": 3.0,\n  \"who\": \"claude\"\n  \"pick\": \"x\"\n}\n", 0o644).unwrap();
+        set_setting(&h, "local_model", json!("small")).unwrap();
+        let s = Settings::load(&h);
+        assert_eq!((s.limit(), s.local_model().as_str()), (3.0, "small"));
+        let _ = std::fs::remove_dir_all(&h);
+    }
 
     fn sit() -> Situation {
         Situation { who: Who::Claude, forced_local: false, has_key: true, plugged_in: true, over_limit: false, local: None }
@@ -1105,6 +1154,17 @@ mod tests {
         assert_eq!(load_chat(&home, "c1"), Some(c.clone()));
         assert_eq!(list_chats(&home).len(), 1);
         assert_eq!(load_chat(&home, "../x"), None, "ids never name other files");
+        // A clock years ahead: shown, and not thrown away.
+        let now = util::now_unix();
+        let ahead = now + 5 * 365 * 86_400;
+        let unsure = |n: i64, t: &[i64]| util::may_age_when(n, t, false, Some(now));
+        assert_eq!(chats_at(&home, ahead, unsure).len(), 1);
+        save_chat(&home, &Chat { id: "c2".into(), ..c.clone() }).unwrap();
+        assert!(!util::may_age_when(ahead, &[ahead], false, Some(now)), "one made under the wrong clock proves nothing");
+        assert!(util::may_age_when(ahead, &[now], true, None));
+        assert_eq!(chats_at(&home, now, unsure).len(), 2);
+        assert!(chats_at(&home, now + 40 * 86_400, unsure).is_empty(), "the clock is right and they are old");
+        save_chat(&home, &c).unwrap();
         forget_chat(&home, "c1");
         assert!(list_chats(&home).is_empty());
         let _ = std::fs::remove_dir_all(&home);

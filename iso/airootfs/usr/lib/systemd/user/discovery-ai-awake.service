@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: keep the computer awake until tonight's Local AI jobs start
+ConditionPathExists=/usr/bin/ollama
+# The jobs only run on the charger.
+ConditionACPower=true
+
+[Service]
+# Ends by itself when no job waits, when they start, and in the morning.
+ExecStart=/usr/bin/discovery ai jobs stay-up
+Nice=10

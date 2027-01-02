@@ -78,11 +78,21 @@ create() {
     home="$STATE/$name"
     mkdir -p "$home"
     say "Making the $name box (the first time takes a minute or two)…"
+    rm -f "$STATE/$name.apps"
     local extra=()
     [ "$name" = arch ] && extra=(--additional-packages "base-devel git")
     distrobox create --yes --no-entry --name "$name" --image "$image" --home "$home" "${extra[@]}" >/dev/null || return 1
     # Marks the box as one Discovery made (the weekly tidy only touches those).
     touch "$STATE/$name.used"
+    finish "$name"
+}
+
+# The rest of making a box. The list of what it starts with comes last: a box
+# of ours without one was cut short (Ctrl-C, the window closed, a power cut),
+# and this is done for it the next time. Before, the Arch box stayed without
+# its AUR helper for good.
+finish() {
+    local name="$1" home="$STATE/$1"
     drop_entry "$name"
     if [ "$name" = arch ]; then
         # paru builds AUR apps and keeps them up to date inside the box.
@@ -100,7 +110,15 @@ create() {
         [ -d "$HOME/$f" ] && [ ! -e "$home/$f" ] && ln -s "$HOME/$f" "$home/$f"
     done
     # Remember what the box starts with, so only apps added later are put in the launcher.
-    apps_in "$name" > "$STATE/$name.apps" 2>/dev/null || true
+    apps_in "$name" > "$STATE/$name.apps.new" 2>/dev/null || true
+    mv "$STATE/$name.apps.new" "$STATE/$name.apps"
+}
+
+# The box is there and whole, or an error.
+ready() {
+    if ! exists "$1"; then create "$1"; return; fi
+    [ -e "$STATE/$1.used" ] && [ ! -e "$STATE/$1.apps" ] || return 0
+    finish "$1"
 }
 
 apps_in() {
@@ -178,7 +196,7 @@ drop_entry() {
 aur_ready() {
     ensure_tools || exit 1
     ensure_space
-    exists arch || create arch || { say "The Arch box could not be made. Are you online?"; exit 1; }
+    ready arch || { say "The Arch box could not be made. Are you online?"; exit 1; }
     touch "$STATE/arch.used"
     drop_entry arch
 }
@@ -224,16 +242,21 @@ aur_install() {
     mkdir -p "$AUR_BUILT"
     local pkg mark f system failed=0
     local -a files
+    # A folder of its own: nothing built earlier is reused unseen, and what
+    # another terminal is building isn't taken away or put in with this.
+    rm -f "$AUR_BUILT"/*.pkg.tar*
+    find "$AUR_BUILT" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null
+    built="$(mktemp -d "$AUR_BUILT/XXXXXX")" || exit 1
+    trap 'rm -rf "$built"' EXIT
     for pkg in "$@"; do
-        # A package already in the folder would be reused unseen; build afresh.
-        rm -f "$AUR_BUILT"/*.pkg.tar*
+        rm -f "$built"/*.pkg.tar*
         mark="$(mktemp)"
         say "Building $pkg from the AUR in the Arch box…"
-        if ! distrobox enter arch -- env PKGDEST="$AUR_BUILT" paru -S --needed --noconfirm --skipreview "$pkg"; then
+        if ! distrobox enter arch -- env PKGDEST="$built" paru -S --needed --noconfirm --skipreview "$pkg"; then
             rm -f "$mark"; say "$pkg could not be built. Is the name right? Try: aur search ${pkg%%-*}"; failed=1; continue
         fi
         # Debug symbol packages (makepkg's "debug" option) are never needed here.
-        mapfile -d '' -t files < <(find "$AUR_BUILT" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' -print0 2>/dev/null)
+        mapfile -d '' -t files < <(find "$built" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' -print0 2>/dev/null)
         rm -f "$mark"
         system=""
         for f in "${files[@]}"; do
@@ -380,7 +403,7 @@ esac
 image_of "$name" >/dev/null || { echo "Not a box: $name (try ubuntu, debian, fedora or arch)"; exit 2; }
 ensure_tools || exit 1
 ensure_space
-exists "$name" || create "$name" || { say "The $name box could not be made. Are you online?"; exit 1; }
+ready "$name" || { say "The $name box could not be made. Are you online?"; exit 1; }
 touch "$STATE/$name.used"
 drop_entry "$name"
 

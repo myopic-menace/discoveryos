@@ -838,27 +838,47 @@ pub fn send(acc: &Account, d: &Draft) -> Result<(), String> {
     let file = dir.join(format!("discovery-mail-{}.eml", localai::new_id("s")));
     util::write_atomic(&file, message(acc, d).as_bytes(), 0o600).map_err(|e| e.to_string())?;
     let user = format!("{}:{}", acc.address, acc.password);
-    let mut cfg = curl_cfg(&[("url", &url), ("user", &user), ("mail-from", &acc.address), ("mail-rcpt", &to), ("upload-file", &file.to_string_lossy()), ("max-time", "60")]);
+    let mut cfg = curl_cfg(&[("url", &url), ("user", &user), ("mail-from", &acc.address), ("mail-rcpt", &to), ("upload-file", &file.to_string_lossy()), ("max-time", if cfg!(test) { "2" } else { "60" }), ("write-out", "%{stderr}@ %{exitcode} %{response_code} %{size_upload}\\n")]);
+    let whole = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     if !plain && url.starts_with("smtp://") {
         cfg.push_str("ssl-reqd\n");
     }
     if !plain && on_this_computer(&host) {
         cfg.push_str("insecure\n");
     }
+    // How it went is known before curl says goodbye to the server, which one
+    // that has gone quiet can hold up for minutes: that isn't waited for.
     let out = Command::new("curl").args(["-sS", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().and_then(|mut c| {
-        c.stdin.take().expect("piped").write_all(cfg.as_bytes())?;
-        c.wait_with_output()
+        let asked = c.stdin.take().expect("piped").write_all(cfg.as_bytes());
+        let (mut said, mut end) = (String::new(), Vec::new());
+        for l in BufReader::new(c.stderr.take().expect("piped")).split(b'\n').map_while(Result::ok) {
+            let l = String::from_utf8_lossy(&l).into_owned();
+            if let Some(e) = l.strip_prefix("@ ") {
+                end = e.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0)).collect();
+                break;
+            }
+            said.push_str(&l);
+        }
+        let _ = c.kill();
+        let _ = c.wait();
+        asked.map(|()| (said, end))
     });
     let _ = fs::remove_file(&file);
-    let o = out.map_err(|e| e.to_string())?;
-    if o.status.success() {
+    let (why, end) = out.map_err(|e| e.to_string())?;
+    let end = |i: usize| end.get(i).copied();
+    if end(0) == Some(0) {
         return Ok(());
     }
-    Err(match o.status.code() {
+    // All of it went, and the last thing heard was "go ahead" (354): the
+    // server may have taken it without its yes coming back.
+    if end(1) == Some(354) && end(2) >= Some(whole) {
+        return Err("The mail server took the message but didn't say if it went out. Look in your Sent mail before you send it again.".into());
+    }
+    Err(match end(0) {
         Some(67) => "The mail server didn't accept the address and app password, so nothing was sent.".into(),
         Some(6) | Some(7) | Some(28) => "Couldn't reach the mail server, so nothing was sent. Is the computer online?".into(),
         Some(55) => "The mail server turned the message down, so nothing was sent.".into(),
-        _ => format!("Nothing was sent: {}", String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ")),
+        _ => format!("Nothing was sent: {}", why.trim().trim_start_matches("curl: ")),
     })
 }
 
@@ -1575,7 +1595,17 @@ pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
     Ok(i)
 }
 
-/// Mark done (or not done again).
+/// Take a to-do off again: Undo, after Local AI added it.
+pub(crate) fn take_off(home: &Path, id: &str) -> std::result::Result<(), String> {
+    let mut there = false;
+    edit_list(home, |t| {
+        there = t.items.iter().any(|i| i.id == id && i.done == 0);
+        t.items.retain(|i| i.id != id || i.done > 0);
+    })
+    .map_err(|e| e.to_string())?;
+    if there { Ok(()) } else { Err("it isn't on the list any more".into()) }
+}
+
 /// The to-dos of their own that these words may be about: "I've called the
 /// dentist, so that's done", with "call the dentist" still open.
 pub fn told_done(home: &Path, said: &str) -> Vec<String> {
@@ -2400,5 +2430,39 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         let said = log2.lock().unwrap().join("\n");
         assert!(said.contains("RCPT TO:<ana@example.com>") && said.contains("In-Reply-To: <m7@example.com>") && said.contains("Yes, see you at 10."), "{said}");
         assert!(send(&acc, &Draft { to: "not an address".into(), ..Default::default() }).is_err());
+        // What the server does once it has the whole message.
+        for (end, maybe) in [("quiet", true), ("gone", true), ("no", false), ("halfway", false)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            acc.smtp = l.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                let (s, _) = l.accept().unwrap();
+                let mut w = s.try_clone().unwrap();
+                let mut r = BufReader::new(s);
+                let mut say = |t: &str| w.write_all(format!("{t}\r\n").as_bytes()).unwrap();
+                say("220 hi");
+                let (mut line, mut body) = (String::new(), false);
+                while r.read_line(&mut line).unwrap_or(0) > 0 {
+                    match line.trim_end() {
+                        "." if body && end == "quiet" => std::thread::sleep(std::time::Duration::from_secs(3)),
+                        "." if body && end == "gone" => return,
+                        "." if body => say("554 no"),
+                        _ if body && end == "halfway" => return,
+                        _ if body => {}
+                        l if l.starts_with("EHLO") => say("250 hi"),
+                        "DATA" => {
+                            body = true;
+                            say("354 go");
+                        }
+                        _ => say("250 ok"),
+                    }
+                    line.clear();
+                }
+            });
+            // Long enough not to go out in one piece when it is cut off halfway.
+            let text = if end == "halfway" { "word\n".repeat(4_000_000) } else { "Hi".into() };
+            let e = send(&acc, &Draft { to: "ana@example.com".into(), body: text, ..Default::default() }).unwrap_err();
+            assert_eq!(e.contains("Sent mail"), maybe, "{end}: {e}");
+            server.join().unwrap();
+        }
     }
 }

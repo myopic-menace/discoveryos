@@ -240,6 +240,75 @@ fn two_apps_dont_share_what_they_keep() {
     assert!(KIT_JS.contains("PRE = 'app:' + OWN") && KIT_JS.contains("indexedDB.open(OWN + 'files'"));
 }
 
+/// What a model had to stop in the middle of ends at a whole word.
+#[test]
+fn a_sentence_that_ran_out_of_room_ends_at_a_word() {
+    assert_eq!(whole_words("Press Save, then it is ke", 25), "Press Save, then it is");
+    assert_eq!(whole_words("Press Save, then it", 13), "Press Save");
+    assert_eq!(whole_words("Press Save.", 11), "Press Save.");
+    assert_eq!(whole_words("Press  Save", 40), "Press Save");
+}
+
+/// The name of a file inside its code block, and one whose block only ends:
+/// both came in one real answer, and all but the tests was lost.
+#[test]
+fn names_inside_code_blocks_are_read() {
+    let w = read_answer("```js\n### FILE: a.js\nconst a = 1;\n```\n\n### FILE: b-screen.js\nfunction b() {\n  return a;\n}\n```\n\n### TESTS\n```js\ntest('b', t => t.same(b(), 1));\n```\n", true);
+    assert_eq!(w.whole, [("a.js".to_string(), "const a = 1;\n".to_string()), ("b-screen.js".into(), "function b() {\n  return a;\n}\n".into())]);
+    assert_eq!(w.tests.as_deref(), Some("test('b', t => t.same(b(), 1));\n"));
+    let w = read_answer("```js\n### FILE: a.js\n1;\n### FILE: b.js\n2;\n### TESTS\n3;\n```\n", true);
+    assert_eq!((w.whole.len(), w.whole[1].1.as_str(), w.tests.as_deref()), (2, "2;\n", Some("3;\n")));
+    // Words between a name and its block aren't code.
+    let w = read_answer("### FILE: a.js\nThis one is new.\n```\nconst a = 1;\n```\n", true);
+    assert_eq!(w.whole, [("a.js".to_string(), "const a = 1;\n".to_string())]);
+}
+
+/// With DISCOVERY_PAGE_BROWSER. Real code of a model: what was added when is
+/// lost by a change, and the list breaks once there are two. Its tests passed.
+#[test]
+#[ignore = "needs a browser"]
+fn what_breaks_with_two_entries_is_found() {
+    let home = std::env::temp_dir().join(format!("forge-random-{}", std::process::id()));
+    let p = Project { id: "app-random".into(), name: "Recipes".into(), ..Default::default() };
+    let mut f = Files::new();
+    f.insert("recipes.js".into(), "const allRecipes = () => load('recipes', []).sort((a, b) => b.added.localeCompare(a.added));\nfunction saveRecipe(r) {\n  const l = load('recipes', []), i = l.findIndex(x => x.id === r.id);\n  if (i >= 0) l[i] = r; else l.push({ ...r, id: r.id || id(), added: r.added || today() });\n  save('recipes', l);\n}\n".into());
+    f.insert("recipes-screen.js".into(), "function editRecipe(r) {\n  form(r ? 'Change recipe' : 'Add a recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number' }] }], r || { parts: [] }, v => { saveRecipe({ id: r?.id, name: v.name.trim(), parts: v.parts }); redraw(); }, r && { remove() { save('recipes', allRecipes().filter(x => x.id !== r.id)); redraw(); } });\n}\naddScreen({ id: 'recipes', name: 'Recipes', icon: 'book', actions: () => iconButton('add', 'Add a recipe', () => editRecipe()), draw: () => list(allRecipes(), r => ({ title: r.name, onclick: () => editRecipe(r) })) });\n".into());
+    f.insert("tests-01.js".into(), "test('change', async t => { await t.tap('Add a recipe'); await t.fill('Name', 'Soup'); await t.tap('Save'); await t.tap('Soup'); await t.fill('Name', 'Stew'); await t.tap('Save'); await t.see('Stew'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    eprintln!("{t:?}");
+    assert!(t.passed == 1 && t.broken.is_empty() && t.failed.len() == 1 && t.failed[0].0 == "tests-01.js" && t.failed[0].1.contains("recipes.js, line 1"), "{t:?}");
+    let good = f["recipes.js"].replace("l[i] = r;", "l[i] = { ...l[i], ...r };");
+    f.insert("recipes.js".into(), good);
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.fine(), "{t:?}");
+}
+
+/// With DISCOVERY_PAGE_BROWSER: every app of the home folder DISCOVERY_TRY_OUT,
+/// tried out again as it is. What is said now and wasn't then is new in the tester.
+#[test]
+#[ignore = "needs a browser and apps"]
+fn apps_made_before_are_tried_again() {
+    let home = PathBuf::from(std::env::var_os("DISCOVERY_TRY_OUT").expect("set DISCOVERY_TRY_OUT"));
+    for p in projects(&home).iter().filter(|p| p.kind.web()) {
+        let t = std::time::Instant::now();
+        eprintln!("{} ({} pieces): {:?} [{:?}]", p.name, p.pieces.len(), try_page(&home, p, &files(&home, &p.id), &AtomicBool::new(false)), t.elapsed());
+    }
+}
+
+/// A real answer: first the beginning of a screen, to say where, then the
+/// change itself. The beginning took the place of the whole screen.
+#[test]
+fn a_beginning_is_not_taken_for_the_whole() {
+    let was = "let start = null;\naddScreen({\n  id: 'plan',\n  draw(el) {\n    if (!start) start = weekOf()[0];\n    el.append(list(week, day => day));\n  },\n});\naddScreen({\n  id: 'pick',\n  draw: () => 'x',\n});\n";
+    let answer = "### EDIT: plan-screen.js\n\n```js\n// ... existing code ...\naddScreen({\n  id: 'plan',\n  draw(el) {\n    start = weekOf()[0];\n// ... existing code ...\n```\n\nSEARCH:\n```\n    if (!start) start = weekOf()[0];\n```\n\nREPLACE:\n```\n    start = weekOf()[0];\n```\nIt resets now.\n";
+    let f: Files = [("plan-screen.js".to_string(), was.to_string())].into_iter().collect();
+    let (now, wrong) = put_in(Kind::Desktop, &f, &read_answer(answer, true), "tests-02.js", &|_| None);
+    assert_eq!((now["plan-screen.js"].as_str(), wrong), (was.replace("if (!start) start", "start").as_str(), vec![]));
+    // The beginning alone: nothing is put in, and it's said.
+    let (now, wrong) = put_in(Kind::Desktop, &f, &read_answer(answer.split("SEARCH:").next().unwrap(), true), "tests-02.js", &|_| None);
+    assert!(now["plan-screen.js"] == was && wrong.len() == 1, "{wrong:?}");
+}
+
 /// With a real model in Ollama: DISCOVERY_TRY_MODEL builds what
 /// DISCOVERY_TRY_ASK asks for in DISCOVERY_TRY_OUT, and goes on where it was
 /// when run again. Several asks, parted by |, are changes one after another.
@@ -389,7 +458,7 @@ fn small_things_go_as_a_person_means_them() {
     // A row goes by its words, whatever button is inside it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Road Trip'], a => ({ title: a, detail: '0 songs', onclick: () => toast('Opened'), right: iconButton('edit', 'Edit ' + a, () => toast('Changing')) })) });\n".into());
-    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); });\n".into());
+    f.insert("tests-01.js".into(), "test('row', async t => { await t.tap('Road Trip'); await t.see('Opened'); });\ntest('edit', async t => { await t.tap('Edit Road Trip'); await t.see('Changing'); await t.tap('Edit Road Trip right now'); await t.see('Changing'); await t.see('Edit Road Trip'); await t.gone('Edit Road'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
     // Choices as { value, label }, picked by their words or their place.
@@ -397,6 +466,27 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('words', async t => { await t.tap('Add'); await t.fill('Song', 'Sun'); await t.tap('Save'); await t.see('Got x2'); });\ntest('place', async t => { await t.tap('Add'); await t.fill('Song', 1); await t.tap('Save'); await t.see('Got x2'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 2 && t.fine(), "{t:?}");
+    // Several of a kind in one form: a new line comes by itself, empty ones aren't kept.
+    f.insert("a-screen.js".into(), "const add = r => form('Recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', required: true, fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number', min: 0 }, { name: 'unit', label: 'Unit', options: ['g', 'ml'] }] }], r, v => { save('r', v); redraw(); });\naddScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => add()), button('Change', () => add(load('r'))), h('p', null, JSON.stringify(load('r', {}).parts || []))] });\n".into());
+    f.insert("tests-01.js".into(), "test('lines', async t => { await t.tap('Add'); await t.fill('Name', 'Pancakes'); await t.tap('Save'); await t.see('Ingredients: add at least one.'); await t.fill('Ingredient 1', 'Flour'); await t.fill('Amount 1', 200); await t.fill('Ingredient 2', 'Milk'); await t.fill('Unit 2', 'ml'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Flour', amount: 200, unit: 'g' }, { what: 'Milk', amount: null, unit: 'ml' }]); await t.tap('Change'); await t.fill('Amount 2', -1); await t.tap('Save'); await t.see('Amount must be at least 0.'); await t.fill('Amount 2', 300); await t.tap('Remove line 1'); await t.fill('Amount 2', 5); await t.tap('Save'); await t.see('Ingredient is missing.'); await t.fill('Ingredient 2', 'Egg'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Milk', amount: 300, unit: 'ml' }, { what: 'Egg', amount: 5, unit: 'g' }]); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine() && t.looks.is_empty(), "{t:?}");
+    if let Some(d) = std::env::var_os("DISCOVERY_TRY_PICTURES") {
+        let (html, _) = page_of(&home, &p, &f, true);
+        let html = html.replace("</body>", "<script>add({ name: 'Pancakes', parts: [{ what: 'Flour', amount: 200 }, { what: 'Milk', amount: 300, unit: 'ml' }] });</script></body>");
+        for (n, size) in [("wide", page::Size::Screen), ("phone", page::Size::Phone)] {
+            fs::write(Path::new(&d).join(format!("rows-{n}.png")), page::look(&html, size).unwrap().picture).unwrap();
+        }
+    }
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'food', draw: () => button('Add', () => 0) });\n".into());
+    f.insert("tests-01.js".into(), "test('weeks', async t => { const w = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']; for (const d of w) t.same(weekOf(d), w); t.check(weekOf().includes(today())); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // The screen was forgotten after a change in a window: it still shows what is.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => form('Add', [{ name: 'n', label: 'Name' }], load('l', [])[0] || {}, v => { save('l', [v]); }, { remove() { const was = load('l', []); save('l', []); toast('Deleted', () => save('l', was)); back(); } })), button('Empty', () => sure('Empty it?', () => save('l', []))), ...load('l', []).map(x => h('p', null, 'It is ' + x.n))] });\n".into());
+    f.insert("tests-01.js".into(), "test('drawn', async t => { await t.tap('Add'); await t.fill('Name', 'Oak'); await t.tap('Save'); await t.see('It is Oak'); await t.tap('Add'); await t.tap('Delete'); await t.gone('It is Oak'); await t.tap('Undo'); await t.see('It is Oak'); await t.tap('Empty'); await t.tap('Yes'); await t.gone('It is Oak'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Nothing appended is nothing on the screen.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw(el) { el.append(null, 'One'); el.append(undefined, [card('Two'), false]); } });\n".into());
     f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());
@@ -1006,4 +1096,51 @@ fn find_and_replace_with_as_notes_are_read() {
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(f["a-screen.js"].trim(), "start();\n    one(2,\n      two);\n  end(3);");
     assert!(f["tests-01.js"].contains("t.see('y')"));
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn screens_are_quiet_by_themselves() {
+    let home = std::env::temp_dir().join("forge-quiet");
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("books.js".into(), "const books = () => load('books', [{ id: 'a', name: 'Emma', page: 12 }, { id: 'b', name: 'Dracula', page: 30 }]), put = l => save('books', l);\n".into());
+    f.insert("books-screen.js".into(), r#"
+const drop = b => { const was = books(); put(was.filter(x => x.id !== b.id)); redraw(); toast('Deleted', () => { put(was); redraw(); }); };
+const edit = b => form('Change book', [{ name: 'name', label: 'Name', required: true }, { name: 'page', label: 'Page', type: 'number' }, { name: 'year', label: 'Year' }, { name: 'tags', label: 'Tags' }, { name: 'lang', label: 'Language' }, { name: 'isbn', label: 'ISBN' }, { name: 'note', label: 'Note', type: 'textarea' }], b, v => { put(books().map(x => x.id === b.id ? v : x)); redraw(); });
+addScreen({ id: 'books', name: 'Books', icon: 'book', title: 'Books', actions: () => [iconButton('add', 'Add a book', () => edit({})), menu([['Export all', () => toast('Exported')]])],
+  draw: () => [card('Books', list(books(), b => ({ title: b.name, detail: 'Page ' + b.page, right: [button('Read', () => toast('Reading'), 'main'), iconButton('edit', 'Edit', () => edit(b)), iconButton('trash', 'Delete', () => drop(b))] }))),
+    list([{ title: 'Reminders', on: load('on', false), onswitch: on => { save('on', on); redraw(); }, info: 'Every evening at eight.' }, { title: 'Backup', value: load('on', false) ? 'On' : 'Off', more: [['Forget it', () => sure('Forget it?', () => {}, 'Forget')]] }]),
+    fold('History', books().length, () => list(books(), b => ({ title: 'Opened ' + b.name }))), fold('Numbers', null, h('p', null, 'All pages: 42')), list([{ title: load('kept', false) ? 'Kept' : 'Not yet', right: button('Keep', () => save('kept', true)) }]) ] });
+"#.into());
+    f.insert("tests-01.js".into(), r#"
+test('dots, folds and switches', async t => {
+  t.check(!document.querySelector('#screen h2'), 'the title is said twice'); t.check(!document.querySelector('.btn.main'), 'a bright button on each line');
+  t.same([...document.querySelectorAll('.item .right')][0].querySelectorAll('button').length, 2, 'buttons on a line');
+  await t.tap('Edit'); await t.fill('Name', 'Persuasion'); await t.fill('Note', 'Read again'); await t.tap('Save'); await t.see('Persuasion'); t.same(books()[0].note, 'Read again');
+  await t.tap('Delete', 1); await t.gone('Dracula'); await t.tap('Undo'); await t.see('Dracula');
+  await t.tap('Export all'); await t.see('Exported'); await t.tap('Forget it'); await t.tap('Cancel'); put([{ id: 'c', name: 'How to Edit', page: 1 }]); redraw(); await t.tap('Edit'); await t.fill('Name', 'Dracula'); await t.tap('Save');
+  await t.gone('Opened Dracula'); await t.tap('History'); await t.see('Opened Dracula'); redraw(); await t.see('Opened Dracula'); await t.tap('History'); await t.gone('Opened Dracula');
+  t.same(document.querySelectorAll('#screen > .list').length, 3, 'folds are one list');
+  await t.tap('Keep'); await t.see('Kept'); await t.tap('Reminders'); t.same(load('on'), true); await t.see('On'); await t.tap('About Reminders'); await t.see('Every evening'); await t.tap('OK');
+});
+"#.into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    if let Some(d) = std::env::var_os("LOOKS_DIR") {
+        fs::write(Path::new(&d).join("quiet.png"), &t.pictures[0]).unwrap();
+    }
+    assert!(t.passed == 1 && t.fine() && t.looks.is_empty(), "{t:?}");
+    // A loud one is told what is too much, and nothing else.
+    f.insert("books-screen.js".into(), r#"
+addScreen({ id: 'books', name: 'Books', icon: 'book', title: 'My books', draw: () => [
+  h('p', null, 'Here you can keep track of all the books that you are reading and see how far along you are in each.'),
+  button('Add a book', () => {}, 'main'), button('Start reading', () => {}, 'main'), button('Export', () => {}), button('Import', () => {}), button('Print', () => {}), button('Statistics', () => {}),
+  ...['One', 'Two', 'Three', 'Four', 'Five'].map(x => card(x, h('p', null, 'Nothing')))] });
+"#.into());
+    f.insert("tests-01.js".into(), "test('opens', async t => { await t.see('My books'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.fine() && t.looks.len() == 3 && t.looks.iter().all(|l| l.contains(page::TOO_MUCH)), "{t:?}");
+    for w in ["2 bright buttons", "6 buttons at once", "5 boxes"] {
+        assert!(t.looks.iter().any(|l| l.contains(w)), "{w}: {t:?}");
+    }
 }

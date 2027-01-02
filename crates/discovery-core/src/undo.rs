@@ -154,6 +154,7 @@ fn copy_after_settings(etc: &std::path::Path, dest: &std::path::Path) -> Result<
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
+    util::settle_on(&tmp);
     fs::rename(&tmp, dest).ctx("could not publish the settings after the package change")
 }
 
@@ -226,5 +227,23 @@ mod tests {
         points[0].version = "gone".into();
         assert_eq!(expired(&points, &versions, now), vec!["id00", "id01", "id02"]);
         assert!(expired(&points, &[], now).is_empty(), "an unreadable inventory is not proof that every version is gone");
+    }
+
+    #[test]
+    fn the_settings_kept_are_whole_after_a_power_cut() {
+        util::power::cut(
+            "undo",
+            |m| {
+                fs::create_dir_all(m.join("etc")).unwrap();
+                fs::write(m.join("etc/fstab"), vec![b'a'; 9000]).unwrap();
+            },
+            |m| copy_after_settings(&m.join("etc"), &m.join("kept.etc")).unwrap(),
+            |m| {
+                // Not there at all is known to be missing; empty is not.
+                if m.join("kept.etc").exists() {
+                    assert_eq!(fs::metadata(m.join("kept.etc/fstab")).unwrap().len(), 9000);
+                }
+            },
+        );
     }
 }

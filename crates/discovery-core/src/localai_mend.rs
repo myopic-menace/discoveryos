@@ -135,13 +135,21 @@ pub fn list<T: DeserializeOwned>(path: &Path) -> Vec<T> {
 /// fields that were read: None when nothing was wrong with the file.
 pub fn read_object<T: DeserializeOwned + Default>(path: &Path) -> io::Result<(T, Option<Vec<String>>)> {
     let Some(b) = bytes_of(path)? else { return Ok((T::default(), None)) };
-    if let Ok(v) = serde_json::from_slice(&b) {
-        return Ok((v, None));
+    let r = object_in(&b);
+    if r.1.is_some() {
+        set_aside(path, &b);
     }
-    set_aside(path, &b);
+    Ok(r)
+}
+
+/// The same from what was read already, writing nothing.
+pub fn object_in<T: DeserializeOwned + Default>(b: &[u8]) -> (T, Option<Vec<String>>) {
+    if let Ok(v) = serde_json::from_slice(b) {
+        return (v, None);
+    }
     let fits = |m: &Map<String, Value>| T::deserialize(Value::Object(m.clone())).is_ok();
     let mut good = Map::new();
-    for (k, v) in fields(&String::from_utf8_lossy(&b)) {
+    for (k, v) in fields(&String::from_utf8_lossy(b)) {
         good.insert(k.clone(), v.clone());
         if fits(&good) {
             continue;
@@ -157,7 +165,7 @@ pub fn read_object<T: DeserializeOwned + Default>(path: &Path) -> io::Result<(T,
         }
     }
     let names = good.keys().cloned().collect();
-    Ok((T::deserialize(Value::Object(good)).unwrap_or_default(), Some(names)))
+    (T::deserialize(Value::Object(good)).unwrap_or_default(), Some(names))
 }
 
 pub fn object<T: DeserializeOwned + Default>(path: &Path) -> T {

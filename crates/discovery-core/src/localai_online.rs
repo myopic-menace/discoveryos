@@ -370,6 +370,7 @@ pub fn usage(home: &Path) -> Usage {
 }
 
 pub fn add_usage(home: &Path, service: &str, input: u64, output: u64) {
+    let _turn = crate::localai_mend::turn(&usage_path(home).with_extension("lock"));
     let mut u = usage(home);
     let e = u.used.entry(service.to_string()).or_insert((0, 0));
     e.0 += input;

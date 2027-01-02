@@ -1254,7 +1254,11 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             }
             // Quietly: flatpak's own lines are IDs, and as root it adds a note about
             // XDG_DATA_DIRS that does not apply to the desktop.
-            let _ = util::run(&["env", "XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", "flatpak", "update", "--system", "--noninteractive"]);
+            let o = util::run(&["env", "XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", "flatpak", "update", "--system", "--noninteractive"]);
+            if !matches!(&o, Ok(o) if o.code == 0) {
+                util::log(&format!("apps were not all updated: {}", o.map(|o| o.err.trim().to_string()).unwrap_or_else(|e| e.to_string())));
+                println!("Not every app could be updated. The rest is tried again with the next update.");
+            }
         }
     }
     progress::finish(true);
@@ -1987,6 +1991,8 @@ fn backup_folders(rest: &[String]) -> Result<u8> {
         bail!("run this without sudo: it changes your own choice");
     }
     let h = home_dir()?;
+    // Ground Control changes the same file: one after the other.
+    let _turn = if rest.is_empty() { None } else { Some(discovery_core::localai_mend::turn(&backup::Choice::file(&h).with_extension("lock"))?) };
     let mut c = backup::Choice::for_home(&h);
     let cwd = std::env::current_dir().unwrap_or_else(|_| h.clone());
     let named = |p: &str| -> Result<String> {
@@ -3556,6 +3562,10 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     window::doing(&format!("copying \u{201c}{name}\u{201d}"));
     let into = format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), dest.file_name().and_then(|n| n.to_str()).ok_or("odd file name")?);
     let r = util::run_ok(&["cp", "-a", "--reflink=auto", "--no-target-directory", "--", util::path_str(src), &into]);
+    if r.is_err() {
+        // Half a copy (a full drive) would pass for the whole one later.
+        let _ = util::run(&["rm", "-rf", "--one-file-system", "--", &into]);
+    }
     drop(dir);
     r?;
     println!("Restored as {}", dest.display());
@@ -4468,6 +4478,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         } else {
             Check::good(format!("Your files were backed up to {} {}", c.name(), backup::ago(c.last_ok, now)))
         });
+    } else if backup::lost(l) {
+        out.push(Check::note("Backups have stopped", "The note of which drive they go to is damaged. Choose the drive again in Ground Control \u{203a} Back up your files. The copies on it are kept."));
     }
     let undo_n = undo::list(l).len();
     if undo_n > 0 {
@@ -7851,6 +7863,8 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     }
     let home = home_dir()?;
     let own = home.join(".config/discovery/ai.json");
+    // Ground Control and Local AI change the same file: one after the other.
+    let _turn = if ["share", "unshare", "never", "edit"].contains(&word) { Some(discovery_core::localai_mend::turn(&own.with_extension("lock"))?) } else { None };
     let mut s = Settings::for_user(&home);
     let units = ["discovery-ai-files.service", "discovery-ai-webui.service"];
     match word {
@@ -8103,6 +8117,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             if let Some(id) = rest.get(1) {
                 discovery_core::localai_extras::rang(&home, id);
             }
+            Ok(0)
+        }
+        // What discovery-ai-awake.service runs until tonight's jobs start.
+        "jobs" if rest.get(1).is_some_and(|w| w == "stay-up") => {
+            discovery_core::localai_night::stay_up(&home);
             Ok(0)
         }
         "jobs" => {

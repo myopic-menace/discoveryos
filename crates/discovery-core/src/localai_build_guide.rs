@@ -46,7 +46,7 @@ fn put(home: &Path, p: &mut Project, files: Vec<(String, PathBuf)>) -> Result<()
         }
         let bad = |e: std::io::Error| format!("A file of the guide couldn't be copied: {e}");
         fs::create_dir_all(to.parent().unwrap_or(&to)).map_err(bad)?;
-        fs::copy(&from, &to).map_err(bad)?;
+        util::copy_whole(&from, &to).map_err(|e| format!("A file of the guide couldn't be copied: {e}"))?;
         if !p.ready.contains(&n) {
             p.ready.push(n);
         }
@@ -123,4 +123,24 @@ pub(crate) fn lay(home: &Path, p: &Project, f: &Files, to: &Path) -> Result<(), 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_files_are_whole_after_a_power_cut() {
+        let mut p = Project { id: "app-1".into(), ..Default::default() };
+        util::power::cut(
+            "guide",
+            |m| fs::write(m.join("look.css"), vec![b'a'; 9000]).unwrap(),
+            |m| put(m, &mut p, vec![("look.css".into(), m.join("look.css"))]).unwrap(),
+            // One that is there is never copied again.
+            |m| {
+                let to = build::folder(m, "app-1").join("ready/files/look.css");
+                assert!(!to.exists() || fs::metadata(to).unwrap().len() == 9000);
+            },
+        );
+    }
 }

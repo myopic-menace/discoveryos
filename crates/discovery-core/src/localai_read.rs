@@ -844,6 +844,7 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
             parts.push(format!("sum of {} by {}{}: {}", names[c], if by_month { "month of " } else { "" }, names[g], list.join(", ")));
         }
     }
+    let about = parts.iter().find(|p| p.starts_with(NAMED) && p.len() < 400).cloned();
     let mut out = String::from("(Worked out by the app from every row of this table, exactly; use these instead of adding up yourself. ");
     for p in parts {
         if out.len() + p.len() > MOST {
@@ -851,6 +852,11 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
         }
         out.push_str(&p);
         out.push_str(". ");
+    }
+    // Among ten sums a small model added the rows up by hand, and left one
+    // out. What it is about stands last, where it isn't missed.
+    if let Some(p) = about.filter(|_| out.len() > 400) {
+        out.push_str(&format!("So for this question, already added up: {p}."));
     }
     Some(format!("{})", out.trim_end()))
 }
@@ -982,4 +988,11 @@ mod tests {
         assert!(fitting(&odd, "wo ist die Brücke?", 4_000, None).chars().count() < 5_500);
         part(&odd, "äöü", 7, 4_000);
     }
+}
+
+#[test]
+fn what_a_question_is_about_stands_last() {
+    let t: String = std::iter::once("day,client,hours\n".to_string()).chain((1..=30).map(|d| format!("2026-10-{d:02},{},{}\n", ["Halden", "Moss & Co", "Riverside"][d % 3], d % 5 + 1))).collect();
+    let s = sums(&t, "How many hours did I work for Halden in October?").unwrap();
+    assert!(s.rsplit("So for this question").next().unwrap().contains("Halden"), "{s}");
 }

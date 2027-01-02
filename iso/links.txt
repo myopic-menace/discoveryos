@@ -14,6 +14,7 @@ usr/lib/systemd/user/timers.target.wants/discovery-boxes.timer -> ../discovery-b
 usr/lib/systemd/user/default.target.wants/discovery-android-launchers.path -> ../discovery-android-launchers.path
 usr/lib/systemd/user/default.target.wants/discovery-mice-watch.service -> ../discovery-mice-watch.service
 usr/lib/systemd/user/default.target.wants/discovery-app-permissions.path -> ../discovery-app-permissions.path
+usr/lib/systemd/user/default.target.wants/discovery-ai-resume.service -> ../discovery-ai-resume.service
 usr/lib/systemd/user/default.target.wants/discovery-crash.path -> ../discovery-crash.path
 usr/lib/systemd/user/default.target.wants/discovery-dictation.path -> ../discovery-dictation.path
 usr/lib/systemd/user/default.target.wants/discovery-dictation.service -> ../discovery-dictation.service
