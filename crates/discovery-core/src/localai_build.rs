@@ -1842,6 +1842,17 @@ const PUT_RIGHT: &str = "Find the cause of each and put it right.";
 fn all_talk(t: &str) -> bool {
     // "### Cause analysis" is talk with a heading.
     let begins = |l: &str| l.trim_start().strip_prefix("###").is_some_and(|r| ["FILE", "EDIT", "TEST", "LOOK", "DELETE", "REMOVE"].iter().any(|w| r.to_uppercase().contains(w)) || r.contains('.') && !r.trim().contains(' '));
+    // A change that is announced, with pages of weighing where it should stand.
+    let mut kept = String::new();
+    let mut lines = t.lines();
+    while let Some(l) = lines.next() {
+        let next: String = lines.clone().take_while(|l| !l.starts_with("```") && !l.starts_with("<<<<")).collect();
+        if !(l.contains("EDIT:") && next.len() > 700) {
+            kept.push_str(l);
+            kept.push('\n');
+        }
+    }
+    let t = kept.as_str();
     t.len() > MOST_TALK && !["<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w)) && !t.lines().any(begins)
 }
 
