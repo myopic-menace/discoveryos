@@ -1,6 +1,23 @@
 {
-  "version": "5.182",
+  "version": "5.183",
   "history": [
+    {
+      "version": "5.183",
+      "date": "2027-01-02",
+      "changes": [
+        "Local AI at the computer looks into your file before it says that something was changed and saved",
+        "“Change Tuesday's 9 to 11” in a note is typed over the 9, and saving or making a folder when you asked for it needs no OK",
+        "An invoice whose sums don't add up is put right before you get it, and a plan asked for as a table comes as one",
+        "“Put my tasks on my to-do list” from notes with several names takes only yours, and leaves the notes alone",
+        "Shares in percent are worked out exactly, and “one page” comes out as one page",
+        "Forge: small models finish apps with fewer lost rounds, and an app that works is kept even when one of its own checks was written wrong",
+        "Forge: pressing a button on a line no longer opens the line as well, and there are no Delete buttons that do nothing",
+        "An answer that got stuck in the model's thoughts is shown",
+        "A font you downloaded is added with a double-click",
+        "A torrent or a camera's raw photo offers the app that opens it",
+        "In the installer, words at the right of a list are no longer cut off on computers without a working graphics driver"
+      ]
+    },
     {
       "version": "5.182",
       "date": "2027-01-02",

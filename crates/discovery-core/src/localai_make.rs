@@ -378,6 +378,8 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Android => "an Android app",
     };
     let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
+    // A small model wrote two pages and then needed minutes to shorten them.
+    let calm = if k == Kind::Document && says_one_page(&last.text) { " It must fit on one page: at most 220 words in all, 3 or 4 sections, a line or two for each thing.".into() } else { calm };
     // Only this: with the way to write a whole page after it, a small model
     // mixed the two.
     let (how, calm) = if k == Kind::Page && asked_for(&last.text).is_some() && chat.msgs.iter().all(|m| m.files.is_empty()) && sums::asked_for(&last.text) { (sums::HOW.trim_end(), String::new()) } else { (how, calm) };
@@ -645,7 +647,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     if let Some(e) = their_kind(&asked, &ext_of(&name)) {
         name = name_of(&Path::new(&name).with_extension(e));
     }
-    let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)));
+    let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)).or_else(|| one_cell(t)));
     let content = columns.as_deref().unwrap_or(content);
     let placed = Some(&name).filter(|n| matches!(ext_of(n).as_str(), "csv" | "xlsx")).and_then(|_| total_in_place(content));
     let content = placed.as_deref().unwrap_or(content);
@@ -674,7 +676,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| wider_rows(content).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).or_else(|| wrong_shares(&slides::read_csv(content), crate::localai_read::asks_for_shares(&asked))).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -684,6 +686,38 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         Some(l) => Made { now: format!("The app put the last row under it: {l}"), ..m },
         None => m,
     })
+}
+
+/// "1,Ana,floors, dusting, kitchen" under Week, Who and Tasks: commas with a
+/// space behind them belong to the words of a cell, when every row then has
+/// as many cells as the heading.
+fn one_cell(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.trim().lines().filter(|l| !l.trim().is_empty()).collect();
+    let (head, body) = lines.split_first()?;
+    let wide = head.split(',').count();
+    if text.contains('"') || head.contains(", ") || wide < 2 || body.len() < 2 || body.iter().all(|l| l.split(',').count() <= wide) {
+        return None;
+    }
+    let mut out = format!("{head}\n");
+    for l in body {
+        // The place of ", " is kept by a sign no table has.
+        let cells: Vec<String> = l.replace(", ", "\u{1}").split(',').map(|c| c.replace('\u{1}', ", ")).collect();
+        if cells.len() != wide {
+            return None;
+        }
+        out += &cells.iter().map(|c| if c.contains(',') { format!("\"{c}\"") } else { c.clone() }).collect::<Vec<_>>().join(",");
+        out.push('\n');
+    }
+    Some(out)
+}
+
+#[test]
+fn commas_in_a_cell_dont_push_the_columns() {
+    let t = "Week,Date,Who,Tasks\n1,2027-01-04,Ana,Floors, dusting, kitchen\n2,2027-01-11,Ben,Bathroom\n";
+    assert_eq!(one_cell(t).unwrap(), "Week,Date,Who,Tasks\n1,2027-01-04,Ana,\"Floors, dusting, kitchen\"\n2,2027-01-11,Ben,Bathroom\n");
+    for no in ["Name,Phone\nAziz,Omar,555\nPark,Lena,556\n", "Name, Phone\nA, 1, x\nB, 2, y\n", "Name,Phone\nA,1\nB,2\n", "A,B\n\"x, y\",1\nz, w,2\n", "A,B,C\n1, 2, 3, 4\n1,2,3\n"] {
+        assert!(one_cell(no).is_none(), "{no}");
+    }
 }
 
 /// A table typed with spaces or bars between its cells, as commas have it.
@@ -1040,6 +1074,21 @@ fn on_one_line(text: &str) -> Option<String> {
     (full == 1 && rows[0].len() > 5).then(|| "All of it stands on one line, so it is a single row. Call save_file again with the heading on the first line and every row on a line of its own, each with as many cells as the heading.".into())
 }
 
+/// A page of headings and lists saved as a spreadsheet: all of it lands in
+/// the first column, or breaks at every comma.
+fn page_as_sheet(text: &str) -> Option<String> {
+    let heads = text.lines().filter(|l| l.trim_start_matches('#').starts_with(' ') && l.starts_with('#')).count();
+    (heads >= 2 && !text.lines().any(|l| l.trim_start().starts_with('|'))).then(|| "This is a page of text with headings and lists, not a spreadsheet. Call save_file again under the same name with only a table: the names of the columns on the first line, then one row on a line for each thing (each week, each person, each item), with commas between the cells. No headings with #, no lists, no text around it.".into())
+}
+
+#[test]
+fn a_page_is_no_spreadsheet() {
+    assert!(page_as_sheet("# Plan (4 weeks)\n\n**Turns:** Ana, Ben\n\n## Week 1: Monday, January 4\n**Cleaner:** Ana\n- Kitchen\n").is_some());
+    for ok in ["Week,Who\n1,Ana\n2,Ben\n", "#,Who\n1,Ana\n", "# Plan\nWeek,Who\n1,Ana\n", "# A\n| a | b |\n|---|---|\n| 1 | 2 |\n## B\n"] {
+        assert!(page_as_sheet(ok).is_none(), "{ok}");
+    }
+}
+
 /// "Aziz, Omar, 555-0121" under Name and Phone: the comma in a name made
 /// two cells of it, and every number stands one column too far right.
 fn wider_rows(text: &str) -> Option<String> {
@@ -1126,6 +1175,202 @@ fn total_in_words(rows: &[Vec<String>]) -> Option<String> {
     let fits = |n: f64| n == body.len() as f64 || (1900.0..2100.0).contains(&n) && n.fract() == 0.0 || sums.iter().any(|s| (s.1 - n).abs() < 0.011);
     let off = one.split_whitespace().filter_map(|w| crate::localai_read::number(w.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '(' | ')')))).any(|n| !fits(n));
     (off && !sums.is_empty()).then(|| format!("The last row says \u{201c}{one}\u{201d}, and the rows above it add up to {}. Put each total in its own cell, under the numbers it is for.", sums.iter().map(|(h, s)| format!("{} for \u{201c}{h}\u{201d}", crate::localai_tools::fmt_num((s * 100.0).round() / 100.0))).collect::<Vec<_>>().join(", ")))
+}
+
+/// "$85/hr" is 85, "6 hours" is 6, "**$560.00**" is 560. None for two
+/// numbers in one cell.
+fn amount_in(cell: &str) -> Option<f64> {
+    let c = cell.trim().trim_matches(['*', '_']).trim().trim_start_matches(['$', '\u{20ac}', '\u{a3}']).trim_start();
+    let end = c.find(|x: char| !x.is_ascii_digit() && !matches!(x, '.' | ',')).unwrap_or(c.len());
+    let (n, rest) = c.split_at(end);
+    (!rest.contains('%') && !rest.chars().any(|x| x.is_ascii_digit())).then(|| crate::localai_read::number(n.trim_end_matches(['.', ',']))).flatten()
+}
+
+/// "Painting (5 hours @ $40/hour)": "5 hours" and "$40/hour".
+fn so_many_at(cell: &str) -> Option<(String, String)> {
+    let c = cell.to_lowercase();
+    let (a, b) = ["@", " at ", " x ", " \u{d7} "].iter().find_map(|w| c.split_once(w))?;
+    let (a, b) = (a.trim(), b.trim());
+    let from = a.rfind(['(', ':', ',', ';']).map_or(0, |i| i + 1);
+    let from = from + a[from..].find(|c: char| c.is_ascii_digit())?;
+    let to = b.find([')', ';']).unwrap_or(b.len());
+    (b.starts_with(['$', '\u{20ac}', '\u{a3}']) && a[from..].split_whitespace().count() <= 2).then(|| (a[from..].to_string(), b[..to].to_string()))
+}
+
+/// A column of shares that are in step with the amounts and don't make 100:
+/// 48%, 16%, 12% and 4% of a total that was added up wrong.
+fn wrong_shares(rows: &[Vec<String>], asked: bool) -> Option<String> {
+    let body: Vec<&Vec<String>> = rows.get(1..)?.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()) && !r.iter().any(|c| matches!(c.trim().trim_matches('*').to_lowercase().as_str(), "total" | "sum" | "grand total"))).collect();
+    let n = |c: usize| body.iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>();
+    let at = (1..rows[0].len()).find(|c| { let h = rows[0][*c].to_lowercase(); h.contains("share") || (h.contains('%') || h.contains("percent")) && (asked || ["of total", "of the total", "of everything", "of all", "of whole", "of the whole"].iter().any(|w| h.contains(w))) })?;
+    let is = n(at).filter(|v| v.len() >= 3 && v.iter().all(|x| *x > 0.0))?;
+    let said: f64 = is.iter().sum();
+    // Each one rounded to a whole percent may be half a one off.
+    let scale = if said <= 2.0 { 1.0 } else { 100.0 };
+    let off = scale * (0.005 * is.len() as f64).max(0.02);
+    if (said - scale).abs() <= off {
+        return None;
+    }
+    // In step with one column, and not all the same: shares of it, and no
+    // tax or grade that only has a % in its name.
+    let of = (0..at).find_map(|c| n(c).filter(|v| v.iter().all(|x| *x > 0.0) && v.iter().any(|x| *x != v[0]) && { let (a, b): (f64, f64) = (v.iter().sum(), said); v.iter().zip(&is).all(|(x, p)| (x / a * b - p).abs() <= scale * 0.0101) }))?;
+    let sum: f64 = of.iter().sum();
+    let each: Vec<String> = body.iter().zip(&of).take(40).map(|(r, x)| format!("{} {}", r[0].trim(), crate::localai_tools::fmt_num((x / sum * scale * 1000.0).round() / 1000.0))).collect();
+    Some(format!("The shares under \u{201c}{}\u{201d} add up to {}, not {}: the total is {}. The right ones: {}. Put them right, and where you say them.", rows[0][at].trim(), crate::localai_tools::fmt_num((said * 100.0).round() / 100.0), scale, crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0), each.join("; ")))
+}
+
+#[test]
+fn shares_make_a_hundred() {
+    let rows = |t: &str| slides::read_csv(t);
+    let w = wrong_shares(&rows("Category,Amount,% of Total\nRent,1200,48\nFood,400,16\nTravel,300,12\nOther,100,4\n"), false).unwrap();
+    assert!(w.contains("add up to 80, not 100: the total is 2000") && w.contains("Rent 60; Food 20; Travel 15; Other 5"), "{w}");
+    for ok in ["Category,Amount,% of Total\nRent,1200,60%\nFood,400,20%\nTravel,300,15%\nOther,100,5%\n", "A,N,Share\na,1,0.33\nb,1,0.33\nc,1,0.33\n", "Item,Price,Discount %\na,10,5\nb,20,10\nc,40,20\n", "Name,Points,Percent\na,40,80\nb,30,60\nc,45,90\n", "a,b\n1,2\n"] {
+        // "Percent" alone may be of a test's points, unless shares were asked for.
+        assert!(wrong_shares(&rows(ok), false).is_none(), "{ok}: {:?}", wrong_shares(&rows(ok), false));
+    }
+}
+
+/// An invoice's lines and what stands under them: 6 hours at $85 were $560,
+/// and the tax and the total went by that. The right numbers are told at
+/// once. None for a table that isn't plainly one.
+fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
+    let bare = |c: &str| c.trim().trim_matches(['*', '_', ':', ' ']).to_lowercase();
+    let head: Vec<Vec<String>> = rows.first()?.iter().map(|h| bare(h).split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect()).collect();
+    let col = |w: &[&str], not: &[usize]| (0..head.len()).find(|c| !not.contains(c) && head[*c].iter().any(|x| w.contains(&x.as_str())));
+    // Without columns for them: "Painting (5 hours @ $40/hour)".
+    let price = col(&["price", "rate", "each"], &[]);
+    let pieces = col(&["quantity", "qty", "hours", "units", "pieces"], &[price.unwrap_or(usize::MAX)]);
+    if price.is_some() != pieces.is_some() {
+        return None;
+    }
+    let line = (0..head.len()).rev().find(|c| ![price, pieces].contains(&Some(*c)) && (*c > 0) && head[*c].iter().any(|x| ["total", "amount", "sum", "subtotal", "cost"].contains(&x.as_str())))?;
+    // A discount or a tax on each line, a price for a dozen or for 100.
+    if head.iter().flatten().any(|x| ["discount", "disc", "tax", "vat", "fee"].contains(&x.as_str())) || price.is_some_and(|p| head[p].iter().any(|x| x == "dozen" || x.chars().any(|c| c.is_ascii_digit()))) {
+        return None;
+    }
+    let show = |n: f64| format!("{n:.2}");
+    let cents = |n: f64| (n * 100.0).round() / 100.0;
+    let (mut sum, mut lines, mut off) = (0.0, 0, Vec::new());
+    let mut under = rows.len();
+    for (i, r) in rows.iter().enumerate().skip(1).filter(|(_, r)| r.iter().any(|c| !c.trim().is_empty())) {
+        let name = r.iter().map(|c| bare(c)).find(|c| !c.is_empty())?;
+        if ["subtotal", "sub total", "sub-total", "total", "tax", "sales tax", "vat", "grand total", "net", "amount due"].iter().any(|w| name.starts_with(w)) {
+            under = i;
+            break;
+        }
+        let t = amount_in(r.get(line)?)?;
+        let both = match (pieces, price) {
+            // "Paint, 1, -, $75": a line with no price for a piece.
+            (Some(_), Some(p)) if r.get(p)?.trim().trim_matches(['-', '\u{2013}', '\u{2014}']).is_empty() => {
+                sum += t;
+                lines += 1;
+                continue;
+            }
+            (Some(q), Some(p)) => (r.get(q)?.to_lowercase(), r.get(p)?.to_lowercase()),
+            _ => match r.iter().take(line).find_map(|c| so_many_at(c)) {
+                Some(b) => b,
+                None => {
+                    sum += t;
+                    lines += 1;
+                    continue;
+                }
+            },
+        };
+        // 30 minutes at $60 an hour, 24 at $5 a dozen.
+        if ["min", "day", "week", "month", "dozen"].iter().any(|u| both.0.contains(u) != both.1.contains(u) && (both.0.contains(u) || !both.1.contains("each"))) {
+            return None;
+        }
+        let (q, p) = (amount_in(&both.0)?, amount_in(&both.1)?);
+        let right = cents(q * p);
+        if (right - t).abs() > 0.011 {
+            off.push(format!("\u{201c}{}\u{201d} is {} x {} = {}, not {}", r.iter().find(|c| !c.trim().is_empty())?.trim().trim_matches('*'), crate::localai_tools::fmt_num(q), crate::localai_tools::fmt_num(p), show(right), show(t)));
+        }
+        sum += right;
+        lines += 1;
+    }
+    if lines == 0 {
+        return None;
+    }
+    let (sub, mut all) = (cents(sum), cents(sum));
+    for r in &rows[under..] {
+        let Some(name) = r.iter().map(|c| bare(c)).find(|c| !c.is_empty()) else { continue };
+        let Some(said) = r.iter().skip(1).rev().find(|c| !c.trim().is_empty()).and_then(|c| amount_in(c)) else { break };
+        let right = if name.contains("incl") {
+            break;
+        } else if name.contains("tax") && !name.starts_with("total") || name.starts_with("vat") {
+            let Some(pc) = r.iter().flat_map(|c| c.split(|x: char| x.is_whitespace() || matches!(x, '(' | ')' | '*' | ':'))).find_map(|w| w.strip_suffix('%')?.parse::<f64>().ok()) else { break };
+            let t = cents(sub * pc / 100.0);
+            all = cents(all + t);
+            t
+        } else if ["subtotal", "sub total", "sub-total", "net"].iter().any(|w| name.starts_with(w)) {
+            sub
+        } else if ["total", "grand total", "amount due"].iter().any(|w| name.starts_with(w)) {
+            all
+        } else {
+            // A discount, a deposit: what it does to the rest isn't known.
+            break;
+        };
+        if (right - said).abs() > 0.011 {
+            off.push(format!("\u{201c}{}\u{201d} is {}, not {}", r.iter().find(|c| !c.trim().is_empty())?.trim().trim_matches('*'), show(right), show(said)));
+        }
+    }
+    (!off.is_empty()).then(|| format!("The sums in the table are wrong: {}. Put each of these right in the file, and where the text says them.", off.join("; ")))
+}
+
+/// The same for the tables of a document in Markdown.
+fn wrong_bill_in(text: &str) -> Option<String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for l in text.lines().chain([""]) {
+        match l.trim().strip_prefix('|') {
+            Some(r) => {
+                let cells: Vec<String> = r.strip_suffix('|').unwrap_or(r).split('|').map(|c| c.trim().to_string()).collect();
+                if !cells.iter().all(|c| c.chars().all(|c| "-: ".contains(c)) && !c.is_empty()) {
+                    rows.push(cells);
+                }
+            }
+            None if rows.is_empty() => {}
+            None => match wrong_bill(&rows) {
+                Some(w) => return Some(w),
+                None => rows.clear(),
+            },
+        }
+    }
+    None
+}
+
+#[test]
+fn an_invoice_adds_up() {
+    let t = "# Invoice 41\n\n| Description | Rate/Price | Quantity | Total |\n|---|---|---|---|\n| Cabling | $85/hr | 6 hours | $560.00 |\n| Wall Plates | $12.50/each | 4 units | $50.00 |\n| **Subtotal** | | | **$610.00** |\n| Sales Tax (8%) | | | $48.80 |\n| **Total Due** | | | **$658.80** |\n\nThanks.\n";
+    let w = wrong_bill_in(t).unwrap();
+    for x in ["\u{201c}Cabling\u{201d} is 6 x 85 = 510.00, not 560.00", "\u{201c}Subtotal\u{201d} is 560.00, not 610.00", "\u{201c}Sales Tax (8%)\u{201d} is 44.80, not 48.80", "\u{201c}Total Due\u{201d} is 604.80, not 658.80"] {
+        assert!(w.contains(x), "{x}: {w}");
+    }
+    let right = t.replace("$560.00 |", "$510.00 |").replace("$610.00", "$560.00").replace("$48.80", "$44.80").replace("$658.80", "$604.80");
+    assert!(wrong_bill_in(&right).is_none(), "{:?}", wrong_bill_in(&right));
+    // The hours changed in the words, and the sums left as they were.
+    let bill = "| Description | Amount |\n|---|---|\n| Painting services (7 hours @ $40/hour) | $200 |\n| Paint materials | $75 |\n| **Total** | **$275** |\n";
+    let w = wrong_bill_in(bill).unwrap();
+    assert!(w.contains("is 7 x 40 = 280.00, not 200.00") && w.contains("\u{201c}Total\u{201d} is 355.00, not 275.00"), "{w}");
+    for ok in [bill.replace("7 hours", "5 hours"), bill.replace("$200", "$280").replace("$275", "$355"), bill.replace("(7 hours @ $40/hour)", "on 2 days, 7 to 9"), bill.replace("7 hours @ $40/hour", "90 minutes at $40/hour")] {
+        assert!(wrong_bill_in(&ok).is_none(), "{:?}\n{ok}", wrong_bill_in(&ok));
+    }
+    let bill = "| Description | Quantity | Rate | Amount |\n|---|---|---|---|\n| Painting | 7 hours | $40/hour | $200 |\n| Paint | 1 | - | $75 |\n| **Subtotal** | | | **$275** |\n";
+    let w = wrong_bill_in(bill).unwrap();
+    assert!(w.contains("280.00, not 200.00") && w.contains("is 355.00, not 275.00"), "{w}");
+    assert!(wrong_bill_in(&bill.replace("7 hours", "5 hours")).is_none());
+    // What isn't plainly one: a discount ends it, and so does a word for a number.
+    for ok in [
+        right.replace("| Sales Tax (8%) | | | $44.80 |", "| Discount | | | $20.00 |").replace("$604.80", "$540.00"),
+        t.replace("6 hours", "about a day"),
+        t.replace("6 hours", "4-6 hours"),
+        t.replace("6 hours", "360 minutes"),
+        t.replace("$12.50/each", "$12.50/dozen"),
+        t.replace("| Quantity |", "| Quantity | Discount |"),
+        "| Item | Price | Total |\n|---|---|---|\n| A | 5 | 9 |\n".to_string(),
+        "| Hotel | Price a night | Hours open | Total rooms |\n|---|---|---|---|\n| A | $90 | 24 | see page |\n".to_string(),
+    ] {
+        assert!(wrong_bill_in(&ok).is_none(), "{:?}\n{ok}", wrong_bill_in(&ok));
+    }
 }
 
 /// Quantity times price, right in most rows and wrong in one.
@@ -1389,9 +1634,12 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     } else { None };
     let missing = if ext_of(&name_of(&from)) == "pptx" { slide_not_added(&asked, &before, &text) } else { None };
     let lost = if sheet { gone_too(&asked, &before, &text).or_else(|| not_added(&asked, &text)) } else { dropped_by(&asked, &before, &text) };
+    // An invoice that added up, or was sent back for it.
+    let bill = if matches!(ext_of(&name_of(&from)).as_str(), "docx" | "pdf" | "md" | "odt") { wrong_bill_in(&text).filter(|_| !first || wrong_bill_in(&before).is_none()) } else { None };
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
-    // A total that was right and isn't any more.
-    let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
+    // Cells that no longer stand under their headings, or a total that was
+    // right and isn't any more.
+    let off = wider_rows(&text).filter(|_| wider_rows(&before).is_none() || !first).or_else(|| wrong_total(&text).filter(|_| wrong_total(&before).is_none())).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).or_else(|| wrong_shares(&slides::read_csv(&text), crate::localai_read::asks_for_shares(&asked)).filter(|_| !first || wrong_shares(&slides::read_csv(&before), true).is_none())).filter(|_| sheet);
     // The change that puts a word right may miss it, so the word that was
     // still in is looked for again.
     let mut all = changes.to_vec();
@@ -1402,6 +1650,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         m.problems.extend(still.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(missing.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
+        m.problems.extend(bill.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -2649,7 +2898,11 @@ fn slides_said(text: &str) -> Option<(usize, bool)> {
 
 /// Did the person ask for a single page?
 fn one_page(ctx: &Ctx) -> bool {
-    let t = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase().replace('-', " ")).unwrap_or_default();
+    ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| says_one_page(&m.text))
+}
+
+fn says_one_page(t: &str) -> bool {
+    let t = t.to_lowercase().replace('-', " ");
     ["one page ", "1 page ", "single page ", "one pager", "one page.", "fits on a page"].iter().any(|w| format!("{t} ").contains(w)) && !t.contains("web page")
 }
 
@@ -2791,6 +3044,7 @@ mod tests {
         // Went without any guidance: nothing in them was on the lists.
         assert_eq!(asked_for("Make me a page to work out how much paint I need for a room, with windows and doors."), Some(Kind::Page));
         assert_eq!(asked_for("Write me a one page document on looking after a cast iron pan."), Some(Kind::Document));
+        assert!(says_one_page("Write me a one-page document on looking after a cast iron pan.") && !says_one_page("Write me a document on pans") && !says_one_page("Make a one page web page"));
         assert_eq!(asked_for("Write a page that explains our plan"), None);
         assert_eq!(asked_for("What's the capital of Peru?"), None);
     }

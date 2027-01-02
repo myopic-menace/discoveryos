@@ -72,76 +72,67 @@ pub enum Text {
 
 impl Text {
     /// Returns the visible bounds of the [`Text`].
+    ///
+    /// Discovery OS: the text is moved to where its alignment draws it first,
+    /// and cut to its clip bounds after that. The other way round, a text
+    /// aligned to the right lost the part of its width that would reach past
+    /// the clip bounds from its anchor, so the start of a changed text was
+    /// never redrawn.
     pub fn visible_bounds(&self) -> Option<Rectangle> {
-        let (bounds, horizontal_alignment, vertical_alignment) = match self {
+        match self {
             Text::Paragraph {
                 position,
                 paragraph,
                 clip_bounds,
                 transformation,
                 ..
-            } => (
-                Rectangle::new(*position, paragraph.min_bounds)
-                    .intersection(clip_bounds)
-                    .map(|bounds| bounds * *transformation),
-                Some(paragraph.horizontal_alignment),
-                Some(paragraph.vertical_alignment),
-            ),
+            } => aligned(
+                Rectangle::new(*position, paragraph.min_bounds),
+                paragraph.horizontal_alignment,
+                paragraph.vertical_alignment,
+            )
+            .intersection(clip_bounds)
+            .map(|bounds| bounds * *transformation),
             Text::Editor {
                 editor,
                 position,
                 clip_bounds,
                 transformation,
                 ..
-            } => (
-                Rectangle::new(*position, editor.bounds)
-                    .intersection(clip_bounds)
-                    .map(|bounds| bounds * *transformation),
-                None,
-                None,
-            ),
+            } => Rectangle::new(*position, editor.bounds)
+                .intersection(clip_bounds)
+                .map(|bounds| bounds * *transformation),
             Text::Cached {
                 bounds,
                 clip_bounds,
                 horizontal_alignment,
                 vertical_alignment,
                 ..
-            } => (
-                bounds.intersection(clip_bounds),
-                Some(*horizontal_alignment),
-                Some(*vertical_alignment),
-            ),
-            Text::Raw { raw, .. } => (Some(raw.clip_bounds), None, None),
-        };
-
-        let mut bounds = bounds?;
-
-        if let Some(alignment) = horizontal_alignment {
-            match alignment {
-                alignment::Horizontal::Left => {}
-                alignment::Horizontal::Center => {
-                    bounds.x -= bounds.width / 2.0;
-                }
-                alignment::Horizontal::Right => {
-                    bounds.x -= bounds.width;
-                }
-            }
+            } => aligned(*bounds, *horizontal_alignment, *vertical_alignment)
+                .intersection(clip_bounds),
+            Text::Raw { raw, .. } => Some(raw.clip_bounds),
         }
-
-        if let Some(alignment) = vertical_alignment {
-            match alignment {
-                alignment::Vertical::Top => {}
-                alignment::Vertical::Center => {
-                    bounds.y -= bounds.height / 2.0;
-                }
-                alignment::Vertical::Bottom => {
-                    bounds.y -= bounds.height;
-                }
-            }
-        }
-
-        Some(bounds)
     }
+}
+
+/// Discovery OS: where a text with these bounds is drawn. Its position is the
+/// anchor: its middle or its end when it is aligned that way.
+pub fn aligned(
+    mut bounds: Rectangle,
+    horizontal: alignment::Horizontal,
+    vertical: alignment::Vertical,
+) -> Rectangle {
+    bounds.x -= match horizontal {
+        alignment::Horizontal::Left => 0.0,
+        alignment::Horizontal::Center => bounds.width / 2.0,
+        alignment::Horizontal::Right => bounds.width,
+    };
+    bounds.y -= match vertical {
+        alignment::Vertical::Top => 0.0,
+        alignment::Vertical::Center => bounds.height / 2.0,
+        alignment::Vertical::Bottom => bounds.height,
+    };
+    bounds
 }
 
 /// The regular variant of the [Fira Sans] font.

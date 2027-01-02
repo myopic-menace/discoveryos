@@ -88,7 +88,7 @@ pub fn ready(home: &Path, guide: Guide) -> Option<Guides> {
 }
 
 impl Guides {
-    fn open(root: &Path) -> Guides {
+    pub(crate) fn open(root: &Path) -> Guides {
         let mut topics: Vec<(Topic, HashMap<String, f32>)> = fs::read_dir(root.join("topics"))
             .into_iter()
             .flatten()
@@ -205,7 +205,7 @@ const ENOUGH: f32 = 3.0;
 /// The words of a text without their endings ("reminders", "remind" are one),
 /// leaving out those that say nothing.
 fn stems(text: &str) -> impl Iterator<Item = String> {
-    const EMPTY: &[&str] = &["app", "the", "and", "for", "with", "that", "this", "from", "are", "can", "all", "one", "into", "make", "show", "add", "new", "have", "its", "their", "them", "person", "page", "button", "press", "when", "each", "how", "you", "your", "get", "big", "change", "screen", "title", "first", "word", "words", "own", "only", "use"];
+    const EMPTY: &[&str] = &["app", "the", "and", "for", "with", "that", "this", "from", "are", "can", "all", "one", "into", "make", "show", "add", "new", "have", "its", "their", "them", "person", "page", "button", "press", "when", "each", "how", "you", "your", "get", "big", "change", "screen", "title", "first", "word", "words", "own", "only", "use", "not", "time"];
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() > 2 && !EMPTY.contains(w))

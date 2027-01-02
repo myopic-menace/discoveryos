@@ -380,9 +380,14 @@ impl Engine {
             } => {
                 let transformation = transformation * *local_transformation;
 
-                let physical_bounds =
-                    Rectangle::new(*position, paragraph.min_bounds)
-                        * transformation;
+                // Discovery OS: where its alignment draws it. From its anchor
+                // on, a text aligned to the right was left out when only its
+                // own place was redrawn.
+                let physical_bounds = crate::graphics::text::aligned(
+                    Rectangle::new(*position, paragraph.min_bounds),
+                    paragraph.horizontal_alignment,
+                    paragraph.vertical_alignment,
+                ) * transformation;
 
                 if !clip_bounds.intersects(&physical_bounds) {
                     return;

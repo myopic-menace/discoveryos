@@ -864,6 +864,33 @@ fn full_marks(text: &str) -> String {
         }
         i += 1;
     }
+    // A code block's end in the middle of a change that had no beginning:
+    // all that followed, files and tests, was taken for code of that change.
+    // And a change that another file follows without its last mark.
+    let fence = |l: &str| l.trim_start().starts_with("```");
+    let mut i = 0;
+    while i < l.len() {
+        if l[i].starts_with("<<<<<<<") {
+            let end = (i + 1..l.len()).find(|k| l[*k].starts_with(">>>>>>>") || l[*k].starts_with("<<<<<<<") || l[*k].starts_with("### "));
+            if let Some(end) = end.filter(|e| !l[*e].starts_with("<<<<<<<") && l[i..*e].iter().any(|x| x.starts_with("=======")) && l[i..*e].iter().any(|x| fence(x))) {
+                let inside = i > 0 && fence(&l[i - 1]);
+                let cut = l[end].starts_with("### ");
+                let mut part: Vec<String> = l[i..end].iter().filter(|x| !fence(x)).cloned().collect();
+                if cut {
+                    while part.last().is_some_and(|x| x.trim().is_empty()) {
+                        part.pop();
+                    }
+                    part.push(">>>>>>> REPLACE".into());
+                    part.extend(inside.then(|| "```".to_string()));
+                }
+                let n = part.len();
+                l.splice(i..end, part);
+                i += n;
+                continue;
+            }
+        }
+        i += 1;
+    }
     l.join("\n") + "\n"
 }
 
@@ -1192,6 +1219,18 @@ fn wants_a_look(asks: &[String]) -> bool {
     ["color", "colour", "background", "font", "theme", "dark", "bright", "style", "looks like", "look like", "bigger", "larger", "rounder", "pastel"].iter().any(|w| t.contains(w))
 }
 
+/// A plan without the style planned by habit: many minutes of writing for
+/// what the ready look does. A piece that is nothing but style goes too.
+fn without_styling(pieces: &mut Vec<Piece>) {
+    let only = |p: &Piece| !p.files.is_empty() && p.files.iter().all(|f| f.ends_with(".css"));
+    if !pieces.iter().all(only) {
+        pieces.retain(|p| !only(p));
+    }
+    for p in pieces.iter_mut().filter(|p| !only(p)) {
+        p.files.retain(|f| !f.ends_with(".css"));
+    }
+}
+
 /// An app's own style without its rules for the ready parts: a small model
 /// writes pages of them by habit (body, button, input, .list), and the quiet
 /// look of every screen is gone. What it styles by names of its own stays.
@@ -1277,6 +1316,285 @@ fn told_apart(js: &str) -> String {
         }
     }
     out
+}
+
+/// The brackets of a script with their places; those in words, comments and
+/// patterns aside.
+fn brackets(js: &str) -> Vec<(usize, u8)> {
+    let b = js.as_bytes();
+    let (mut out, mut i, mut before) = (Vec::new(), 0, b'(');
+    // Inside of `words ${code}`: how deep the code's own braces are.
+    let mut code: Vec<usize> = Vec::new();
+    let mut words = false;
+    while i < b.len() {
+        let c = b[i];
+        if words {
+            match c {
+                b'\\' => i += 1,
+                b'`' => (words, before) = (false, b'x'),
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    code.push(0);
+                    (words, before) = (false, b'(');
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'/' if b.get(i + 1) == Some(&b'/') => i += js[i..].find('\n').unwrap_or(js.len() - i),
+            b'/' if b.get(i + 1) == Some(&b'*') => i += js[i..].find("*/").map_or(js.len() - i, |x| x + 1),
+            b'`' => words = true,
+            // A pattern, where a value is due; else it divides.
+            b'/' if b"(,=:[!&|?{};+>".contains(&before) => {
+                let mut set = false;
+                i += 1;
+                while i < b.len() && b[i] != b'\n' && (b[i] != b'/' || set) {
+                    match b[i] {
+                        b'\\' => i += 1,
+                        b'[' => set = true,
+                        b']' => set = false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                before = b'x';
+            }
+            b'"' | b'\'' => {
+                i += 1;
+                while i < b.len() && b[i] != c && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                before = b'x';
+            }
+            b'}' if code.last() == Some(&0) => {
+                code.pop();
+                words = true;
+            }
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
+                if let Some(n) = code.last_mut() {
+                    if c == b'{' { *n += 1 } else if c == b'}' { *n -= 1 }
+                }
+                out.push((i, c));
+                before = c;
+            }
+            _ if !c.is_ascii_whitespace() => before = c,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A script that doesn't open over a bracket too many or too few, with the
+/// fewest changes after which all of them close: the slip small models make
+/// most, and one they take minutes over, mending one place of two. Only for a
+/// file that is known to be broken; whoever asks tries it out afterwards.
+fn closed_right(js: &str) -> Option<String> {
+    let all = brackets(js);
+    // What was taken out (None) or put in before a place, and what is open.
+    type Way = (usize, Vec<u8>, Vec<(usize, Option<u8>)>);
+    let mut ways: Vec<Way> = vec![(0, Vec::new(), Vec::new())];
+    for _ in 0..4 {
+        let mut next: Vec<Way> = Vec::new();
+        for (mut i, mut open, changes) in std::mem::take(&mut ways) {
+            loop {
+                let Some(&(at, c)) = all.get(i) else {
+                    if open.is_empty() && !changes.is_empty() {
+                        let mut t = js.to_string();
+                        for (at, put) in changes.iter().rev() {
+                            match put {
+                                Some(c) => t.insert(*at, *c as char),
+                                None => { t.remove(*at); }
+                            }
+                        }
+                        return Some(t);
+                    }
+                    break;
+                };
+                match c {
+                    b'(' | b'[' | b'{' => open.push(match c { b'(' => b')', b'[' => b']', _ => b'}' }),
+                    _ if open.last() == Some(&c) => { open.pop(); }
+                    _ => {
+                        let with = |put: Option<u8>| { let mut l = changes.clone(); l.push((at, put)); l };
+                        next.push((i + 1, open.clone(), with(None)));
+                        if let Some(due) = open.pop() {
+                            next.push((i, open, with(Some(due))));
+                        }
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        }
+        ways = next;
+    }
+    None
+}
+
+/// What a script declares at its top: the name and the whole of it, where its
+/// end is plain.
+fn declared(js: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = js.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let name = ["const ", "let ", "function ", "async function "].iter().find_map(|k| lines[i].strip_prefix(k)).map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect::<String>()).filter(|n| !n.is_empty());
+        let Some(name) = name else { i += 1; continue };
+        let mut open = 0;
+        let end = (i..lines.len()).find(|&n| {
+            open += lines[n].chars().map(|c| match c { '(' | '{' | '[' => 1, ')' | '}' | ']' => -1, _ => 0 }).sum::<i32>();
+            open <= 0 && !lines[n].trim_end().ends_with(['=', '>', ',', '?', ':'])
+        });
+        let Some(end) = end else { i += 1; continue };
+        out.push((name, lines[i..=end].join("\n")));
+        i = end + 1;
+    }
+    out
+}
+
+/// A function that a file written just now has word for word from another:
+/// all files share one place for names, and nothing opens over it.
+fn said_once(was: &Files, f: &mut Files) {
+    let scripts: Vec<String> = f.keys().filter(|n| n.ends_with(".js") && !is_test(n)).cloned().collect();
+    for n in &scripts {
+        if was.get(n) == f.get(n) {
+            continue;
+        }
+        let others: Vec<(String, String)> = scripts.iter().filter(|o| *o != n).flat_map(|o| declared(&f[o])).collect();
+        let mut t = format!("\n{}", f[n]);
+        for (_, whole) in declared(&f[n]).iter().filter(|d| others.contains(d)) {
+            t = t.replacen(&format!("\n{whole}\n"), "\n", 1);
+        }
+        f.insert(n.clone(), t[1..].to_string());
+    }
+}
+
+/// The files that declare what the browser says is there twice: its words
+/// name none.
+fn in_two_files(said: &str, f: &Files) -> Option<String> {
+    let name = said.split("redeclaration of ").nth(1)?.split_whitespace().nth(1)?;
+    let l: Vec<&str> = f.iter().filter(|(n, t)| n.ends_with(".js") && declared(t).iter().any(|d| d.0 == name)).map(|(n, _)| n.as_str()).collect();
+    (l.len() > 1).then(|| l.join(" and "))
+}
+
+/// A file without functions the kit has under the same name and with as many
+/// values: a small model writes them out again, and then the app keeps its
+/// things apart from the copy to bring back, and counts days by the hour.
+/// Only names that can mean one thing; an app's own `list` stays.
+fn without_kit_parts(js: &str) -> String {
+    const PARTS: [(&str, usize); 13] = [("load", 2), ("save", 2), ("id", 0), ("today", 0), ("addDays", 2), ("daysBetween", 2), ("niceDate", 1), ("niceTime", 1), ("lastDays", 1), ("weekOf", 1), ("mmss", 1), ("toast", 1), ("h", 3)];
+    let again = |l: &str| {
+        let (name, rest) = match l.strip_prefix("const ").or(l.strip_prefix("let ")).and_then(|r| r.split_once('=')) {
+            Some((n, r)) => (n.trim(), r.trim_start()),
+            None => match l.strip_prefix("function ").and_then(|r| r.find('(').map(|i| r.split_at(i))) {
+                Some((n, r)) => (n.trim(), r),
+                None => return false,
+            },
+        };
+        let Some((_, n)) = PARTS.iter().find(|p| p.0 == name) else { return false };
+        let takes = match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            Some((v, _)) => v.split(',').filter(|v| !v.trim().is_empty()).count(),
+            None if rest.split_once("=>").is_some_and(|(v, _)| v.trim().chars().all(|c| c.is_alphanumeric())) => 1,
+            None => return false,
+        };
+        takes == *n
+    };
+    // `const all = () => all();`: meant as the one in another file, and it
+    // would only ever call itself.
+    let itself = |l: &str| l.strip_prefix("const ").and_then(|r| r.split_once(" = () => ")).is_some_and(|(n, r)| r.trim_end().trim_end_matches(';') == format!("{n}()"));
+    let lines: Vec<&str> = js.lines().filter(|l| !itself(l)).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if again(lines[i]) {
+            // To the line where all it opened is closed again.
+            let mut open = 0;
+            let end = (i..lines.len()).find(|&n| {
+                open += lines[n].chars().map(|c| match c { '(' | '{' | '[' => 1, ')' | '}' | ']' => -1, _ => 0 }).sum::<i32>();
+                open <= 0 && !lines[n].trim_end().ends_with("=>")
+            });
+            if let Some(end) = end.filter(|&e| open == 0 && e - i < 40 && lines.get(e + 1).is_none_or(|l| l.trim().is_empty() || !l.starts_with([' ', '\t', '.', '}']))) {
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
+}
+
+/// A piece's tests with the ones written anew in the place of those of the
+/// same name. Fewer than before means that only these change; none of a known
+/// name means that they are all new.
+fn tests_joined(was: &str, new: &str) -> String {
+    // Written as a change, which was only asked for in the app's files.
+    let changed;
+    let new = if new.lines().any(|l| l.starts_with("<<<<<<<")) {
+        let mut puts = String::new();
+        let (mut all, mut find, mut put, mut at) = (was.to_string(), String::new(), String::new(), 0);
+        for l in new.lines() {
+            match l {
+                _ if l.starts_with("<<<<<<<") => (find, put, at) = (String::new(), String::new(), 1),
+                _ if l.starts_with("=======") && at == 1 => at = 2,
+                _ if l.starts_with(">>>>>>>") && at == 2 => {
+                    at = 0;
+                    if put.contains("test(") {
+                        puts.push_str(&put);
+                    } else if let Ok(x) = crate::localai_make::replace_one(&all, &find, &put) {
+                        all = x;
+                    }
+                }
+                _ if at == 0 && l.trim().is_empty() => {}
+                _ => {
+                    let to = match at { 1 => &mut find, 2 => &mut put, _ => &mut puts };
+                    to.push_str(l);
+                    to.push('\n');
+                }
+            }
+        }
+        if puts.trim().is_empty() {
+            return all;
+        }
+        changed = (all, puts);
+        &changed.1
+    } else {
+        changed = (was.to_string(), String::new());
+        new
+    };
+    let was = changed.0.as_str();
+    let split = |t: &str| {
+        let mut l = vec![(String::new(), String::new())];
+        for line in t.lines() {
+            if let Some(r) = line.strip_prefix("test(") {
+                let q = r.chars().next().unwrap_or(' ');
+                l.push((r[q.len_utf8()..].split(q).next().unwrap_or("").to_string(), String::new()));
+            }
+            let b = &mut l.last_mut().expect("the lines before the first test").1;
+            b.push_str(line);
+            b.push('\n');
+        }
+        l
+    };
+    let (mut a, b) = (split(was), split(new));
+    if b.len() >= a.len() || b.len() < 2 || !b[1..].iter().any(|x| a[1..].iter().any(|y| y.0 == x.0)) {
+        return new.into();
+    }
+    for (i, x) in b.into_iter().enumerate() {
+        match a.iter().position(|y| y.0 == x.0) {
+            // What they share stays, unless it is written anew.
+            Some(0) if i == 0 => {
+                let name = |l: &str| ["const ", "let ", "function ", "async function "].iter().find_map(|k| l.strip_prefix(k)).and_then(|r| r.split([' ', '(', '=']).next()).map(str::to_string);
+                let anew = a[0].1.lines().filter_map(name).any(|n| x.1.lines().filter_map(name).any(|m| m == n));
+                a[0].1 = if anew { x.1 } else { std::mem::take(&mut a[0].1) + &x.1 };
+            }
+            Some(at) => a[at] = x,
+            None => a.push(x),
+        }
+    }
+    a.into_iter().map(|x| x.1).collect()
 }
 
 /// The files with what the model wrote put in, and what couldn't be.
@@ -1378,7 +1696,8 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         }
     }
     if let Some(t) = &w.tests {
-        out.insert(own_tests.to_string(), t.clone());
+        let t = match f.get(own_tests).filter(|_| kind.web()) { Some(was) => tests_joined(was, t), None => t.clone() };
+        out.insert(own_tests.to_string(), t);
     }
     for (name, body) in &w.older {
         let count = |t: &str| t.lines().filter(|l| l.starts_with("test(")).count();
@@ -1400,8 +1719,13 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     }
     if kind.web() {
         for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".js") && f.get(*n) != Some(*t)) {
+            // An app that kept its things its own way before goes on so.
+            if f.values().all(|was| without_kit_parts(was) == *was) {
+                *t = without_kit_parts(t);
+            }
             *t = told_apart(t);
         }
+        said_once(f, &mut out);
     }
     (out, wrong)
 }
@@ -1448,7 +1772,7 @@ const MOST_THOUGHT: usize = 32_000;
 /// three pieces against four.
 const MOST_PLANNED: usize = 12_000;
 /// Words before the first file: the causes of the mistakes, a line for each.
-const MOST_TALK: usize = 5_000;
+const MOST_TALK: usize = 3_000;
 
 /// How often a thought may turn round before it is enough: over a plan, and
 /// over a mistake. Of 15 logged plans the eight quick ones turned at most 5
@@ -1460,13 +1784,13 @@ fn turns(thought: &str) -> usize {
     thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
 }
 
-/// Letters an answer may have that only puts something right: all that it was
-/// shown and half a file more. Without it a small model weighed two slips of
+/// Letters an answer may have that only puts something right: all that it
+/// wrote before and some tests more. Without it a small model weighed two slips of
 /// a page for 40 minutes, writing the same file again and again.
 fn most_written(msgs: &[Value]) -> usize {
     let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
     match msgs.last() {
-        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] != "system").map(of).sum::<usize>() + 6_000,
+        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] == "assistant").map(of).sum::<usize>() + 5_000,
         _ => usize::MAX,
     }
 }
@@ -1477,7 +1801,9 @@ const PUT_RIGHT: &str = "Find the cause of each and put it right.";
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
 fn all_talk(t: &str) -> bool {
-    t.len() > MOST_TALK && !["###", "<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w))
+    // "### Cause analysis" is talk with a heading.
+    let begins = |l: &str| l.trim_start().strip_prefix("###").is_some_and(|r| ["FILE", "EDIT", "TEST", "LOOK", "DELETE", "REMOVE"].iter().any(|w| r.to_uppercase().contains(w)) || r.contains('.') && !r.trim().contains(' '));
+    t.len() > MOST_TALK && !["<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w)) && !t.lines().any(begins)
 }
 
 /// The question again after all thought and no answer, with what was thought
@@ -1652,9 +1978,16 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
         }
         let list = |k: &str| x[k].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
         let files = list("files").into_iter().map(|n| if kind.web() { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n }).filter(|n| fits(kind, n).is_ok()).collect();
-        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
+        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty() && !names_a_file(d)).collect(), files, ..Default::default() });
     }
     (!out.is_empty()).then_some((v, out))
+}
+
+/// "File: travel.js" among what a piece does: nothing for the person who
+/// reads the plan.
+fn names_a_file(d: &str) -> bool {
+    let t = d.trim().to_lowercase();
+    ["file:", "files:"].iter().any(|w| t.starts_with(w)) && t.len() < 120
 }
 
 /// A piece that only says that there is none to make: a model fills in the
@@ -1827,12 +2160,11 @@ impl Work<'_> {
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the app")?;
             let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
+            if kind.web() && !wants_a_look(&[ask.to_string()]) {
+                without_styling(&mut pieces);
+            }
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
-                // Planned by habit, and minutes of writing for what the ready look does.
-                if kind.web() && p.files.len() > 1 && !wants_a_look(&[ask.to_string()]) {
-                    p.files.retain(|f| !f.ends_with(".css"));
-                }
             }
             let name = clean(v["name"].as_str().unwrap_or(""), 28);
             return Ok(Project {
@@ -2022,6 +2354,27 @@ impl Work<'_> {
                             t = self.tried(p, &now)?.without(&known);
                         }
                     }
+                    for b in t.broken.iter_mut() {
+                        if let Some(two) = in_two_files(b, &now) {
+                            b.push_str(&format!(" (it is in {two}; all files share their names, so it stays in one of them)"));
+                        }
+                    }
+                    // A bracket too many or too few, where the browser says so.
+                    if p.kind.web() {
+                        let hurt: Vec<String> = now.keys().filter(|n| n.ends_with(".js") && t.broken.iter().any(|b| b.starts_with(&format!("{n}, line ")) && ["missing ", "nexpected token", "expected expression", "got '"].iter().any(|w| b.contains(w)))).cloned().collect();
+                        let mut f = now.clone();
+                        for n in &hurt {
+                            if let Some(x) = closed_right(&now[n]) {
+                                f.insert(n.clone(), x);
+                            }
+                        }
+                        if f != now {
+                            let u = self.tried(p, &f)?.without(&known);
+                            if !u.broken.iter().any(|b| hurt.iter().any(|n| b.starts_with(&format!("{n}, line ")))) {
+                                (now, t) = (f, u);
+                            }
+                        }
+                    }
                     // Too much on a screen is told once: it works all the same.
                     t.looks.retain(|l| !l.contains(page::TOO_MUCH) || !self.seen.contains(&l.as_bytes().to_vec()));
                     self.seen.extend(t.looks.iter().filter(|l| l.contains(page::TOO_MUCH)).map(|l| l.as_bytes().to_vec()));
@@ -2078,15 +2431,21 @@ impl Work<'_> {
                 let same = said == last;
                 last = said.clone();
                 stuck = same || tried.is_some() && still == was || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
-                if same && round >= looked + 3 {
+                // The app works, and over the one test that is left it has
+                // thought for long already: that is kept, and said.
+                let nearly = best.as_ref().is_some_and(|b| b.0.broken.is_empty() && b.0.failed.len() == 1 && b.0.failed[0].0 == own && b.0.passed > 1);
+                if same && (round >= looked + 3 || think && nearly) {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one line of at most 20 words for each, without weighing it: what causes it, and whether the app is wrong or the test. Where the app does what the piece says, the test is wrong: it follows the app. Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests {} under `### TESTS`.", if p.kind.web() { "only those that change, each whole and by the name it has," } else { "all of this piece's tests again" });
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
-                if round >= looked + 1 || code.is_some() || long > room * 55 / 100 {
+                // Put in otherwise than written (a bracket, a name): what it
+                // has in mind isn't what is there.
+                let mended = p.kind.web() && w.whole.iter().any(|(n, b)| !is_test(n) && now.get(n).is_some_and(|t| t.trim_end() != b.trim_end()));
+                if round >= looked + 1 || mended || code.is_some() || long > room * 55 / 100 {
                     let tests = now.get(&own).map(|t| format!("### TESTS (this piece's, as they are now)\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
                     msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}{example}\nPiece {} is being made: {}\n{does}\n{q}", about(p), all(&now, &spots), it.n, it.title))];
                 } else {
