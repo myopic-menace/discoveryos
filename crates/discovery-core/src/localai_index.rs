@@ -847,13 +847,17 @@ fn close_to_best(mut hits: Vec<Hit>) -> Vec<Hit> {
 
 /// The index, kept in memory between questions while it hasn't changed.
 fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
-    static CACHE: std::sync::Mutex<Option<(PathBuf, i64, u64, std::sync::Arc<Store>)>> = std::sync::Mutex::new(None);
+    use std::os::unix::fs::MetadataExt;
+    // Publishing an index replaces meta.json atomically. Equal size and
+    // second-resolution mtime can still describe two different indexes.
+    type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+    static CACHE: std::sync::Mutex<Option<(PathBuf, Stamp, std::sync::Arc<Store>)>> = std::sync::Mutex::new(None);
     let meta = dir(home).join("meta.json");
     let m = fs::metadata(&meta).ok()?;
-    let stamp = (mtime_of(&m), m.len());
+    let stamp = (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
     let mut c = util::held(&CACHE);
-    if let Some((h, t, l, s)) = c.as_ref() {
-        if h == home && (*t, *l) == stamp {
+    if let Some((h, was, s)) = c.as_ref() {
+        if h == home && *was == stamp {
             return Some(s.clone());
         }
     }
@@ -861,7 +865,7 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
     if s.meta.chunks.is_empty() {
         return None;
     }
-    *c = Some((home.to_path_buf(), stamp.0, stamp.1, s.clone()));
+    *c = Some((home.to_path_buf(), stamp, s.clone()));
     Some(s)
 }
 
@@ -989,6 +993,38 @@ mod tests {
         // Same numbers for both passages of the recipe; the word decides.
         let hits = rank(&s, "beans", &unit(&[0.0, 0.05, 1.0]), 1, 2, &|_| true);
         assert!(hits[0].text.contains("beans"));
+    }
+
+    #[test]
+    fn a_replaced_index_with_the_same_length_and_time_is_reloaded() {
+        use std::os::unix::fs::MetadataExt;
+        let home = std::env::temp_dir().join(format!("localai-index-replaced-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let mut s = store();
+        s.save(&home).unwrap();
+        let path = dir(&home).join("meta.json");
+        let padded = || {
+            let mut text = fs::read(&path).unwrap();
+            text.resize(16384, b' ');
+            fs::write(&path, text).unwrap();
+        };
+        padded();
+        let before = fs::metadata(&path).unwrap();
+        let old = cached(&home).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&old, &cached(&home).unwrap()), "unchanged index stays cached");
+        assert_eq!(old.meta.chunks[0].text, "Rent is due on the first.");
+        s.meta.chunks[0].text = "Rent is due on the fifth.".into();
+        s.save(&home).unwrap();
+        padded();
+        fs::File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(before.modified().unwrap())).unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_ne!(before.ino(), after.ino());
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.mtime(), after.mtime());
+        let fresh = cached(&home).unwrap();
+        assert_eq!(fresh.meta.chunks[0].text, "Rent is due on the fifth.");
+        assert!(std::sync::Arc::ptr_eq(&fresh, &cached(&home).unwrap()));
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
