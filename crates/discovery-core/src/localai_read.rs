@@ -413,10 +413,48 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
         }).take(4).collect();
         return (!all.is_empty()).then(|| all.join("\n"));
     }
-    match (doubles(t, ask), sums_of(t, ask)) {
-        (Some(d), Some(s)) => Some(format!("{d}\n{s}")),
-        (d, s) => d.or(s),
+    let all: Vec<String> = [doubles(t, ask), shares(t, ask), sums_of(t, ask)].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
+/// Is it what part of the whole each one is?
+pub fn asks_for_shares(ask: &str) -> bool {
+    let low = ask.to_lowercase();
+    // "Raise each by 5%" names its percent.
+    let part = low.contains(" %") && !low.contains("by ") || low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "percent" | "percentage" | "percentages" | "share" | "shares"));
+    part && ["each", "every", "column"].iter().any(|w| low.contains(w)) && ["everything", "total", "whole", " of all", "of the sum", "overall", "altogether"].iter().any(|w| low.contains(w))
+}
+
+/// "How many percent of everything is each one?": the shares of the one
+/// number column. A small model added 1200, 400, 300 and 100 up to 2500.
+fn shares(t: &str, ask: &str) -> Option<String> {
+    if !asks_for_shares(ask) {
+        return None;
     }
+    let rows = crate::localai_slides::read_csv(t);
+    let (head, body) = rows.split_first()?;
+    let body: Vec<&Vec<String>> = body.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()) && !r.iter().any(|c| matches!(c.trim().to_lowercase().as_str(), "total" | "sum" | "grand total"))).collect();
+    let columns: Vec<(usize, Vec<f64>)> = (0..head.len()).filter_map(|c| Some((c, body.iter().map(|r| number(r.get(c)?)).collect::<Option<Vec<f64>>>()?))).collect();
+    let [(at, all)] = &columns[..] else { return None };
+    let sum: f64 = all.iter().sum();
+    if !(2..=60).contains(&all.len()) || *at == 0 || sum <= 0.0 || all.iter().any(|n| *n < 0.0) {
+        return None;
+    }
+    let each: Vec<String> = body.iter().zip(all).map(|(r, n)| format!("{} {}%", r[0].trim(), crate::localai_tools::fmt_num((n / sum * 1000.0).round() / 10.0))).collect();
+    Some(format!("{} adds up to {}. Shares of it: {}. The app worked these out: use them as they are.", head[*at].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0), each.join("; ")))
+}
+
+#[test]
+fn shares_of_everything_are_worked_out() {
+    let t = "Category,Amount\nRent,1200\nFood,400\nTravel,300\nOther,100\n";
+    let ask = "Add a column that says how many percent of everything each one is.";
+    for t in [t.to_string(), format!("{t}Total,2000\n")] {
+        let s = worked_out("spending.csv", &t, ask).unwrap();
+        assert!(s.contains("Amount adds up to 2000. Shares of it: Rent 60%; Food 20%; Travel 15%; Other 5%."), "{s}");
+    }
+    assert!(shares(t, "Raise each price by 5% and give me the new total").is_none());
+    assert!(shares(t, "What did I spend in total?").is_none() && shares(t, "Raise all my prices by 5%.").is_none());
+    assert!(shares("Name,May,June\nA,1,2\nB,3,4\n", ask).is_none());
 }
 
 /// Whether the words are about entries that are there more than once.

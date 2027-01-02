@@ -674,7 +674,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).or_else(|| wrong_shares(&slides::read_csv(content), crate::localai_read::asks_for_shares(&asked))).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -1195,6 +1195,39 @@ fn so_many_at(cell: &str) -> Option<(String, String)> {
     (b.starts_with(['$', '\u{20ac}', '\u{a3}']) && a[from..].split_whitespace().count() <= 2).then(|| (a[from..].to_string(), b[..to].to_string()))
 }
 
+/// A column of shares that are in step with the amounts and don't make 100:
+/// 48%, 16%, 12% and 4% of a total that was added up wrong.
+fn wrong_shares(rows: &[Vec<String>], asked: bool) -> Option<String> {
+    let body: Vec<&Vec<String>> = rows.get(1..)?.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()) && !r.iter().any(|c| matches!(c.trim().trim_matches('*').to_lowercase().as_str(), "total" | "sum" | "grand total"))).collect();
+    let n = |c: usize| body.iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>();
+    let at = (1..rows[0].len()).find(|c| { let h = rows[0][*c].to_lowercase(); h.contains("share") || (h.contains('%') || h.contains("percent")) && (asked || ["of total", "of the total", "of everything", "of all", "of whole", "of the whole"].iter().any(|w| h.contains(w))) })?;
+    let is = n(at).filter(|v| v.len() >= 3 && v.iter().all(|x| *x > 0.0))?;
+    let said: f64 = is.iter().sum();
+    // Each one rounded to a whole percent may be half a one off.
+    let scale = if said <= 2.0 { 1.0 } else { 100.0 };
+    let off = scale * (0.005 * is.len() as f64).max(0.02);
+    if (said - scale).abs() <= off {
+        return None;
+    }
+    // In step with one column, and not all the same: shares of it, and no
+    // tax or grade that only has a % in its name.
+    let of = (0..at).find_map(|c| n(c).filter(|v| v.iter().all(|x| *x > 0.0) && v.iter().any(|x| *x != v[0]) && { let (a, b): (f64, f64) = (v.iter().sum(), said); v.iter().zip(&is).all(|(x, p)| (x / a * b - p).abs() <= scale * 0.0101) }))?;
+    let sum: f64 = of.iter().sum();
+    let each: Vec<String> = body.iter().zip(&of).take(40).map(|(r, x)| format!("{} {}", r[0].trim(), crate::localai_tools::fmt_num((x / sum * scale * 1000.0).round() / 1000.0))).collect();
+    Some(format!("The shares under \u{201c}{}\u{201d} add up to {}, not {}: the total is {}. The right ones: {}. Put them right, and where you say them.", rows[0][at].trim(), crate::localai_tools::fmt_num((said * 100.0).round() / 100.0), scale, crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0), each.join("; ")))
+}
+
+#[test]
+fn shares_make_a_hundred() {
+    let rows = |t: &str| slides::read_csv(t);
+    let w = wrong_shares(&rows("Category,Amount,% of Total\nRent,1200,48\nFood,400,16\nTravel,300,12\nOther,100,4\n"), false).unwrap();
+    assert!(w.contains("add up to 80, not 100: the total is 2000") && w.contains("Rent 60; Food 20; Travel 15; Other 5"), "{w}");
+    for ok in ["Category,Amount,% of Total\nRent,1200,60%\nFood,400,20%\nTravel,300,15%\nOther,100,5%\n", "A,N,Share\na,1,0.33\nb,1,0.33\nc,1,0.33\n", "Item,Price,Discount %\na,10,5\nb,20,10\nc,40,20\n", "Name,Points,Percent\na,40,80\nb,30,60\nc,45,90\n", "a,b\n1,2\n"] {
+        // "Percent" alone may be of a test's points, unless shares were asked for.
+        assert!(wrong_shares(&rows(ok), false).is_none(), "{ok}: {:?}", wrong_shares(&rows(ok), false));
+    }
+}
+
 /// An invoice's lines and what stands under them: 6 hours at $85 were $560,
 /// and the tax and the total went by that. The right numbers are told at
 /// once. None for a table that isn't plainly one.
@@ -1604,7 +1637,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // Cells that no longer stand under their headings, or a total that was
     // right and isn't any more.
-    let off = wider_rows(&text).filter(|_| wider_rows(&before).is_none() || !first).or_else(|| wrong_total(&text).filter(|_| wrong_total(&before).is_none())).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
+    let off = wider_rows(&text).filter(|_| wider_rows(&before).is_none() || !first).or_else(|| wrong_total(&text).filter(|_| wrong_total(&before).is_none())).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).or_else(|| wrong_shares(&slides::read_csv(&text), crate::localai_read::asks_for_shares(&asked)).filter(|_| !first || wrong_shares(&slides::read_csv(&before), true).is_none())).filter(|_| sheet);
     // The change that puts a word right may miss it, so the word that was
     // still in is looked for again.
     let mut all = changes.to_vec();
