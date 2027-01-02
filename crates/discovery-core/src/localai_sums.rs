@@ -71,6 +71,10 @@ mod tests {
         if let Some(d) = std::env::var_os("LOOKS_DIR") {
             std::fs::write(std::path::Path::new(&d).join("sums.png"), &l.picture).unwrap();
         }
+        // What is folded away isn't on top of what stands below it.
+        let folds = example().replace("</details>", "<details><summary>Paint</summary><label>Coats <input name=\"c\" type=\"number\" value=\"2\"></label></details></details><details><summary>Trims</summary><label>Trim <input name=\"t\" type=\"number\" value=\"2\"></label></details>");
+        let l = look::look(&folds, look::Size::Screen).unwrap();
+        assert!(l.problems.is_empty(), "{:?}", l.problems);
         // Words that are half see-through on their page were never told.
         let pale = example().replace("color:var(--ink)", "color:var(--line)");
         let l = look::look(&pale, look::Size::Screen).unwrap();

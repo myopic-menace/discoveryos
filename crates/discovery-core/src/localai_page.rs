@@ -294,7 +294,7 @@ impl Session {
 /// Clipped words, words that can't be read, an empty page.
 const READ: &str = r#"(() => {
   const out = [];
-  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
+  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return (!e.checkVisibility || e.checkVisibility()) && r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
   const say = e => '“' + e.textContent.trim().replace(/\s+/g, ' ').slice(0, 40) + '”';
   const rgb = c => { const m = c.match(/[\d.]+/g); return m ? m.map(Number) : [0, 0, 0, 0]; };
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
@@ -364,7 +364,7 @@ const SYNTAX: &str = r#"(() => {
 /// there is nothing to tell.
 const QUIET: &str = r#"(() => {
   const out = [], D = document, main = D.getElementById('screen') || D.body;
-  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
+  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return (!e.checkVisibility || e.checkVisibility()) && r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
   const words = e => (e.innerText || e.getAttribute('aria-label') || e.value || '').trim().replace(/\s+/g, ' '), q = s => '“' + (s.length > 60 ? s.slice(0, 58) + '…' : s) + '”';
   const all = (s, of) => [...(of || main).querySelectorAll(s)].filter(seen), some = l => [...new Set(l)].slice(0, 6).map(q).join(', ');
   const kit = !!window.addScreen; if (!kit && (all('input,select,textarea,button', D.body).length < 4 || words(D.body).split(' ').length > 400)) return '[]'; const out1 = (kitWay, other) => kit ? kitWay : other;
