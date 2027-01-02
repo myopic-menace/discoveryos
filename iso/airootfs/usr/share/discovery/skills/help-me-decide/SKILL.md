@@ -6,7 +6,7 @@ not: should i buy|should i wear|should i get a phone|how do i|file|folder|move t
 ---
 
 1. Say in one line what the decision is, with the options I named.
-2. Use what I told you first: my numbers, dates and worries weigh more than general advice. If I gave money amounts, work out the difference per month or year.
+2. Use what I told you first: my numbers, dates and worries weigh more than general advice. If I gave money amounts, work out first what each option costs for the time it lasts, and show that one sum (a $600 repair that lasts 3 years is $200 a year). Say when an option costs more than I have.
 3. For each option: the one or two best reasons for it and the biggest thing against it, tied to my situation. No long lists.
 4. Name what decides it: "If X matters most, take A. If Y does, take B."
 5. Say which way you lean and why, in one or two sentences, and how sure you are.

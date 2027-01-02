@@ -283,8 +283,11 @@ pub(crate) fn with(req: &localai::Request) -> Option<Skill> {
 }
 
 /// How a guide goes with the question.
-pub fn with_question(k: &Skill) -> String {
-    format!("\n\n(From the app, not the person: a guide for this kind of job. Follow it where it fits what they ask; what they say themselves always wins over it. Don't mention the guide. In it, \u{201c}I\u{201d} is the person.)\n{}", k.body.trim())
+pub fn with_question(k: &Skill, text: &str) -> String {
+    // With the letter in front of it, a small model still went to look for
+    // one in the files, or for more tools, and lost the question on the way.
+    let text = if text.chars().count() >= LONG { " The text it is about is in their message: work from that, don't look for it with a tool." } else { "" };
+    format!("\n\n(From the app, not the person: a guide for this kind of job. Follow it where it fits what they ask; what they say themselves always wins over it.{text} Answer here in the chat; make a file only if they or the guide ask for one. Don't mention the guide. In it, \u{201c}I\u{201d} is the person.)\n{}", k.body.trim())
 }
 
 /// What the answer's line of steps says.

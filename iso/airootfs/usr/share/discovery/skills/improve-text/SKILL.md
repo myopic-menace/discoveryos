@@ -11,4 +11,4 @@ not: code|script|function|bug|error|computer|wifi|internet|printer|spreadsheet|f
 4. When it should be shorter, cut repetition and filler first, then whole side points, never the request or the date.
 5. Keep its language and its form (an email stays an email, with its greeting and name).
 
-Give the finished text first, whole, ready to copy. Below it, at most three short points on what you changed that I might not want. Skip that part when you only fixed mistakes.
+Give the finished text first, whole, ready to copy. Nothing below it: no list of changes, no comments.

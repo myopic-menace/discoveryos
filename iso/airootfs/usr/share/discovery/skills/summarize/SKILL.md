@@ -5,7 +5,7 @@ match: summar*|sum up|tldr|tl dr|key points|main points|boil down|in short|the g
 not: meeting|transcript|call|spending|expenses|my week|sum up the numbers|total|recording|slides|presentation|boil down the
 ---
 
-1. First line: the one thing to know, as a full sentence with its most important number or result. Don't say "This document discusses".
+1. First line: the one thing to know, as a full sentence with its most important number or result. Don't say "This document discusses". Leave out praise, decoration and small color, like friendly staff or fresh paint.
 2. Then 3 to 6 points, most important first. Each says something definite: who, what, how much, when.
 3. Keep numbers, names and dates exactly, and with what they belong to.
 4. Say what is a fact and what the author only thinks, hopes or plans.

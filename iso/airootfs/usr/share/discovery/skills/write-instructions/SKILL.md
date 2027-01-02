@@ -10,6 +10,7 @@ not: how to write|how to make|how to create|party|wedding|assembly|packing|study
 3. Number the steps. One action each, starting with the verb, in the order it is done. Write buttons and labels exactly as I named them, in bold.
 4. After a step where it's easy to go wrong, say what should be seen now ("The light turns green").
 5. Put a warning before the step it belongs to, never after.
-6. End with **If it doesn't work**: the two or three likeliest problems and what to do, only ones that follow from what I told you.
+6. End with **If something goes wrong**: the tricks, codes and phone numbers I gave, and who to call. Invent no repairs of your own.
+7. Go through what I wrote once more: each name, time, place and number is in it.
 
 Write for someone who has never done it. Keep every detail I gave, and mark a gap with [check: ...] instead of filling it in yourself.

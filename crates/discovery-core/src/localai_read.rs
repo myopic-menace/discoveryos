@@ -844,6 +844,37 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
             parts.push(format!("sum of {} by {}{}: {}", names[c], if by_month { "month of " } else { "" }, names[g], list.join(", ")));
         }
     }
+    // A bank's list, where a name has too few rows to be a kind: what comes
+    // again, what was really spent. Models added those up by looking, and
+    // counted money put aside as spent.
+    let c = numbers[0];
+    if let Some(&g) = words_in.iter().find(|g| !kinds.contains(g)).filter(|_| rows.iter().any(|r| number(&cell(r, c)).is_some_and(|x| x < 0.0))) {
+        let mut by: std::collections::BTreeMap<String, Vec<(f64, String)>> = Default::default();
+        for r in &rows {
+            if let Some(v) = number(&cell(r, c)) {
+                by.entry(cell(r, g)).or_default().push((v, days.first().map_or(String::new(), |d| cell(r, *d))));
+            }
+        }
+        let again: Vec<String> = by.iter().filter(|(k, v)| !k.is_empty() && v.len() > 1).take(16).map(|(k, v)| {
+            let same = v.iter().all(|x| x.0 == v[0].0);
+            let when: Vec<&str> = v.iter().map(|x| x.1.as_str()).filter(|x| !x.is_empty()).collect();
+            format!("{k} {} ({} times{}{})", show(v.iter().map(|x| x.0).sum()), v.len(), if same { format!(", each {}", show(v[0].0)) } else { String::new() }, if same && when.len() == v.len() && v.len() < 5 { format!(", on {}", when.join(" and ")) } else { String::new() })
+        }).collect();
+        if !again.is_empty() {
+            parts.push(format!("the same {} more than once, sums of {}: {}", names[g], names[c], again.join(", ")));
+        }
+        let has = |k: &str, w: &[&str]| k.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+        let sum = |f: &dyn Fn(&str, f64) -> bool| -> f64 { by.iter().flat_map(|(k, v)| v.iter().map(move |x| (k, x.0))).filter(|(k, x)| f(k, *x)).map(|x| x.1).sum() };
+        let aside = |k: &str| has(k, &["transfer", "savings"]);
+        let back = |k: &str| has(k, &["refund", "refunded", "reversal"]);
+        let (moved, refunds, gone) = (sum(&|k, x| x < 0.0 && aside(k)), sum(&|k, x| x > 0.0 && back(k)), sum(&|_, x| x < 0.0));
+        if moved < 0.0 || refunds > 0.0 {
+            let mut less = Vec::new();
+            if moved < 0.0 { less.push(format!("the {} put aside or moved", show(-moved))) }
+            if refunds > 0.0 { less.push(format!("the {} refunded", show(refunds))) }
+            parts.push(format!("really spent, without {}: {}", less.join(" and "), show(moved - gone - refunds)));
+        }
+    }
     let mut out = String::from("(Worked out by the app from every row of this table, exactly; use these instead of adding up yourself. ");
     for p in parts {
         if out.len() + p.len() > MOST {
@@ -858,6 +889,16 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_banks_list_says_what_came_again_and_what_was_spent() {
+        let t = "date,description,amount\n2026-12-01,Salary,2900.00\n2026-12-02,Rent,-1150.00\n2026-12-03,Grocer,-84.20\n2026-12-05,Streamly,-15.99\n2026-12-08,Transfer to savings,-300.00\n2026-12-12,Grocer,-92.10\n2026-12-14,Streamly,-15.99\n2026-12-18,Grocer refund,12.00\n2026-12-20,Bus pass,-60.00\n";
+        let s = sums(t, "Where did my money go?").unwrap();
+        assert!(s.contains("Grocer -176.3 (2 times), Streamly -31.98 (2 times, each -15.99, on 2026-12-05 and 2026-12-14)"), "{s}");
+        assert!(s.contains("really spent, without the 300 put aside or moved and the 12 refunded: 1406.28"), "{s}");
+        // A list of bills has neither.
+        assert!(!sums(&t.replace('-', ""), "Where?").is_some_and(|s| s.contains("really spent") || s.contains("more than once")));
+    }
 
     #[test]
     fn what_is_late_is_told_by_todays_date() {

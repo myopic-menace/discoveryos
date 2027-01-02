@@ -6,7 +6,7 @@ not: refund policy for my|i received a complaint|reply to this complaint|custome
 ---
 
 Write it as an email or letter that is ready to send:
-1. First sentence: what I want (the refund and its amount, a repair, a replacement, a corrected bill).
+1. First sentence: what I want, like "Please refund the $40 I paid for the lamp" (a refund with its amount, a repair, a replacement, a corrected bill). Never open with "I am writing to".
 2. Then what happened, in order, in 2 to 4 short sentences: what was bought or billed, order or account number, dates, what went wrong, what I already tried.
 3. Ask for an answer by a real date, two weeks from today unless I gave one.
 4. Name what I can attach (receipt, photos), only if I have it.

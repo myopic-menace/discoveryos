@@ -6,7 +6,7 @@ not: reply all button|auto reply|automatic reply
 ---
 
 1. Find every question and request in the message. The reply must deal with each one.
-2. Answer with what I told you. Where only I can know the answer, put a short blank in square brackets, like [time that suits you], and never make up a fact, a date or a promise.
+2. Answer with what I told you, and nothing else. They ask something I didn't tell you, like who is coming or what somebody eats? Don't guess yes, no or "none": put a blank in square brackets there, like "Ana [is coming / can't come]" or "[any allergies?]". The same for times, dates and promises.
 3. Put the most important answer in the first sentence, without "I hope this email finds you well".
 4. Match the sender: their greeting, their level of politeness, about their length, their language.
 5. If I want to say no, say it clearly and kindly once, with at most one reason, and offer something else only if I named it.

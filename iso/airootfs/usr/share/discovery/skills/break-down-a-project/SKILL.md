@@ -8,7 +8,7 @@ not: explain|recipe|math|how does|break down this sentence|break down the number
 1. First line: what "done" looks like, in one sentence.
 2. Split it into 4 to 8 steps in the order they have to happen. Each starts with a verb, can be finished in one sitting or has its own smaller steps, and says about how long it takes.
 3. Say which steps have to wait for another, and for what (drying, delivery, an answer, a permit).
-4. If I gave a date, count back from it and give each step a real date. If it doesn't fit, say so first.
+4. If I gave a date, count back from it and begin every step with its own day, like "Saturday, May 8: fill the holes", only on days I have. If it doesn't fit, say so first.
 5. Name the step that most often goes wrong and how to avoid it.
 6. End with **Start here**: the first thing, small enough for the next 30 minutes.
 

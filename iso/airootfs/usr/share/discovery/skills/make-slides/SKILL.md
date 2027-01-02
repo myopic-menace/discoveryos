@@ -11,4 +11,4 @@ not: take out|change|replace|remove|add a slide|add a last|the third slide|slide
 4. Order: why it matters, the facts, what follows from them, what the audience should do. The last slide says what happens next, not "Thank you" or "Questions?".
 5. Use only facts I gave or that are in my file, with every name and number as it is there. Leave out what you don't know instead of making it up.
 
-Show numbers that belong together as a chart or a small table.
+Show numbers that belong together as a chart or a small table. Make it a slides file I can open, not only text in the chat.

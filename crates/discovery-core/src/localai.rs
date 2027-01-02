@@ -2797,7 +2797,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     // The playbook: how this kind of job is done well.
     if let Some(k) = crate::localai_playbook::with(req) {
-        t.push_str(&crate::localai_playbook::with_question(&k));
+        t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
     }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.

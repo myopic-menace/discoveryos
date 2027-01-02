@@ -12,4 +12,4 @@ not: federal budget|government|movie|camera|laptop|phone|trip|budget airline|gov
 5. For a budget: start from what was really spent, cover fixed costs first, and keep the total at or below what comes in.
 6. Say which entries you couldn't place, instead of guessing.
 
-Work out every sum with the calculator. At most two ideas for saving, each with its amount a month. No lecture.
+Use the sums that the app worked out below the table as they are; work out any other with the calculator. At most two ideas for saving, each with its amount a month. No lecture.
