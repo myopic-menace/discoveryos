@@ -306,13 +306,13 @@ fn internet(e: &Eyes, f: &mut Found) {
     };
     // Not by its name, which tells where they are when the model is online.
     let name = if up[1] == "wifi" { "Wi-Fi" } else { "the network cable" };
-    let active = e.say(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show", "--active"]).unwrap_or_default();
-    // The router may be fine, and NetworkManager may call it that (it asks
-    // through each device by itself): this blocks everything on purpose.
-    if let Some((uuid, name)) = net::kill_switch(&active) {
+    let active = e.say(&["nmcli", "-t", "-f", "UUID,TYPE,NAME,DEVICE", "connection", "show", "--active"]).unwrap_or_default();
+    // The router may be fine: this blocks everything on purpose.
+    let route = e.say(&["ip", "-o", "route", "get", "1.1.1.1"]).unwrap_or_default();
+    if let Some((uuid, name)) = net::kill_switch(&active, &route) {
         return f.wrong("A VPN's kill switch is blocking the internet, and its VPN isn't connected", "It does that when the VPN app closes or is removed with the switch still on. The fix lets the internet through again, without the VPN. To stay private, connect the VPN instead.", fix("kill-switch-off", &uuid, &name));
     }
-    for c in active.lines().map(fields).filter(|c| c.len() == 3 && (c[1] == "vpn" || c[1] == "wireguard")) {
+    for c in active.lines().map(fields).filter(|c| c.len() == 4 && (c[1] == "vpn" || c[1] == "wireguard")) {
         f.maybe(format!("The VPN {} is on", c[2]), "Everything goes through it, so when it has trouble, so does everything else.", fix("vpn-off", &c[0], &c[2]));
     }
     let again = fix("reconnect", &up[0], if up[1] == "wifi" { "Wi-Fi" } else { "the network" });
@@ -1421,13 +1421,13 @@ mod tests {
         assert!(f.causes[0].title.contains("router has no internet") && f.causes[0].fix.is_none());
         assert_eq!(fixes(&see(on("router", "limited").fails("ping", ""))), [(true, "reconnect wlan0".into())]);
         assert_eq!(fixes(&see(on("names", "full").fails("getent", ""))), [(true, "reconnect wlan0".into())]);
-        let f = see(on("weak", "full").says("getent", "x").says("nmcli -t -f IN-USE", " :90\n*:22\n").says("nmcli -t -f UUID", "u-1:vpn:Work\n"));
+        let f = see(on("weak", "full").says("getent", "x").says("nmcli -t -f IN-USE", " :90\n*:22\n").says("nmcli -t -f UUID", "u-1:vpn:Work:wlan0\n"));
         assert_eq!(fixes(&f), [(false, "vpn-off u-1".into()), (false, String::new())]);
         assert!(f.causes[1].title.contains("22%") && f.fine[0].contains("online through Wi-Fi"));
         // A kill switch whose VPN is gone, not the router.
-        let held = "u-1:802-11-wireless:My\\:Net\nu-9:dummy:pvpn-killswitch\n";
-        assert_eq!(fixes(&see(on("held", "limited").fails("ping", "").says("nmcli -t -f UUID", held))), [(true, "kill-switch-off u-9".into())]);
-        assert_eq!(fixes(&see(on("held2", "full").says("getent", "x").says("nmcli -t -f UUID", held))), [(true, "kill-switch-off u-9".into())]);
+        let held = "u-1:802-11-wireless:My\\:Net:wlan0\nu-9:dummy:pvpn-killswitch:pvpnksintrf0\n";
+        assert_eq!(fixes(&see(on("held", "limited").fails("ping", "").says("nmcli -t -f UUID", held).says("ip -o route", "1.1.1.1 via 100.85.0.1 dev pvpnksintrf0 src 100.85.0.1\n"))), [(true, "kill-switch-off u-9".into())]);
+        assert_eq!(fixes(&see(on("held2", "full").says("getent", "x").says("nmcli -t -f UUID", held).says("ip -o route", "1.1.1.1 via 100.85.0.1 dev pvpnksintrf0 src 100.85.0.1\n"))), [(true, "kill-switch-off u-9".into())]);
     }
 
     #[test]

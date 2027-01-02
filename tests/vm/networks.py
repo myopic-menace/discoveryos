@@ -85,7 +85,7 @@ def s_networks(r):
     say(r, "joined on the stick", "nmcli -t -e no -f TYPE,FILENAME connection show --active; ls -la /etc/NetworkManager/system-connections; nmcli general", person=False)
     r.install(live=False, autologin=True)
     r.boot()
-    kept = say(r, "on the new system", f"nmcli -t -f NAME,TYPE con show; stat -c '%a %U' /etc/NetworkManager/system-connections/*; nmcli -s -g 802-11-wireless-security.psk con show {shlex.quote(WIFI)}", person=False)[1]
+    kept = say(r, "on the new system", f"nmcli -t -f NAME,TYPE con show; stat -c '%a %U' /etc/NetworkManager/system-connections/*; grep -h ^psk= /etc/NetworkManager/system-connections/*", person=False)[1]
     r.expect("600 root" in kept and KEY in kept, "the installer's Wi-Fi is there after restarting")
     r.fetch_upgrade()
     r.m.ok("pacman -Sy", wait=200)
@@ -131,12 +131,18 @@ def s_networks(r):
     home.on()
     t = time.time()
     r.expect(until(r, f"nmcli -t -f NAME con show --active | grep -qxF {shlex.quote(WIFI)}", 200, person=False), f"the Wi-Fi comes back by itself once the router does ({time.time() - t:.0f} s)")
-    # A leftover kill switch, as Proton VPN makes it.
-    r.m.ok("nmcli con add type dummy ifname pvpnksintrf0 con-name pvpn-killswitch ipv4.method manual ipv4.addresses 100.85.0.1/24 ipv4.gateway 100.85.0.1 ipv4.route-metric 98 && nmcli con up pvpn-killswitch; sleep 4")
-    say(r, "a kill switch left behind", "nmcli general; ip route; curl -sS -m 5 http://example.com 2>&1 | head -3", person=False)
+    # A leftover kill switch, as Proton VPN makes it: NetworkManager no longer looks for the internet.
+    r.m.ok("busctl set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager ConnectivityCheckEnabled b false; nmcli con add type dummy ifname pvpnksintrf0 con-name pvpn-killswitch ipv4.method manual ipv4.addresses 100.85.0.1/24 ipv4.gateway 100.85.0.1 ipv4.route-metric 98 && nmcli con up pvpn-killswitch; sleep 4")
+    say(r, "a kill switch left behind", "nmcli general; ip route; ip -o route get 1.1.1.1; curl -sS -m 5 http://example.com 2>&1 | head -3", person=False)
     said = ask()
     r.expect("kill switch" in said, f"an update names the kill switch: {said.strip()[-300:]}")
-    r.m.ok("nmcli con delete pvpn-killswitch")
+    # What Local AI's "fix my computer" does about it.
+    r.m.ok("nmcli con delete pvpn-killswitch; sleep 3")
+    say(r, "looking again", "cat /var/lib/NetworkManager/NetworkManager-intern.conf; busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager ConnectivityCheckEnabled", person=False)
+    home.mode("portal")
+    r.expect(reach(r, "portal"), "without it a sign-in page is noticed again")
+    home.mode("full")
+    r.expect(reach(r, "full") and r.m.run("curl -sS -m 5 http://example.com")[0] == 0, "without it the internet is back")
     # An OpenVPN file, with a server at the router.
     r.m.ok(r"""mkdir -p /run/vpn && cd /run/vpn
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=ca -keyout ca.key -out ca.crt 2>/dev/null

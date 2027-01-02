@@ -207,6 +207,18 @@ printf '{"state":"done","current":"","done":5,"total":5,"failed":[],"deferred":[
 check "once everything is set up, waking or changing Wi-Fi starts nothing" '[ ! -e "$T/systemctl.log" ]'
 printf '{"state":"attention","current":"","done":4,"total":5,"failed":["x"],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook connectivity-change
 check "nor when what is left needs a person" '[ ! -e "$T/systemctl.log" ]'
+# 5.187: looking for the internet again after Proton VPN's kill switch.
+mkdir -p "$NR/var/lib/NetworkManager"; printf '[connectivity]\n.was.enabled=\nenabled=false\n' > "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"
+printf '#!/bin/sh\ncat "%s/kinds"\n' "$T" > "$B/nmcli"; printf '#!/bin/sh\necho "$*" >> "%s/busctl.log"\n' "$T" > "$B/busctl"; chmod +x "$B/nmcli" "$B/busctl"
+printf '802-11-wireless\ndummy\n' > "$T/kinds"; nmhook up; nmhook down
+check "while a kill switch is there, NetworkManager keeps from looking" '[ ! -e "$T/busctl.log" ]'
+rm "$T/kinds"; nmhook up
+check "nor when it can't be asked" '[ ! -e "$T/busctl.log" ]'
+echo 802-11-wireless > "$T/kinds"; nmhook down
+check "without one it looks for the internet and sign-in pages again" 'grep -q "ConnectivityCheckEnabled b true" "$T/busctl.log"'
+rm "$T/busctl.log" "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"; nmhook up
+check "and a choice in the settings files is left alone" '[ ! -e "$T/busctl.log" ]'
+rm "$B/nmcli" "$B/busctl"
 # 5.187: updates that were put off while offline.
 rm -f "$NR/var/lib/discovery/setup-queue.json"
 printf '#!/bin/sh\ncase "$1" in show) [ "$4" = "$(cat "%s/waits" 2>/dev/null)" ] && echo auto-restart || echo dead ;; is-enabled) [ ! -e "%s/weekly-off" ] ;; *) echo "$*" >> "%s/systemctl.log" ;; esac\n' "$T" "$T" "$T" > "$B/systemctl"

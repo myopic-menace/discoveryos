@@ -599,6 +599,8 @@ pub fn connect(ssid: &str, password: &str) -> std::result::Result<String, String
                 "That password didn't work. Check it and try again.".to_string()
             } else if all.contains("no network with ssid") {
                 "That network is no longer in range.".to_string()
+            } else if all.contains("timeout") {
+                "That network didn't answer in time. Check the password, or move closer to the router, and try again.".to_string()
             } else {
                 "Could not connect to that network.".to_string()
             })

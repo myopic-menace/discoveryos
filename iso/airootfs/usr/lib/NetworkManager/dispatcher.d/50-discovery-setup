@@ -5,10 +5,23 @@
 # (R is only set when this script is tested.)
 R="${DISCOVERY_ROOT:-}"
 case "$2" in
-    up|connectivity-change) ;;
+    up|down|connectivity-change) ;;
     *) exit 0 ;;
 esac
 [ -f "$R/etc/discovery/version" ] || exit 0
+
+# Proton VPN's kill switch tells NetworkManager to stop looking whether there
+# is internet, and nothing switches that on again: from then on a hotel's
+# sign-in page never came up by itself (5.187). So it is switched on here,
+# but never while a kill switch (a connection of the kind "dummy") is there,
+# also one that is off right now: looking would let traffic past it.
+# A choice in /etc/NetworkManager is left alone.
+if sed -n '/^\[connectivity\]/,/^\[/p' "$R/var/lib/NetworkManager/NetworkManager-intern.conf" 2>/dev/null | grep -qx 'enabled=false' &&
+    kinds=$(nmcli -t -f TYPE connection show 2>/dev/null) && ! printf '%s\n' "$kinds" | grep -qx dummy; then
+    busctl set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager ConnectivityCheckEnabled b true
+fi
+
+[ "$2" != down ] || exit 0
 if [ "$2" = connectivity-change ] && [ "${CONNECTIVITY_STATE:-FULL}" != FULL ]; then
     exit 0
 fi

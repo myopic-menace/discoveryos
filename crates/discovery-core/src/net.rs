@@ -49,25 +49,28 @@ pub fn fields(line: &str) -> Vec<String> {
 }
 
 /// The kill switch that holds everything back: (its uuid, its name), from
-/// `nmcli -t -f UUID,TYPE,NAME connection show --active`. Proton VPN's is a
-/// connection of its own ("pvpn-killswitch"), which all traffic goes into.
-/// With a VPN up it does its job. (Its second one is for IPv6 alone.)
-pub fn kill_switch(active: &str) -> Option<(String, String)> {
-    let all: Vec<Vec<String>> = active.lines().map(fields).filter(|c| c.len() == 3).collect();
+/// `nmcli -t -f UUID,TYPE,NAME,DEVICE connection show --active` and
+/// `ip -o route get 1.1.1.1`. Proton VPN's is a connection of its own
+/// ("pvpn-killswitch") that all traffic goes into. With a VPN up it does its
+/// job; with NetworkManager looking for the internet by itself it holds
+/// nothing back (Proton VPN switches that off; the hook 50-discovery-setup switches it on again).
+pub fn kill_switch(active: &str, route: &str) -> Option<(String, String)> {
+    let all: Vec<Vec<String>> = active.lines().map(fields).filter(|c| c.len() == 4).collect();
     if all.iter().any(|c| matches!(c[1].as_str(), "vpn" | "wireguard" | "tun")) {
         return None;
     }
-    all.into_iter().find(|c| c[1] == "dummy" && (c[2].contains("killswitch") || c[2].contains("kill-switch")) && !c[2].ends_with("ipv6")).map(|c| (c[0].clone(), c[2].clone()))
+    let mut words = route.split_whitespace();
+    let into = words.find(|w| *w == "dev").and_then(|_| words.next())?;
+    all.into_iter().find(|c| c[1] == "dummy" && c[3] == into).map(|c| (c[0].clone(), c[2].clone()))
 }
 
 /// `general`: `nmcli -t -f CONNECTIVITY,WIFI general`; `devices`:
-/// `nmcli -t -f TYPE,STATE device`; `active` as for `kill_switch`.
-fn from(general: &str, devices: &str, active: &str) -> Option<Trouble> {
+/// `nmcli -t -f TYPE,STATE device`; `active` and `route` as for `kill_switch`.
+fn from(general: &str, devices: &str, active: &str, route: &str) -> Option<Trouble> {
     let g = fields(general.trim());
     let (reach, radio) = (g.first().map(String::as_str)?, g.get(1).map(String::as_str).unwrap_or(""));
-    // Before anything else: NetworkManager asks through each device by
-    // itself and finds the internet, while programs are kept from it.
-    if kill_switch(active).is_some() {
+    // Before anything else: NetworkManager says "full" when it doesn't look.
+    if kill_switch(active, route).is_some() {
         return Some(Trouble::KillSwitch);
     }
     if reach == "full" {
@@ -99,8 +102,9 @@ pub fn trouble() -> Option<Trouble> {
     let _ = ask(&["nmcli", "networking", "connectivity", "check"]);
     let general = ask(&["nmcli", "-t", "-f", "CONNECTIVITY,WIFI", "general"])?;
     let devices = ask(&["nmcli", "-t", "-f", "TYPE,STATE", "device"]).unwrap_or_default();
-    let active = ask(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show", "--active"]).unwrap_or_default();
-    from(&general, &devices, &active)
+    let active = ask(&["nmcli", "-t", "-f", "UUID,TYPE,NAME,DEVICE", "connection", "show", "--active"]).unwrap_or_default();
+    let route = ask(&["ip", "-o", "route", "get", "1.1.1.1"]).unwrap_or_default();
+    from(&general, &devices, &active, &route)
 }
 
 /// The reason in words, or `otherwise` when none is known.
@@ -115,28 +119,31 @@ mod tests {
     #[test]
     fn the_reason_is_told_apart() {
         let wifi = "wifi:connected\nloopback:unmanaged\n";
-        assert_eq!(from("full:enabled\n", wifi, ""), None);
-        assert_eq!(from("portal:enabled\n", wifi, ""), Some(Trouble::SignIn));
-        assert_eq!(from("limited:enabled\n", wifi, ""), Some(Trouble::NothingBehind));
-        assert_eq!(from("none:disabled\n", "wifi:unavailable\nethernet:unavailable\n", ""), Some(Trouble::Off));
-        assert_eq!(from("none:enabled\n", "wifi:disconnected\n", ""), Some(Trouble::NotConnected));
+        assert_eq!(from("full:enabled\n", wifi, "", ""), None);
+        assert_eq!(from("portal:enabled\n", wifi, "", ""), Some(Trouble::SignIn));
+        assert_eq!(from("limited:enabled\n", wifi, "", ""), Some(Trouble::NothingBehind));
+        assert_eq!(from("none:disabled\n", "wifi:unavailable\nethernet:unavailable\n", "", ""), Some(Trouble::Off));
+        assert_eq!(from("none:enabled\n", "wifi:disconnected\n", "", ""), Some(Trouble::NotConnected));
         // A desktop with Wi-Fi off and a cable that isn't plugged in says "off"; one without Wi-Fi doesn't.
-        assert_eq!(from("none:disabled\n", "ethernet:unavailable\n", ""), Some(Trouble::NotConnected));
+        assert_eq!(from("none:disabled\n", "ethernet:unavailable\n", "", ""), Some(Trouble::NotConnected));
         // NetworkManager not asked to look, or not running.
-        assert_eq!(from("unknown:enabled\n", wifi, ""), None);
-        assert_eq!(from("", "", ""), None);
+        assert_eq!(from("unknown:enabled\n", wifi, "", ""), None);
+        assert_eq!(from("", "", "", ""), None);
     }
 
     #[test]
     fn a_kill_switch_without_its_vpn() {
-        let left = "u-1:802-11-wireless:Cafe\\: upstairs\nu-2:dummy:pvpn-killswitch\n";
-        assert_eq!(kill_switch(left), Some(("u-2".into(), "pvpn-killswitch".into())));
-        assert_eq!(kill_switch(&format!("{left}u-3:wireguard:ProtonVPN US-CO#1\n")), None);
-        assert_eq!(kill_switch("u-1:802-11-wireless:My killswitch\n"), None, "a Wi-Fi can be called anything");
-        assert_eq!(kill_switch("u-4:dummy:pvpn-killswitch-ipv6\n"), None);
-        assert_eq!(from("full:enabled\n", "wifi:connected\ndummy:connected\n", left), Some(Trouble::KillSwitch));
-        assert_eq!(from("limited:enabled\n", "wifi:connected\ndummy:connected\n", left), Some(Trouble::KillSwitch));
-        assert_eq!(from("none:enabled\n", "wifi:connected\ndummy:connected\n", left), Some(Trouble::KillSwitch));
+        let left = "u-1:802-11-wireless:Cafe\\: upstairs:wlan0\nu-2:dummy:pvpn-killswitch:pvpnksintrf0\n";
+        let into = "1.1.1.1 via 100.85.0.1 dev pvpnksintrf0 src 100.85.0.1 uid 0 \\    cache\n";
+        let out = "1.1.1.1 via 192.168.1.1 dev wlan0 src 192.168.1.7 uid 0 \\    cache\n";
+        assert_eq!(kill_switch(left, into), Some(("u-2".into(), "pvpn-killswitch".into())));
+        assert_eq!(kill_switch(left, out), None, "it is there and holds nothing back");
+        assert_eq!(kill_switch(left, ""), None);
+        assert_eq!(kill_switch(&format!("{left}u-3:wireguard:ProtonVPN US-CO#1:proton0\n"), into), None);
+        for reach in ["full", "limited", "none"] {
+            assert_eq!(from(&format!("{reach}:enabled\n"), "wifi:connected\ndummy:connected\n", left, into), Some(Trouble::KillSwitch));
+        }
+        assert_eq!(from("full:enabled\n", "wifi:connected\ndummy:connected\n", left, out), None);
     }
 
     #[test]
