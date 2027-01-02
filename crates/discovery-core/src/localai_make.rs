@@ -623,9 +623,34 @@ fn a_calendar_file_keeps_its_words_and_times() {
     assert!(calendar(&of("DTSTART;TZID=Asia/Tokyo:20270119T170000\nDTEND;TZID=Asia/Tokyo:20270119T100000\nSUMMARY:Flight")).is_err());
 }
 
+/// A final, explicit direction to answer in chat and not to make a file.
+/// Only inspect the latest person's own message, and only a standalone
+/// concluding instruction. A later turn can ask for a file as usual.
+fn chat_only(chat: &crate::localai::Chat) -> bool {
+    let Some(msg) = chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs) else { return false; };
+    let words = msg.text.trim().to_lowercase().replace('\u{2019}', "'");
+    let Some(last) = words.trim_end_matches(['.', '?', '!', ';']).rsplit(['.', '?', '!', ';', '\n']).next() else { return false; };
+    let last = last.split_whitespace().collect::<Vec<_>>().join(" ");
+    let last = last.strip_prefix("please ").unwrap_or(&last);
+    let last = last.strip_suffix(", please").unwrap_or(last);
+    [
+        "answer in chat only", "answer in the chat only", "only answer in chat",
+        "just answer in chat", "just answer here", "answer here only",
+        "no file", "no files", "no new file", "no new files",
+        "do not create a file", "do not create any files", "do not create files",
+        "don't create a file", "don't create any files", "don't create files",
+        "do not make a file", "do not make any files", "don't make a file", "don't make any files",
+        "do not save a file", "do not save any files", "don't save a file", "don't save any files",
+        "do not make a new file", "don't make a new file",
+    ].contains(&last)
+}
+
 /// Save a file the model wrote. The same name again in the same answer
 /// takes the earlier one's place (it's the model putting it right).
 pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
+    if chat_only(ctx.chat) {
+        return Err("The person explicitly asked for a chat-only answer. Nothing was saved. Answer in chat without calling save_file again.".into());
+    }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let mut name = safe_name(name);
     if ext_of(&name) == "epub" {

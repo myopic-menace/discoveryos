@@ -7421,6 +7421,35 @@ mod tests {
     }
 
     #[test]
+    fn chat_only_save_request_recovers_without_creating_output() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = tmp_home("chat-only-loop");
+        let mut chat = Chat::new("", "small", 0);
+        chat.msgs.push(Msg::ask("Explain the differences between oak and maple. Answer in chat only."));
+        let req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let seen = stand_in(vec![
+            json!({"content":"","tool_calls":[{"function":{"name":"save_file","arguments":{"name":"comparison.txt","content":"Oak and maple."}}}]}),
+            json!({"content":"Oak usually has a more visible grain than maple."})
+        ]);
+        let (mut text,mut files,mut error) = (String::new(), 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => text.push_str(&t),
+            Event::TakeBack(t) => text.truncate(text.len()-t.len()),
+            Event::File(_) => files += 1,
+            Event::Done(e) => error=e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(error.is_none(), "{error:?}");
+        assert!(text.contains("visible grain"), "{text}");
+        assert_eq!(files, 0);
+        assert!(!outputs_dir(&h, &req.chat.id).join("comparison.txt").exists());
+        let calls = seen.lock().unwrap();
+        assert!(calls.len() >= 2 && calls[1].to_string().contains("Nothing was saved"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn a_file_from_the_start_of_a_long_chat_still_answers() {
         let h = std::env::temp_dir().join(format!("dl-earlier-{}", std::process::id()));
         fs::create_dir_all(&h).unwrap();

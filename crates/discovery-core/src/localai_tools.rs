@@ -4326,6 +4326,36 @@ mod tests {
     }
 
     #[test]
+    fn explicit_chat_only_request_does_not_write_a_file() {
+        let home = std::env::temp_dir().join(localai::new_id("chat-only"));
+        std::fs::create_dir_all(&home).unwrap();
+        let (stop, prefs, cache) = (std::sync::atomic::AtomicBool::new(false), Prefs { offline: true, ..Default::default() }, localai::ExtractionCache::default());
+        let mut chat = localai::Chat::new("", "m", 1);
+        chat.msgs.push(localai::Msg::ask("Compare the two offers. Do not create any files."));
+        let save = |chat: &localai::Chat, name: &str| {
+            let ctx = Ctx { home: &home, chat_id: &chat.id, chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+            run(&ctx, "save_file", &json!({ "name": name, "content": "A comparison." }))
+        };
+        let blocked = save(&chat, "comparison.txt");
+        assert!(blocked.file.is_none() && blocked.result["error"].is_string(), "{:?}", blocked.file);
+        assert!(!localai::outputs_dir(&home, &chat.id).join("comparison.txt").exists());
+        for q in ["Please answer in chat only.", "Just answer here. No new files.", "Answer directly in chat; don't save a file."] {
+            let mut c = localai::Chat::new("", "m", 1);
+            c.msgs.push(localai::Msg::ask(q));
+            assert!(save(&c, "answer.txt").file.is_none(), "{q}");
+        }
+        // A later explicit request to make a file supersedes the chat-only
+        // direction for the previous turn.
+        chat.msgs.push(localai::Msg { text: "Here is the comparison.".into(), ..Default::default() });
+        chat.msgs.push(localai::Msg::ask("Now please save it as a text file."));
+        assert!(save(&chat, "comparison.txt").file.is_some());
+        let mut example = localai::Chat::new("", "m", 1);
+        example.msgs.push(localai::Msg::ask("Write an example sentence that says \"Do not create any files\" and save it as a text file."));
+        assert!(save(&example, "example.txt").file.is_some());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn a_question_about_a_file_makes_no_second_one() {
         let home = std::env::temp_dir().join(format!("discovery-tools-only-asked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
