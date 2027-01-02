@@ -41,8 +41,12 @@ ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [
 """
 DROPIN = "[Unit]\nWants=%s\n"
 
-KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma", ";": "semicolon", "'": "apostrophe"}
-SHIFTED = {":": "semicolon", "?": "slash"}
+KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma", ";": "semicolon", "'": "apostrophe",
+        "=": "equal", "`": "grave_accent", "\\": "backslash", "[": "bracket_left", "]": "bracket_right"}
+SHIFTED = {":": "semicolon", "?": "slash", "_": "minus", "+": "equal", "~": "grave_accent", "|": "backslash", '"': "apostrophe", "<": "comma", ">": "dot",
+           "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
+# Where Colemak's letters are, by the names of a US keyboard's keys.
+COLEMAK = dict(zip("qwfpgjluy;" "arstdhneio" "zxcvbkm", "qwertyuiop" "asdfghjkl;" "zxcvbnm"))
 
 
 class Trouble(Exception):
@@ -70,6 +74,10 @@ class Machine:
         self.shots = 0
         # Other drives in it: (name, GB). They come up as /dev/disk/by-id/virtio-NAME.
         self.others = []
+        # The keyboard the person types on: letter -> key (COLEMAK). Empty: a US one.
+        self.keys = {}
+        # Screens that can be connected (plug_in_screen), the first one always is.
+        self.screens = 1
         self.kvm = os.access("/dev/kvm", os.W_OK)
         self.slow = 1 if self.kvm else 8
         if not os.path.exists(self.disk):
@@ -102,7 +110,8 @@ class Machine:
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
              "-device", "qemu-xhci,id=xhci",
-             *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
+             *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else
+                 ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={self.screens}", "-display", "none"] if self.screens > 1 else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
@@ -208,13 +217,36 @@ class Machine:
         self.qmp("system_reset")
         self.boot_id = None
 
+    # ------------------------------------------------------------ what gets plugged in
+
+    def make_stick(self, name, gb=2):
+        """A USB stick, empty. plug() puts it in, pull() takes it out, again and again."""
+        path = os.path.join(self.dir, f"{name}.qcow2")
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", path, f"{gb}G"], check=True)
+        self.qmp("blockdev-add", **{"driver": "qcow2", "node-name": f"s-{name}", "discard": "unmap", "file": {"driver": "file", "filename": path}})
+
+    def plug(self, name, wait=20):
+        self.qmp("device_add", driver="usb-storage", id=f"u-{name}", drive=f"s-{name}", serial=name, removable=True, bus="xhci.0")
+        dev = f"/dev/disk/by-id/usb-QEMU_QEMU_HARDDISK_{name}-0:0"
+        self.ok(f"for n in $(seq {wait * 2}); do [ -b {dev} ] && break; sleep 0.5; done; udevadm settle; [ -b {dev} ]")
+        return self.ok(f"readlink -f {dev}").strip()
+
+    def pull(self, name):
+        self.qmp("device_del", id=f"u-{name}")
+        time.sleep(3)
+
+    def screen(self, n, on):
+        """A second screen is connected, or taken away (the kernel's own switch for it)."""
+        self.ok(f"echo {'on' if on else 'detect'} > $(ls -d /sys/class/drm/card*-Virtual-{n} | head -1)/status")
+        time.sleep(4)
+
     # ------------------------------------------------------------ screen and keys
 
-    def shot(self, name):
+    def shot(self, name, screen=0):
         self.shots += 1
         path = os.path.join(self.dir, f"{self.shots:02d}-{name}.png")
         try:
-            self.qmp("screendump", filename=path, format="png")
+            self.qmp("screendump", filename=path, format="png", **({"device": "video0", "head": screen} if self.screens > 1 else {}))
         except (Trouble, OSError, ValueError):
             return None
         return path
@@ -225,12 +257,22 @@ class Machine:
 
     def type(self, text):
         for c in text:
-            if c.isupper():
-                self.key("shift", c.lower())
-            elif c in SHIFTED:
-                self.key("shift", SHIFTED[c])
-            else:
-                self.key(KEYS.get(c, c))
+            self.key(*self.keys_for(c))
+
+    def keys_for(self, c):
+        """The keys to press for this letter, on the person's own keyboard."""
+        if c.lower() in self.keys:
+            at = self.keys[c.lower()]
+            return (*(["shift"] if c.isupper() else []), KEYS.get(at, at))
+        if c == ":" and ";" in self.keys:
+            return ("shift", self.keys[";"])
+        if c.isupper():
+            return ("shift", c.lower())
+        return ("shift", SHIFTED[c]) if c in SHIFTED else (KEYS.get(c, c),)
+
+    def with_super(self, *c):
+        """A shortcut of the desktop: Super and that letter."""
+        self.key("meta_l", *c[:-1], *self.keys_for(c[-1]))
 
     def nudge(self, dx, dy):
         """The person's own mouse moves a little."""

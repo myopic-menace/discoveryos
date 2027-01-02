@@ -2270,6 +2270,8 @@ def main():
     p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
     import stress  # it uses this file
     SCENARIOS.update(stress.SCENARIOS)
+    import week  # so does this one
+    SCENARIOS.update(week.SCENARIOS)
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
