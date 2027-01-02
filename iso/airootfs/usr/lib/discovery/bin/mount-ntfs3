@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run by mount itself whenever a Windows drive (NTFS) is opened with the
-# kernel's driver, at startup too (/usr/bin/fs.d/mount.ntfs3, 5.187). That
+# kernel's driver, at startup too (/usr/local/bin/mount.ntfs3: Arch's mount looks
+# there and in /usr/bin, and no package puts files there; 5.187). That
 # driver never asks whether Windows is only asleep on the drive (Fast Startup,
 # which is on by default): what is written then is overwritten, or mixed up,
 # by what Windows still remembers of it. Such a drive is opened to read only.
