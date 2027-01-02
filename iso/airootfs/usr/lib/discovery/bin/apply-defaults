@@ -181,6 +181,15 @@ for o in "$R"/usr/local/share/applications/*.desktop; do
         sed -i -e '/^NoDisplay=/d' -e '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$f"
     fi
 done
+# Headphones have a pause of their own beside play (taken off the head, say);
+# COSMIC listens only for play, next and previous (5.187). The hook runs this
+# again after its file came back with an update.
+ks="$R/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/defaults"
+if [ -f "$ks" ] && grep -q '"XF86AudioPlay"' "$ks"; then
+    for k in Pause:pause Stop:stop; do
+        grep -q "\"XF86Audio${k%%:*}\"" "$ks" || sed -i "/\"XF86AudioPlay\"/a\\    (modifiers: [], key: \"XF86Audio${k%%:*}\"): Spawn(\"playerctl ${k##*:}\")," "$ks"
+    done
+fi
 # Handy's app entry uses Discovery's own picture (5.12; before, it pointed at
 # one copied from the AppImage, which often didn't show).
 hd="$R/usr/local/share/applications/org.discoveryos.Handy.desktop"

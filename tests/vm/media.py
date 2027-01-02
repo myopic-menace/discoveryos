@@ -41,12 +41,13 @@ SONGS = {
 SRT = "1\n00:00:00,000 --> 00:00:19,000\nHELLO UNDER THE FILM\n"
 
 
-def samples(r):
+def samples(r, films=tuple(FILMS), songs=tuple(SONGS)):
     desk(r, "mkdir -p ~/Videos ~/Music")
     r.m.ok("cat > /home/test/Videos/sidecar.srt <<'END'\n" + SRT + "END\ncp /home/test/Videos/sidecar.srt /home/test/Videos/film.srt; chown test /home/test/Videos/*.srt")
-    jobs = [f"$f {PIC} {TONE} {how} {n} || echo FAILED {n}" for n, how in FILMS.items()]
-    jobs += [f"$f {TONE} -metadata title='A Song' -metadata artist=Somebody {how} ~/Music/{n} || echo FAILED {n}" for n, how in SONGS.items()]
-    jobs += [f"$f {PIC} {TONE} -i film.srt -i film.srt -map 0 -map 1 -map 2 -map 3 -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s:0 srt -c:s:1 ass -metadata:s:s:0 language=eng -metadata:s:s:1 language=spa inside.mkv || echo FAILED inside",
+    jobs = [f"$f {PIC} {TONE} {how} {n} || echo FAILED {n}" for n, how in FILMS.items() if n in films]
+    jobs += [f"$f {TONE} -metadata title='A Song' -metadata artist=Somebody {how} ~/Music/{n} || echo FAILED {n}" for n, how in SONGS.items() if n in songs]
+    if songs:
+      jobs += [f"$f {PIC} {TONE} -i film.srt -i film.srt -map 0 -map 1 -map 2 -map 3 -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s:0 srt -c:s:1 ass -metadata:s:s:0 language=eng -metadata:s:s:1 language=spa inside.mkv || echo FAILED inside",
              f"$f {PIC} {TONE} -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata:s:v:0 rotate=90 sidecar.mp4 || echo FAILED sidecar",
              "$f -f lavfi -i testsrc2=s=3840x2160:r=60:d=12 -f lavfi -i sine=440:d=12 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac uhd60.mp4 || echo FAILED 4k"]
     for j in jobs:
@@ -84,7 +85,6 @@ def s_play(r):
         desk(r, "pkill -u test -x cosmic-player; sleep 1")
     say(r, "how the picture is worked out", "cd ~/Videos; (timeout 9 cosmic-player uhd60.mp4 > /tmp/4k.log 2>&1 &); sleep 5; top -b -n1 | head -14; tail -3 /tmp/4k.log")
 
-    play_keys(r)
     double_clicks(r)
     awake(r)
     logs(r)
@@ -97,11 +97,9 @@ def play_keys(r):
     for on in (False, True):
         desk(r, f"systemctl --user {'start' if on else 'stop'} discovery-play-keys; cd ~; for n in phone.mp4 tv.ts; do (setsid cosmic-player ~/Videos/$n > /tmp/p.log 2>&1 &); sleep 4; [ $n != phone.mp4 ] || {{ playerctl play-pause; sleep 1; }}; done")
         first = state("phone"), state("tv")
-        r.m.key("audioplay")
-        time.sleep(1.5)
+        r.m.run("python3 /root/press.py 164")
         then = state("phone"), state("tv")
-        r.m.key("audioplay")
-        time.sleep(1.5)
+        r.m.run("python3 /root/press.py 164")
         last = state("phone"), state("tv")
         say(r, "players", "playerctl -l; busctl --user list | grep -i mpris")
         print("with the service" if on else "without it", first, then, last, flush=True)
@@ -109,6 +107,50 @@ def play_keys(r):
             r.expect((first, then, last) == (("Paused", "Playing"), ("Paused", "Paused"), ("Paused", "Playing")), f"the play key stops and starts the film that plays, not the one paused before: {first} {then} {last}")
             r.m.shot("two-players")
         desk(r, "pkill -u test -x cosmic-player; sleep 1")
+
+
+# Keys of a headset or keyboard that isn't QEMU's own: Bluetooth's are made the same way.
+PRESS = r"""import fcntl, os, struct, sys, time
+f = os.open('/dev/uinput', os.O_WRONLY)
+fcntl.ioctl(f, 0x40045564, 1)
+for c in (163, 164, 165, 166, 200, 201): fcntl.ioctl(f, 0x40045565, c)
+fcntl.ioctl(f, 0x405c5503, struct.pack('HHHH80sI', 5, 1, 1, 1, b'Headphones (AVRCP)', 0)); fcntl.ioctl(f, 0x5501)
+time.sleep(2)
+for c in map(int, sys.argv[1:]):
+    for v in (1, 0):
+        os.write(f, struct.pack('llHHi', 0, 0, 1, c, v) + struct.pack('llHHi', 0, 0, 0, 0, 0)); time.sleep(0.1)
+time.sleep(1)
+"""
+
+
+def s_keys(r):
+    """The play keys of a keyboard and of headphones; a photo from a phone held upright."""
+    r.m.sound = True
+    at_home(r)
+    r.m.ok("cat > /root/press.py <<'END'\n" + PRESS + "\nEND\nmodprobe uinput")
+    samples(r, ["phone.mp4", "tv.ts"], [])
+    say(r, "the keys", "pacman -Q xkeyboard-config libxkbcommon; grep -nE 'I(163|164|165|171|172|173|174|208|209)>' /usr/share/X11/xkb/symbols/inet | head -20; find /usr/share/cosmic ~/.config/cosmic /etc/cosmic -path '*Shortcuts*' -type f; grep -rn Audio /usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/; cat /usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions | grep -i play")
+    desk(r, "(setsid cosmic-player ~/Videos/phone.mp4 > /tmp/p.log 2>&1 &); sleep 5")
+    r.m.tell("timeout 6 cat /dev/input/event* | od -An -tx2 -w24 | head -20 > /tmp/ev; (timeout 6 libinput debug-events --show-keycodes > /tmp/li 2>&1)")
+    print("before", status(r))
+    r.m.key("audioplay")
+    time.sleep(2)
+    print("after QEMU's key", status(r))
+    for name, code in (("play or pause", 164), ("play", 200), ("pause", 201), ("pause", 201), ("play", 200), ("stop", 166), ("play", 200)):
+        r.m.run(f"python3 /root/press.py {code}")
+        time.sleep(1)
+        print(name, code, "->", status(r), flush=True)
+    say(r, "what it said", "cat /tmp/ev /tmp/li; journalctl -b --no-pager | grep -iE 'playerctl|shortcut|spawn' | tail; playerctl play; playerctl status; playerctl pause; sleep 1; playerctl status", person=True)
+    desk(r, "pkill -u test -x cosmic-player; sleep 1")
+    play_keys(r)
+    from run import CURL, WEB
+    import shutil
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples/portrait.jpg"), os.path.join(r.a.work, "web"))
+    desk(r, f"mkdir -p ~/photos; {CURL} -o ~/photos/portrait.jpg {WEB}/portrait.jpg; cp ~/photos/portrait.jpg ~/photos/second.jpg; (setsid cosmic-files ~/photos > /tmp/f.log 2>&1 &); sleep 6")
+    r.m.shot("photo-in-files")
+    desk(r, "pkill -u test -x cosmic-files; (setsid gio open ~/photos/portrait.jpg > /tmp/f.log 2>&1 &); sleep 6")
+    r.m.shot("photo-open")
+    logs(r)
 
 
 def double_clicks(r):
@@ -309,4 +351,4 @@ def s_calls(r):
     logs(r)
 
 
-SCENARIOS = {"media-play": s_play, "media-sound": s_sound, "media-calls": s_calls}
+SCENARIOS = {"media-play": s_play, "media-sound": s_sound, "media-calls": s_calls, "media-keys": s_keys}

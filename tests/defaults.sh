@@ -76,6 +76,9 @@ for t in Discovery Discovery-Nebula Cosmic Pop Adwaita hicolor; do mkdir -p "$T/
 mkdir -p "$T/usr/local/share/applications"; printf '[Desktop Entry]\nName=Local AI\nExec=xdg-open http://localhost:8080\nIcon=applications-science\n' > "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
 run; run
 check "only Discovery's two sets and COSMIC's icons are offered; others are hidden once, not removed" 'for t in Discovery Discovery-Nebula Cosmic; do ! grep -q Hidden=true "$T/usr/share/icons/$t/index.theme" || exit 1; done && for t in Pop Adwaita hicolor; do [ "$(grep -c "^Hidden=true" "$T/usr/share/icons/$t/index.theme")" = 1 ] && sed -n 2p "$T/usr/share/icons/$t/index.theme" | grep -qx "Hidden=true" || exit 1; done'
+KS="$T/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/defaults"; mkdir -p "${KS%/*}"
+printf '{\n    (modifiers: [], key: "XF86AudioPlay"): System(PlayPause),\n    (modifiers: [], key: "XF86AudioNext"): System(PlayNext),\n}\n' > "$KS"; run; run
+check "headphones' own pause and stop are listened for, once" '[ "$(grep -c "key: \"XF86AudioPause\"): Spawn(\"playerctl pause\"),$" "$KS")" = 1 ] && [ "$(grep -c "key: \"XF86AudioStop\"): Spawn(\"playerctl stop\"),$" "$KS")" = 1 ] && [ "$(wc -l < "$KS")" = 6 ]'
 mkdir -p "$T/etc/xdg/autostart" "$T/usr/local/share/applications"
 printf '[Desktop Entry]\nName=Handy (dictation)\nExec=handy --start-hidden\n' > "$T/etc/xdg/autostart/org.discoveryos.Handy.desktop"
 printf '[Desktop Entry]\nName=Handy\nExec=handy\nIcon=x\n' > "$T/usr/local/share/applications/org.discoveryos.Handy.desktop"
