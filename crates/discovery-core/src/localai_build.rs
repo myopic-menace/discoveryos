@@ -1160,6 +1160,23 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// Is this a few lines of the script that is there, and not all of it anew?
+fn only_a_part(was: &str, body: &str) -> bool {
+    if body.len() * 5 > was.len() * 3 {
+        return false;
+    }
+    // It begins in the middle of something.
+    if body.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with("  ") || l.starts_with('\t')) {
+        return true;
+    }
+    let names = |t: &str| -> Vec<String> {
+        t.lines().filter_map(|l| ["function ", "async function ", "const ", "let ", "class "].iter().find_map(|k| l.strip_prefix(k))).map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect()).filter(|n: &String| !n.is_empty()).collect()
+    };
+    let (had, has) = (names(was), names(body));
+    let gone = had.iter().filter(|n| !has.contains(n)).count();
+    was.contains("addScreen(") && !body.contains("addScreen(") || gone >= 2 && gone * 2 > had.len()
+}
+
 /// `const today = today();`: the name of a function for what it gives back.
 /// Every drawing then breaks with "can't access 'today' before
 /// initialization". Small models do it in file after file, and it can only
@@ -1205,7 +1222,10 @@ fn told_apart(js: &str) -> String {
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
     let mut wrong = Vec::new();
-    for (name, body) in &w.whole {
+    // "### FILE" over a few lines of a file that is there: meant as a change.
+    // Put in whole, the rest of the file was gone.
+    let (parts, whole): (Vec<_>, Vec<_>) = w.whole.iter().partition(|(n, b)| kind.web() && f.get(n).is_some_and(|was| only_a_part(was, b)));
+    for (name, body) in whole {
         if let Err(what) = fits(kind, name) {
             wrong.push(format!("A file can't be called {name}: {what}."));
         } else if kind == Kind::Own && there(name).is_some_and(|t| t.len() > 6_000 && t.len() > body.len() * 5 / 4) {
@@ -1280,7 +1300,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         }
         out.insert(name.clone(), t);
     }
-    for (name, body) in &w.loose {
+    for (name, body) in w.loose.iter().chain(parts) {
         let Some(t) = out.get(name).cloned().or_else(|| there(name)) else {
             // Meant as a new file.
             match fits(kind, name) {

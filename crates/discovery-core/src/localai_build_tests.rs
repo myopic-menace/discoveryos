@@ -449,6 +449,22 @@ fn a_last_look_that_finds_nothing_adds_nothing() {
     }
 }
 
+/// A real answer: "### EDITS", and then files of three lines. They took the
+/// place of the whole files.
+#[test]
+fn a_few_lines_called_a_file_are_a_change() {
+    let data = "const carData = load('carData', {\n  cars: [{ id: 1 }],\n  logs: [],\n});\n\nfunction addLog(l) {\n  carData.logs.push(l);\n  save('carData', carData);\n}\n\nfunction getCar(i) {\n  return carData.cars.find(c => c.id === i);\n}\n";
+    let home = "addScreen({\n  id: 'home',\n  name: 'Home',\n  draw(el) {\n    el.append(list(carData.cars, car => ({ title: car.name, right: button('Add', () => addLog(car)) })));\n  },\n});\n";
+    let f: Files = [("car-data.js".to_string(), data.to_string()), ("home-screen.js".to_string(), home.to_string())].into_iter().collect();
+    let w = read_answer("### EDITS\n\n### FILE: car-data.js\n```js\nconst carData = load('carData', {\n  cars: [],\n  logs: [],\n});\n```\n\n### FILE: home-screen.js\n```js\n    el.append(list(carData.cars, car => ({ title: car.name })));\n```\n", true);
+    let (now, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &|_| None);
+    assert_eq!(now["car-data.js"], data.replace("[{ id: 1 }]", "[]"), "the part that changed is changed");
+    assert!(now["home-screen.js"] == home && wrong.len() == 1 && wrong[0].contains("home-screen.js"), "{wrong:?}");
+    // Made shorter on purpose, it is the whole file all the same.
+    assert!(!only_a_part(home, "addScreen({ id: 'home', name: 'Home', draw: el => el.append('x') });\n"));
+    assert!(!only_a_part(data, "const cars = () => load('cars', []);\nconst carData = { cars: [] };\nfunction addLog(l) {}\nfunction getCar(i) {}\n"));
+}
+
 #[test]
 fn a_value_named_like_its_function_gets_its_own_name() {
     let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
