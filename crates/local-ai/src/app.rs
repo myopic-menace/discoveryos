@@ -500,7 +500,7 @@ pub enum Msg {
     RecordDrop,
     RecordKeep,
     RecordFinish,
-    Recorded(Box<Chat>, Result<ai::Attachment, String>),
+    Recorded(Result<Box<Chat>, String>),
     RecordingFound(Option<Box<Chat>>),
     TodosToToday(usize),
     VoiceMode,
@@ -3685,21 +3685,22 @@ impl App {
                 let mut chat = Chat::new("", &self.recording_model(), self.prefs.default_effort);
                 let (home, id) = (self.home.clone(), chat.id.clone());
                 chat.title = r.name();
-                let chat = Box::new(chat);
-                return Task::perform(async move { std::thread::spawn(move || r.finish(&home, &id)).join().unwrap_or_else(|_| Err("The recording couldn't be kept.".into())) }, move |a| Msg::Recorded(chat.clone(), a));
+                // A chat on the drive from the start: whatever happens to its
+                // notes, the recording is there to find.
+                let keep = move || {
+                    r.finish(&home, &id, &mut |a| {
+                        notes_to_come(&mut chat, a.clone());
+                        ai::save_chat(&home, &chat).map_err(|e| e.0)
+                    })?;
+                    Ok(Box::new(chat))
+                };
+                return Task::perform(async move { std::thread::spawn(keep).join().unwrap_or_else(|_| Err("The recording couldn't be kept.".into())) }, Msg::Recorded);
             }
-            Msg::Recorded(chat, kept) => {
+            Msg::Recorded(kept) => {
                 self.recording_kept = false;
                 match kept {
                     Err(e) => self.notice = Some(e),
-                    Ok(a) => {
-                        // A chat on the drive from the start: whatever happens
-                        // to its notes, the recording is there to find.
-                        let (mut chat, file) = (chat, a.path.clone());
-                        notes_to_come(&mut chat, a);
-                        if let Err(e) = ai::save_chat(&self.home, &chat) {
-                            self.notice = Some(format!("The chat with the recording couldn't be saved ({e}). The recording is {file}."));
-                        }
+                    Ok(chat) => {
                         self.refresh_lists();
                         if self.answering() {
                             self.recorded = Some(chat);
@@ -5966,9 +5967,12 @@ fn speaker_msg(n: Option<String>) -> Msg {
 fn recording_left(home: &Path, model: &str, from: &Path, began: i64) -> Option<Chat> {
     let mut chat = Chat::new("", model, 1);
     chat.title = sound::name_for(began);
-    let a = sound::save_cut_short(home, from, began, &chat.id).ok()?;
-    notes_to_come(&mut chat, a);
-    ai::save_chat(home, &chat).ok()?;
+    let id = chat.id.clone();
+    sound::save_cut_short(home, from, began, &id, &mut |a| {
+        notes_to_come(&mut chat, a.clone());
+        ai::save_chat(home, &chat).map_err(|e| e.0)
+    })
+    .ok()?;
     Some(chat)
 }
 

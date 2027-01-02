@@ -286,6 +286,14 @@ fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// A recording in its chat and saved, as it is when the window hears of it.
+fn filed(a: &App, chat: &Chat, at: ai::Attachment) -> Box<Chat> {
+    let mut c = chat.clone();
+    notes_to_come(&mut c, at);
+    ai::save_chat(&a.home, &c).unwrap();
+    Box::new(c)
+}
+
 #[test]
 fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     let mut a = app("recorded");
@@ -295,7 +303,7 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, sound.clone()))));
     assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
     a.models.clear();
     let _ = a.step(Msg::Engine(Event::Done(None)));
@@ -304,7 +312,7 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     assert!(a.chat.msgs[0].attachments == vec![sound.clone()] && a.chat.msgs[0].text == sound::SUM_UP && a.can_retry() && a.notice.is_some());
     // One that couldn't be kept says why.
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
+    let _ = a.step(Msg::Recorded(Err("The drive is full.".into())));
     assert!(!a.recording_kept && a.notice.as_deref() == Some("The drive is full."));
 
     a.pending.clear();
@@ -388,14 +396,14 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.models.clear();
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     let _ = a.step(Msg::NewChat);
     assert!(kept(&a, &chat.id), "opening a new chat threw the recording away");
     // The window was closed on it.
     a.away = true;
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(kept(&a, &chat.id), "closing the window threw the recording away");
     let _ = std::fs::remove_dir_all(&a.home);
 
@@ -404,7 +412,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.draft = text_editor::Content::with_text("Ask Sam about the hall");
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert_eq!(a.draft.text().trim(), "Ask Sam about the hall");
     assert!(kept(&a, &chat.id) && a.notice.as_deref().is_some_and(|n| n.contains("Try again")));
     // So does a private chat, which is kept nowhere else.
@@ -413,7 +421,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.chat.msgs = vec![Turn::ask("Between us"), Turn { text: "Yes.".into(), ..Default::default() }];
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(a.chat.temporary && a.chat.msgs.len() == 2 && kept(&a, &chat.id));
     let _ = std::fs::remove_dir_all(&a.home);
 
@@ -423,7 +431,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(kept(&a, &chat.id) && a.at_work());
     a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
     assert!(!a.at_work(), "it would stay without a window for good");
@@ -447,7 +455,8 @@ fn a_recording_goes_online_only_when_that_is_said() {
     let mut chat = Chat::new("", &a.recording_model(), 1);
     chat.title = "Recording".into();
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(Box::new(chat), Ok(at())));
+    let chat = filed(&a, &chat, at());
+    let _ = a.step(Msg::Recorded(Ok(chat)));
     assert!(a.busy.is_none() && a.can_retry() && a.notice.is_some());
     // It is there now: Try again finds it by itself, as after a recording that was cut short.
     a.models.push(Model { id: "m:7b".into(), name: "M".into(), bytes: 4 << 30, ..Default::default() });
