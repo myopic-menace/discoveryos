@@ -7,7 +7,7 @@
 
 use crate::util;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -210,7 +210,7 @@ fn program_session(command: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> 
     let err = child.stderr.take();
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
+        for line in util::lines_of(out) {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 if tx.send(v).is_err() {
                     break;
@@ -222,7 +222,7 @@ fn program_session(command: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> 
     if let Some(e) = err {
         let errs = errors.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(e).lines().map_while(|l| l.ok()) {
+            for line in util::lines_of(e) {
                 if let Ok(mut g) = errs.lock() {
                     if g.len() < 2000 {
                         g.push_str(&line);
@@ -367,12 +367,26 @@ fn web_session(url: &str, token: &str, asks: &[(&str, Value)], stop: &AtomicBool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
 
     #[test]
     fn command_lines_split_like_a_shell() {
         assert_eq!(words("npx -y @x/server \"/home/me/My Notes\" ''"), vec!["npx", "-y", "@x/server", "/home/me/My Notes", ""]);
         assert_eq!(words("  uvx   mcp-server-time "), vec!["uvx", "mcp-server-time"]);
         assert!(is_web("https://example.com/mcp") && is_web("http://127.0.0.1:8000/mcp") && !is_web("http://127.0.0.1.example.com/mcp") && !is_web("http://localhost.example.com/mcp") && !is_web("http://example.com/mcp") && !is_web("uvx x"));
+    }
+
+    #[test]
+    fn a_program_that_prints_an_odd_letter_is_still_heard() {
+        let at = std::env::temp_dir().join(format!("discovery-mcp-odd-{}.sh", std::process::id()));
+        std::fs::write(&at, r#"printf 'caf\351 is up\n'; printf 'caf\351\n' >&2
+while read -r l; do case $l in
+*initialize\"*) echo '{"id":0,"result":{}}';;
+*tools/list*) echo '{"id":1,"result":{"tools":[{"name":"a"}]}}';;
+esac; done"#).unwrap();
+        let r = session(&format!("sh {}", at.display()), "", &[("tools/list", json!({}))], &AtomicBool::new(false));
+        let _ = std::fs::remove_file(&at);
+        assert_eq!(r.unwrap()[0]["tools"][0]["name"], "a");
     }
 
     #[test]

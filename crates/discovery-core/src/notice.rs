@@ -4,7 +4,6 @@
 //! in the panel's list, is the button. So the words of every notice must say
 //! what pressing it does.
 
-use std::io::BufRead;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -51,7 +50,7 @@ pub fn ask(icon: &str, title: &str, body: &str, button: &str, wait: Duration, sh
     let Some(out) = child.stdout.take() else { return Answer::NotShown };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for l in std::io::BufReader::new(out).lines().map_while(|l| l.ok()) {
+        for l in crate::util::lines_of(out) {
             let _ = tx.send(l.trim().to_string());
         }
     });

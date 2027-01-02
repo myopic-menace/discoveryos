@@ -23,7 +23,7 @@ use iced::widget::{
 };
 use iced::{window, Alignment, Element, Length, Size, Subscription, Task};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 const TIPS: [(&str, &str); 4] = [
@@ -2651,7 +2651,7 @@ fn run_backend(cfg: Config, demo: bool, tx: mpsc::UnboundedSender<Event>) {
     });
     let mut finished = false;
     if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
+        for line in discovery_core::util::lines_of(out) {
             if let Ok(ev) = serde_json::from_str::<Event>(&line) {
                 finished |= matches!(ev, Event::Done | Event::Error { .. });
                 send(ev);

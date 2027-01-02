@@ -90,11 +90,10 @@ fn aside<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, m: impl Fn(O
 /// GitHub's own program signs in: it shows a code, the browser opens, and it
 /// waits until the person has typed the code there.
 fn sign_in(tx: &iced::futures::channel::mpsc::UnboundedSender<ForgeMsg>) -> bool {
-    use std::io::BufRead;
     use std::process::{Command, Stdio};
     let Ok(mut c) = Command::new("gh").args(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key", "--web"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() else { return false };
     if let Some(e) = c.stderr.take() {
-        for l in std::io::BufReader::new(e).lines().map_while(Result::ok) {
+        for l in discovery_core::util::lines_of(e) {
             if let Some(w) = l.split_whitespace().find(|w| w.len() == 9 && w.as_bytes()[4] == b'-' && w.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')) {
                 let _ = tx.unbounded_send(ForgeMsg::SignCode(w.to_string()));
                 discovery_core::util::let_go(Command::new("xdg-open").arg("https://github.com/login/device").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));

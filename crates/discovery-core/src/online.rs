@@ -206,11 +206,7 @@ fn fetch_watched(url: &str, dest: &Path, total: u64) -> Result<()> {
         let (mut mark, mut at_mark, mut speed) = (std::time::Instant::now(), size(), String::new());
         loop {
             if let Some(st) = child.try_wait()? {
-                let mut said = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = e.read_to_string(&mut said);
-                }
+                let said = child.stderr.take().map(util::all_of).unwrap_or_default();
                 return Ok(util::curl_code(st.code().unwrap_or(-1), &said));
             }
             let have = size();

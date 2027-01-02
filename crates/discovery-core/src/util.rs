@@ -329,6 +329,21 @@ pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     Ok(st.code().unwrap_or(-1))
 }
 
+/// What a program says, line by line, up to its end. One letter that isn't
+/// valid text (an old file's name) must not end the reading: the program
+/// would stop at its next word, with nobody there to hear it.
+pub fn lines_of(from: impl Read) -> impl Iterator<Item = String> {
+    use std::io::BufRead;
+    io::BufReader::new(from).split(b'\n').map_while(|l| l.ok()).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string())
+}
+
+/// All a program says, whatever letters are in it.
+pub fn all_of(mut from: impl Read) -> String {
+    let mut all = Vec::new();
+    let _ = from.read_to_end(&mut all);
+    String::from_utf8_lossy(&all).into_owned()
+}
+
 /// Start a program that then goes its own way (opening a link, a notice). It
 /// is waited for on the side: without that, each one stays in the list of
 /// processes until this program ends, and a window can be open for weeks.
@@ -1250,6 +1265,13 @@ pub(crate) mod power {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn one_odd_letter_does_not_end_the_reading() {
+        let said = b"one\r\nt\xe9xt.pdf\nthree";
+        assert_eq!(lines_of(&said[..]).collect::<Vec<_>>(), ["one", "t\u{fffd}xt.pdf", "three"]);
+        assert!(all_of(&said[..]).ends_with("three"));
+    }
 
     #[test]
     fn a_lock_let_go_is_free_at_once() {

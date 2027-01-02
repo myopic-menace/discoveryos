@@ -16,7 +16,7 @@ use discovery_core::layout::Layout;
 use discovery_core::mouse::{self, Action as MouseAction, Model as MouseModel};
 use discovery_core::release::Release;
 use discovery_core::{claude, policy, secure, unlock, util};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -1087,13 +1087,7 @@ fn run_update(tx: mpsc::UnboundedSender<UpdEv>, anyway: bool) {
         }
     };
     let err = child.stderr.take();
-    let errs = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut e) = err {
-            let _ = e.read_to_string(&mut s);
-        }
-        s
-    });
+    let errs = std::thread::spawn(move || err.map(util::all_of).unwrap_or_default());
     // Everything it says goes to a log too, so a run that stops can be looked at later.
     let mut log = home().and_then(|h| {
         let d = h.join(".local/state/discovery");
@@ -1102,7 +1096,7 @@ fn run_update(tx: mpsc::UnboundedSender<UpdEv>, anyway: bool) {
         std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(d.join("ground-control-update.log")).ok()
     });
     if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
+        for line in util::lines_of(out) {
             if let Some(f) = log.as_mut() {
                 let _ = writeln!(f, "{line}");
             }
