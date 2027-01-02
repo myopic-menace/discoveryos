@@ -1323,6 +1323,16 @@ const MOST_PLANNED: usize = 12_000;
 /// Words before the first file: the causes of the mistakes, a line for each.
 const MOST_TALK: usize = 5_000;
 
+/// How often a thought may turn round before it is enough: over a plan, and
+/// over a mistake. Of 15 logged plans the eight quick ones turned at most 5
+/// times; the others mostly ran on to the limit, at twice the length.
+const MOST_TURNS: [usize; 2] = [12, 30];
+
+/// How often it says “hmm”, “alternatively” or “let me reconsider”.
+fn turns(thought: &str) -> usize {
+    thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
+}
+
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
 fn all_talk(t: &str) -> bool {
@@ -1385,7 +1395,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + notes.len() >= looked + 240 {
             looked = out.len() + notes.len();
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) || (out.is_empty() && notes.len() > most) || (format.is_none() && all_talk(&out)) {
+            if localai::repeating(&out) || (out.is_empty() && (notes.len() > most || turns(notes) >= MOST_TURNS[usize::from(format.is_none())])) || (format.is_none() && all_talk(&out)) {
                 halt.store(true, Ordering::Relaxed);
             }
         }

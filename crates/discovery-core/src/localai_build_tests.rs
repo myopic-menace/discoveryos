@@ -450,6 +450,14 @@ fn a_last_look_that_finds_nothing_adds_nothing() {
 }
 
 #[test]
+fn a_thought_that_turns_round_is_enough() {
+    let calm = "First the list, then the form. The test awaits a press, and waiting is fine. Actually, both fit in one piece.";
+    assert_eq!(turns(calm), 0);
+    let round = "Hmm, three pieces. Wait, two. Let me reconsider. Alternatively, three. ".repeat(3);
+    assert!(turns(&round) >= MOST_TURNS[0] && turns(&round) < MOST_TURNS[1]);
+}
+
+#[test]
 fn a_test_bent_to_fit_the_app_is_remembered() {
     let first = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 14);\nawait t.see('Dune');";
     let last = "await t.tap('Borrow again');\nt.same(daysBetween(b.borrowed, b.due), 19);\nawait t.see('Dune'); await t.see('Emma');";
