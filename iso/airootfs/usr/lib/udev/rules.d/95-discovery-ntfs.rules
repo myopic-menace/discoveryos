@@ -1,0 +1,4 @@
+# DiscoveryOS: a Windows drive (NTFS) that was pulled out without being
+# ejected is opened with the driver that can (ntfs-3g); the usual one refuses.
+# Asked again whenever the drive is let go, so the usual one is back after that.
+ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="ntfs", ENV{UDISKS_MOUNT_OPTIONS_NTFS_DRIVERS}="", IMPORT{program}="/usr/bin/discovery ntfs-check $devnode"

@@ -162,6 +162,15 @@ for f in "$R"/usr/share/applications/*.desktop; do
     mkdir -p "${o%/*}"
     printf '# DiscoveryOS: left out of the app list; the program stays installed.\n[Desktop Entry]\nType=Application\nName=%s\nHidden=true\nNoDisplay=true\n' "$(sed -n 's/^Name=//p' "$f" | head -n1)" > "$o"
 done
+# COSMIC's launcher (Super + /) passes over the files above and finds the
+# packages' own, so those are marked as well (5.179).
+for o in "$R"/usr/local/share/applications/*.desktop; do
+    grep -qx 'Hidden=true' "$o" 2>/dev/null || continue
+    f="$R/usr/share/applications/${o##*/}"
+    if [ -f "$f" ] && ! grep -qx 'NoDisplay=true' "$f"; then
+        sed -i '0,/^\[Desktop Entry\][[:space:]]*$/s//&\nNoDisplay=true/; /^NoDisplay=false[[:space:]]*$/d' "$f"
+    fi
+done
 # Handy's app entry uses Discovery's own picture (5.12; before, it pointed at
 # one copied from the AppImage, which often didn't show).
 hd="$R/usr/local/share/applications/org.discoveryos.Handy.desktop"

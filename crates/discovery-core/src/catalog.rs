@@ -580,7 +580,7 @@ mod tests {
     fn use_case_groups_are_sound() {
         let c = Catalog::built_in();
         let ids: Vec<&str> = c.extras.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["games", "android", "access", "studio", "library", "dev", "ai", "server", "print3d", "cac"]);
+        assert_eq!(ids, vec!["games", "android", "access", "studio", "library", "dev", "ai", "server", "printers", "print3d", "cac"]);
         for e in &c.extras {
             for p in &e.parts {
                 if !p.group.is_empty() {

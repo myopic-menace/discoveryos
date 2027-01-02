@@ -24,7 +24,9 @@ def at_home(r, packages=()):
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     sign_in(r)
-    desk(r, "pkill -u test -x ground-control; sleep 1")
+    # The tour of the first sign-in opens a little later; it comes back until it is done.
+    until(r, "pgrep -u test -x ground-control", 40)
+    desk(r, "pkill -u test -x ground-control; rm -f ~/.config/autostart/org.discoveryos.Welcome.desktop; sleep 1")
 
 
 def sign_in(r):
@@ -51,6 +53,15 @@ def until(r, cmd, seconds, person=True):
     return False
 
 
+def fell(r, when):
+    """Did the desktop fall over and start again? Says which part, and why."""
+    started = desk(r, "pgrep -u test -x cosmic-comp; pgrep -u test -x cosmic-panel")[1].split()
+    before, r.desktop = getattr(r, "desktop", started), started
+    r.expect(before == started, f"the desktop keeps running {when}")
+    if before != started:
+        say(r, "why", "journalctl --no-pager | grep -iE 'dumped core|panicked' | tail -5; coredumpctl info --no-pager 2>/dev/null | head -90; journalctl -b --no-pager -o cat _COMM=cosmic-comp | tail -60", person=False)
+
+
 def logs(r):
     say(r, "crashes", "journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c", person=False)
     say(r, "warnings", "journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-240 | grep -v 'Stack trace\\|^ *#' | sort -k3 -u | tail -80", person=False)
@@ -62,11 +73,13 @@ def logs(r):
 def s_desk(r):
     """Colemak everywhere, shortcuts, a second screen that comes and goes, screenshots, sleep and unlock."""
     r.m.screens = 2
+    r.m.light_sleep = True
     at_home(r)
     r.m.shot("desktop")
     say(r, "keyboard", "cat /etc/vconsole.conf; localectl; cat ~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config; DISPLAY=:0 xkbcomp :0 - 2>/dev/null | grep -E 'AD03|AC02|xkb_symbols' | head")
-    got, said = say(r, "older apps' keyboard", "DISPLAY=:0 xkbcomp :0 - 2>/dev/null | grep 'key <AD03>'")
-    r.expect("f," in said.replace(" ", ""), "X11 apps type Colemak too")
+    # What an X11 app gets for the key right of W: F in Colemak.
+    got, said = say(r, "older apps' keyboard", "DISPLAY=:0 python3 -c 'import ctypes; x = ctypes.CDLL(\"libX11.so.6\"); x.XOpenDisplay.restype = ctypes.c_void_p; d = x.XOpenDisplay(None); x.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]; print(\"key\", chr(x.XkbKeycodeToKeysym(d, 26, 0, 0)))'")
+    r.expect("key f" in said, "X11 apps type Colemak too")
     # Super + T, as the letter is written on a Colemak keyboard.
     r.m.with_super("t")
     time.sleep(7)
@@ -95,13 +108,22 @@ def s_desk(r):
     time.sleep(8)
     r.expect(desk(r, "flatpak ps --columns=application | grep -qi calculator || pgrep -u test -fi calculator")[0] == 0, "the launcher opens what was typed")
     desk(r, "pkill -u test -f -i calculator; sleep 1")
+    r.m.key("meta_l", "slash")
+    time.sleep(3)
+    r.m.type("lstopo")
+    time.sleep(3)
+    r.m.shot("launcher-no-lstopo")
+    r.m.key("esc")
+    time.sleep(1)
+    r.m.key("esc")
 
     # ---- a second screen
     say(r, "screens", "cosmic-randr list; ls /sys/class/drm; cat /sys/class/drm/card*-Virtual-*/status")
     desk(r, "(setsid cosmic-edit ~/typed.txt >/dev/null 2>&1 &); sleep 6")
     r.m.screen(2, True)
     time.sleep(4)
-    got, said = say(r, "two screens", "cosmic-randr list")
+    got, said = say(r, "two screens", "cosmic-randr list | grep -vE ' Hz'")
+    fell(r, "with the second screen")
     r.expect(said.count("Virtual-") >= 2, "the second screen is there")
     r.m.shot("two-first")
     r.m.shot("two-second", 1)
@@ -113,6 +135,7 @@ def s_desk(r):
     r.m.shot("moved-first")
     r.m.shot("moved-second", 1)
     window(r, "cosmic-settings displays", "settings-displays")
+    fell(r, "after Settings, Displays")
     r.m.key("print")
     time.sleep(5)
     r.m.shot("print-first")
@@ -120,12 +143,14 @@ def s_desk(r):
     r.m.key("ret")
     time.sleep(5)
     got, said = say(r, "screenshots", "find ~ -name '*creenshot*.png' | xargs -r -d '\\n' file; find ~ -name '*creenshot*' | head")
+    fell(r, "after the screenshot")
     r.expect(".png" in said, "a screenshot with two screens is saved")
     panel = "ps -u test -o comm= | grep -E '^cosmic-(panel|app-list|comp|bg|osd|notifications|workspaces|launcher)' | sort | uniq -c"
     before = say(r, "parts", panel)[1]
     for n in range(4):
         r.m.screen(2, False)
         r.m.screen(2, True)
+        fell(r, f"out and in, time {n + 1}")
     r.m.screen(2, False)
     time.sleep(5)
     r.m.shot("one-again")
@@ -150,14 +175,10 @@ def s_desk(r):
 
     # ---- sleep
     say(r, "how it sleeps", "cat /sys/power/state /sys/power/mem_sleep; cat ~/.config/cosmic/com.system76.CosmicIdle/v1/* 2>/dev/null; systemctl status cosmic-idle 2>&1 | head -3; cat /etc/systemd/logind.conf.d/* 2>/dev/null; cat /sys/class/rtc/rtc0/device/power/wakeup")
-    for n, how in ((1, "s2idle"), (2, "s2idle"), (3, "deep")):
-        r.m.run(f"echo {how} > /sys/power/mem_sleep")
+    for n in (1, 2):
         r.m.tell("rtcwake -m no -s 25 > /dev/null; systemctl suspend")
         time.sleep(15)
         r.m.shot(f"asleep-{n}")
-        if n == 2:
-            # The second screen is plugged in while it is about to sleep.
-            pass
         time.sleep(18)
         try:
             r.m.key("shift")
@@ -176,8 +197,6 @@ def s_desk(r):
         r.m.shot(f"woken-typed-{n}")
         r.expect(until(r, "nmcli -t g | grep -q '^connected'", 30, person=False), "the network is back after sleep")
         r.expect(desk(r, "pgrep -u test -x cosmic-edit && pgrep -u test -x cosmic-panel")[0] == 0, "what was open is still open")
-        if n == 2 and "deep" not in r.m.run("cat /sys/power/mem_sleep")[1]:
-            break
     logs(r)
     r.healthy("after a day at the desk")
 
@@ -188,9 +207,9 @@ KINDS = {
     "fat": "parted -s DEV mklabel msdos mkpart primary fat32 1MiB 100% && udevadm settle && mkfs.vfat -F32 -n CAMERA DEV1",
     "exfat": "parted -s DEV mklabel msdos mkpart primary ntfs 1MiB 100% && udevadm settle && mkfs.exfat -L Holiday DEV1",
     "ntfs": "parted -s DEV mklabel gpt mkpart data ntfs 1MiB 100% && udevadm settle && mkfs.ntfs -Q -L 'My Passport' DEV1",
-    "ext4": "parted -s DEV mklabel gpt mkpart data ext4 1MiB 100% && udevadm settle && mkfs.ext4 -q -L linux DEV1",
-    "btrfs": "parted -s DEV mklabel gpt mkpart data btrfs 1MiB 100% && udevadm settle && mkfs.btrfs -q -L backups DEV1",
-    "locked": "parted -s DEV mklabel gpt mkpart data 1MiB 100% && udevadm settle && printf stickpw | cryptsetup luksFormat -q --pbkdf pbkdf2 --iter-time 200 DEV1 - && printf stickpw | cryptsetup open DEV1 x - && mkfs.ext4 -q -L secret /dev/mapper/x && udevadm settle && cryptsetup close x",
+    "ext4": "parted -s DEV mklabel gpt mkpart data ext4 1MiB 100% && udevadm settle && mkfs.ext4 -q -E root_owner=1000:1000 -L linux DEV1",
+    "btrfs": "parted -s DEV mklabel gpt mkpart data btrfs 1MiB 100% && udevadm settle && mkfs.btrfs -q -L backups DEV1 && mount DEV1 /mnt && chown 1000:1000 /mnt && umount /mnt",
+    "locked": "parted -s DEV mklabel gpt mkpart data 1MiB 100% && udevadm settle && printf stickpw | cryptsetup luksFormat -q --pbkdf pbkdf2 --iter-time 200 DEV1 - && printf stickpw | cryptsetup open DEV1 x - && mkfs.ext4 -q -E root_owner=1000:1000 -L secret /dev/mapper/x && udevadm settle && cryptsetup close x",
     "whole": "wipefs -aq DEV && mkfs.vfat -F32 -I -n NOPARTS DEV",
 }
 
@@ -233,7 +252,7 @@ def s_drives(r):
         r.expect(got == 0 and desk(r, f"test -e {q}/trip/1.jpg")[0] != 0, f"{name}: the trash works on it")
         say(r, "trash emptied", "gio trash --empty 2>&1")
         got, said = say(r, "ejected", f"time timeout 90 gio mount -e {q} 2>&1")
-        r.expect(got == 0 and "/run/media" not in desk(r, "findmnt -rno TARGET")[1], f"{name}: it can be ejected")
+        r.expect(got == 0 and desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: it can be ejected")
         r.m.pull(name)
         # In again, in use, and torn out.
         dev = r.m.plug(name)
@@ -243,12 +262,13 @@ def s_drives(r):
         desk(r, f"head -c 20000000 /dev/urandom > {q}/new.bin; sync; echo more > {q}/more.txt")
         r.m.pull(name)
         time.sleep(4)
-        say(r, "torn out", "findmnt -rn | grep media; lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS")
+        say(r, "torn out", f"findmnt -rn | grep media; lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS; fuser -vm {q} 2>&1 | head; journalctl -b --no-pager -u udisks2 | tail -4")
+        r.expect(desk(r, f"mountpoint -q {q}")[0] != 0, f"{name}: torn out, it is gone from the folders")
         dev = r.m.plug(name)
         part = dev if name == "whole" else dev + "1"
         open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
         time.sleep(5)
-        say(r, "opened after that", open_)
+        say(r, "opened after that", f"udevadm info {part} | grep -E 'NTFS|ID_FS_TYPE'; " + open_)
         got, said = say(r, "where", where)
         opens = bool(said.strip())
         r.expect(opens, f"{name}: it opens again after it was torn out")
@@ -312,7 +332,7 @@ avahi-daemon -f /var/tmp/prn/avahi.conf --no-drop-root --no-chroot --no-rlimits 
 sleep 2
 exec ippeveprinter -v -p 8631 -d /var/tmp/prn/out -k -f application/pdf,image/urf,image/pwg-raster,image/jpeg -M HP -m "OfficeJet 250" -s 60,60 -2 "Office Jet"
 END
-systemd-run --collect -q -u prn -p NetworkNamespacePath=/run/netns/prn -p PrivateMounts=yes -p PrivateUTS=no unshare --uts bash /var/tmp/prn/go.sh
+systemd-run --collect -q -u prn -p NetworkNamespacePath=/run/netns/prn -p PrivateMounts=yes unshare --uts bash /var/tmp/prn/go.sh
 sleep 6
 """
 
@@ -352,6 +372,11 @@ def s_print(r):
     # What drivers are there for printers that need one?
     say(r, "drivers here", "lpinfo -m | wc -l; lpinfo -m | head -30; pacman -Q gutenprint foomatic-db hplip ghostscript cups-filters cups-pk-helper 2>&1", person=False)
     say(r, "drivers to be had", "pacman -Sy >/dev/null; pacman -Ss 'gutenprint|hplip|epson|brlaser|foomatic|splix|sane-airscan|^sane$|cnijfilter|cups-pk-helper'", person=False, wait=200)
+    say(r, "older printers", "discovery apps --add printers/hp 2>&1; discovery apps --add printers/gutenprint 2>&1", person=False)
+    until(r, "pacman -Q hplip gutenprint foomatic-db-gutenprint-ppds ghostscript", 400)
+    time.sleep(20)
+    got, said = say(r, "drivers after that", "pacman -Q hplip gutenprint foomatic-db-engine foomatic-db-ppds foomatic-db-gutenprint-ppds ghostscript; lpinfo -m | wc -l; for m in 'Canon MG5' 'Epson Stylus' 'LaserJet 1020' 'Brother HL-2'; do lpinfo -m | grep -i \"$m\" | head -3; done; df -h / | tail -1", person=False, wait=200)
+    r.expect(got == 0 and "epson stylus" in said.lower() and "canon" in said.lower(), "drivers for older printers are an extra")
     # An old one, with a raw port: Ground Control's notice, and adding it by hand without being root.
     say(r, "added by hand", "timeout 20 lpadmin -p Old -E -v socket://192.168.77.2:9100 -m drv:///sample.drv/generpcl.ppd < /dev/null 2>&1; echo [$?]; lpstat -v; id -nG; grep -E '^SystemGroup' /etc/cups/cups-files.conf")
     say(r, "a stuck job", "lp -d Old ~/letter.txt; sleep 5; lpstat -o; cancel -a Old; lpstat -o; lpstat -p Old")
@@ -389,13 +414,16 @@ def s_apps(r):
     time.sleep(1)
     r.m.key("esc")
     # An app the person gets and removes in the store (the same calls, in their session, with no password typed).
-    got, said = say(r, "from the store", "timeout 300 flatpak install -y --noninteractive flathub org.gnome.clocks < /dev/null 2>&1 | tail -5; flatpak info org.gnome.clocks | head -5", wait=330)
+    got, said = say(r, "from the store", "timeout 300 systemd-run --user -q --pipe --wait flatpak install -y --noninteractive flathub org.gnome.clocks < /dev/null 2>&1 | tail -5; flatpak info org.gnome.clocks | head -5", wait=330)
     r.expect("org.gnome.clocks" in said and "ref: app" in said.lower(), "the person installs an app without a password")
     window(r, "flatpak run org.gnome.clocks", "clocks", 12)
-    got, said = say(r, "removed", "timeout 60 flatpak uninstall -y --noninteractive org.gnome.clocks < /dev/null 2>&1; flatpak info org.gnome.clocks 2>&1 | head -2; ls -d ~/.var/app/*", wait=90)
+    got, said = say(r, "removed", "timeout 60 systemd-run --user -q --pipe --wait flatpak uninstall -y --noninteractive org.gnome.clocks < /dev/null 2>&1; flatpak info org.gnome.clocks 2>&1 | head -2; ls -d ~/.var/app/*", wait=90)
     r.expect("not installed" in said.lower(), "and removes it again")
     desk(r, "(setsid cosmic-store > /tmp/store.log 2>&1 &); sleep 25")
     r.m.shot("store")
+    time.sleep(60)
+    r.m.shot("store-later")
+    say(r, "the store", "tail -20 /tmp/store.log | cut -c1-300; ls -la /var/lib/flatpak/appstream/flathub/x86_64/ ~/.cache/cosmic-store 2>&1 | head -20")
     desk(r, "pkill -u test -x cosmic-store; sleep 1")
     # Files from websites.
     say(r, "fetch", f"cd /tmp; curl -fsSL -m 60 -o clocks.flatpakref https://dl.flathub.org/repo/appstream/org.gnome.clocks.flatpakref; cat clocks.flatpakref | head -5; for f in clocks.flatpakref; do xdg-mime query filetype $f; done; for k in application/vnd.flatpak.ref application/vnd.flatpak application/vnd.flatpak.repo application/x-iso9660-image application/x-cd-image application/epub+zip application/msword application/vnd.openxmlformats-officedocument.wordprocessingml.document application/vnd.oasis.opendocument.text application/vnd.ms-excel application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.openxmlformats-officedocument.presentationml.presentation image/heic image/heif image/x-canon-cr2 image/x-adobe-dng image/tiff audio/x-wav audio/wav audio/x-opus+ogg video/x-msvideo video/3gpp application/x-bittorrent x-scheme-handler/magnet x-scheme-handler/mailto x-scheme-handler/tel text/calendar text/vcard message/rfc822 application/x-perl text/x-python text/x-csrc application/xml text/xml application/x-yaml application/toml application/rtf font/ttf font/otf application/x-font-ttf application/gzip application/x-gzip application/octet-stream text/x-log application/x-shellscript application/x-desktop application/sql; do echo \"$k: $(xdg-mime query default $k)\"; done")
@@ -415,6 +443,8 @@ def s_apps(r):
     for name in ("slack.deb", "Tool.AppImage", "upgrade.tar.gz"):
         desk(r, f"(setsid xdg-open {WEB}/{name} >/tmp/zen.log 2>&1 &); sleep 12")
         r.m.shot(f"zen-{name.split('.')[0]}")
+        r.m.key("ret")
+        time.sleep(4)
     got, said = say(r, "downloaded", "ls -la ~/Downloads")
     r.expect("slack.deb" in said and "Tool.AppImage" in said, "what is downloaded is in Downloads")
     desk(r, "pkill -u test -f zen; sleep 2")
@@ -443,6 +473,7 @@ def s_blue(r):
     import subprocess
     web, here = os.path.join(r.a.work, "web"), os.path.dirname(os.path.abspath(__file__))
     r.m.sound = True
+    r.m.light_sleep = True
     at_home(r)
     sinks = "wpctl status | sed -n '/Audio/,/Video/p'; wpctl get-volume @DEFAULT_AUDIO_SINK@; wpctl inspect @DEFAULT_AUDIO_SINK@ | grep -E 'node.name|node.description'"
     got, first = say(r, "sound", sinks)
@@ -471,19 +502,19 @@ def s_blue(r):
                     "--platform", "manylinux2014_x86_64", "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux_2_34_x86_64", *WHEELS], check=True)
     subprocess.run(["tar", "-cf", os.path.join(web, "wheels.tar"), "-C", "/tmp/wheels", "."], check=True)
     shutil.copy(os.path.join(here, "bluetooth_things.py"), web)
-    say(r, "without an adapter", "bluetoothctl show; systemctl is-active bluetooth; systemctl status bluetooth --no-pager | tail -5", person=False)
+    say(r, "without an adapter", "timeout 8 bluetoothctl show; systemctl is-active bluetooth; systemctl status bluetooth --no-pager | tail -5", person=False)
     r.m.ok(f"mkdir -p /run/bt/py /run/bt/w && cd /run/bt/w && {CURL} {WEB}/wheels.tar | tar x && for f in *.whl; do python3 -m zipfile -e $f /run/bt/py; done; {CURL} -o /run/bt/things.py {WEB}/bluetooth_things.py; "
            "modprobe hci_vhci && systemd-run -q --collect -u things -E PYTHONPATH=/run/bt/py python3 /run/bt/things.py; sleep 6", wait=90)
-    got, said = say(r, "adapter", "bluetoothctl show; journalctl -u things --no-pager | tail -20; cat /run/bt/log; journalctl -b -k --no-pager | grep -i blue | tail; rfkill", person=False)
+    got, said = say(r, "adapter", "timeout 15 bluetoothctl show; journalctl -u things --no-pager | tail -20; cat /run/bt/log; journalctl -b -k --no-pager | grep -i blue | tail; rfkill", person=False)
     r.expect("Powered: yes" in said, "Bluetooth is on by itself")
     desk(r, "(setsid cosmic-settings bluetooth > /tmp/s.log 2>&1 &); sleep 15")
     r.m.shot("settings-bluetooth")
     desk(r, "pkill -u test -x cosmic-settings; sleep 1")
     KEYS, EARS = "C2:12:34:56:78:91", "A4:12:34:56:78:92"
-    say(r, "found", "timeout 20 bluetoothctl --timeout 12 scan on; bluetoothctl devices", wait=40)
+    say(r, "found", "timeout 20 bluetoothctl --timeout 12 scan on; timeout 15 bluetoothctl devices", wait=40)
     for what, at in (("keyboard", KEYS), ("headphones", EARS)):
         say(r, f"{what} paired", f"(echo 'agent NoInputNoOutput'; echo default-agent; sleep 1; echo 'scan on'; sleep 6; echo 'pair {at}'; sleep 8; echo 'trust {at}'; sleep 1; echo 'connect {at}'; sleep 6; echo quit) | timeout 40 bluetoothctl | tail -30", wait=60)
-        got, said = say(r, what, f"bluetoothctl info {at}; tail -5 /run/bt/log")
+        got, said = say(r, what, f"timeout 15 bluetoothctl info {at}; tail -5 /run/bt/log")
         r.expect("Paired: yes" in said and "Connected: yes" in said, f"the {what} are paired and connected")
     say(r, "logs", "journalctl -b -u bluetooth --no-pager | tail -30; journalctl -u things --no-pager | tail -20", person=False)
     # Typed on it, where Colemak's letters are.
@@ -512,9 +543,8 @@ def s_blue(r):
     say(r, "headphones back", f"timeout 20 bluetoothctl connect {EARS}; sleep 5; " + sinks, wait=40)
     # The keyboard goes out of reach and comes back by itself.
     r.m.run("echo 'keyboard off' >> /run/bt/do; sleep 8; echo 'keyboard on' >> /run/bt/do; sleep 12")
-    r.expect("Connected: yes" in say(r, "keyboard back", f"bluetoothctl info {KEYS}")[1] and typed("again"), "the keyboard comes back by itself")
+    r.expect("Connected: yes" in say(r, "keyboard back", f"timeout 15 bluetoothctl info {KEYS}")[1] and typed("again"), "the keyboard comes back by itself")
     # And sleep.
-    r.m.run("echo s2idle > /sys/power/mem_sleep")
     r.m.tell("rtcwake -m no -s 20 > /dev/null; systemctl suspend")
     time.sleep(32)
     r.m.key("shift")
@@ -522,10 +552,10 @@ def s_blue(r):
     time.sleep(4)
     r.m.type(PW + "\n")
     time.sleep(12)
-    say(r, "after sleep", f"bluetoothctl info {KEYS}; bluetoothctl show | grep Powered; tail -5 /run/bt/log; " + sinks)
+    say(r, "after sleep", f"timeout 15 bluetoothctl info {KEYS}; timeout 15 bluetoothctl show | grep Powered; tail -5 /run/bt/log; " + sinks)
     r.expect(typed("slept"), "the keyboard types after sleep")
     # Switched off, and off it stays.
-    say(r, "off", "bluetoothctl power off; sleep 2; bluetoothctl show | grep Powered; rfkill")
+    say(r, "off", "timeout 15 bluetoothctl power off; sleep 2; timeout 15 bluetoothctl show | grep Powered; rfkill")
     window(r, "cosmic-settings bluetooth", "settings-bluetooth-off")
     logs(r)
     r.healthy("with Bluetooth")

@@ -103,6 +103,7 @@ check "only Discovery's wallpapers: COSMIC's are removed and kept out, its defau
 check "a desktop that used a retired wallpaper gets Aurora" 'grep -q "discovery/aurora.jpg" "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"'
 mkdir -p "$T/usr/share/applications"; printf '[Desktop Entry]\nName=Manage Printing\nExec=xdg-open http://localhost:631/\n' > "$T/usr/share/applications/org.cups.manage.desktop"; run; run
 check "Manage Printing is left out of the app list, whatever its file is called" 'grep -qx Hidden=true "$T/usr/local/share/applications/org.cups.manage.desktop"'
+check "and the launcher, which reads the package's own file, doesn't show it either" '[ "$(grep -c "^NoDisplay=true" "$T/usr/share/applications/org.cups.manage.desktop")" = 1 ] && sed -n 2p "$T/usr/share/applications/org.cups.manage.desktop" | grep -qx NoDisplay=true'
 check "the default wallpaper for new accounts is shipped" 'f=$(sed -n "s/.*Path(\"\(.*\)\").*/\1/p" iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all); [ -s "iso/airootfs$f" ]'
 check "new accounts' Zen profile is marked as this install's, so Zen uses it instead of making its own" 'grep -qx "LastPlatformDir=/app/zen" iso/airootfs/etc/skel/.var/app/app.zen_browser.zen/config/zen/discovery.default/compatibility.ini'
 check "new accounts get Discovery's Zen settings written into whatever Zen profile they use" '[ -e iso/airootfs/etc/skel/.local/state/discovery/zen-defaults ]'

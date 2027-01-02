@@ -68,6 +68,8 @@ class Machine:
         # draw on: run under xvfb-run. Without it, the desktop finds no
         # graphics card it can use, and COSMIC draws with the processor.
         self.graphics = False
+        # Sleeps the way laptops do (s2idle): the firmware here starts over instead of waking from the deeper kind.
+        self.light_sleep = False
         self.proc = None
         self.buf = b""
         self.n = 0
@@ -114,6 +116,7 @@ class Machine:
              "-device", "qemu-xhci,id=xhci",
              *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else
                  ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={self.screens}", "-display", "none"] if self.screens > 1 else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
+             *(["-global", "ICH9-LPC.disable_s3=1"] if self.light_sleep else []),
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
@@ -241,7 +244,8 @@ class Machine:
 
     def screen(self, n, on):
         """A second screen is connected, or taken away (the kernel's own switch for it)."""
-        self.ok(f"echo {'on' if on else 'detect'} > $(ls -d /sys/class/drm/card*-Virtual-{n} | head -1)/status")
+        self.ok(f"echo {'on' if on else 'detect'} > $(ls -d /sys/class/drm/card*-Virtual-{n} | head -1)/status; "
+                "for c in /sys/class/drm/card?; do echo change > $c/uevent; done")
         time.sleep(4)
 
     # ------------------------------------------------------------ screen and keys
