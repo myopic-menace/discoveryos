@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: the screen stays on while a game controller is being used
+# Started when a controller is connected (72-discovery-controllers.rules);
+# ends by itself when the last one is gone.
+
+[Service]
+ExecStart=/usr/bin/discovery controllers
+Restart=on-failure
+RestartSec=10

@@ -3368,7 +3368,9 @@ href="#132-adding-the-second-drives-library-to-steam">13.2</a>.</p>
 <ul>
 <li><strong>Game Mode</strong> is installed and kicks in for games that
 ask for it. To force it for a game: Properties → Launch options:
-<code>gamemoderun %command%</code>.</li>
+<code>gamemoderun %command%</code>. If it was set up before
+5.187, it gets its full rights by itself, from the second restart
+on.</li>
 <li><strong>MangoHud</strong> (if ticked) shows frame rate and
 temperatures in game. It's off by default; enable per game with Launch
 options: <code>mangohud %command%</code>.</li>
@@ -3404,7 +3406,10 @@ and as a controller in games through Steam Input.</li>
 installed games between your computers instead of downloading. Turn it
 on in Steam → Settings › Downloads → <strong>Game file transfers over
 local network</strong>, on both devices, while they're on the same
-network.</li>
+network. To send games <em>from</em> this computer, let Steam through
+the firewall once: <code>sudo firewall-cmd --permanent
+--add-service=steam-lan-transfer &amp;&amp; sudo firewall-cmd
+--reload</code>.</li>
 <li>Saves sync through <strong>Steam Cloud</strong> for most games.</li>
 </ul>
 <h3 id="137-emulation-retrodeck">13.7 Emulation (RetroDECK)</h3>
@@ -3447,17 +3452,22 @@ Proton-GE, then Experimental)</td>
 <td>Shaders compiling. Normal for the first runs</td>
 </tr>
 <tr class="odd">
+<td>Slow or low frame rate while Local AI was just in use</td>
+<td>Nothing to do: its model leaves the graphics card's memory half a
+minute after a game starts (5.187)</td>
+</tr>
+<tr class="even">
 <td>Controller doesn't work in one game</td>
 <td>Properties → Controller → set Steam Input to
 <strong>Enabled</strong> (or <strong>Disabled</strong> if the game has
 its own support)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Steam won't open after an update</td>
 <td><code>discovery back</code>, restart, tell whoever looks after the
 computer</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>Store or library is a blank window</td>
 <td>Steam → Settings › Interface → turn off GPU-accelerated rendering,
 restart Steam</td>
@@ -3529,6 +3539,9 @@ Steam</h3>
 <ul>
 <li>Emulators (RetroDECK) and Heroic/Lutris games see controllers
 directly.</li>
+<li><strong>The screen stays on</strong> while you play with a
+controller, in Steam or not (5.187). Put it down, and the screen goes
+dark at the usual time.</li>
 <li>To use a controller as a mouse and keyboard in other apps, keep
 Steam running in the background. Steam Input (Steam › Settings ›
 Controller › Desktop Layout) does the remapping.</li>

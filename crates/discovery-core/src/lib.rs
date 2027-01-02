@@ -21,6 +21,7 @@ pub mod display;
 pub mod drivehealth;
 pub mod drives;
 pub mod flair;
+pub mod games;
 pub mod gpu;
 pub mod etcmerge;
 pub mod health;

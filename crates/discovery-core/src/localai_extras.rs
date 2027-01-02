@@ -583,6 +583,11 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
     // The job that is having its second go.
     let mut again = String::new();
     loop {
+        // Somebody is still up and playing: the game has the graphics card.
+        // Only when the night timer began this, not Start now.
+        while !only_scheduled && std::env::var("TRIGGER_UNIT").is_ok_and(|t| t == "discovery-ai-jobs.timer") && night::NIGHT_MINUTES.saturating_sub(began.elapsed().as_secs() / 60) >= 10 && crate::games::running() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
         let waiting = jobs(home);
         let more = waiting.iter().filter(|j| !j.done && by_itself(j)).count() as u64;
         let Some(job) = next_job(waiting, only_scheduled) else { break };

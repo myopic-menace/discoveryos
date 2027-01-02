@@ -501,6 +501,11 @@ fn run(args: &[String]) -> Result<u8> {
         }
         // At sign-in and when Steam's log closes (discovery-steam-tools.service).
         "steam-tools" => steam_tools(false),
+        // While a controller is connected (discovery-controllers.service).
+        "controllers" => {
+            discovery_core::games::controllers();
+            Ok(0)
+        }
         "careful" => careful_cmd(&l, rest),
         "space-check" => space_check(&l),
         "scrub" => scrub_cmd(&l, rest),
@@ -8279,6 +8284,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         // What discovery-ai-awake.service runs until tonight's jobs start.
+        // While a model is in memory (discovery-ai-room.service): a game gets the room.
+        "room" => {
+            discovery_core::games::make_room();
+            Ok(0)
+        }
         "jobs" if rest.get(1).is_some_and(|w| w == "stay-up") => {
             discovery_core::localai_night::stay_up(&home);
             Ok(0)
