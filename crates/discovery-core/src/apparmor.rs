@@ -263,6 +263,13 @@ fn cached_copies(cache: &Path, stamp: &str, files: &[PathBuf]) -> Option<Kept> {
     (!kept.bins.is_empty()).then_some(kept)
 }
 
+/// For the system's log: both services only show what is printed. (`util::log`
+/// has no file this early, which hid for a hundred versions that the copies
+/// were never used.)
+fn say(what: &str) {
+    eprintln!("apparmor: {what}");
+}
+
 /// How the compiler is started (the tests put a stand-in here).
 type Parser<'a> = &'a (dyn Fn() -> std::process::Command + Sync);
 
@@ -342,14 +349,20 @@ fn load_singly(parser: Parser, files: &[PathBuf], watch_only: bool) -> Vec<PathB
 }
 
 /// The compiled profiles in one copy. A file with several profiles, or with
-/// profiles inside one, gives several, each with this header, and the kernel
+/// profiles inside one, gives several, one after the other, and the kernel
 /// takes them one at a time only.
 fn profiles_in(copy: &[u8]) -> Vec<&[u8]> {
-    const HEADER: &[u8] = b"\x04\x08\0version\0";
-    let starts: Vec<usize> = (0..copy.len()).filter(|i| copy[*i..].starts_with(HEADER)).collect();
-    if starts.first() != Some(&0) {
-        return Vec::new();
-    }
+    const PLAIN: &[u8] = b"\x04\x08\0version\0";
+    const ZSTD: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
+    // What each begins with. For a kernel that takes them compressed: eight
+    // bytes that are the same for all, then the start of the compressed part.
+    let begins = match copy {
+        c if c.starts_with(PLAIN) => PLAIN,
+        c if c.get(8..12) == Some(ZSTD) => &c[..12],
+        // Something newer: as one piece, and the kernel decides.
+        c => return if c.is_empty() { Vec::new() } else { vec![c] },
+    };
+    let starts: Vec<usize> = (0..copy.len()).filter(|i| copy[*i..].starts_with(begins)).collect();
     starts.iter().enumerate().map(|(n, from)| &copy[*from..starts.get(n + 1).copied().unwrap_or(copy.len())]).collect()
 }
 
@@ -360,31 +373,27 @@ fn profiles_in(copy: &[u8]) -> Vec<&[u8]> {
 fn load_copy(bin: &Path) -> std::io::Result<()> {
     use std::io::Write;
     let copy = fs::read(bin)?;
-    let profiles = profiles_in(&copy);
-    if profiles.is_empty() {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    for p in profiles {
-        // One write for each: the kernel reads a whole profile from it.
-        if fs::OpenOptions::new().write(true).open(REPLACE)?.write(p)? != p.len() {
-            return Err(std::io::ErrorKind::WriteZero.into());
-        }
+    for p in profiles_in(&copy) {
+        // One write for each, never a second for "the rest": the kernel reads a
+        // whole profile from it, and answers with its size once unpacked.
+        let _ = fs::OpenOptions::new().write(true).open(REPLACE)?.write(p)?;
     }
     Ok(())
 }
 
 /// Those of `bins` that loaded.
 fn load_copies(bins: &[PathBuf]) -> Vec<PathBuf> {
-    bins.iter()
-        .filter(|b| match load_copy(b) {
-            Ok(()) => true,
-            Err(e) => {
-                util::log(&format!("apparmor: {}: {e}", b.display()));
-                false
-            }
-        })
-        .cloned()
-        .collect()
+    let (mut loaded, mut refused) = (Vec::new(), Vec::new());
+    for b in bins {
+        match load_copy(b) {
+            Ok(()) => loaded.push(b.clone()),
+            Err(e) => refused.push(format!("{}: {e}", b.file_name().unwrap_or_default().to_string_lossy())),
+        }
+    }
+    if !refused.is_empty() {
+        say(&format!("{} of {} copies did not load: {}", refused.len(), bins.len(), refused[..refused.len().min(5)].join(", ")));
+    }
+    loaded
 }
 
 /// The way every start did it before build 5.46: compile and load in one go.
@@ -394,7 +403,7 @@ fn apply_uncached(files: &[PathBuf]) -> Result<()> {
     let o = util::run(&argv)?;
     if o.code != 0 {
         // Some profiles are for programs that are not installed; the rest still load.
-        util::log(&format!("apparmor: {} of {} profiles could not be set to watch-only", o.err.lines().filter(|l| !l.trim().is_empty()).count(), files.len()));
+        say(&format!("{} of {} profiles could not be set to watch-only", o.err.lines().filter(|l| !l.trim().is_empty()).count(), files.len()));
     }
     Ok(())
 }
@@ -443,7 +452,7 @@ impl Profiles {
         if load_copies(&kept.bins).len() == kept.bins.len() && self.load_direct(&kept.direct).len() == kept.direct.len() {
             return true;
         }
-        util::log("apparmor: the kept copies of the profiles could not be loaded; compiling them again");
+        say("the kept copies of the profiles could not be loaded; compiling them again");
         false
     }
 }
@@ -520,7 +529,7 @@ pub fn apply() -> Result<()> {
         let _ = fs::create_dir_all(cache);
         let _ = util::write_atomic(&cache.join("failed"), p.stamp.as_bytes(), 0o600);
         let _ = fs::remove_file(cache.join("stamp"));
-        util::log("apparmor: copies of the profiles cannot be kept on this computer; compiling at every start");
+        say("copies of the profiles cannot be kept on this computer; compiling at every start");
         return apply_uncached(&p.watch);
     }
     // Profiles with a copy that will not load: from the profile itself then,
@@ -531,7 +540,7 @@ pub fn apply() -> Result<()> {
     for f in &at_fault {
         let _ = fs::remove_file(fresh.join(bin_name(f)));
         let how = if direct.contains(f) { "compiled at every start" } else { "it does not load at all" };
-        util::log(&format!("apparmor: the copy of {} would not load: {how}", f.display()));
+        say(&format!("the copy of {} would not load: {how}", f.display()));
     }
     if !refused.is_empty() {
         // The compiler stops at a profile it does not understand, and that one
@@ -542,12 +551,12 @@ pub fn apply() -> Result<()> {
         // was done before the copies were kept.
         let direct = p.load_direct(&refused).len();
         if refused.len() > direct {
-            util::log(&format!("apparmor: {} of {} profiles could not be loaded", refused.len() - direct, p.all.len()));
+            say(&format!("{} of {} profiles could not be loaded", refused.len() - direct, p.all.len()));
         }
         if direct > 0 {
             // These copies are not all of them, so they are not kept: the
             // next start makes them afresh.
-            util::log(&format!("apparmor: {direct} copies of profiles could not be written (is the drive full?); not keeping the copies this time"));
+            say(&format!("{direct} copies of profiles could not be written (is the drive full?); not keeping the copies this time"));
             let _ = fs::remove_dir_all(&fresh);
             return Ok(());
         }
@@ -797,10 +806,14 @@ echo compiled > "$out""#;
 
     #[test]
     fn a_copy_with_several_profiles_is_handed_over_one_by_one() {
-        let (one, two) = (b"\x04\x08\0version\0\x02\x05\0\0\0one".as_slice(), b"\x04\x08\0version\0\x02\x05\0\0\0one//inside".as_slice());
-        assert_eq!(profiles_in(one), vec![one]);
-        assert_eq!(profiles_in(&[one, two].concat()), vec![one, two]);
-        assert!(profiles_in(b"").is_empty() && profiles_in(&[b"x", one].concat()).is_empty(), "not a copy of a profile");
+        let plain = [b"\x04\x08\0version\0\x02\x05one".as_slice(), b"\x04\x08\0version\0\x02\x05one//inside".as_slice()];
+        let compressed = [b"\x01\x03\0\0\0\0\0\0\x28\xb5\x2f\xfd\x60one".as_slice(), b"\x01\x03\0\0\0\0\0\0\x28\xb5\x2f\xfd\x60\x01\x03 \x28\xb5\x2f\xfd two".as_slice()];
+        for [one, two] in [plain, compressed] {
+            assert_eq!(profiles_in(one), vec![one]);
+            assert_eq!(profiles_in(&[one, two].concat()), vec![one, two]);
+        }
+        assert_eq!(profiles_in(b"something newer"), vec![b"something newer".as_slice()]);
+        assert!(profiles_in(b"").is_empty());
     }
 
     #[test]
