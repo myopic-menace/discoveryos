@@ -9,6 +9,34 @@ use discovery_core::ai;
 use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
+/// Told when the computer comes online or goes offline: the installer opens
+/// before a cable is ready, and Wi-Fi can be joined from the panel too.
+pub fn connection() -> iced::Subscription<Msg> {
+    iced::Subscription::run_with_id(
+        "connection",
+        iced::stream::channel(4, |mut out| async move {
+            let (tx, mut rx) = iced::futures::channel::mpsc::unbounded::<bool>();
+            std::thread::spawn(move || {
+                let mut was = None;
+                while !tx.is_closed() {
+                    let now = Some(crate::probe::online());
+                    if now != was && tx.unbounded_send(now == Some(true)).is_err() {
+                        return;
+                    }
+                    was = now;
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+            });
+            use iced::futures::{SinkExt, StreamExt};
+            while let Some(online) = rx.next().await {
+                if out.send(Msg::Net(online)).await.is_err() {
+                    return;
+                }
+            }
+        }),
+    )
+}
+
 /// Everything repair mode keeps track of.
 #[derive(Debug, Clone, Default)]
 pub struct Repair {
