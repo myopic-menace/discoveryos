@@ -248,6 +248,17 @@ fn cut_to_fit(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     out
 }
 
+/// The words of a question that stand nowhere in what was found for it, told
+/// so that "Hall: Dove 3" doesn't become the color of the bathroom.
+pub fn not_said(found: &str, ask: &str) -> Option<String> {
+    let said = plain(found);
+    // "Painted" goes with "paint", and "insurance" with "insured".
+    let there = |w: &str| said.contains(&w.chars().take(if w.chars().count() > 5 { 5 } else { 9 }).collect::<String>());
+    const LOOSE: [&str; 24] = ["color", "number", "should", "note", "anything", "something", "somewhere", "remember", "again", "still", "long", "need", "want", "like", "know", "check", "see", "get", "put", "did", "wrote", "write", "written", "down"];
+    let none: Vec<String> = telling(ask).into_iter().filter(|w| w.chars().count() > 3 && !LOOSE.contains(&w.as_str()) && !there(w) && !w.chars().any(no_spaces)).take(5).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
+    (!none.is_empty()).then(|| format!("Not said in here: {}. It may be put in other words; if the answer hangs on one of them and nothing here means the same, say that it isn't there instead of taking the nearest thing.", none.join(", ")))
+}
+
 /// The passages a question is about, for a document the model doesn't have
 /// whole: nothing unless a good part of the question's words are in one.
 pub fn about(t: &str, ask: &str, most: usize) -> String {
@@ -902,6 +913,13 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_was_found_is_not_taken_for_something_else() {
+        let t = super::not_said("paint.txt Hall: Dove 3. Bedroom: Moss 11.", "Which color did I paint the bathroom? It should be in my notes.").unwrap();
+        assert!(t.contains("bathroom") && !t.contains("paint"), "{t}");
+        assert_eq!(super::not_said("Boiler key: blue box", "Where is the boiler key?"), None);
+    }
+
     use super::*;
 
     #[test]

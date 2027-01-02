@@ -1085,6 +1085,15 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
             }
+            if let Some(t) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).map(str::to_string) {
+                let ask = own_words(ctx.chat).next_back().unwrap_or("");
+                if let Some(s) = crate::localai_read::not_said(&format!("{} {t}", a("path")), ask) {
+                    v["careful"] = json!(s);
+                }
+                if let Some(s) = crate::localai_days::runs_out(ask, &t, crate::localai_days::today()) {
+                    v["counted"] = json!(s);
+                }
+            }
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::worked_out(&a("path"), t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
             }
@@ -2066,6 +2075,9 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
     if let Some(s) = crate::localai_read::worked_out(name, text, own_words(ctx.chat).next_back().unwrap_or("")) {
         result["worked_out"] = json!(s);
     }
+    if let Some(s) = crate::localai_read::not_said(&format!("{name} {text}"), own_words(ctx.chat).next_back().unwrap_or("")).filter(|_| about.is_empty() && from == 0) {
+        result["careful"] = json!(s);
+    }
     if let Some(s) = crate::localai_days::runs_out(own_words(ctx.chat).next_back().unwrap_or(""), text, crate::localai_days::today()) {
         result["counted"] = json!(s);
     }
@@ -2104,6 +2116,18 @@ fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
     say_it_is_here(ctx, question, &mut o.result);
+    let found: String = ["passages", "matches"].iter().flat_map(|k| o.result[*k].as_array().into_iter().flatten()).map(|m| format!("{} {} {}\n", m["file"].as_str().or(m["path"].as_str()).unwrap_or(""), m["folder"].as_str().unwrap_or(""), m["passage"].as_str().unwrap_or(""))).collect();
+    if let Some(s) = crate::localai_read::not_said(&found, own_words(ctx.chat).next_back().unwrap_or("")).filter(|_| !found.is_empty()) {
+        o.result["careful"] = json!(s);
+    }
+    // Nothing matched a word: a few names say more than "nothing found".
+    if found.is_empty() && !o.result["error"].is_string() {
+        let all = crate::localai_index::shared_files(ctx.home);
+        if (1..=60).contains(&all.len()) {
+            o.result["files_there_are"] = json!(all.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
+            o.result["next"] = json!("These are all the shared files. If one may be about it by its name, read it with read_file before you say that nothing was found.");
+        }
+    }
     if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
         o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
     }
