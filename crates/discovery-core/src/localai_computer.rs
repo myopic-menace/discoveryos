@@ -2841,8 +2841,13 @@ fn their_file(s: &Session) -> Option<String> {
 /// three looks at the screen.
 fn their_folder(s: &Session) -> Option<String> {
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
-    if let Some((folder, _)) = their_file(s).as_deref().and_then(|f| f.rsplit_once('/')) {
-        return Some(folder.to_string());
+    if let Some((folder, name)) = their_file(s).as_deref().and_then(|f| f.rsplit_once('/')) {
+        // "Make a folder Trips in Documents and move holiday.jpg into it":
+        // the folder comes first, and is made somewhere else.
+        let first = asked.split(&name.to_lowercase()).next().unwrap_or_default();
+        let makes = contains_word(first, "folder") && ["make", "create", "add"].iter().any(|v| contains_word(first, v));
+        let there = ["Documents", "Downloads", "Pictures", "Music", "Videos", "Desktop"].into_iter().find(|f| ["in ", "in my ", "in the ", "inside ", "inside my "].iter().any(|i| contains_word(first, &format!("{i}{}", f.to_lowercase()))));
+        return Some(there.filter(|_| makes).unwrap_or(folder).to_string());
     }
     let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty() && !matches!(*w, "my" | "the" | "your")).collect();
     let named = |i: usize| ["Documents", "Downloads", "Pictures", "Music", "Videos", "Desktop"].into_iter().find(|f| w[i] == f.to_lowercase());
@@ -6013,6 +6018,7 @@ mod tests {
         for (task, at) in [
             ("Rename notes.txt in my Documents to week plan.txt with the Files app", "Documents"), ("Move holiday.jpg to Pictures", "Downloads"), ("open map.png", "Documents/Trips"),
             ("Make a folder called Trips in my Pictures", "Pictures"), ("Copy all letters to Documents from Downloads", "Downloads"), ("Open Downloads", "Downloads"),
+            ("Make a new folder called Trips in Documents with the Files app and move holiday.jpg from Downloads into it", "Documents"), ("Move holiday.jpg into a new folder in Pictures", "Downloads"),
         ] {
             assert_eq!(of(task).as_deref(), Some(at), "{task}");
         }
