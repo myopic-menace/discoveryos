@@ -337,6 +337,155 @@ pub fn number(cell: &str) -> Option<f64> {
     c.replace(',', "").parse().ok()
 }
 
+/// Exact decimal arithmetic for a plain table. Do not guess a locale,
+/// currency, spreadsheet formula, or how to fill in missing cells.
+fn hundredths(cell: &str) -> Option<i128> {
+    let cell = cell.trim();
+    let (negative, cell) = match cell.strip_prefix('-') {
+        Some(x) => (true, x),
+        None => (false, cell.strip_prefix('+').unwrap_or(cell)),
+    };
+    let (whole, fraction) = cell.split_once('.').unwrap_or((cell, ""));
+    if whole.is_empty() || whole.len() > 16 || fraction.len() > 2
+        || !whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let cents = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i128>().ok()?.checked_mul(10)?,
+        _ => fraction.parse::<i128>().ok()?,
+    };
+    let n = whole.parse::<i128>().ok()?.checked_mul(100)?.checked_add(cents)?;
+    Some(if negative { -n } else { n })
+}
+
+/// A narrowly phrased question about which group has the largest or smallest
+/// total in one plain CSV/TSV. For this the app can provide the exact result.
+/// Ambiguous columns, incomplete rows, aggregates, quoting, currencies and
+/// more complicated requests stay on the existing model path.
+pub(crate) fn exact_group_total(name: &str, text: &str, question: &str, stop: &std::sync::atomic::AtomicBool) -> Option<String> {
+    use std::sync::atomic::Ordering;
+    if stop.load(Ordering::Relaxed) || text.len() > 256 * 1024 || text.contains('"')
+        || question.len() > 220 || question.matches('?').count() != 1
+        || !question.trim().ends_with('?') || question.contains(['\n', ';']) {
+        return None;
+    }
+    let between = match std::path::Path::new(name).extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "csv" => ',',
+        "tsv" => '\t',
+        _ => return None,
+    };
+    let normalize = |v: &str| v.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = normalize(question.trim().trim_end_matches('?')).replace(',', "");
+    let q = q.strip_prefix("which ")?;
+    let (group, measure, lowest) = if let Some(g) = q.strip_suffix(" sold the most in total in this file and how much was it exactly") {
+        (g, None, false)
+    } else if let Some(g) = q.strip_suffix(" sold the most in total in this file") {
+        (g, None, false)
+    } else {
+        let (g, rest, low) = if let Some((g, rest)) = q.split_once(" has the highest total ") {
+            (g, rest, false)
+        } else if let Some((g, rest)) = q.split_once(" has the lowest total ") {
+            (g, rest, true)
+        } else { return None; };
+        (g, Some(rest.strip_suffix(" in this file")?), low)
+    };
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Vec<_> = lines.next()?.trim_start_matches('\u{feff}').split(between).map(str::trim).collect();
+    let names: Vec<_> = header.iter().map(|c| normalize(c)).collect();
+    if names.len() < 2 || names.len() > 40 || names.iter().any(|v| v.is_empty())
+        || names.iter().collect::<std::collections::BTreeSet<_>>().len() != names.len() {
+        return None;
+    }
+    let g = names.iter().position(|n| n == group)?;
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(between).map(str::trim).collect()).collect();
+    if rows.is_empty() || rows.len() > 20_000 || rows.iter().any(|r| r.len() != names.len()
+        || r.iter().any(|c| matches!(normalize(c).as_str(), "total" | "grand total" | "subtotal" | "sum"))) {
+        return None;
+    }
+    let numeric: Vec<_> = (0..names.len()).filter(|&c| c != g && rows.iter().all(|r| hundredths(r[c]).is_some())).collect();
+    let value = if let Some(v) = measure {
+        let c = names.iter().position(|n| n == v)?;
+        if !numeric.contains(&c) { return None; }
+        c
+    } else {
+        // Only infer a measure when the sole numeric column is explicitly
+        // a sales/amount column, not quantity, years, or an identifier.
+        let [c] = numeric.as_slice() else { return None; };
+        if !matches!(names[*c].as_str(), "amount" | "sales" | "sales amount" | "revenue" | "sales revenue" | "total sales") {
+            return None;
+        }
+        *c
+    };
+    let mut totals: std::collections::BTreeMap<&str, (i128, usize)> = Default::default();
+    for r in &rows {
+        if stop.load(Ordering::Relaxed) || r[g].is_empty() || r[g].len() > 100 { return None; }
+        let e = totals.entry(r[g]).or_default();
+        e.0 = e.0.checked_add(hundredths(r[value])?)?;
+        e.1 += 1;
+        if totals.len() > 24 { return None; }
+    }
+    let mut sorted: Vec<_> = totals.into_iter().collect();
+    sorted.sort_by(|a, b| if lowest { a.1.0.cmp(&b.1.0) } else { b.1.0.cmp(&a.1.0) });
+    let best = sorted.first()?.1.0;
+    let escaped = |s: &str| {
+        let mut out = String::new();
+        for c in s.chars() {
+            if matches!(c, '\\' | '\u{60}' | '*' | '_' | '[' | ']' | '<' | '>' | '|') { out.push('\\'); }
+            out.push(c);
+        }
+        out
+    };
+    let show = |n: i128| {
+        let sign = if n < 0 { "-" } else { "" };
+        let n = n.abs();
+        if n % 100 == 0 { format!("{sign}{}", n / 100) }
+        else { format!("{sign}{}.{:02}", n / 100, n % 100) }
+    };
+    let winners = sorted.iter().take_while(|(_, (sum, _))| *sum == best).map(|(k, _)| escaped(k)).collect::<Vec<_>>();
+    let mut out = format!("**{}{}: {} — {}**\n\nI added the {} column by {} using all {} data rows in {}. Group names are treated as written.\n\n",
+        if lowest { "Lowest total" } else { "Highest total" }, if winners.len() > 1 { " (tie)" } else { "" }, winners.join(", "), show(best), escaped(header[value]), escaped(header[g]), rows.len(), escaped(name));
+    for (k, (sum, n)) in sorted {
+        out.push_str(&format!("- {}: {} ({} rows)\n", escaped(k), show(sum), n));
+    }
+    Some(out)
+}
+
+#[test]
+fn exact_group_totals_preserve_decimals_ties_and_refuse_ambiguity() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = AtomicBool::new(false);
+    let t = "division,amount,comment\nA,12.15,first\nB,10.25,first\nA,-2.10,refund\nB,-0.20,refund\nC,-3.50,refund\n";
+    let q = "Which division has the highest total amount in this file?";
+    let a = exact_group_total("data.csv", t, q, &stop).unwrap();
+    assert!(a.contains("tie") && a.contains("A, B — 10.05") && a.contains("all 5 data rows") && a.contains("C: -3.50"), "{a}");
+    let low = exact_group_total("data.csv", t, "Which division has the lowest total amount in this file?", &stop).unwrap();
+    assert!(low.contains("C — -3.50"), "{low}");
+    let tsv = "region\tamount\nNorth\t14\nSouth\t17.35\nNorth\t4.90";
+    let sold = "Which region sold the most in total in this file, and how much was it exactly?";
+    assert!(exact_group_total("sales.tsv", tsv, sold, &stop).unwrap().contains("North — 18.90"));
+    for bad in ["Which division has the highest total amount in this file? Explain why.",
+        "Which division has the highest total amount in this file and send it to me?",
+        "Which division has the highest total missing in this file?",
+        "Which imaginary division has the highest total amount in this file?",
+        "Which division has the highest total amount in this file? And which is second?"] {
+        assert!(exact_group_total("data.csv", t, bad, &stop).is_none(), "{bad}");
+    }
+    for bad in ["division,amount\nA,1\nB,\n",
+        "division,amount\nA,1\nTotal,1",
+        "division,amount\nA,1,extra",
+        "division,amount\nA,1.005",
+        "division,amount\nA,$1",
+        "division,amount\n\"A,1",
+        "division,amount,amount\nA,1,3"] {
+        assert!(exact_group_total("data.csv", bad, q, &stop).is_none(), "{bad}");
+    }
+    assert!(exact_group_total("data.tsv", "region\tamount\tunits\nA\t1\t2\nB\t2\t1", sold, &stop).is_none());
+    assert!(exact_group_total("data.xlsx", t, q, &stop).is_none());
+    stop.store(true, Ordering::Relaxed);
+    assert!(exact_group_total("data.csv", t, q, &stop).is_none());
+}
+
 /// What a table adds up to, worked out from every row: the sums of its
 /// number columns, in all and for each kind in its word columns, and by
 /// month. Models get long columns wrong, and leave rows out when they copy
