@@ -1,6 +1,18 @@
 {
-  "version": "5.181",
+  "version": "5.182",
   "history": [
+    {
+      "version": "5.182",
+      "date": "2027-01-02",
+      "changes": [
+        "Ask by voice how many cups are in 2 liters, how old someone is or how many days February has: answered at once, and right. “And three?” after it works too",
+        "Spoken answers stop when your question is answered, and are about half as long",
+        "After Local AI makes a file, “what did you call it?”, “where is it?” and “read it to me” are about that file",
+        "Local AI at the computer saves what it wrote without typing it twice, and knows when it is saved",
+        "Photos on a camera or an iPhone on a cable show up in Files",
+        "Background services note their faults in the system's log, so problems are easier to find"
+      ]
+    },
     {
       "version": "5.181",
       "date": "2027-01-02",
