@@ -989,6 +989,9 @@ impl App {
     /// Voice mode: a disc that grows with the sound, what it is doing, and End.
     fn voice_panel(&self) -> Element<'_, Msg> {
         let phase = self.voice.as_ref().map(|v| v.phase).unwrap_or(Phase::Listening);
+        // The first sentences are said while the rest is still being written.
+        let heard = self.speaker.as_ref().is_some_and(|sp| sp.playing.load(Ordering::Relaxed));
+        let phase = if phase == Phase::Thinking && heard { Phase::Speaking } else { phase };
         let words = match phase {
             Phase::Listening => "Listening",
             Phase::Hearing => "Got it\u{2026}",
