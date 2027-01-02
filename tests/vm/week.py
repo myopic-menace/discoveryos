@@ -16,9 +16,11 @@ def at_home(r, packages=()):
     r.install(kb_layout="us", kb_variant="colemak", kb_name="English (Colemak)")
     r.boot()
     r.fetch_upgrade()
+    if packages:
+        # A whole upgrade brings Arch's lists; this shorter one (files only) takes along what is here.
+        r.m.ok("pacman -Sy", wait=200)
     new = r.stage()
     if packages:
-        r.m.ok("pacman -Sy", wait=200)
         got, said = r.m.run(f"/var/tmp/up/discovery stage-packages {' '.join(packages)} 2>&1", wait=500)
         r.expect(got == 0, f"packages are added: {said.strip()[-300:]}")
     r.restart()
