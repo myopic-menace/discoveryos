@@ -729,6 +729,10 @@ pub trait Desk {
     fn line_open(&self, _file: &str) -> bool {
         false
     }
+    /// The words chosen in the app in front. None where that can't be told.
+    fn chosen(&mut self, _app: &str) -> Option<String> {
+        None
+    }
     /// Did this file of theirs change since then, and what is in it now, when
     /// it is a short text?
     fn now_in(&self, _file: &str, _t: i64) -> Option<(bool, Option<String>)> {
@@ -1544,6 +1548,9 @@ impl Desk for Cosmic {
         let mut last = [b'\n'];
         let read = fs::File::open(self.home.join(file)).and_then(|mut f| f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut last)));
         read.is_ok() && last != [b'\n']
+    }
+    fn chosen(&mut self, app: &str) -> Option<String> {
+        crate::localai_words::chosen(&mut || self.act(&Step { action: "key".into(), keys: "ctrl+c".into(), app: app.into(), ..Default::default() }, 0, 0).is_ok())
     }
 
     fn now_in(&self, file: &str, t: i64) -> Option<(bool, Option<String>)> {
@@ -2750,8 +2757,22 @@ fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
     })
 }
 
+/// What to type over the words that are chosen, so that only the old one goes:
+/// a double-click on the space beside the 9 chose "at 9", and "11" took the
+/// place of both. None when the old one isn't among them, or more than once.
+fn over_the_chosen(got: &str, old: &str, new: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    let mut at = low.match_indices(old).filter(|(i, _)| edge(low[..*i].chars().next_back()) && edge(low[i + old.len()..].chars().next())).map(|(i, _)| i);
+    let (i, more) = (at.next()?, at.next());
+    (more.is_none() && low.len() == got.len() && !got.contains('\n')).then(|| format!("{}{}{}", &got[..i], new.trim(), &got[i + old.len()..]))
+}
+
 /// Said when the word that is to go wasn't chosen first.
 const CHOOSE_FIRST: &str = "choose what goes first";
+
+/// Said when the double-click hit another word.
+const WRONG_ONE: &str = "the last double_click";
 
 /// Said after words typed over a word that was chosen.
 const IN_ITS_PLACE: &str = " (it took the place of the word that was chosen: that change is made)";
@@ -3683,6 +3704,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 // In a text editor the page has the keyboard already. A click
                 // beside the line numbers takes it away, and nothing typed
                 // after that arrives; and "add it at the end" is a key.
+                let mut whole = None;
                 if step.action == "type" && on_the_page(&step) {
                     let first = !s.done.iter().any(|d| d.starts_with("Type ") && d.contains(&step.app));
                     // The word that was just chosen goes, wherever it is.
@@ -3691,6 +3713,18 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                         (step.x, step.y) = (None, None);
                         // Enter after it would break the line in two.
                         step.text.truncate(step.text.trim_end_matches('\n').len());
+                        if let Some((old, got)) = takes_the_place_of(s, &step.text).and_then(|o| Some((o, desk.chosen(&step.app)?))) {
+                            whole = over_the_chosen(&got, &old, &step.text);
+                            if whole.is_none() {
+                                let got = clip(got.trim(), 60);
+                                if s.done.iter().filter(|d| d.contains(WRONG_ONE)).count() >= 2 {
+                                    return End::Failed(format!("It couldn't choose \u{201c}{old}\u{201d} to change it, so that is still as it was.{}", so_far(s)));
+                                }
+                                before = None;
+                                s.done.push(format!("(not done: {WRONG_ONE} chose \u{201c}{got}\u{201d}, not \u{201c}{old}\u{201d}. Your next step has action double_click, right on the middle of the \u{201c}{old}\u{201d} that is meant)"));
+                                continue;
+                            }
+                        }
                     } else if at_the_end(s) && (first || replaced || step.x.is_some()) {
                         let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
                         (step.x, step.y) = (None, None);
@@ -3707,7 +3741,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 }
                 // Off the line numbers, for a click that stays.
                 let off = if step.action == "type" && on_the_page(&step) && step.x.is_some_and(|x| x <= 30.0) { 90 } else { 0 };
-                desk.act(&step, x + off, y).map(|()| true)
+                // What is noted stays as the model gave it.
+                let sent = whole.map(|text| Step { text, ..step.clone() });
+                desk.act(sent.as_ref().unwrap_or(&step), x + off, y).map(|()| true)
             }
         };
         match did {
@@ -5585,6 +5621,49 @@ mod tests {
         assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
         assert!(s.done[2].ends_with(IN_ITS_PLACE) && !s.done[3].ends_with(IN_ITS_PLACE) && s.done[4].contains(TYPED_ALREADY), "{:?}", s.done);
         assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && !d.did[1].contains("Enter") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+    }
+
+    /// A double-click on the space beside the 9 chose "at 9", and "dentist at
+    /// 9" became "dentist 11".
+    #[test]
+    fn only_the_old_word_goes() {
+        assert_eq!(over_the_chosen("at 9", "9", "11").as_deref(), Some("at 11"));
+        assert_eq!(over_the_chosen("9", "9", "11").as_deref(), Some("11"));
+        assert_eq!(over_the_chosen("Monday", "monday", "Friday").as_deref(), Some("Friday"));
+        for other in ["at", "19", "9 or 9", "9\n"] {
+            assert_eq!(over_the_chosen(other, "9", "11"), None, "{other}");
+        }
+        /// Each double-click chooses the next of these.
+        struct Chooses(Vec<&'static str>, Vec<String>);
+        impl Desk for Chooses {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.1.push(if s.action == "type" { s.text.clone() } else { s.action.clone() });
+                Ok(())
+            }
+            fn chosen(&mut self, _: &str) -> Option<String> {
+                (!self.0.is_empty()).then(|| self.0.remove(0).to_string())
+            }
+        }
+        let two = r#"{"action":"double_click","app":"Text Editor","target":"the 9 on Tuesday","x":120,"y":110,"undoable":true,"left":"more"}"#;
+        let new = r#"{"action":"type","text":"11","app":"Text Editor","undoable":true,"left":"more"}"#;
+        let go = |chosen: Vec<&'static str>, steps: Vec<&'static str>| {
+            let mut d = Chooses(chosen, vec![]);
+            let mut s = Session { task: "change Tuesday's 9 to 11".into(), front: "Text Editor".into(), ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (d.1, s.done, end)
+        };
+        let (did, done, _) = go(vec!["at 9"], vec![two, new]);
+        assert_eq!(did, ["double_click", "at 11"]);
+        assert!(done.iter().any(|d| d.starts_with("Type \u{201c}11\u{201d}") && d.ends_with(IN_ITS_PLACE)), "{done:?}");
+        // Another word: nothing is typed over it, and it is told which one.
+        let (did, done, _) = go(vec!["Tuesday", "9"], vec![two, new, two, new]);
+        assert_eq!(did, ["double_click", "double_click", "11"], "{done:?}");
+        assert!(done.iter().any(|d| d.contains("chose \u{201c}Tuesday\u{201d}, not \u{201c}9\u{201d}")), "{done:?}");
+        let (did, _, end) = go(vec!["Tuesday"; 9], vec![two, new, new, new, new]);
+        assert!(did == ["double_click"] && matches!(&end, End::Failed(e) if e.contains("still as it was")), "{did:?} {end:?}");
     }
 
     /// It clicked beside the line numbers for the end of the file, three times.

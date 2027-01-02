@@ -207,8 +207,43 @@ fn options(m: &Model, job: &Job) -> Value {
 
 /// What is highlighted now, in whichever app ("" when nothing is).
 pub fn highlighted() -> String {
+    pasted(&["--primary"])
+}
+
+/// The words chosen in the app in front, by way of the clipboard: COSMIC's
+/// text editor doesn't hand them over as highlighted. What was on it comes
+/// back. None when it can't be told, or when a picture is on it, which would
+/// be lost.
+pub fn chosen(press_copy: &mut dyn FnMut() -> bool) -> Option<String> {
+    let kinds = pasted_as(&["--list-types"]);
+    let before = pasted(&[]);
+    if !kinds.trim().is_empty() && before.is_empty() || !Command::new("wl-copy").arg("--clear").stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let pressed = press_copy();
+    let mut got = String::new();
+    for _ in 0..8 {
+        if !pressed || !got.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        got = pasted(&[]);
+    }
+    if before.is_empty() {
+        let _ = Command::new("wl-copy").arg("--clear").stderr(Stdio::null()).status();
+    } else {
+        copy(&before);
+    }
+    (!got.is_empty()).then_some(got)
+}
+
+fn pasted(which: &[&str]) -> String {
+    pasted_as(&[which, &["--no-newline", "--type", "text"]].concat())
+}
+
+fn pasted_as(args: &[&str]) -> String {
     // An app that is stuck never hands its words over: don't wait for it.
-    let Ok(mut c) = Command::new("wl-paste").args(["--primary", "--no-newline", "--type", "text"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return String::new() };
+    let Ok(mut c) = Command::new("wl-paste").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return String::new() };
     let Some(out) = c.stdout.take() else { return String::new() };
     let read = std::thread::spawn(move || {
         let mut b = Vec::new();
