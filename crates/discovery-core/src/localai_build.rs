@@ -1765,6 +1765,9 @@ impl Work<'_> {
                 } else if nothing && told.is_empty() {
                     told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
                 }
+                if p.version > 0 || p.kind == Kind::Own {
+                    told.extend(native::forgets(base, &next));
+                }
                 let mut tried = None;
                 let before = best.as_ref().map(|b| b.0.score());
                 if !nothing {

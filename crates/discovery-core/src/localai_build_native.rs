@@ -421,6 +421,34 @@ pub(crate) fn grows(text: &str) -> String {
     out
 }
 
+/// A phone app's tables, and the number its database has.
+fn kept_in(text: &str) -> Option<(Vec<String>, String)> {
+    if !text.contains("extends SQLiteOpenHelper") {
+        return None;
+    }
+    let bare: String = text.chars().filter(|c| !c.is_whitespace() && !"\"+".contains(*c)).collect();
+    let mut tables: Vec<String> = bare.split("CREATETABLE").skip(1).filter_map(|t| t.split(';').next()).map(str::to_string).collect();
+    tables.sort();
+    tables.dedup();
+    let given = bare.split("super(").nth(1)?.split(')').next()?.split(',').nth(3)?;
+    // By name: what the name stands for.
+    let number = bare.split(&format!("{given}=")).nth(1).filter(|_| !given.starts_with(|c: char| c.is_ascii_digit())).and_then(|x| x.split(';').next()).unwrap_or(given);
+    Some((tables, number.to_string()))
+}
+
+/// Tables changed in an app that is in use, and the phone isn't told: its
+/// tests begin with an empty phone and pass, and on the person's own it stops
+/// at the first look into what they had entered.
+pub(crate) fn forgets(before: &Files, now: &Files) -> Option<String> {
+    now.iter().find_map(|(n, t)| {
+        let (was, is) = (kept_in(before.get(n)?)?, kept_in(t)?);
+        let idle = t.split("onUpgrade(").nth(1).and_then(|x| x.split_once('{')).is_some_and(|(_, b)| b.trim_start().starts_with('}'));
+        (was.0 != is.0 && (was.1 == is.1 || idle)).then(|| {
+            format!("The tables in {n} changed, and the app is in use: on the person's phone the database is there already, so onCreate never runs again. Raise the version number ({}) and bring the old tables up to date in onUpgrade (ALTER TABLE ... ADD COLUMN ... with a default, or CREATE TABLE for a new one), keeping everything they entered.", was.1)
+        })
+    })
+}
+
 /// The box the compiler runs in.
 fn compiler(kit: &localai_kit::Kit, w: &Path) -> Sealed {
     let b = Sealed::default().read(&kit.root).write_as(w, Path::new(WORK)).at(&Path::new(WORK).join("app")).env("CARGO_TARGET_DIR", &format!("{WORK}/target")).seconds(LONGEST_BUILD).memory(8192);
@@ -1021,6 +1049,26 @@ mod tests {
         let r = Ran { errors: format!("warning: unused\n --> src/x.rs\n{}error: could not compile `x`\n", (0..7).map(e).collect::<String>()), ..Default::default() };
         let m = mistakes(&r);
         assert!(m.contains("a4") && !m.contains("a5") && m.contains("2 more") && !m.contains("unused") && !m.contains("could not"), "{m}");
+    }
+
+    #[test]
+    fn a_changed_table_needs_its_upgrade() {
+        let n = "src/forge/app/Store.java".to_string();
+        let t = include_str!("../../../data/android-kit/starter/src/forge/app/Store.java").to_string();
+        let f = |t: &str| Files::from([(n.clone(), t.to_string())]);
+        let more = t.replace("text TEXT NOT NULL,", "text TEXT NOT NULL, \" + \n \"color TEXT,");
+        let raised = more.replace("null, 1)", "null, 2)");
+        assert!(more != t && raised != more);
+        assert!(forgets(&f(&t), &f(&more)).unwrap().contains("Store.java"));
+        assert!(forgets(&f(&t), &f(&raised)).is_some(), "onUpgrade does nothing");
+        let whole = raised.replace("int to) {}", "int to) { if (from < 2) db.execSQL(\"ALTER TABLE notes ADD COLUMN color TEXT\"); }");
+        assert!(whole != raised && forgets(&f(&t), &f(&whole)).is_none());
+        // Other changes, other spacing, and a new database are no matter.
+        assert!(forgets(&f(&t), &f(&t.replace("DESC", "ASC").replace("(id INTEGER", "( id  INTEGER"))).is_none());
+        assert!(forgets(&Files::new(), &f(&t)).is_none());
+        let named = |v: &str, t: &str| t.replace("null, 1)", "null, VERSION)").replace("    Store(Context", &format!("    static final int VERSION = {v};\n    Store(Context"));
+        assert!(forgets(&f(&named("1", &t)), &f(&named("1", &more))).is_some());
+        assert!(forgets(&f(&named("1", &t)), &f(&named("2", &whole.replace("null, 2)", "null, 1)")))).is_none());
     }
 
     #[test]
