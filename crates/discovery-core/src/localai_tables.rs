@@ -402,11 +402,14 @@ fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), Str
     let cols = list(&v["columns"]);
     if !cols.is_empty() {
         let at: Vec<usize> = cols.iter().map(|c| column(&parts[0].1, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()?;
+        let same = at.iter().copied().eq(0..parts[0].1.head.len());
         let pick = |r: &Vec<String>| at.iter().map(|c| r[*c].clone()).collect::<Vec<_>>();
         for (_, t) in &mut parts {
             *t = Table { head: pick(&t.head), rows: t.rows.iter().map(pick).collect(), total: t.total.as_ref().map(pick).filter(|r| is_total(r)) };
         }
-        did.push("with only these columns".into());
+        if !same || did.is_empty() {
+            did.push("with only these columns".into());
+        }
     }
     if did.is_empty() {
         return Err("Nothing was asked of the table: fill in what is to change (keep, sort_by, tidy, split_column, new_column, no_doubles_by, one_row_for_each, file_for_each or columns).".into());
@@ -736,7 +739,20 @@ pub fn tool(ctx: &Ctx, v: &Value) -> Outcome {
     }
 }
 
+/// Only what was asked for: a small model fills in "no doubles" by itself,
+/// and two people with the same shirt became one.
+fn asked_only(v: &Value, asked: &str) -> Value {
+    let q = asked.to_lowercase();
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut().filter(|_| !["doubl", "duplic", "twice", "repeat", "dedup", "unique", "same ", "only once", "clean", "distinct", "each only", "copies"].iter().any(|w| q.contains(w))) {
+        o.remove("no_doubles_by");
+    }
+    v
+}
+
 fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
+    let asked: Vec<&str> = ctx.chat.msgs.iter().rev().filter(|m| m.user).take(3).map(|m| m.text.as_str()).collect();
+    let v = &asked_only(v, &asked.join(" "));
     let mut names: Vec<String> = list(&v["files"]).iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
     if names.is_empty() {
         names.push(v["file"].as_str().unwrap_or("").to_string());
@@ -818,6 +834,12 @@ mod tests {
         for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
             assert_eq!(other_kind(name, ask), kind, "{ask}");
         }
+    }
+
+    #[test]
+    fn nobody_is_dropped_unasked() {
+        let v = json!({ "sort_by": "Name", "no_doubles_by": ["all"] });
+        assert!(asked_only(&v, "Sort this by name")["no_doubles_by"].is_null() && asked_only(&v, "Sort it and take out the duplicates")["no_doubles_by"].is_array());
     }
 
     #[test]
