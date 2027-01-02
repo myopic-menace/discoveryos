@@ -1767,7 +1767,7 @@ fn stuck(prompt: &str) -> bool {
     let last = prompt.lines().rfind(|l| l.split_once(". ").is_some_and(|(n, _)| n.parse::<u32>().is_ok()));
     // A part of the answer that was left out takes no thinking to fill in, and
     // neither does a step that is told in full.
-    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named") && !l.contains("There is no number") && !l.contains(WHOLE_SUM) && !l.contains(SUM_DONE) && !l.contains("Your next step has action"))
+    last.is_some_and(|l| (l.contains("(not done: ") || l.contains(NO_CHANGE)) && !l.contains("without a place on the screen") && !l.contains("No key was named") && !l.contains("There is no number") && !l.contains(WHOLE_SUM) && !l.contains(SUM_DONE) && !l.contains(TYPED_ALREADY) && !l.contains("Your next step has action"))
 }
 
 impl Eyes for LocalEyes {
@@ -2480,6 +2480,15 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
 /// Said to the model when it types a lone number into a calculator.
 const WHOLE_SUM: &str = "type the whole sum in one go";
 
+/// Said when it types the same words into the same place once more.
+const TYPED_ALREADY: &str = ": that was the last step, and the words are there now. Once more would put them there twice. Your next step is what comes after it in the job, or done when nothing does";
+
+/// The place words go to, as far as its name says.
+fn plain_target(s: &Step) -> String {
+    let t = s.target.trim().trim_end_matches('.').to_lowercase();
+    t.strip_prefix("the ").unwrap_or(&t).to_string()
+}
+
 /// Said when it types the sum that was just worked out once more.
 const SUM_DONE: &str = "that sum is worked out already";
 
@@ -2782,6 +2791,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut doubted = String::new();
     // The step taken last in this run.
     let mut took: Option<Step> = None;
+    // How often in a row it wanted to type what it had just typed.
+    let mut again = 0;
     // What comes right after this step, when the model said two at once.
     let mut second: Option<(usize, Step)> = None;
     // Files has its box for a name or a path up.
@@ -3026,6 +3037,22 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     }
                     step = Step { action: "open".into(), app: want, note: step.note, why: step.why, ..Default::default() };
                 }
+            }
+        }
+        // The same words into the same place once more, after they came to
+        // something: it didn't see that they are there ("11.61", four times
+        // over). Told once; then it is looked at whether the job is done, and
+        // only if it isn't they are typed.
+        let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
+        if step.action == "type" && approved.is_none() && idle == 0 && took.as_ref().is_some_and(same_words) {
+            again += 1;
+            if again == 1 {
+                before = None;
+                s.done.push(format!("(not done: {}{TYPED_ALREADY})", words(&step)));
+                continue;
+            }
+            if again == 2 {
+                step = Step { action: "done".into(), text: format!("Done. The last step was: {}.", words(&step)), ..Default::default() };
             }
         }
         // The same click once more, with nothing left to do by its own account
@@ -3339,6 +3366,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         (step.x, step.y) = given;
         box_up = box_in_files(box_up, &step);
         took = Some(step.clone());
+        again = 0;
         if !s.shown.is_empty() {
             let what = [&step.target, &step.real, &step.app];
             s.pad.took(&step.action, if step.action == "open" { what[2] } else { what.into_iter().take(2).find(|w| !w.is_empty()).unwrap_or(&step.target) });
@@ -5223,6 +5251,22 @@ mod tests {
         assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
         assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
         assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
+    }
+
+    #[test]
+    fn the_same_words_are_typed_once() {
+        let go = |steps: Vec<&'static str>| {
+            let mut d = Told::new(&[("Text Editor", true)]);
+            let mut s = Session { task: "type 11.61".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            (end, d.did, s.done)
+        };
+        let (a, b) = (r#"{"action":"type","app":"Text Editor","target":"the text field","text":"11.61","x":700,"y":200,"left":"type 11.61","undoable":true}"#, r#"{"action":"type","app":"Text Editor","target":"text field","text":"11.61","x":650,"y":100,"left":"type 11.61","undoable":true}"#);
+        let (end, did, done) = go(vec![a, b, b, b]);
+        assert!(matches!(&end, End::Done(t) if t.contains("11.61")) && did.len() == 1 && done[1].contains(TYPED_ALREADY), "{end:?} {did:?} {done:?}");
+        // Another box ("your address", "your address again") is another matter.
+        let c = r#"{"action":"type","app":"Text Editor","target":"the second field","text":"11.61","x":650,"y":400,"undoable":true}"#;
+        assert_eq!(go(vec![a, c]).1.len(), 2);
     }
 
     #[test]
