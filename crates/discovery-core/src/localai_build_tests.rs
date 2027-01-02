@@ -630,6 +630,11 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Pack'); await t.tap('Delete'); });\ntest('b', async t => { await t.tap('Fold'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.failed[0].1.contains("once the line \u{201c}Hat\u{201d} is pressed") && !t.failed[0].1.contains("Mind:") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    // A form that closed had nothing missing.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => button('Add', () => form('New', [{ name: 'k', label: 'Category', type: 'select', options: ['Misc'], required: true }], {}, () => {})) });\n".into());
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add'); await t.tap('Save'); await t.see('Category'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.failed[0].1.contains("nothing was missing there"), "{t:?}");
     // Delete with nothing behind it isn't shown.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => [button('Add', () => form('Add', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() { /* none yet */ } })), button('Change', () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove: () => toast('Gone') }))] });\n".into());
     f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add'); await t.see('Cancel'); await t.gone('Delete'); await t.tap('Cancel'); await t.tap('Change'); await t.tap('Delete'); await t.see('Gone'); });\n".into());

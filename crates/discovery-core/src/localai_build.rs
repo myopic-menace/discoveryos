@@ -2349,7 +2349,10 @@ impl Work<'_> {
                 let same = said == last;
                 last = said.clone();
                 stuck = same || tried.is_some() && still == was || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
-                if same && round >= looked + 3 {
+                // The app works, and over the one test that is left it has
+                // thought for long already: that is kept, and said.
+                let nearly = best.as_ref().is_some_and(|b| b.0.broken.is_empty() && b.0.failed.len() == 1 && b.0.failed[0].0 == own && b.0.passed > 1);
+                if same && (round >= looked + 3 || think && nearly) {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
