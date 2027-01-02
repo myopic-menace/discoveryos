@@ -23,22 +23,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Kept in the settings for "nobody reads answers over".
 pub const NOBODY: &str = "off";
 
-/// Models good enough to find a mistake in another one's answer, and how good
-/// they are (Artificial Analysis' index v5.1, Jan 2027). A model may only read
-/// over what a clearly weaker one wrote: reviews by one that is no better
-/// spoil about as many right answers as they mend (arXiv 2607.21656).
-const READERS: [(&str, u32); 3] = [("nemochonk", 33), ("mistral-5-nano", 33), ("muse-glimmer", 31)];
-/// Good writers that gain less from it.
-const WRITERS: [(&str, u32); 1] = [("qwen4", 24)];
+/// Good enough to find a mistake in another one's answer (localai::capable),
+/// and how much better it has to be than the writer: reviews by one that is
+/// no better spoil about as many right answers as they mend (arXiv 2607.21656).
+const GOOD: u32 = 27;
 const CLEARLY: u32 = 5;
 
-fn level(id: &str) -> Option<u32> {
-    let low = id.to_lowercase();
+fn good(m: &Model) -> bool {
+    let id = m.id.to_lowercase();
     // The first Muse Glimmer is a good deal weaker than 1.5.
-    if low.contains("muse-glimmer") && !low.contains("1.5") {
-        return None;
-    }
-    READERS.iter().chain(&WRITERS).find(|(n, _)| low.contains(n)).map(|x| x.1)
+    !m.online && localai::capable(m) >= GOOD && (!id.contains("muse-glimmer") || id.contains("1.5"))
 }
 
 /// Who reads over what `writer` wrote: the person's pick, else the quickest
@@ -48,8 +42,8 @@ pub fn reader(models: &[Model], writer: &Model, prefs: &Prefs) -> Option<Model> 
     if prefs.reviewer == NOBODY || writer.online {
         return None;
     }
-    let mine = level(&writer.id).unwrap_or(0);
-    let mut fit: Vec<&Model> = models.iter().filter(|m| !m.online && m.id != writer.id && level(&m.id).is_some_and(|l| l >= mine + CLEARLY)).collect();
+    let mine = localai::capable(writer);
+    let mut fit: Vec<&Model> = models.iter().filter(|m| good(m) && m.id != writer.id && localai::capable(m) >= mine + CLEARLY).collect();
     if let Some(m) = fit.iter().find(|m| m.id == prefs.reviewer) {
         return Some((*m).clone());
     }
@@ -355,7 +349,7 @@ fn quick_enough(home: &Path, id: &str, effort: u8) -> bool {
 /// The better models on this computer that read over what `writer` wrote, for
 /// the settings: the quickest first.
 pub fn readers(models: &[Model]) -> Vec<Model> {
-    let mut all: Vec<Model> = models.iter().filter(|m| !m.online && READERS.iter().any(|r| level(&m.id) == Some(r.1))).cloned().collect();
+    let mut all: Vec<Model> = models.iter().filter(|m| good(m)).cloned().collect();
     all.sort_by_key(|m| m.bytes);
     all
 }
@@ -378,7 +372,7 @@ mod tests {
     }
 
     fn model(id: &str, gb: u64) -> Model {
-        Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, think: true, ..Default::default() }
+        Model { id: id.into(), name: id.into(), bytes: gb * 1_000_000_000, tools: true, think: true, ..Default::default() }
     }
 
     fn his() -> Vec<Model> {
@@ -406,6 +400,25 @@ mod tests {
         let other = [model("qwen4:35b-a3b", 37), model("hf.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL", 53), model("muse-glimmer:30b", 17)];
         assert!(reader(&other, &other[0], &p).unwrap().id.contains("NemoChonk"), "not the older Glimmer");
         assert!(reader(&all[1..2], &all[1], &p).is_none());
+    }
+
+    #[test]
+    fn on_normal_the_quick_one_writes() {
+        let mut all = his();
+        all.iter_mut().take(2).for_each(|m| m.experts = true);
+        let who = |q: &str, effort: u8, p: &Prefs, all: &[Model]| {
+            let mut c = Chat::new("", "", effort);
+            c.msgs.push(Msg::ask(q));
+            localai::auto_with(all, p, &c, 83 << 30, 16 << 30).unwrap().id
+        };
+        let (plan, p) = ("Plan a week of dinners for two, no dairy", Prefs::default());
+        assert_eq!(who(plan, 1, &p, &all), "qwen4:35b-a3b");
+        let best = who(plan, 2, &p, &all);
+        assert!(best != "qwen4:35b-a3b", "the best one writes itself on Think hard");
+        // Nobody to read it over: as it was.
+        let off = Prefs { reviewer: NOBODY.into(), ..Default::default() };
+        assert_eq!(who(plan, 1, &off, &all), best);
+        assert_eq!(who(plan, 1, &p, &all[1..2]), "qwen4:35b-a3b");
     }
 
     #[test]

@@ -2300,6 +2300,24 @@ fn auto_pick_on(models: &[Model], text: &str, effort: u8, pictures: bool, room: 
 /// How an answer from a model that Auto picked is signed.
 pub const AUTO_SIGN: &str = "Auto \u{00b7} ";
 
+/// Auto for the next answer of a chat. On Normal a quick good model writes
+/// where a clearly better one is there to read it over, which takes less
+/// waiting (Everett, Jan 2 2027). On Think hard the best one writes itself:
+/// that beats its review.
+pub fn auto_with(models: &[Model], prefs: &Prefs, chat: &Chat, room: u64, card: u64) -> Option<Model> {
+    let pick = auto_for(models, chat, room, card)?;
+    let q = chat.msgs.iter().rev().find(|m| m.user)?;
+    if chat.effort != 1 || chat.spoken || q.attachments.iter().any(|a| a.image) || !looks_hard(&q.text, 1) {
+        return Some(pick);
+    }
+    // One that is in memory from the answer before goes on.
+    if chat.msgs.iter().any(|m| !m.user && m.by.strip_prefix(AUTO_SIGN).unwrap_or(&m.by) == pick.label()) {
+        return Some(pick);
+    }
+    let writer = models.iter().filter(|m| !m.online && m.experts && m.tools && m.bytes < BIG_BRAIN && (room == 0 || m.bytes <= room) && capable(m) >= 20 && at_work(m) < at_work(&pick)).min_by_key(|m| at_work(m));
+    Some(writer.filter(|w| review::reader(models, w, prefs).is_some()).cloned().unwrap_or(pick))
+}
+
 /// Auto within a chat (5.143): a quick question goes to the bigger model that
 /// gave the last answer, as long as that one fits the graphics card (`card`,
 /// in bytes), or is made of small experts and quick without. Changing models would mean loading the other one and having it
