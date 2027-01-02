@@ -3,6 +3,7 @@
 //! with the question, and a tool to read on from any place.
 
 use serde_json::{json, Value};
+use crate::localai_meaning::{self as meaning, NEAR};
 use std::collections::{BTreeSet, HashMap};
 
 /// About how long a passage is, in bytes.
@@ -97,8 +98,9 @@ fn passages(t: &str) -> Vec<(usize, usize)> {
 
 /// The passages that go best with `ask`, in the order they stand in the text
 /// and at most `most` bytes in all; ones that touch become one. Rare words
-/// count for more than ones that are everywhere.
-fn best(t: &str, ask: &str, from: usize, most: usize) -> Vec<(usize, usize)> {
+/// count for more than ones that are everywhere. `near`: how close each
+/// passage is in meaning, where that is known.
+fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>) -> Vec<(usize, usize)> {
     let want = telling(ask);
     if want.is_empty() {
         return Vec::new();
@@ -134,6 +136,18 @@ fn best(t: &str, ask: &str, from: usize, most: usize) -> Vec<(usize, usize)> {
         })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    // Places in the two lists are added up, not scores, which don't compare:
+    // what leads either list comes early.
+    let mut by_meaning: Vec<(f32, (usize, usize))> = all.iter().filter_map(|(p, _)| Some((*near.get(&p.0)?, *p))).filter(|n| n.0 >= NEAR).collect();
+    if !by_meaning.is_empty() {
+        by_meaning.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut both: HashMap<(usize, usize), f64> = HashMap::new();
+        for (i, p) in scored.iter().map(|s| s.1).enumerate().chain(by_meaning.iter().map(|s| s.1).enumerate()) {
+            *both.entry(p).or_default() += 1.0 / (4.0 + i as f64);
+        }
+        scored = both.into_iter().map(|(p, s)| (s, p)).collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    }
     let mut used = 0;
     let mut take: Vec<(usize, usize)> = Vec::new();
     for (_, p) in scored {
@@ -162,11 +176,39 @@ fn place(t: &str, byte: usize) -> usize {
 /// A document as it goes with a question: whole when it fits in `most` bytes,
 /// else its beginning and what goes with the question, saying so. `name`: for
 /// telling the model how to read the rest (None: it has no tools).
+///
+/// What came out is kept: the same message must read the same at each later
+/// question, or the model reads the whole chat again.
 pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
-    let total = t.chars().count();
     if t.len() <= most {
         return t.to_string();
     }
+    static KEPT: std::sync::Mutex<Vec<(u64, std::sync::Arc<str>)>> = std::sync::Mutex::new(Vec::new());
+    let key = meaning::key_of((t, ask, most, name));
+    if let Some(k) = crate::util::held(&KEPT).iter().find(|k| k.0 == key) {
+        return k.1.to_string();
+    }
+    let out = cut_to_fit(t, ask, most, name);
+    let mut all = crate::util::held(&KEPT);
+    if all.len() >= 40 {
+        all.remove(0);
+    }
+    all.push((key, out.as_str().into()));
+    out
+}
+
+/// Begin on a long document while its question is still being typed.
+pub fn ahead(t: &str, seconds: u64, stop: &std::sync::atomic::AtomicBool) {
+    meaning::ahead(t, &passages(t), seconds, stop);
+}
+
+/// Will a question about this document wait for it to be read by meaning?
+pub fn to_be_read(t: &str, most: usize) -> bool {
+    t.len() > most && !meaning::has_read(t, passages(t).len())
+}
+
+fn cut_to_fit(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
+    let total = t.chars().count();
     // Room is counted in bytes: three times as many for a Chinese letter as
     // for one of ours, and it takes that much more of the model's memory too
     // (5.161: a long Chinese file pushed the question out).
@@ -181,7 +223,8 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     let mut end = passages(t).last().map_or(0, |p| p.0);
     end = passages(t).iter().map(|p| p.0).find(|a| t.len() - a <= (most / 6).max(PASSAGE)).unwrap_or(end);
     let (mut head, mut upto) = start(letters(most / 3));
-    let picked = best(&t[..end], ask, upto, most / 2);
+    let near = if telling(ask).is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
+    let picked = best(&t[..end], ask, upto, most / 2, &near);
     if picked.is_empty() {
         (head, upto) = start(letters(most * 5 / 6));
     }
@@ -196,13 +239,24 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     let said = plain(t);
     let never: Vec<String> = telling(ask).into_iter().filter(|w| !said.contains(w.as_str()) && !w.chars().any(no_spaces)).take(6).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
     if !never.is_empty() {
-        out.push_str(&format!("Nowhere in the whole document: {}. The app looked through all of it, the parts not shown too, so there's no need to read on for that: say it isn't in there. ", never.join(", ")));
+        out.push_str(&format!("Nowhere in the whole document: {}. The app looked through all of it, the parts not shown too, so there's no need to read on for that word. The document may say it in other words: if a part above answers the question, answer from it, else say it isn't in there. ", never.join(", ")));
     }
     match name {
         Some(n) => out.push_str(&format!("For anything the parts above don't answer, call read_document with \"{n}\" and the words to look for, or from_character {} to read on.)", place(t, upto))),
         None => out.push_str("If the parts above don't answer something, say that you can't see it.)"),
     }
     out
+}
+
+/// The words of a question that stand nowhere in what was found for it, told
+/// so that "Hall: Dove 3" doesn't become the color of the bathroom.
+pub fn not_said(found: &str, ask: &str) -> Option<String> {
+    let said = plain(found);
+    // "Painted" goes with "paint", and "insurance" with "insured".
+    let there = |w: &str| said.contains(&w.chars().take(if w.chars().count() > 5 { 5 } else { 9 }).collect::<String>());
+    const LOOSE: [&str; 24] = ["color", "number", "should", "note", "anything", "something", "somewhere", "remember", "again", "still", "long", "need", "want", "like", "know", "check", "see", "get", "put", "did", "wrote", "write", "written", "down"];
+    let none: Vec<String> = telling(ask).into_iter().filter(|w| w.chars().count() > 3 && !LOOSE.contains(&w.as_str()) && !there(w) && !w.chars().any(no_spaces)).take(5).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
+    (!none.is_empty()).then(|| format!("Not said in here: {}. It may be put in other words; if the answer hangs on one of them and nothing here means the same, say that it isn't there instead of taking the nearest thing.", none.join(", ")))
 }
 
 /// The passages a question is about, for a document the model doesn't have
@@ -214,7 +268,9 @@ pub fn about(t: &str, ask: &str, most: usize) -> String {
         let w: BTreeSet<String> = words(&t[p.0..p.1]).into_iter().collect();
         want.iter().filter(|k| w.contains(*k)).count()
     };
-    let parts: Vec<String> = best(t, ask, 0, most).into_iter().filter(|p| hits(p) >= enough).map(|(a, b)| t[a..b].trim().to_string()).collect();
+    let near = if want.is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
+    let close = |p: &(usize, usize)| near.iter().any(|(at, n)| (p.0..p.1).contains(at) && *n >= NEAR + 0.08);
+    let parts: Vec<String> = best(t, ask, 0, most, &near).into_iter().filter(|p| hits(p) >= enough || close(p)).map(|(a, b)| t[a..b].trim().to_string()).collect();
     parts.join("\n[\u{2026}]\n")
 }
 
@@ -228,7 +284,7 @@ pub fn taste(t: &str, ask: &str, most: usize) -> String {
     let head = crate::library::clip(t, most / 4).0;
     let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
     let mut out = head;
-    let picked = best(t, ask, upto, most * 3 / 4);
+    let picked = best(t, ask, upto, most * 3 / 4, &HashMap::new());
     if picked.is_empty() {
         return crate::library::clip(t, most).0;
     }
@@ -249,7 +305,7 @@ pub fn part(t: &str, looking_for: &str, from: usize, most: usize) -> Value {
         // Exactly these words first, wherever they are.
         let (hay, needle) = (plain(t), plain(looking_for.trim()));
         let exact = hay.matches(&needle).count();
-        let found = best(t, looking_for, 0, most);
+        let found = best(t, looking_for, 0, most, &if t.len() > most { meaning::near(t, &passages(t), looking_for) } else { HashMap::new() });
         if found.is_empty() {
             return json!({ "characters_in_all": total, "found": false, "note": format!("Nothing about \u{201c}{}\u{201d} was found. Try other words, or read on with from_character.", looking_for.trim()) });
         }
@@ -863,6 +919,13 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_was_found_is_not_taken_for_something_else() {
+        let t = super::not_said("paint.txt Hall: Dove 3. Bedroom: Moss 11.", "Which color did I paint the bathroom? It should be in my notes.").unwrap();
+        assert!(t.contains("bathroom") && !t.contains("paint"), "{t}");
+        assert_eq!(super::not_said("Boiler key: blue box", "Where is the boiler key?"), None);
+    }
+
     use super::*;
 
     #[test]
