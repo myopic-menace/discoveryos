@@ -118,6 +118,9 @@ pub struct Session {
     /// The person's files as the job began, by name. Empty: too many to keep.
     #[serde(default)]
     pub there: Vec<String>,
+    /// The computer's settings as the job began.
+    #[serde(default)]
+    pub set: Vec<(String, String)>,
     #[serde(default)]
     pub steps: usize,
     /// Paused because the person took the mouse; Go ahead carries on.
@@ -767,6 +770,14 @@ pub trait Desk {
     /// The person's files that were made or changed since then, or aren't
     /// where they were (`there`: what was there as the job began).
     fn files_since(&self, _t: i64, _there: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The computer's settings as they stand, by id.
+    fn settings(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// What is set otherwise than it was then, in words.
+    fn settings_since(&self, _was: &[(String, String)]) -> Vec<String> {
         Vec::new()
     }
     /// The names of the person's files, unless there are too many.
@@ -1501,6 +1512,12 @@ impl Desk for Cosmic {
     }
     fn files_since(&self, t: i64, there: &[String]) -> Vec<String> {
         files_since(&self.home, t, there)
+    }
+    fn settings(&self) -> Vec<(String, String)> {
+        crate::localai_direct::settings_now(&self.home).into_iter().map(|(id, v)| (id.to_string(), v)).collect()
+    }
+    fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+        crate::localai_direct::settings_since(&self.home, was)
     }
     fn files_there(&self) -> Vec<String> {
         files_there(&self.home)
@@ -2901,6 +2918,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     if s.started == 0 {
         s.started = crate::util::now_unix();
         s.there = desk.files_there();
+        s.set = desk.settings();
     }
     let mut approved = approved;
     // The screen before the last step, and that step.
@@ -3027,6 +3045,13 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if !files.is_empty() {
                 told.push_str(&format!("\nChanged in their folders since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
                 told.push_str(&moved(&files).unwrap_or_default());
+            }
+            // "Light" was pressed and chosen, and it pressed it again and again.
+            if open.iter().flatten().any(|w| w.front && w.app.to_lowercase().contains("settings")) {
+                let set = desk.settings_since(&s.set);
+                if !set.is_empty() {
+                    told.push_str(&format!("\nChanged in the settings since the job began: {} If that is all the job asked for, your next step is done.\n", clip(&set[..set.len().min(4)].join(" "), 400)));
+                }
             }
         }
         if let Some(all) = &open {
@@ -3205,7 +3230,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
             let w = words(&step);
             let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
-            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && (s.done.contains(&w) || s.done.last().is_some_and(|d| !d.starts_with("(not done") && !d.contains(NO_CHANGE))) {
                 step = Step { action: "done".into(), text: format!("Done. The last step was: {w}."), ..Default::default() };
             }
         }
@@ -4624,6 +4649,10 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
         assert_eq!(s.steps, 1);
+        // Called a little otherwise it is the same one.
+        let mut eyes = Script(vec![first, light("").replace("Light", "Light button").leak()], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        assert!(matches!(run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {}), End::Done(_)) && s.steps == 1);
         // One like it in another place is another one.
         let mut eyes = Script(vec![first, light("").replace("\"x\":1", "\"x\":300").leak(), "{\"action\":\"done\",\"text\":\"Both.\"}"], vec![]);
         let mut s = Session { task: "x".into(), ..Default::default() };
@@ -5544,6 +5573,33 @@ mod tests {
         let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
         assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
         assert!(why("") && why("paste it there") && !why("Select it to rename it") && !why("Need to delete this one"));
+    }
+
+    #[test]
+    fn what_was_set_is_told() {
+        struct Sets(bool);
+        impl Desk for Sets {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 = true;
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                Some(vec![Win { id: "s".into(), app: "COSMIC Settings".into(), title: "Appearance".into(), front: true, place: Some((0, 0, 1000, 800)), ..Default::default() }])
+            }
+            fn settings(&self) -> Vec<(String, String)> {
+                vec![("look".into(), "dark".into())]
+            }
+            fn settings_since(&self, was: &[(String, String)]) -> Vec<String> {
+                assert_eq!(was, [("look".to_string(), "dark".to_string())]);
+                if self.0 { vec!["The light look is on.".into()] } else { vec![] }
+            }
+        }
+        let mut eyes = Script(vec![r#"{"action":"click","app":"COSMIC Settings","target":"Light","x":200,"y":300,"undoable":true,"left":"see it"}"#], vec![]);
+        run(&mut Session { task: "light theme".into(), opened: vec!["COSMIC Settings".into()], ..Default::default() }, Rules::default(), None, &mut Sets(false), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(!eyes.1[0].contains("Changed in the settings") && eyes.1[1].contains("since the job began: The light look is on. If that is all"), "{}", eyes.1[1]);
     }
 
     #[test]

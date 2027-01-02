@@ -841,6 +841,11 @@ pub fn settings_now(home: &Path) -> Vec<(&'static str, String)> {
     settings::ALL.iter().filter_map(|s| Some((s.id, h.get(s.id)?))).collect()
 }
 
+/// What is set otherwise than it was then, in words.
+pub fn settings_since(home: &Path, was: &[(String, String)]) -> Vec<String> {
+    settings_now(home).iter().filter(|(id, now)| was.iter().any(|(i, v)| i == id && v != now)).map(|(id, now)| settings::words(setting(id), now)).collect()
+}
+
 /// After a job on the screen: the settings it changed can be put back too.
 pub fn note_settings(home: &Path, chat: &str, before: &[(&'static str, String)]) {
     let now = settings_now(home);
