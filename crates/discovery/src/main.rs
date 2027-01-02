@@ -1847,7 +1847,7 @@ fn back_words(j: &discovery_core::bringback::Job) -> (&'static str, String) {
     } else if j.left.iter().any(|x| x.no_room) {
         ("Your files are back", format!("There was no room for {left}. The copy on {} stays there. {keep}", j.drive_name()))
     } else {
-        ("Your files are back", format!("Some files in {left} could not be read. What is on {} stays there. {keep}", j.drive_name()))
+        ("Your files are back", format!("Some files in {left} were not copied. What is on {} stays there. {keep}", j.drive_name()))
     }
 }
 
@@ -4456,7 +4456,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         );
         out.push(if here && !discovery_core::bringback::busy(l) { c.with_fix("bring-back") } else { c });
     } else if let Some(j) = discovery_core::bringback::record(l).filter(|j| !j.left.is_empty() && util::now_unix() - j.finished < 30 * 86_400) {
-        out.push(Check::note(format!("{} stayed on the backup drive", capital(&j.left_words())), format!("{} Your backup folder on {} still has it.", if j.left.iter().any(|x| x.no_room) { "There was no room here." } else { "Some of it could not be read." }, j.drive_name())));
+        out.push(Check::note(format!("{} stayed on the backup drive", capital(&j.left_words())), format!("{} Your backup folder on {} still has it.", if j.left.iter().any(|x| x.no_room) { "There was no room here." } else { "Some of it was not copied." }, j.drive_name())));
     }
     // A copy on another drive (build 5.28). No line at all when none is chosen.
     if let Some(c) = backup::load(l) {
