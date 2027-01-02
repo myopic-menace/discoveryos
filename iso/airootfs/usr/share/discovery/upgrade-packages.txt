@@ -9,3 +9,5 @@ xorg-xrdb
 dnsmasq
 kiwix-tools
 desktop-file-utils
+gvfs-gphoto2
+gvfs-afc

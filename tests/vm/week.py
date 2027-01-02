@@ -328,6 +328,10 @@ def s_drives(r):
     # Everything that is installed for drives.
     say(r, "tools", "pacman -Q udisks2 gvfs gvfs-mtp gvfs-gphoto2 gvfs-afc libmtp ntfs-3g ntfsprogs exfatprogs 2>&1; cat /etc/udisks2/* 2>/dev/null; modinfo ntfs3 ntfs exfat 2>&1 | grep -E '^(filename|alias)'; uname -r", person=False)
 
+    # Cameras and iPhones can't be plugged in here; what looks for them runs.
+    got, said = say(r, "looking for cameras and iPhones", "gio mount -l > /dev/null; sleep 2; busctl --user list | grep -oE 'org.gtk.vfs.(GPhoto2|Afc|MTP)VolumeMonitor' | sort -u; ls /usr/lib/udev/rules.d/*usbmuxd*")
+    r.expect(all(w in said for w in ("GPhoto2", "Afc", "MTP", "usbmuxd")), "cameras, iPhones and other phones are looked for")
+
     # ---- a phone on a cable
     import os
     phone = os.path.join(r.dir, "phone")

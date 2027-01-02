@@ -101,6 +101,8 @@ nss-mdns
 ipp-usb
 gvfs
 gvfs-mtp
+gvfs-gphoto2
+gvfs-afc
 gvfs-smb
 udisks2
 gst-plugins-good
