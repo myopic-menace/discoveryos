@@ -1526,12 +1526,13 @@ fn without_kit_parts(js: &str) -> String {
     if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
 }
 
-/// A fault in a picture that the page's own check measures to the pixel, and
-/// had nothing to say about: small models see words cut off that aren't. The
-/// words in a chart aren't measured.
-fn measured(seen: &str) -> bool {
-    let t = seen.to_lowercase();
-    ["cut off", "cut-off", "cropped", "truncated", "overlap", "on top of each other", "off the edge", "outside its box", "hard to read", "unreadable", "contrast"].iter().any(|w| t.contains(w)) && !["chart", "graph", "axis", "picture", "diagram", "drawing"].iter().any(|w| t.contains(w))
+/// A fault in a picture that nothing else finds. Words cut off, on top of each
+/// other or too pale are measured to the pixel by the page's own check; what
+/// small models see beyond that is mostly not there, or a matter of taste.
+fn only_seen(what: &str) -> bool {
+    let t = what.to_lowercase();
+    let word = |w: &str| t.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    ["undefined", "nan", "null", "html", "code", "chart", "graph", "axis", "picture", "diagram", "drawing", "map", "negative", "impossible", "number", "numbers", "total", "date"].iter().any(|w| word(w))
 }
 
 /// What the browser saw speaks for the app and against the test.
@@ -2331,9 +2332,10 @@ impl Work<'_> {
         let shape = json!({ "type": "object", "properties": { "problems": { "type": "array", "maxItems": 4, "items": { "type": "string", "maxLength": 240 } } }, "required": ["problems"] });
         let mut m = msg("user", q);
         m["images"] = new.iter().map(|b| json!(localai::base64_pub(b))).collect();
+        let online = self.model.online;
         let (t, _) = self.ask(&[m], false, Some(&shape), doing)?;
         let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
-        Ok(v["problems"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !(p.kind.web() && measured(x))).map(|x| format!("Seen in a picture of the app: {}", clean(x, 240))).filter(|x| x.len() > 40).collect())
+        Ok(v["problems"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !p.kind.web() || online || only_seen(x)).map(|x| format!("Seen in a picture of the app: {}", clean(x, 240))).filter(|x| x.len() > 40).collect())
     }
 
     /// Make one piece. The files with it in, or None when it couldn't be made.

@@ -593,9 +593,12 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
-fn a_fault_that_is_measured_is_not_taken_from_a_picture() {
-    assert!(measured("Screen: My Packing List; Issue: The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable"));
-    assert!(!measured("The labels under the chart are cut off.") && !measured("The price says \u{201c}NaN\u{201d}."));
+fn a_picture_is_asked_only_what_nothing_measures() {
+    // As the 9B said it of a screen without a fault.
+    for no in ["The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable", "The 'Unchecked' label has no visual indicator (e.g., checkbox or icon) to show its state.", "The 'Check' button is plain text with no icon or visual cue to indicate it's an interactive action button."] {
+        assert!(!only_seen(no), "{no}");
+    }
+    assert!(only_seen("The labels under the chart are cut off.") && only_seen("The price says \u{201c}NaN\u{201d}."));
 }
 
 #[test]
