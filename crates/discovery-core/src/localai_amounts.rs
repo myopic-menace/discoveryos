@@ -431,7 +431,7 @@ pub fn arrives(ask: &str) -> Option<String> {
     let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '!' | '?' | '/')).map(|w| w.trim_end_matches(['.', ':'])).filter(|w| !w.is_empty()).collect();
     let at = |i: usize| w.get(i).copied().unwrap_or("");
     let has = |x: &[&str]| w.iter().any(|w| x.contains(w));
-    if has(&["ago", "before", "earlier", "beforehand", "later", "faster", "slower", "instead", "per", "every", "most", "least", "zone", "tomorrow", "between", "or", "about", "around", "usually", "normally", "time zone"]) || has(&["each"]) && !low.contains(" of ") {
+    if has(&["ago", "before", "earlier", "beforehand", "later", "faster", "slower", "instead", "per", "every", "most", "least", "zone", "tomorrow", "between", "or", "about", "around", "usually", "normally", "after", "in", "within", "into", "including", "included", "includes", "total", "altogether", "all", "whole", "which", "half", "shorter", "less", "save", "saves", "saved", "already", "until"]) || has(&["each"]) && !low.contains(" of ") {
         return None;
     }
     // What is asked for stands right behind "when".
@@ -509,7 +509,7 @@ pub fn walls(ask: &str) -> Option<String> {
     let w: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '!' | '?')).map(|w| w.trim_end_matches(['.', ':'])).filter(|w| !w.is_empty()).collect();
     let at = |i: usize| w.get(i).copied().unwrap_or("");
     let has = |x: &[&str]| w.iter().any(|w| x.contains(w));
-    if ask.len() > 1_500 || !has(&["walls"]) || !has(&["paint", "painting", "wallpaper", "plaster", "tile", "tiles"]) || has(&["rooms", "ceiling", "ceilings"]) {
+    if ask.len() > 1_500 || !has(&["walls"]) || !has(&["paint", "painting", "wallpaper", "plaster", "tile", "tiles"]) || has(&["rooms", "ceiling", "ceilings", "only", "except", "without", "outside", "fence"]) || ["two walls", "three walls", "one of the", "two of the", "long walls", "short walls", "longer walls", "shorter walls"].iter().any(|x| low.contains(x)) {
         return None;
     }
     let num = |i: usize| at(i).trim_end_matches('m').parse::<f64>().ok().filter(|n| *n > 0.0 && *n < 200.0);
@@ -708,13 +708,13 @@ fn a_trip_in_parts_and_four_walls() {
     ] {
         assert!(arrives(q).unwrap_or_default().ends_with(x), "{q}: {:?}", arrives(q));
     }
-    for q in ["The film is 2 hours long and starts at 8:15. When is it over?", "I take a pill every 6 hours and 30 minutes, first at 8:00, when am I done?", "The train takes 2 hours 10 and the bus 3 hours 5. We leave at 9:00, which is faster?", "We have 3 rooms, each 20 minutes, and an hour of lunch. Start 9:00, when are we done?", "When do we arrive?"] {
+    for q in ["The film is 2 hours long and starts at 8:15. When is it over?", "I take a pill every 6 hours and 30 minutes, first at 8:00, when am I done?", "We leave at 8:40, the trip takes 2 hours 30, after 1 hour we stop for 20 minutes, when do we arrive?", "The drive takes 3 hours including a 20 minute stop. We leave at 9:00, when do we arrive?", "The flight is 2 hours and 1 hour of it over sea, leaving at 9:00, 3 hours in total. When do we arrive?", "The train takes 2 hours 10 and the bus 3 hours 5. We leave at 9:00, which is faster?", "We have 3 rooms, each 20 minutes, and an hour of lunch. Start 9:00, when are we done?", "When do we arrive?"] {
         assert!(arrives(q).is_none(), "{q}: {:?}", arrives(q));
     }
     let s = walls("A room is 4 by 5 meters and 2.5 meters high, with 4 square meters of door and window. I want to paint the walls twice. A liter covers 10 square meters and a can holds 2.5 liters. How many cans do I need?").unwrap();
     assert!(s.contains("= 45 square meters; less 4 for doors and windows that is 41; painted twice that is 82 square meters"), "{s}");
     assert!(walls("The walls of my 12 x 10 ft room, 8 feet tall: how much paint?").unwrap().contains("= 352 square feet."));
-    for q in ["Paint the walls blue", "How much paint for a 4 by 5 meter floor?", "The walls and the ceiling of a room, 4 by 5 meters, 2.5 meters high: how much paint?"] {
+    for q in ["Paint the walls blue", "I paint two walls of a room, 4 by 5 meters and 2.5 meters high: how much paint?", "How much paint for a 4 by 5 meter floor?", "The walls and the ceiling of a room, 4 by 5 meters, 2.5 meters high: how much paint?"] {
         assert!(walls(q).is_none(), "{q}");
     }
 }

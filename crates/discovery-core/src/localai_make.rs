@@ -142,11 +142,29 @@ fn a_word_is_changed_everywhere_and_nothing_else() {
         assert_eq!(asked_swap(t, q).as_deref(), Some("# What we plant\n\nBeans, kale and onions.\n- Onions cloves\n- ONIONS! garlicky\n"), "{q}");
     }
     assert!(asked_swap("Ask Leo.", "Change Leo to Mia Brandt").unwrap() == "Ask Mia Brandt.");
-    for q in ["Change the garlic line to onions", "Change garlic to onions and add a slide", "Change beans to something nicer", "Change everything to blue", "Change garlic to 5 cloves", "Change Friday to Saturday", "Change leeks to onions", "change", "Change garlic to onions in the first slide"] {
+    for q in ["Change the garlic line to onions", "Change garlic to onions and add a slide", "Change beans to something nicer", "Change everything to blue", "Change garlic to 5 cloves", "Change Friday to Saturday", "Change garlic to onions only once", "Change garlic to leeks there", "Change leeks to onions", "change", "Change garlic to onions in the first slide"] {
         assert!(asked_swap(t, q).is_none(), "{q}");
     }
     assert_eq!(without_rules("# A\n\nup to 6 short bullets:\n- x\n\n### Heading: Beans\ny").as_deref(), Some("# A\n\n- x\n\n### Beans\ny"));
     assert!(without_rules("# A\n\n- up to 6 short people\n### Heading\n- Up to 4 lines of text each\n").is_none());
+}
+
+#[test]
+fn a_new_column_gets_its_heading() {
+    let t = "Item,Pieces,Each\nLamp,3,24.50\nRug,1,189.00\n";
+    assert_eq!(headed(t, "Item,Pieces,Each\nLamp,3,24.50,73.50\nRug,1,189.00,189.00\n").as_deref(), Some("Item,Pieces,Each,Total\nLamp,3,24.50,73.50\nRug,1,189.00,189.00\n"));
+    for no in ["Item,Pieces,Each\nLamp,3,24.50,73.50\nRug,1,189.00\n", "Item,Pieces,Each,All\nLamp,3,24.50,73.50\nRug,1,189.00,189.00\n", "Item,Pieces,Each\nLamp,3,24.50,x\nRug,1,189.00,y\n"] {
+        assert!(headed(t, no).is_none(), "{no}");
+    }
+}
+
+#[test]
+fn a_sheet_has_one_total() {
+    let t = "Item,Cost\nRent,1250\nPower,96\nTotal,1346\n";
+    assert_eq!(at_the_end(t, "Gym,35\nTotal,1886", true), "Item,Cost\nRent,1250\nPower,96\nGym,35\nTotal,1346\n");
+    assert_eq!(at_the_end(t, "Total,1400", true), "Item,Cost\nRent,1250\nPower,96\nTotal,1400\n");
+    assert_eq!(at_the_end(t, "Gym,35", true), "Item,Cost\nRent,1250\nPower,96\nGym,35\nTotal,1346\n");
+    assert!(at_the_end(t, "Total with tax,1480", true).ends_with("Total,1346\nTotal with tax,1480\n"));
 }
 
 #[test]
@@ -160,6 +178,12 @@ fn slides_told_in_words_become_a_deck() {
     let q = "Add a last slide that asks for volunteers, and take out the one about what didn't go well if there is one.";
     assert!(wrong_slide_out(deck, "# Quick Numbers", q).unwrap().contains("asked for \u{201c}What Didn't Go Right\u{201d}"));
     assert!(wrong_slide_out(deck, "# What Went Well", q).unwrap().contains("asked for \u{201c}What Didn't Go Right\u{201d}"));
+    let gone = deck.replace("\n\n---\n\n# What Didn't Go Right\n- Snails", "");
+    assert!(slide_not_added(q, deck, &gone).unwrap().contains("add a last slide that asks for volunteers,"));
+    assert!(slide_not_added(q, deck, &format!("{gone}\n---\n\n# Join in\nHelp us")).is_none() && slide_not_added(q, deck, &deck.replace("- Shed", "- Shed, thanks to volunteers")).is_none());
+    for q in ["Add the gate to the slide about the shed", "Take out the last slide", "Add a slide", "Add a date to every slide"] {
+        assert!(slide_not_added(q, deck, &gone).is_none(), "{q}");
+    }
     // The right one under another name, and none that is surely meant.
     let other = deck.replace("What Didn't Go Right", "Challenges & Lessons Learned");
     for f in ["# Challenges & Lessons Learned", "# Quick Numbers"] {
@@ -834,6 +858,14 @@ fn at_the_end(text: &str, new: &str, sheet: bool) -> String {
     if !sheet {
         return format!("{text}\n\n{new}\n");
     }
+    // The new row with a total of its own under it: one total stays, and it is
+    // put right afterwards.
+    let name = |l: &str| l.split(',').map(|c| c.trim().trim_end_matches(':').to_lowercase()).find(|c| !c.is_empty()).unwrap_or_default();
+    if let (Some((above, last)), (rows, total)) = (text.rsplit_once('\n'), new.rsplit_once('\n').unwrap_or(("", new))) {
+        if name(last) == name(total) && name(last).contains("total") {
+            return if rows.trim().is_empty() { format!("{above}\n{total}\n") } else { format!("{above}\n{}\n{last}\n", rows.trim_end()) };
+        }
+    }
     match text.rsplit_once('\n') {
         Some((above, last)) if last.split(',').find(|c| !c.trim().is_empty()).is_some_and(|c| c.to_lowercase().contains("total")) && !new.to_lowercase().contains("total") => format!("{above}\n{new}\n{last}\n"),
         _ => format!("{text}\n{new}\n"),
@@ -893,6 +925,26 @@ fn not_added(asked: &str, text: &str) -> Option<String> {
     let names: Vec<&str> = w[..at].iter().map(|x| x.trim_matches(|c: char| !c.is_alphanumeric())).filter(|x| x.chars().count() > 2 && !["the", "for", "our", "new", "line", "row", "another", "with", "and", "also", "one", "some", "that", "costs", "cost", "about", "item"].contains(x)).collect();
     let stem = |x: &str| x.trim_end_matches('s').to_string();
     (!names.is_empty() && !names.iter().any(|x| text.contains(&stem(x)))).then(|| format!("They asked to add \u{201c}{}\u{201d}, and it isn't in the sheet. Put it in as a row of its own.", w[..=at].join(" ").trim_end_matches(',')))
+}
+
+/// "Add a last slide that asks for volunteers", told as done, and no such
+/// slide in the deck.
+fn slide_not_added(asked: &str, before: &str, after: &str) -> Option<String> {
+    let q = asked.to_lowercase();
+    let w: Vec<&str> = q.split_whitespace().collect();
+    let bare = |x: &str| x.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let i = (0..w.len()).find(|i| ["add", "insert"].contains(&bare(w[*i]).as_str()) && (i + 1..i + 6).any(|j| w.get(j).is_some_and(|x| bare(x) == "slide")) && !(i + 1..i + 6).any(|j| w.get(j).is_some_and(|x| ["to", "on", "every", "each"].contains(x))))?;
+    let s = (i + 1..w.len()).find(|j| bare(w[*j]) == "slide")?;
+    let end = (s..w.len()).find(|j| *j > s && w[*j] == "and" || w[*j].ends_with([',', '.', '!', '?', ';'])).map_or(w.len(), |j| if w[j] == "and" { j } else { j + 1 });
+    let about: Vec<String> = w[s + 1..end.max(s + 1)].iter().map(|x| bare(x)).filter(|x| x.len() > 4 && !["about", "where", "which", "there", "their", "shows", "please", "people"].contains(&x.as_str())).collect();
+    let stem = |x: &str| x.trim_end_matches('s').to_string();
+    let (was, is) = (before.to_lowercase(), after.to_lowercase());
+    let titles: Vec<String> = slide_places(before).into_iter().map(|s| s.2).collect();
+    let new_slide = slides::read(after).slides.len() > slides::read(before).slides.len() || slide_places(after).iter().any(|s| !titles.contains(&s.2) && !before.contains(s.2.as_str()));
+    if new_slide || about.is_empty() || about.iter().any(|x| is.matches(&stem(x)).count() > was.matches(&stem(x)).count()) {
+        return None;
+    }
+    Some(format!("They asked to add a slide, \u{201c}{}\u{201d}, and there is no new slide in the deck. Send a change with find empty and the whole new slide in replace, its title first, after a #.", w[i..end].join(" ")))
 }
 
 /// The sheet with the last row it was asked for and didn't get: the sum of
@@ -1294,6 +1346,9 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         if let Some(t) = total_in_place(&text) {
             text = t;
         }
+        if let Some(t) = headed(&before, &text) {
+            text = t;
+        }
         if let Some(row) = broken_row(&before, &text) {
             return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed: send all the changes again."));
         }
@@ -1315,6 +1370,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
     let still = if ext_of(&name_of(&from)) == "pptx" { slide_left_in(&asked, slides::read(&before).slides.len(), slides::read(&text).slides.len()) } else { None };
+    let missing = if ext_of(&name_of(&from)) == "pptx" { slide_not_added(&asked, &before, &text) } else { None };
     let lost = if sheet { gone_too(&asked, &before, &text).or_else(|| not_added(&asked, &text)) } else { dropped_by(&asked, &before, &text) };
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
@@ -1327,6 +1383,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
         m.problems.extend(still.clone().filter(|_| !tried_enough(ctx, &m.path)));
+        m.problems.extend(missing.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -1575,7 +1632,7 @@ fn asked_swap(text: &str, asked: &str) -> Option<String> {
     let same_kind = ["capitals", "bold", "uppercase", "lowercase", "italics", "bullets", "numbers", "words", "past", "english", "german", "spanish", "french", "something", "better", "shorter"];
     let f = from.to_lowercase();
     let n = new.to_lowercase();
-    if !["change", "replace", "swap"].iter().any(|v| verb.eq_ignore_ascii_case(v)) || !["to", "with", "for", "by", "into"].contains(&to.to_lowercase().as_str()) || f.chars().count() < 3 || !f.chars().all(char::is_alphabetic) || new.is_empty() || n.split(' ').count() > 3 || !n.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'')) || about.contains(&f.as_str()) || dates.contains(&f.as_str()) || n.split(' ').any(|w| same_kind.contains(&w) || dates.contains(&w) || ["a", "an", "and", "but", "the", "all", "every"].contains(&w)) {
+    if !["change", "replace", "swap"].iter().any(|v| verb.eq_ignore_ascii_case(v)) || !["to", "with", "for", "by", "into"].contains(&to.to_lowercase().as_str()) || f.chars().count() < 3 || !f.chars().all(char::is_alphabetic) || new.is_empty() || n.split(' ').count() > 3 || !n.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'')) || about.contains(&f.as_str()) || dates.contains(&f.as_str()) || n.split(' ').any(|w| same_kind.contains(&w) || dates.contains(&w) || ["a", "an", "and", "but", "the", "all", "every", "there", "here", "only", "on", "in", "at", "once", "again", "too", "now", "instead", "first", "second", "last", "above", "below", "under", "if", "where", "when"].contains(&w)) {
         return None;
     }
     let mut out = String::with_capacity(text.len());
@@ -1849,6 +1906,20 @@ fn without_doubles(text: &str, row: &str) -> Option<String> {
     }
     let mut had = false;
     Some(text.lines().filter(|l| l.trim() != row || !std::mem::replace(&mut had, true)).map(|l| format!("{l}\n")).collect())
+}
+
+/// A number put behind every row, and the first line left as it was: a small
+/// model tried it twice and gave the file back unchanged.
+fn headed(before: &str, after: &str) -> Option<String> {
+    let (a, b) = (slides::read_csv(before), slides::read_csv(after));
+    let wide = a.first()?.len();
+    let (head, rows) = (b.first()?, b.get(1..)?);
+    if wide < 2 || rows.len() < 2 || a.iter().any(|r| r.len() != wide) || head.len() != wide || b.len() < a.len() || rows.iter().any(|r| r.len() != wide + 1) || rows.iter().any(|r| crate::localai_read::number(&r[wide]).is_none()) {
+        return None;
+    }
+    let (first, rest) = after.trim_start().split_once('\n')?;
+    let name = if head.iter().any(|h| h.trim().eq_ignore_ascii_case("total")) { "Sum" } else { "Total" };
+    Some(format!("{},{name}\n{rest}", first.trim_end()))
 }
 
 /// A row that a change left half of: in a table where every row had the same
