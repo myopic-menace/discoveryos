@@ -2081,7 +2081,7 @@ def s_show(r):
     model.steps.clear()
     before = len(model.said)
     # Do it, the arrow beside the skill's name.
-    r.m.press(984, 228)
+    r.m.press(984, 178)
     time.sleep(4)
     r.m.shot("asked")
     desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
