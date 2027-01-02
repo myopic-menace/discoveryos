@@ -4065,6 +4065,12 @@ fn notify(l: &Layout) -> Result<u8> {
             discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-duskfall-2");
         }
+        // The panel reaches the screen's edges (5.187), once per account, where
+        // it still is the floating dock as shipped.
+        if !marker_exists("panel-edges") {
+            discovery_core::look::panel_edges_once(&home, Path::new(discovery_core::look::SHARE));
+            set_marker("panel-edges");
+        }
         // The light theme in the dark one's font (5.172), once per account.
         if !marker_exists("look-light-font") {
             discovery_core::look::light_font_once(&home);

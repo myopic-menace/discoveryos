@@ -950,12 +950,13 @@ def window(r, cmd, name, rest=9):
     """Open a window, take its picture, and close it again. It has to be alive until then."""
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
-    r.m.shot(name)
+    path = r.m.shot(name)
     prog = os.path.basename(next(i for i in cmd.split() if i != "env" and "=" not in i))[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u $USER -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
     desk(r, f"pkill -u $USER -x {shlex.quote(prog)}; sleep 1")
+    return path
 
 
 def s_ground_control(r):
@@ -1929,8 +1930,26 @@ def s_evening(r):
     desk(r, f"mkdir -p $(dirname {mode}); echo false > {mode}")
     time.sleep(5)
     r.m.shot("light-desktop")
+    def middle(shot=None):
+        """The middle of the screen, now or in an earlier picture."""
+        path = os.path.join(r.dir, "middle.ppm")
+        if shot:
+            subprocess.run(["convert", shot, "-depth", "8", path], check=True)
+        else:
+            r.m.qmp("screendump", filename=path, format="ppm")
+        with open(path, "rb") as f:
+            f.readline(), (size := f.readline().split()), f.readline()
+            data = f.read()
+        wide = int(size[0]) * 3
+        return data[wide * 150:wide * 450]
+    # A window can run and still not be drawn: see-through ones were gone after
+    # the panel changed its shape behind one (5.187).
+    bare = middle()
+    def drawn(cmd, name):
+        shot = window(r, cmd, name)
+        r.expect(shot and middle(shot) != bare, f"{name} can be seen")
     for cmd, name in shown:
-        window(r, cmd, f"light-{name}")
+        drawn(cmd, f"light-{name}")
     # Back in the dark, the title bar COSMIC draws is dark as well (COSMIC 1.12 left it light).
     def bar():
         desk(r, "(setsid -f discovery-installer --apps >/dev/null 2>&1 </dev/null); sleep 8")
@@ -1960,8 +1979,12 @@ def s_evening(r):
         r.expect(said[0] == 0, f"scale {scale}: {said[1].strip()[-200:]}")
         time.sleep(4)
         for cmd, what in shown:
-            window(r, cmd, f"scale-{scale.replace('.', '-')}-{what}")
+            drawn(cmd, f"scale-{scale.replace('.', '-')}-{what}")
     desk(r, f"cosmic-randr mode --scale 1 {shlex.quote(name)} {w} {h}; sleep 3")
+    # Another look and back, while a window covers the panel.
+    desk(r, "(setsid cosmic-files >/dev/null 2>&1 &); sleep 6; discovery look holo; sleep 6; discovery look duskfall; sleep 6; pkill -u $USER -x cosmic-files; sleep 3", 120)
+    r.m.shot("looks-changed")
+    drawn("cosmic-files", "files-after-looks")
     # A screenshot lands in Pictures, a notice shows, and the trash gives back what it took.
     # The Print key, as a person presses it: COSMIC asks what to take, Enter takes it.
     r.m.key("print")
@@ -1977,14 +2000,6 @@ def s_evening(r):
     r.expect(said.strip().endswith("mine"), f"the trash gives a file back: {said.split()}")
     # Locked, a wrong password, then the right one. COSMIC doesn't tell logind
     # (LockedHint stays "no"), so the middle of the screen is what's looked at.
-    def middle():
-        path = os.path.join(r.dir, "middle.ppm")
-        r.m.qmp("screendump", filename=path, format="ppm")
-        with open(path, "rb") as f:
-            f.readline(), (size := f.readline().split()), f.readline()
-            data = f.read()
-        wide = int(size[0]) * 3
-        return data[wide * 150:wide * 450]
     open_ = middle()
     desk(r, "loginctl lock-session $(loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1; exit}')")
     time.sleep(6)
