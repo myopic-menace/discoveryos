@@ -348,6 +348,9 @@ tidy() {
         # No record of use means the box was not made here (someone made a
         # container with the same name by hand): it is never removed.
         [ -e "$used" ] || continue
+        # A clock that woke up years ahead (an empty clock battery) finds every
+        # box unused: only once the time was fetched from the internet.
+        [ -e "${DISCOVERY_CLOCK_CHECKED:-/run/systemd/timesync/synchronized}" ] || continue
         if [ -z "$(find "$used" -mtime -"$UNUSED_DAYS" 2>/dev/null)" ] && ! has_exports "$name"; then
             distrobox rm --force "$name" >/dev/null 2>&1 && echo "Removed the $name box (unused for $UNUSED_DAYS days; its folder is kept)."
         fi

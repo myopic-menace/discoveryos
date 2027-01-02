@@ -494,6 +494,12 @@ fn what_came_from_the_example_is_noticed() {
 }
 
 #[test]
+fn names_with_odd_letters_are_told_apart() {
+    let js = "const caf\u{e9} = caf\u{e9}(1); const x\u{20ac} = 2; const \u{fc} = \u{fc}(3); show(caf\u{e9}, \u{fc});";
+    assert!(told_apart(js).contains("const caf\u{e9}Now = caf\u{e9}(1)") && told_apart(js).contains("show(caf\u{e9}Now, \u{fc}Now)"), "{}", told_apart(js));
+}
+
+#[test]
 fn a_value_named_like_its_function_gets_its_own_name() {
     let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
     let now = told_apart(js);

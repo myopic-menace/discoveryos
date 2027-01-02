@@ -55,7 +55,12 @@ import zipfile
 with zipfile.ZipFile("bad.zip", "w") as z:
     z.writestr("../../escaped.txt", "no"); z.writestr("fine.txt", "yes")
 P
+mkdir .unpacking-abcdef .unpacking-ghijkl
+touch -d '3 days ago' .unpacking-abcdef
 run bad.zip >/dev/null
+# What a power cut left days ago goes; one that may be at work stays.
+[ ! -e .unpacking-abcdef ] || { echo "FAIL: old leftovers stayed"; exit 1; }
+rmdir .unpacking-ghijkl || { echo "FAIL: one at work was taken away"; exit 1; }
 if [ -e "$d/escaped.txt" ] || [ -e "$d/in/escaped.txt" ]; then echo "FAIL: a file escaped"; exit 1; fi
 [ -z "$(find . -name '.unpacking-*')" ] || { echo "FAIL: leftovers"; exit 1; }
 echo "archives: ok"

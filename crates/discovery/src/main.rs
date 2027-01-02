@@ -493,6 +493,10 @@ fn run(args: &[String]) -> Result<u8> {
         "crash-notice" => crash_notice(),
         "printer-notice" => printer_notice(),
         // For 95-discovery-ntfs.rules: what the rule should note about the drive.
+        "ntfs-check" if rest.first().is_some_and(|w| w == "--how") => {
+            println!("{}", rest.get(1).and_then(|d| discovery_core::ntfs::left(Path::new(d))).map(|l| l.how()).unwrap_or("unknown"));
+            Ok(0)
+        }
         "ntfs-check" => {
             if let Some(note) = rest.first().and_then(|d| discovery_core::ntfs::left(Path::new(d))).and_then(|l| l.note()) {
                 println!("{note}");
@@ -4539,6 +4543,20 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
             .with_fix("drive-open"),
         );
     }
+    // Opened to read only (mount-ntfs3), for a reason nobody would guess.
+    for (uuid, at, _) in discovery_core::drives::ours(&util::read_opt(Path::new("/etc/fstab")).unwrap_or_default()).into_iter().filter(|d| d.2.starts_with("ntfs")) {
+        // (Only the administrator can ask the drive itself.)
+        let asleep = match discovery_core::ntfs::left(&Path::new("/dev/disk/by-uuid").join(uuid)) {
+            Some(l) => l == discovery_core::ntfs::Left::Asleep,
+            None => util::run(&["findmnt", "-rno", "OPTIONS", "-M", &at]).is_ok_and(|o| o.out.split(',').next() == Some("ro")),
+        };
+        if asleep {
+            out.push(Check::note(
+                format!("The drive \"{}\" can only be read right now", at.rsplit('/').next().unwrap_or("")),
+                "Windows is only asleep and still has it in use, so writing to it here could damage it. Start Windows and choose Restart there instead of Shut down.",
+            ));
+        }
+    }
     let smart_line = drivehealth::smart_check(&smart);
     if let Some(c) = &smart_line {
         // Say it once when the drive starts failing, not only in the list.
@@ -5491,6 +5509,12 @@ fn fix_drive_open() -> Result<u8> {
         let open = |at: &str| util::run(&["mount", at]).map(|o| o.code == 0).unwrap_or(false);
         if !open(&at) {
             println!("Checking the drive \"{name}\"");
+            // Its log would be thrown away while Windows still goes by it.
+            if discovery_core::ntfs::left(Path::new(&dev)) == Some(discovery_core::ntfs::Left::Asleep) {
+                left += 1;
+                eprintln!("Windows is only asleep on the drive \"{name}\". Start Windows, and choose Restart there instead of Shut down.");
+                continue;
+            }
             match kind.as_str() {
                 "ntfs3" | "ntfs" => {
                     // Arch moved it out of ntfs-3g into a package of its own.

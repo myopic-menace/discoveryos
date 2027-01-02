@@ -1,0 +1,26 @@
+#!/bin/sh
+# Run by mount itself whenever a Windows drive (NTFS) is opened with the
+# kernel's driver, at startup too (/usr/local/bin/mount.ntfs3: Arch's mount looks
+# there and in /usr/bin, and no package puts files there; 5.187). That
+# driver never asks whether Windows is only asleep on the drive (Fast Startup,
+# which is on by default): what is written then is overwritten, or mixed up,
+# by what Windows still remembers of it. Such a drive is opened to read only.
+# And one that lost power here is opened as the plugged-in ones are (ntfs.rs).
+dev=$1 at=$2 opts='' more=''
+[ $# -ge 2 ] || exit 1
+shift 2
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) opts=${2:-}; shift ;;
+        -t | -N) shift ;;
+        -*n*) more="$more -n" ;;
+    esac
+    case "$1" in -*v*) more="$more -v" ;; esac
+    shift
+done
+case "$(/usr/bin/discovery ntfs-check --how "$dev" 2>/dev/null)" in
+    asleep) opts="${opts:+$opts,}ro"; echo "Windows is only asleep on $dev: it is opened to read, not to write." >&2 ;;
+    linux) opts="${opts:+$opts,}force" ;;
+esac
+# shellcheck disable=SC2086  # the two flags are words of their own
+exec /usr/bin/mount -i -t ntfs3 $more ${opts:+-o "$opts"} "$dev" "$at"

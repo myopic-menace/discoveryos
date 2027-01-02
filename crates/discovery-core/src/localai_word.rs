@@ -164,6 +164,10 @@ pub(crate) fn unzip(b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
             8 => inflate(data, room)?,
             _ => return None,
         };
+        // Half damaged, it would go back into the file looking whole.
+        if data.len() != four(at + 24)? || crate::localai_doc::crc32(&data) as usize != four(at + 16)? {
+            return None;
+        }
         room -= data.len();
         if !called.ends_with('/') {
             out.push((called, data));
@@ -529,6 +533,9 @@ fn one(x: &str, find: &str, new: &str, every: bool) -> Result<String, No> {
     // Whole lines: what stays at the top and the bottom stays as it is.
     let (f, r) = (lines(f), lines(r));
     let full: Vec<usize> = (0..all.len()).filter(|i| !all[*i].copy && words(&all[*i].text())).collect();
+    if f.is_empty() || full.is_empty() {
+        return Err(No::NotThere);
+    }
     let is = |i: usize, t: &str| { let p = plain(&all[i].text()); p == plain(t) || p == plain(&bare(t)) };
     let at: Vec<usize> = (0..(full.len() + 1).saturating_sub(f.len())).filter(|k| f.iter().enumerate().all(|(j, l)| is(full[k + j], &l.1))).collect();
     let k = match at[..] {
@@ -632,6 +639,18 @@ mod tests {
 
     fn word(x: &str) -> Word {
         Word::open(&zip(&[("[Content_Types].xml".into(), b"<Types/>".to_vec()), ("word/document.xml".into(), x.as_bytes().to_vec()), ("word/footer1.xml".into(), b"<w:ftr><w:p><w:r><w:t>Page 1, 2026</w:t></w:r></w:p></w:ftr>".to_vec())], false)).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_document_is_not_written_back_as_a_whole_one() {
+        let b = zip(&[("[Content_Types].xml".into(), b"<Types/>".to_vec()), ("word/document.xml".into(), DOC.as_bytes().to_vec())], false);
+        assert!(Word::open(&b).is_some());
+        let mut bad = b.clone();
+        let at = b.windows(6).position(|w| w == b"Garden").unwrap();
+        bad[at] = b'W';
+        assert!(Word::open(&bad).is_none());
+        // Nothing but a place to put words at: no crash, and not found.
+        assert!(one("<w:body></w:body>", "|x|\n|y|", "z", false).is_err());
     }
 
     fn xml(w: &Word) -> String {

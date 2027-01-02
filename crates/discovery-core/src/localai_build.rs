@@ -1329,14 +1329,14 @@ fn told_apart(js: &str) -> String {
     let mut from = 0;
     while let Some(eq) = out[from..].find(" = ").map(|i| from + i) {
         from = eq + 3;
-        let start = out[..eq].rfind(|c| !word(c)).map_or(0, |i| i + 1);
+        let start = out[..eq].char_indices().rev().take_while(|(_, c)| word(*c)).last().map_or(eq, |(i, _)| i);
         let name = out[start..eq].to_string();
         if name.is_empty() || !["const ", "let ", "var "].iter().any(|k| out[..start].ends_with(k)) || !out[from..].starts_with(&format!("{name}(")) {
             continue;
         }
         let new = format!("{name}Now");
         let mut made = String::with_capacity(out.len() + 32);
-        let mut at = 0;
+        let (mut at, mut longer) = (0, 0);
         let mut plain = !out.contains(&new);
         for (i, _) in out.match_indices(&name) {
             let (before, after) = (&out[..i], &out[i + name.len()..]);
@@ -1351,10 +1351,12 @@ fn told_apart(js: &str) -> String {
             made.push_str(&out[at..i]);
             made.push_str(&new);
             at = i + name.len();
+            longer += if i < eq { 3 } else { 0 };
         }
         made.push_str(&out[at..]);
         if plain {
             out = made;
+            from += longer;
         }
     }
     out

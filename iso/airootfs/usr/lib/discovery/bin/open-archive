@@ -18,6 +18,8 @@ if [ ! -w "${where:-/}" ]; then
     where=$(xdg-user-dir DOWNLOAD 2>/dev/null)
     [ -d "$where" ] || where=$HOME
 fi
+# What a power cut left of an earlier one: hidden, and as large as what was in it.
+find "${where:-/}" -maxdepth 1 -type d -name '.unpacking-??????' -user "$(id -u)" -mtime +1 -exec rm -rf -- {} + 2>/dev/null
 part=$(mktemp -d "$where/.unpacking-XXXXXX") || { note "$base could not be unpacked" "Nothing can be written there."; exit 1; }
 # A big one takes a while: say so.
 (sleep 3; note "Unpacking $base" "Its folder opens when it is done.") &

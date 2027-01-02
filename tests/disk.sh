@@ -72,6 +72,7 @@ p=[x for x in d['parts'] if x['number']==3][0]
 room=30*GIB; end=(p['start']+p['size'])//MIB*MIB; fs=end-room
 plan={'mode':'alongside','shrink':{'part':{'number':3,'start':p['start'],'size':p['size']},'new_size':fs-p['start']},
       'create':[{'start':fs,'size':GIB,'role':'esp'},{'start':fs+GIB,'size':room-GIB,'role':'root'}]}")
+PLAN_BESIDE=$PLAN
 run "$PLAN"
 check "the helper finishes" '[ "$RC" = 0 ] && echo "$OUT" | grep -q "^RESULT /dev/loop"'
 check "Windows is 32 GB now" '[ "$(part img3 size)" = "$((32*2097152))" ]'
@@ -176,6 +177,29 @@ windows_drive
 run '{"mode":"erase"}'
 check "the helper finishes" '[ "$RC" = 0 ]'
 check "two partitions are left" '[ "$(count)" = 2 ] && part img1 type | grep -qi C12A7328'
+
+echo "8. Next to a Windows that is only asleep"
+windows_drive
+l=$(losetup --find --show -o $((117<<20)) --sizelimit $((62<<30)) "$T/disk.img"); python3 "$(dirname "$0")/ntfs-log.py" "$l" 2.0; losetup -d "$l"
+before=$(table)
+check "the installer says what to do in Windows" 'probe | grep -q "Fast Startup"'
+run "$PLAN_BESIDE"
+check "and it is never made smaller" '[ "$RC" != 0 ] && [ "$(table)" = "$before" ]'
+
+echo "9. A drive Windows is only asleep on"
+DISCOVERY="${BIN%-installer}"
+truncate -s 300M "$T/shared.img"; mkntfs -F -Q -q -L Games "$T/shared.img" >/dev/null 2>&1
+how() { "$DISCOVERY" ntfs-check --how "$T/shared.img"; }
+check "a new drive is closed" '[ "$(how)" = closed ]'
+python3 "$(dirname "$0")/ntfs-log.py" "$T/shared.img" 2.0
+check "one Windows still remembers is known" '[ "$(how)" = asleep ]'
+# What mount is told: the two programs the helper runs are stand-ins here.
+sed -e "s#/usr/bin/discovery#$DISCOVERY#; s#exec /usr/bin/mount#echo#" "$(dirname "$0")/../iso/airootfs/usr/lib/discovery/bin/mount-ntfs3" > "$T/mount-ntfs3"
+told() { sh "$T/mount-ntfs3" "$T/shared.img" "/mnt/My Games" "$@" 2>/dev/null; }
+check "it is opened to read only" '[ "$(told -n -o rw,uid=1000)" = "-i -t ntfs3 -n -o rw,uid=1000,ro $T/shared.img /mnt/My Games" ]'
+check "without options too" '[ "$(told)" = "-i -t ntfs3 -o ro $T/shared.img /mnt/My Games" ]'
+python3 "$(dirname "$0")/ntfs-log.py" "$T/shared.img" 1.1
+check "once Windows lets go, as ever" '[ "$(told -v -o rw)" = "-i -t ntfs3 -v -o rw $T/shared.img /mnt/My Games" ]'
 
 echo
 echo "All $pass checks passed."

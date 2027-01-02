@@ -702,6 +702,9 @@ fn prepare_planned(ctx: &mut Ctx, plan: &DiskPlan) -> Result<()> {
             bail!("the new size for Windows does not fit this drive. Nothing was changed.");
         }
         progress(2.0, "Making room next to Windows");
+        if crate::disk::ntfs_asleep(&node) {
+            bail!("{} Nothing was changed.", crate::disk::ntfs_problem_from("hibernated"));
+        }
         // A practice run first: nothing is written if Windows would not fit.
         util::run_ok(&["ntfsresize", "--no-action", "--no-progress-bar", "--size", &size, &node]).ctx("Windows cannot be made that small")?;
         util::run_ok(&["ntfsresize", "--force", "--no-progress-bar", "--size", &size, &node]).ctx("making Windows smaller did not finish. Windows was not changed in any other way.")?;

@@ -88,6 +88,12 @@ pub fn load(home: &Path) -> Online {
     crate::localai_mend::object(&conf(home))
 }
 
+/// Each change is made to the list as it is now: two windows each put back
+/// what the other had taken away.
+fn turn(home: &Path) -> Result<fs::File> {
+    Ok(crate::localai_mend::turn(&conf(home).with_extension("lock"))?)
+}
+
 pub fn save(home: &Path, o: &Online) -> Result<()> {
     if let Some(d) = conf(home).parent() {
         fs::create_dir_all(d)?;
@@ -262,6 +268,7 @@ pub fn connect(home: &Path, id: &str, name: &str, url: &str, k: &str) -> std::re
         return Err(format!("{name} answered, but lists no models that chat."));
     }
     save_key(home, id, k).map_err(|e| format!("The key couldn't be saved: {e}"))?;
+    let _turn = turn(home).map_err(|e| format!("The settings couldn't be saved: {e}"))?;
     let mut o = load(home);
     match o.services.iter_mut().find(|s| s.id == id) {
         Some(s) => {
@@ -288,6 +295,7 @@ pub fn offered(home: &Path, id: &str) -> std::result::Result<Vec<String>, String
 }
 
 pub fn set_models(home: &Path, id: &str, models: Vec<String>) -> Result<()> {
+    let _turn = turn(home)?;
     let mut o = load(home);
     if let Some(s) = o.services.iter_mut().find(|s| s.id == id) {
         s.models = models;
@@ -297,6 +305,7 @@ pub fn set_models(home: &Path, id: &str, models: Vec<String>) -> Result<()> {
 
 /// Take a service away, with its key.
 pub fn remove(home: &Path, id: &str) -> Result<()> {
+    let _turn = turn(home)?;
     let mut o = load(home);
     o.services.retain(|s| s.id != id);
     save(home, &o)?;

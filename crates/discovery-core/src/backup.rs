@@ -1494,6 +1494,13 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
             (PathBuf::from(MOUNT_AT), true)
         }
     };
+    // Opened to read only then (ntfs.rs), which by itself explains nothing.
+    if d.fstype == "ntfs" && crate::ntfs::left(&Path::new("/dev/disk/by-uuid").join(&d.uuid)) == Some(crate::ntfs::Left::Asleep) {
+        if ours {
+            let _ = util::run(&["umount", util::path_str(&mount)]);
+        }
+        crate::bail!("Windows still has {} in use. Plug it into that computer once and eject it there", cfg.name());
+    }
     let homes = homes_in(&source);
     let scope = scope_filters(&homes);
     // File history is told which snapshot is in use (see `copying_from`).
