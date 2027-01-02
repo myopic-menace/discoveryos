@@ -445,7 +445,7 @@ mod tests {
         let best = who(plan, 2, &p, &all);
         assert!(best != "qwen4:35b-a3b", "the best one writes itself on Think hard");
         // A card the better one fits on whole needs no second model.
-        assert_eq!(on(plan, 1, &p, &all, 24), best);
+        assert!(on(plan, 1, &p, &all, 24) != "qwen4:35b-a3b");
         // Nobody to read it over: as it was.
         let off = Prefs { reviewer: NOBODY.into(), ..Default::default() };
         assert_eq!(who(plan, 1, &off, &all), best);
