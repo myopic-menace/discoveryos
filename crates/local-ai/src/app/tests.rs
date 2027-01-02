@@ -1346,7 +1346,7 @@ fn a_shown_job_is_looked_over_saved_and_done_again() {
     let _ = a.update(Msg::ShowWritten(Ok(draft.clone())));
     assert!(a.showing.is_none() && a.skill_form.as_ref().is_some_and(|f| f.shown) && mine(&a) == 0, "nothing is kept before Save");
     let _ = a.update(Msg::SkillSave);
-    assert!(mine(&a) == 1 && a.skill_note.as_ref().is_some_and(|n| n.contains("Do it")));
+    assert!(mine(&a) == 1 && a.skill_note.as_ref().is_some_and(|n| n.contains("its arrow")));
     // Changed by the person it is still theirs, under a new name too.
     let _ = a.update(Msg::SkillEdit("monthly-report".into()));
     let _ = a.update(Msg::SkillName("Month end".into()));
