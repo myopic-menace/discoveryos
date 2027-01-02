@@ -275,6 +275,21 @@ fn real_folder(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
+/// Whole dated backups, newest first. A moved-aside copy counts if no dated
+/// copy is available, and a single-folder backup is the last fallback.
+fn snapshot_names(dir: &Path) -> Vec<String> {
+    let all = folders_in(dir);
+    let dated: Vec<String> = all.iter().rev().filter(|n| backup::is_stamp(n)).cloned().collect();
+    if !dated.is_empty() {
+        return dated;
+    }
+    let replaced: Vec<String> = all.iter().rev().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).cloned().collect();
+    if !replaced.is_empty() {
+        return replaced;
+    }
+    all.into_iter().filter(|n| n == "latest").collect()
+}
+
 /// Everyone whose files are in a backup on an opened drive, newest first.
 pub fn look(drive: &Path) -> Vec<Someone> {
     let mut out = Vec::new();
@@ -284,42 +299,47 @@ pub fn look(drive: &Path) -> Vec<Someone> {
     }
     for computer in folders_in(&base).into_iter().filter(|n| folder_name_ok(n)) {
         let dir = base.join(&computer);
-        let all = folders_in(&dir);
-        // The newest whole one; one moved aside for a newer copy that never
-        // got its name counts when there is no other.
-        let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back().or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back()).or_else(|| all.iter().find(|n| *n == "latest")).cloned();
-        let Some(snapshot) = newest else { continue };
         let info = about::read(&dir);
-        let at = dir.join(&snapshot);
-        let stamp = if snapshot == "latest" {
-            let made = info.as_ref().map(|a| a.made).filter(|m| *m > 0).or_else(|| Some(fs::symlink_metadata(&at).ok()?.mtime())).unwrap_or(0);
-            backup::stamp(made)
-        } else {
-            snapshot[..15].to_string()
-        };
-        for person in folders_in(&at).into_iter().filter(|n| backup::account_name(n)) {
-            let home = at.join(&person);
-            let about = info.as_ref().and_then(|a| a.people.get(&person));
-            let known = |x: &str| about.is_some_and(|p| p.settings.keys().any(|k| k.starts_with(x)));
-            let has = |x: &str| fs::symlink_metadata(home.join(x)).is_ok();
-            let a = info.clone().unwrap_or_default();
-            out.push(Someone {
-                computer: computer.clone(),
-                name: about.map(|p| p.name.clone()).unwrap_or_else(|| person.clone()),
-                snapshot: snapshot.clone(),
-                when: day_words(&stamp),
-                stamp: stamp.clone(),
-                id: a.id,
-                folders: in_order(folders_in(&home).into_iter().filter(|n| !n.starts_with('.') && n != "lost+found").collect()),
-                described: info.is_some(),
-                look: known(".config/cosmic/") || has(".config/cosmic"),
-                mouse: known(crate::mouse::CONF) || has(crate::mouse::CONF),
-                apps: a.apps,
-                parts: a.parts,
-                other_apps: a.other_apps,
-                packages: a.packages,
-                person,
-            });
+        let mut seen = std::collections::HashSet::new();
+        // An account absent from the newest dated copy can still have its
+        // last backup on this drive. Offer the newest copy of each account.
+        for (n, snapshot) in snapshot_names(&dir).into_iter().enumerate() {
+            let at = dir.join(&snapshot);
+            let stamp = if snapshot == "latest" {
+                let made = info.as_ref().map(|a| a.made).filter(|m| *m > 0).or_else(|| Some(fs::symlink_metadata(&at).ok()?.mtime())).unwrap_or(0);
+                backup::stamp(made)
+            } else {
+                snapshot[..15].to_string()
+            };
+            // The computer-wide description is not a historical record.
+            let described = if n == 0 { info.as_ref() } else { None };
+            for person in folders_in(&at).into_iter().filter(|n| backup::account_name(n)) {
+                if !seen.insert(person.clone()) {
+                    continue;
+                }
+                let home = at.join(&person);
+                let about = described.and_then(|a| a.people.get(&person));
+                let known = |x: &str| about.is_some_and(|p| p.settings.keys().any(|k| k.starts_with(x)));
+                let has = |x: &str| fs::symlink_metadata(home.join(x)).is_ok();
+                let a = described.cloned().unwrap_or_default();
+                out.push(Someone {
+                    computer: computer.clone(),
+                    name: about.map(|p| p.name.clone()).unwrap_or_else(|| person.clone()),
+                    snapshot: snapshot.clone(),
+                    when: day_words(&stamp),
+                    stamp: stamp.clone(),
+                    id: info.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
+                    folders: in_order(folders_in(&home).into_iter().filter(|n| !n.starts_with('.') && n != "lost+found").collect()),
+                    described: described.is_some(),
+                    look: known(".config/cosmic/") || has(".config/cosmic"),
+                    mouse: known(crate::mouse::CONF) || has(crate::mouse::CONF),
+                    apps: a.apps,
+                    parts: a.parts,
+                    other_apps: a.other_apps,
+                    packages: a.packages,
+                    person,
+                });
+            }
         }
     }
     out.sort_by(|a, b| b.stamp.cmp(&a.stamp).then(a.computer.cmp(&b.computer)).then(a.name.cmp(&b.name)));
@@ -846,7 +866,12 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
     let linux = linux && job.pick.snapshot != "latest";
     let rules = left_out();
     let list = pieces(&from, &rules);
-    let info = about::read(&drive.join(backup::FOLDER).join(&job.pick.computer));
+    let computer = drive.join(backup::FOLDER).join(&job.pick.computer);
+    let info = if snapshot_names(&computer).first() == Some(&job.pick.snapshot) {
+        about::read(&computer)
+    } else {
+        None
+    };
     let temp = to.home.join(TEMP);
     {
         let _as = AsUser::enter(to.uid, to.gid)?;
@@ -1356,6 +1381,42 @@ mod tests {
         assert!(r.home(about::WALLPAPER).unwrap().contains("\"/home/bea/Pictures/lake.jpg\""));
         assert!(r.home(".bashrc").is_none());
         assert_eq!(record(&r.l).unwrap().keep().renamed, Some(("al".into(), "bea".into())));
+    }
+
+    #[test]
+    fn accounts_absent_from_the_newest_backup_can_still_be_restored() {
+        let r = Rig::new("older-account");
+        r.old("Documents/letter", "al's files");
+        let root = r.base.join("drive").join(backup::FOLDER).join("study");
+        let newest = "2026-12-08_2145";
+        fs::create_dir_all(root.join(newest).join("bea/Documents")).unwrap();
+        fs::write(root.join(newest).join("bea/Documents/letter"), "new").unwrap();
+        let older = "2026-12-06_2145";
+        fs::create_dir_all(root.join(older).join("bea/Music")).unwrap();
+        fs::create_dir_all(root.join(older).join("al/Music")).unwrap();
+        fs::create_dir_all(root.join("2026-12-09_2145.part").join("intruder")).unwrap();
+        let mut a = About { version: about::VERSION, id: "0123456789abcdef0123456789abcdef".into(),
+            apps: vec!["signal".into()], ..Default::default() };
+        let mut person = about::Person { name: "Later description".into(), ..Default::default() };
+        person.settings.insert(crate::mouse::CONF.into(), "side-back=copy".into());
+        a.people.insert("al".into(), person);
+        fs::write(root.join(about::FILE), serde_json::to_string(&a).unwrap()).unwrap();
+        let found = look(&r.base.join("drive"));
+        assert_eq!(found.len(), 2, "each backed-up account appears once");
+        assert_eq!(found[0].person, "bea");
+        assert_eq!(found[0].snapshot, newest);
+        assert!(found[0].described);
+        assert_eq!(found[1].person, "al");
+        assert_eq!(found[1].snapshot, r.pick().snapshot);
+        assert_eq!(found[1].folders, vec!["Documents"]);
+        assert!(!found[1].described, "the latest app list does not describe the older account");
+        assert!(found[1].apps.is_empty());
+        assert_eq!(found[1].id, a.id, "the computer identity is still known");
+        let pick = Source { uuid: r.pick().uuid, ..Default::default() }.pick(&found[1], true);
+        begin(&r.l, &pick, "al").unwrap();
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("al's files"));
+        assert!(r.home(crate::mouse::CONF).is_none(), "newer settings must not be injected into an older restore");
     }
 
     #[test]

@@ -473,7 +473,7 @@ impl App {
         let then = if p.described {
             "Its apps and settings are already filled in on the next pages. You can still change them."
         } else {
-            "This backup is from an older DiscoveryOS that kept no list of apps, so you pick those yourself."
+            "This backup has no matching list of apps, so you pick those yourself."
         };
         col = col.push(text(format!("{much}{then}")).size(14.5));
         let names: Vec<&str> = p.other_apps.iter().map(|x| x.1.as_str()).chain(p.packages.iter().map(|s| s.as_str())).collect();
