@@ -3116,6 +3116,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut written: Vec<Step> = Vec::new();
     // What comes right after this step, when the model said two at once.
     let mut second: Option<(usize, Step)> = None;
+    // The word that takes another's place, until that one is chosen.
+    let mut ready: Option<Step> = None;
     // Files has its box for a name or a path up.
     let mut box_up = false;
     // Did the last words on a page take the place of others?
@@ -3402,6 +3404,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if let Some(old) = takes_the_place_of(s, &step.text).filter(|_| told < 2) {
                 before = None;
                 second = None;
+                ready = Some(Step { keys: String::new(), x: None, y: None, number: None, ..step.clone() });
                 let new = clip(step.text.trim(), 60);
                 s.done.push(format!("(not done: {CHOOSE_FIRST}: \u{201c}{new}\u{201d} takes the place of \u{201c}{old}\u{201d}. Your next step has action double_click, right on the \u{201c}{old}\u{201d} that is meant; then type \u{201c}{new}\u{201d})"));
                 continue;
@@ -3821,6 +3824,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
         box_up = box_in_files(box_up, &step);
+        // The old word is chosen: the new one goes in without another thought.
+        if let Some(new) = ready.take().filter(|_| step.action == "double_click" && on_the_page(&step)) {
+            if desk.app_called(&new.app) == desk.app_called(&step.app) {
+                second = Some((s.steps, new));
+            }
+        }
         let earlier = took.replace(step.clone());
         again = if step.action == "type" { 0 } else { again };
         if step.action == "type" && on_the_page(&step) {
@@ -5658,6 +5667,9 @@ mod tests {
         let (did, done, _) = go(vec!["at 9"], vec![two, new]);
         assert_eq!(did, ["double_click", "at 11"]);
         assert!(done.iter().any(|d| d.starts_with("Type \u{201c}11\u{201d}") && d.ends_with(IN_ITS_PLACE)), "{done:?}");
+        // Sent to choose it first, the word it had goes in right after that.
+        let (did, done, _) = go(vec!["at 9"], vec![new, two]);
+        assert_eq!(did, ["double_click", "at 11"], "{done:?}");
         // Another word: nothing is typed over it, and it is told which one.
         let (did, done, _) = go(vec!["Tuesday", "9"], vec![two, new, two, new]);
         assert_eq!(did, ["double_click", "double_click", "11"], "{done:?}");
