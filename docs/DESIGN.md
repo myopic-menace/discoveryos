@@ -100,8 +100,8 @@ one is missing, add it there, never as a local colour.
 COSMIC takes one accent: Duskfall's periwinkle `#B4C0FF` (the panel marker
 and toggles); the focused window's edge is lilac `#E4C0F4`. Windows have the
 standard's corners (7/12/22), Jost is the interface font, and the panel
-floats 14 px from the edge with 22 corners and a thin outline (2.0's Outline
-Glass, in the one colour COSMIC draws it).
+reaches the screen's edges (since 5.187; before, it floated 14 px from them)
+with a thin outline (2.0's Outline Glass, in the one colour COSMIC draws it).
 
 ## Earlier looks
 
