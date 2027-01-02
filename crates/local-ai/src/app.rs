@@ -591,6 +591,7 @@ pub enum Msg {
     CheckEveryStep(bool),
     ComputerListens(bool),
     ComputerLead(bool),
+    PrefReviewer(String),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -4283,6 +4284,13 @@ impl App {
             Msg::ComputerListens(on) => {
                 let mut next = self.prefs.clone();
                 next.computer_deaf = !on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
+            Msg::PrefReviewer(who) => {
+                let mut next = self.prefs.clone();
+                next.reviewer = who;
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                 }

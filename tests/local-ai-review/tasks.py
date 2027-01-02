@@ -48,7 +48,7 @@ def schedule():
                 if name in l:
                     x=[int(a)*60+int(b) for a,b in re.findall(r"(\d{1,2}):(\d\d)",l)]
                     x=[a+720 if a<8*60 else a for a in x]
-                    if len(x)>=2 and not any(w in l for w in("travel","drive","trip to","leave ")): return x[0],x[1]
+                    if len(x)>=2 and not any(w in l for w in("travel","drive","trip to","leave ","wait","arrive","→")): return x[0],x[1]
         for n,a,b,d in(("hardware",600,780,20),("library",570,750,15),("dentist",690,735,45),("garden",840,960,30),("ana",810,870,60)):
             x=times(n)
             if not x: f.append("no times for "+n); continue
