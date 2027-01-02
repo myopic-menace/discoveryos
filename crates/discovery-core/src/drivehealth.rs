@@ -98,6 +98,15 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
     if s.reallocated.unwrap_or(0) > 0 {
         return Some(Check::note(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), "A few are normal on an older drive. If the number grows, keep a backup and plan to replace it."));
     }
+    // Ordinary attributes alone do not establish overall health. An
+    // explicitly clear NVMe critical-warning field is a health assessment.
+    if s.passed.is_none() && s.critical_warning != Some(0) {
+        let detail = match s.used_percent {
+            Some(u) => format!("It reports {u}% of its rated life used, but did not report an overall health result."),
+            None => "Some measurements were available, but the drive did not report an overall health result.".into(),
+        };
+        return Some(Check::note("The drive's overall health could not be checked", detail));
+    }
     Some(Check::good(match s.used_percent {
         Some(u) => format!("The drive reports that it is healthy ({u}% of its rated life used)"),
         None => "The drive reports that it is healthy".to_string(),
@@ -332,6 +341,20 @@ mod tests {
         assert_eq!(smart_check(&sata).unwrap().level, Level::Note);
         let pending = Smart { passed: Some(true), pending: Some(2), ..Default::default() };
         assert_eq!(smart_check(&pending).unwrap().level, Level::Problem);
+    }
+
+    #[test]
+    fn partial_smart_attributes_are_not_proof_of_health() {
+        let s = parse_smart(r#"{"nvme_smart_health_information_log":{"percentage_used":3,"media_errors":0}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Note);
+        assert!(!smart_check(&s).unwrap().title.contains("healthy"));
+        // Missing overall health does not suppress a genuine error.
+        let damaged = parse_smart(r#"{"nvme_smart_health_information_log":{"media_errors":3}}"#);
+        assert_eq!(smart_check(&damaged).unwrap().level, Level::Problem);
+        let s = parse_smart(r#"{"smart_status":{"passed":true},"nvme_smart_health_information_log":{"percentage_used":3}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Good);
+        let s = parse_smart(r#"{"nvme_smart_health_information_log":{"critical_warning":0}}"#);
+        assert_eq!(smart_check(&s).unwrap().level, Level::Good);
     }
 
     #[test]
