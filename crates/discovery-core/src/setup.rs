@@ -1817,7 +1817,7 @@ pub fn revive(q: &mut Queue, c: &crate::catalog::Catalog, build: &str, now: i64)
         if let Some(a) = c.actions_for(&j.id) {
             if a != j.actions {
                 j.actions = a;
-                again = j.attempts > 0;
+                again = j.attempts > 0 || j.waits > 0;
                 changed = true;
             }
         }
@@ -1833,7 +1833,9 @@ pub fn revive(q: &mut Queue, c: &crate::catalog::Catalog, build: &str, now: i64)
                 again = true;
             }
         }
-        if again || (new_build && j.attempts > 0) {
+        // Transient failures use waits without incrementing attempts. A
+        // changed recipe or build must also restore that retry allowance.
+        if again || (new_build && (j.attempts > 0 || j.waits > 0 || j.rounds > 0)) {
             if new_build {
                 j.rounds = 0;
             }
@@ -2626,6 +2628,29 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         assert!(!revive(&mut q, &c, "", 1000 + 7 * 86_400 - 1));
         assert!(revive(&mut q, &c, "", 1000 + 7 * 86_400));
         assert_eq!((q.jobs[0].attempts, q.jobs[0].rounds, q.build.as_str()), (0, 6, "5.81"));
+    }
+
+    #[test]
+    fn a_new_build_or_changed_recipe_resets_transient_waits() {
+        let c = crate::catalog::Catalog::built_in();
+        let mut blocked = Job::new("x/unknown", "x", Actions::default());
+        blocked.waits = TRANSIENT_LIMIT;
+        blocked.error = Some("temporary connection failure".into());
+        let mut q = Queue { user: "pat".into(), jobs: vec![blocked], build: "5.80".into() };
+        assert!(revive(&mut q, &c, "5.81", 2000));
+        assert_eq!((q.jobs[0].attempts, q.jobs[0].waits), (0, 0));
+        assert!(!revive(&mut q, &c, "5.81", 3000));
+        // The recipe may change independently of the build identifier.
+        let mut blocked = Job::new("android/waydroid", "Android", Actions { pacman: vec!["waydroid".into(), "bindfs".into()], ..Default::default() });
+        blocked.waits = TRANSIENT_LIMIT;
+        let mut q = Queue { user: "pat".into(), jobs: vec![blocked], build: "5.81".into() };
+        assert!(revive(&mut q, &c, "5.81", 4000));
+        assert_eq!(q.jobs[0].waits, 0);
+        assert!(!q.jobs[0].actions.pacman.contains(&"bindfs".to_string()));
+        // Don't repeatedly refresh the allowance for the same unchanged job.
+        q.jobs[0].waits = 2;
+        assert!(!revive(&mut q, &c, "5.81", 5000));
+        assert_eq!(q.jobs[0].waits, 2);
     }
 
     #[test]
