@@ -192,6 +192,8 @@ def install(r, s, picks=(), look=True):
     for n in range(2):
         s.show(f"choices-{n}")
         for p in picks:
+            s.click("Music and video" if p == "VLC" else "Office and email", must=False, wait=3)
+            time.sleep(2)
             s.click(p, must=False, wait=3)
         if look:
             s.wheel(30)
@@ -205,17 +207,19 @@ def install(r, s, picks=(), look=True):
     time.sleep(20)
     s.show("installing")
     t = time.time()
-    while time.time() - t < 1500 and not s.find("Keep exploring") and not s.find("Try again"):
+    while time.time() - t < 1500 and not s.find("Restart, and pull out") and not s.find("Try again"):
         time.sleep(6)
     s.show("installed")
-    r.check(bool(s.find("Keep exploring")), f"installed by mouse in {int(time.time() - t)} s")
+    r.check(bool(s.find("Restart, and pull out")), f"installed by mouse in {int(time.time() - t)} s")
     sh(r, "tail -15 /var/log/discovery-install.log; efibootmgr")
 
 
 def first_start(r, s, leave_stick=True):
     """Restart from the installer. Someone forgets to take the stick out."""
-    # The reader can't see the light button beside it.
-    s.click("Keep exploring", dx=-195)
+    # The reader can't see the light button two lines below.
+    at = s.find("Restart, and pull out")
+    r.check(bool(at), "it says to restart")
+    s.press(333, at[1] + 85)
     if not leave_stick:
         time.sleep(3)
         r.m.qmp("device_del", id="stick")
@@ -509,7 +513,7 @@ def s_newcomer_windows(r):
     s.show("review-windows-end")
     s.click("Resize and install")
     t = time.time()
-    while time.time() - t < 1500 and not s.find("Keep exploring") and not s.find("Try again"):
+    while time.time() - t < 1500 and not s.find("Restart, and pull out") and not s.find("Try again"):
         time.sleep(6)
     s.show("installed-windows")
     first_start(r, s, leave_stick=False)
