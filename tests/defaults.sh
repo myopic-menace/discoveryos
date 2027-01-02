@@ -136,6 +136,23 @@ rm "$G/ov/global"
 check "a per-browser reset is respected without affecting other browsers" '! grep -q org.mozilla.firefox "$G/flatpak.log" && grep -q app.zen_browser.zen "$G/flatpak.log"'
 rm "$G/ov/org.mozilla.firefox"
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
+# Build 5.187: a laptop's graphics card is for games; a desktop that already draws on its card stays as it is.
+S="$T/second"; mkdir -p "$S/sys" "$S/pci/0000:00:02.0" "$S/pci/0000:03:00.0" "$S/drivers/i915" "$S/drivers/amdgpu" "$S/drivers/nvidia"
+printf '#!/bin/sh\n[ "$1" = /dev/dri/card1 ]\n' > "$S/check-amdgpu"; chmod 755 "$S/check-amdgpu"
+started_on() { # card, its place, its driver
+    rm -rf "$S/sys"; mkdir -p "$S/sys/$1" "$S/sys/$1-eDP-1" "$S/pci/$2"; ln -s "$S/pci/$2" "$S/sys/$1/device"; ln -sfn "$S/drivers/$3" "$S/pci/$2/driver"; echo 1 > "$S/pci/$2/boot_vga"
+}
+second() { DISCOVERY_DRM="$S/sys" DISCOVERY_DISCRETE="$S/check" DISCOVERY_PAUSE=0 sh iso/airootfs/usr/lib/discovery/bin/second-graphics; }
+started_on card0 0000:00:02.0 i915
+check "a laptop that starts on Intel's built-in graphics hands games to its graphics card" second
+started_on card0 0000:04:00.0 amdgpu
+check "one that starts on AMD's built-in graphics does too" second
+started_on card1 0000:03:00.0 amdgpu
+check "a desktop that starts on its Radeon card keeps Steam there" '! second'
+started_on card1 0000:03:00.0 nvidia
+check "a desktop that starts on its NVIDIA card keeps Steam there" '! second'
+rm -rf "$S/sys"; mkdir "$S/sys"
+check "without a graphics chip to go by nothing changes" '! second'
 # Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (the look's colours).
 : > "$G/flatpak.log"
 fl() { PATH="$G/bin:$PATH" DISCOVERY_FLATPAK_OVERRIDES="$G/ov" sh iso/airootfs/usr/lib/discovery/bin/flatpak-look; }

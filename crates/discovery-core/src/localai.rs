@@ -6121,6 +6121,9 @@ pub const STOOD_STILL: &str = "The model stood still.";
 /// still after its first words, or a second time, is freed and told of.
 fn stream_looking(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: crate::localai_jam::Look) -> std::result::Result<i32, String> {
     let model = crate::localai_jam::base(url).and_then(|b| Some((b.to_string(), serde_json::to_value(body).ok()?["model"].as_str()?.to_string())));
+    if model.is_some() {
+        crate::games::watch_the_room();
+    }
     let mut jammed = false;
     let r = stream_once(url, headers, body, stop, halt, each, model.as_ref().map(|m| (m, look)), &mut jammed);
     let Some((base, id)) = model.filter(|_| jammed) else { return r };

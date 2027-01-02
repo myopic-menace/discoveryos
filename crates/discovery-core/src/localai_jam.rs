@@ -30,7 +30,7 @@ pub const USUAL: Look = Look { every: Duration::from_secs(4), quiet: 5, worked: 
 
 /// The time what runs the models has worked, in ticks of a hundredth of a
 /// second, and how often it had to fetch something from the drive. None: there is none, or it can't be seen.
-fn worked_so_far() -> Option<u64> {
+pub fn worked_so_far() -> Option<u64> {
     worked_in(Path::new("/proc"))
 }
 
@@ -104,11 +104,24 @@ pub fn in_memory(base: &str, model: &str) -> bool {
     v["models"].as_array().is_some_and(|a| a.iter().any(|m| m["name"] == model || m["model"] == model))
 }
 
+/// The names of the models in memory.
+pub fn all_in_memory(base: &str) -> Vec<String> {
+    let o = crate::localai::ollama_curl().args(["-sS", "--max-time", "4", &format!("{base}/api/ps")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let v: Value = o.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
+    v["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect()
+}
+
+/// Ask for the model to be taken out of memory.
+pub fn take_out(base: &str, model: &str) -> bool {
+    let body = json!({ "model": model, "keep_alive": 0 }).to_string();
+    let o = crate::localai::ollama_curl().args(["-sSf", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{base}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    o.is_ok_and(|s| s.success())
+}
+
 /// Take the model out of memory, which ends what jams it.
 pub fn free(base: &str, model: &str) -> bool {
     crate::util::log(&format!("Local AI: Ollama stood still with {model}; taking it out of memory and asking again"));
-    let body = json!({ "model": model, "keep_alive": 0 }).to_string();
-    let o = crate::localai::ollama_curl().args(["-sSf", "--max-time", "20", "-H", "content-type: application/json", "-d", &body, &format!("{base}/api/generate")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let went = take_out(base, model);
     // It is gone a moment later.
     for _ in 0..20 {
         if !in_memory(base, model) {
@@ -116,7 +129,7 @@ pub fn free(base: &str, model: &str) -> bool {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    o.is_ok_and(|s| s.success())
+    went
 }
 
 #[cfg(test)]
