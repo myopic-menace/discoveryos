@@ -477,7 +477,26 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
     let mut filled = 0usize;
     let started = Instant::now();
     let mut last = Instant::now();
+    // A muted microphone: told after seconds, and in a talk at all. There it
+    // listened to nothing for good, and nobody knew why (5.181). Not once it
+    // has heard something: then it was muted on purpose, for a moment.
+    let (mut silent, mut look) = (true, Duration::from_secs(3));
+    let (tell, told) = std::sync::mpsc::channel::<crate::mic::Problem>();
     while !stop.load(Ordering::Relaxed) {
+        if silent && started.elapsed() > look {
+            look += Duration::from_secs(10);
+            let tell = tell.clone();
+            std::thread::spawn(move || {
+                let _ = crate::mic::state().and_then(|st| st.problem()).map(|p| tell.send(p));
+            });
+        }
+        if let Some(p) = told.try_recv().ok().filter(|p| !matches!(p, crate::mic::Problem::Quiet(_))).filter(|_| silent && !stop.load(Ordering::Relaxed)) {
+            on(Heard::Failed(match p {
+                crate::mic::Problem::NoMic => "No microphone was found. Is one plugged in?".into(),
+                p => format!("{} Ground Control \u{203a} Settings \u{203a} Microphone can put it right.", p.what()),
+            }));
+            break;
+        }
         if enough.load(Ordering::Relaxed) {
             on(turns.end().map(heard).filter(|h| *h != Heard::Nothing).unwrap_or(Heard::Ended));
             break;
@@ -535,6 +554,7 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
         }
         let frame: Vec<i16> = buf.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         n += 1;
+        silent &= rms(&frame) < 30.0;
         // Each one draws the window again: only when it can be seen. A silent
         // room drew it seventeen times a second, which took almost half a
         // processor core from the model (5.180).
