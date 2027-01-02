@@ -251,6 +251,9 @@ fn make_ready(d: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
     // One at a time: two builds may ask at once after an update.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // The window and `discovery ai` are programs of their own: one threw
+    // away what the other was building with.
+    let _turn = crate::localai_mend::turn(&d.join(".making.lock"));
     let bad = |e: std::io::Error| format!("The kit is here but couldn't be made ready: {e}");
     if fs::read_to_string(d.join(MADE)).is_ok_and(|m| m == made_from()) {
         return Ok(());
@@ -296,6 +299,8 @@ fn make_ready(d: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
         return Err(format!("The kit is here, but its starter app didn't work on this computer: {last}"));
     }
     let _ = fs::remove_dir_all(&work);
+    // A power cut can't leave it said to be made, and empty.
+    crate::util::settle_all();
     fs::write(d.join(MADE), made_from()).map_err(bad)
 }
 

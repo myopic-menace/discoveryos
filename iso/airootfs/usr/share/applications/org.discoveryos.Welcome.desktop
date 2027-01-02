@@ -7,5 +7,5 @@ Exec=ground-control
 Icon=org.discoveryos.Welcome
 Terminal=false
 Categories=System;Settings;
-Keywords=Welcome;Discovery;Health;Updates;Settings;Rollback;Boxes;
+Keywords=Guide;Help;Manual;Tour;Welcome;Discovery;Health;Updates;Settings;Rollback;Boxes;
 StartupWMClass=org.discoveryos.Welcome

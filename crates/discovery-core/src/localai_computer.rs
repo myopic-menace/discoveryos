@@ -711,6 +711,17 @@ pub trait Desk {
     fn open(&mut self, name: &str) -> Result<(), String> {
         Err(format!("There is no app called {name} here."))
     }
+    /// Open the app with this file of the person's in it. False: it can't, or
+    /// isn't an app for such a file.
+    fn open_file(&mut self, _app: &str, _file: &str) -> bool {
+        false
+    }
+    /// Time for a file to be written.
+    fn settle(&self) {}
+    /// Does this file of theirs end in the middle of a line?
+    fn line_open(&self, _file: &str) -> bool {
+        false
+    }
     /// Open a web page, in the browser these words name if they name one.
     /// Gives back that browser's name.
     fn open_page(&mut self, url: &str, _words: &str) -> Result<Option<String>, String> {
@@ -831,7 +842,7 @@ impl Ears {
         let (q, l, h) = (quit.clone(), lines.clone(), home.to_path_buf());
         let thread = std::thread::spawn(move || {
             let quiet = AtomicBool::new(false);
-            crate::localai_voice::listen(&q, &quiet, false, 700, &mut |heard| {
+            crate::localai_voice::listen(&q, &AtomicBool::new(false), &quiet, false, 700, &mut |heard| {
                 if let crate::localai_voice::Heard::Done(wav) = heard {
                     let words = crate::localai_voice::hear(&h, &wav).unwrap_or_default();
                     let _ = fs::remove_file(&wav);
@@ -1293,7 +1304,7 @@ fn type_text(text: &str, halt: &dyn Fn() -> bool) -> Result<(), String> {
     let copy = |t: &[u8]| -> Result<(), String> {
         use std::io::Write;
         let e = "The words have letters the keyboard helper can't type, and the clipboard didn't take them.".to_string();
-        let mut c = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| e.clone())?;
+        let mut c = Command::new("wl-copy").args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| e.clone())?;
         c.stdin.take().ok_or(e.clone())?.write_all(t).map_err(|_| e.clone())?;
         if c.wait().is_ok_and(|s| s.success()) { Ok(()) } else { Err(e) }
     };
@@ -1489,6 +1500,21 @@ impl Desk for Cosmic {
     }
     fn files_there(&self) -> Vec<String> {
         files_there(&self.home)
+    }
+
+    fn open_file(&mut self, app: &str, file: &str) -> bool {
+        let Some(a) = apps::find(&self.all, app).filter(|a| !apps::is_terminal(a) && !apps::is_own(a) && apps::is_for(a, file)) else { return false };
+        apps::open_with(a, &self.home.join(file).display().to_string()).is_ok()
+    }
+
+    fn settle(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    fn line_open(&self, file: &str) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut last = [b'\n'];
+        let read = fs::File::open(self.home.join(file)).and_then(|mut f| f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut last)));
+        read.is_ok() && last != [b'\n']
     }
 
     fn open_page(&mut self, url: &str, words: &str) -> Result<Option<String>, String> {
@@ -2317,6 +2343,13 @@ fn same_step(ok: &Step, now: &Step) -> bool {
     ok.action == now.action && ok.text == now.text && ok.keys == now.keys && place
 }
 
+/// Said after ctrl+s, when a file of theirs changed with it.
+const SAVED: &str = " (that worked, it is saved now: ";
+
+fn saves(s: &Step) -> bool {
+    matches!(key_codes(&s.keys).as_deref(), Some([29, 31]))
+}
+
 /// Said with a step after which the screen looked the same, so the model
 /// tries something else instead of the same click again.
 const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
@@ -2481,7 +2514,7 @@ fn with_address(mut s: Step, desk: &dyn Desk) -> Step {
 const WHOLE_SUM: &str = "type the whole sum in one go";
 
 /// Said when it types the same words into the same place once more.
-const TYPED_ALREADY: &str = ": that was the last step, and the words are there now. Once more would put them there twice. Your next step is what comes after it in the job, or done when nothing does";
+const TYPED_ALREADY: &str = ": that was done already, and the words are there. Once more would put them there twice. Your next step is what comes after it in the job, or done when nothing does";
 
 /// The place words go to, as far as its name says.
 fn plain_target(s: &Step) -> String {
@@ -2555,6 +2588,43 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
         s.target = std::mem::replace(&mut s.app, format!("https://{one}"));
     }
     s
+}
+
+/// Words for the page of a text editor, not for its box to search in.
+fn on_the_page(s: &Step) -> bool {
+    let (app, t) = (s.app.to_lowercase(), s.target.to_lowercase());
+    (app.contains("text editor") || app == "cosmic edit") && !["find", "search", "replace", "name", "box", "dialog"].iter().any(|w| contains_word(&t, w))
+}
+
+/// Do they want it added to what is there ("add eggs at the end")?
+fn at_the_end(s: &Session) -> bool {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| contains_word(&asked, w));
+    has(&["add", "append", "end", "bottom"]) && !has(&["top", "beginning", "start", "first line", "above", "below", "under", "before", "after", "between", "replace", "line 1", "line 2", "line 3"])
+}
+
+/// "Open shopping.txt from my Documents in the text editor": the one file the
+/// person named, where it is, so that the app comes up with it instead of with
+/// a menu and a window to find it in. None where it isn't plain which one, or
+/// where the name is one to give ("save it as total.txt").
+fn their_file(s: &Session) -> Option<String> {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'));
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_lowercase();
+    let mut named: Vec<(&String, String)> = s.there.iter().map(|p| (p, base(p))).filter(|(_, n)| apps::kinds_of(n).is_some() && asked.match_indices(n.as_str()).any(|(i, _)| !part(asked[..i].chars().next_back()) && !part(asked[i + n.len()..].chars().next()))).collect();
+    // "week plan.txt" isn't "plan.txt" too.
+    let all: Vec<String> = named.iter().map(|n| n.1.clone()).collect();
+    named.retain(|(_, n)| !all.iter().any(|o| o != n && o.ends_with(n.as_str())));
+    let first = named.first()?.1.clone();
+    let before = asked[..asked.find(&first)?].trim_end_matches(|c: char| !c.is_alphanumeric());
+    if named.iter().any(|(_, n)| *n != first) || ["as", "called", "named", "new"].iter().any(|w| before.ends_with(&format!(" {w}"))) {
+        return None;
+    }
+    // Two of that name: the one in the folder they said.
+    if named.len() > 1 {
+        named.retain(|(p, _)| p.rsplit('/').nth(1).is_some_and(|d| contains_word(&asked, &d.to_lowercase())));
+    }
+    if let [(p, _)] = named[..] { Some(p.clone()) } else { None }
 }
 
 /// May it open this web page? Only one the person named, by its address or,
@@ -2793,6 +2863,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut took: Option<Step> = None;
     // How often in a row it wanted to type what it had just typed.
     let mut again = 0;
+    // What it wrote on the page of a text editor: also some steps later
+    // ("eggs and milk" once more, after saving).
+    let mut written: Vec<Step> = Vec::new();
     // What comes right after this step, when the model said two at once.
     let mut second: Option<(usize, Step)> = None;
     // Files has its box for a name or a path up.
@@ -2839,8 +2912,13 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             Err(e) => return End::Failed(e),
         };
         if let (Some((old, last)), Some(new)) = (&before, &seen) {
-            if last.action != "wait" && last.action != "other_screen" && same_screen(old, new) {
+            // Saving mostly shows nothing: the file says that it worked.
+            let saved = s.done.last().is_some_and(|d| d.contains(SAVED));
+            if last.action != "wait" && last.action != "other_screen" && !saved && same_screen(old, new) {
                 idle += 1;
+                if took.as_ref().is_some_and(|t| t.action == "type") {
+                    written.pop();
+                }
                 if idle >= 4 {
                     let last = s.done.last().map(|d| d.replace(NO_CHANGE, "").replace(SLIDER, "")).unwrap_or_default();
                     return End::Failed(format!("It tried several things, but nothing changed on the screen, so it stopped there. The last one was: {}.", clip(&last, 120)));
@@ -3044,7 +3122,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // over). Told once; then it is looked at whether the job is done, and
         // only if it isn't they are typed.
         let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
-        if step.action == "type" && approved.is_none() && idle == 0 && took.as_ref().is_some_and(same_words) {
+        if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && written.iter().any(same_words)) {
             again += 1;
             if again == 1 {
                 before = None;
@@ -3054,6 +3132,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if again == 2 {
                 step = Step { action: "done".into(), text: format!("Done. The last step was: {}.", words(&step)), ..Default::default() };
             }
+        }
+        // Saved already, and it wants to save again: is anything left at all?
+        if step.action == "key" && saves(&step) && approved.is_none() && s.done.last().is_some_and(|d| d.contains(SAVED)) {
+            step = Step { action: "done".into(), text: "Done. It is saved.".into(), ..Default::default() };
         }
         // The same click once more, with nothing left to do by its own account
         // and the first one having worked: it is done, and doesn't say so.
@@ -3273,6 +3355,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // A web page opens in the browser the person named, else in the one it
         // is already using, else in the person's own.
         let mut browser = None;
+        let fresh = step.action == "open" && !desk.app_called(&step.app).is_some_and(|a| s.opened.contains(&a));
+        let pressed = crate::util::now_unix();
+        let (theirs, mut with) = (if fresh { their_file(s) } else { None }, None);
         let did = match step.action.as_str() {
             "open" if step.app.contains("://") => {
                 // The last one named counts: the model's own word for it only
@@ -3284,6 +3369,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     browser = b;
                     true
                 })
+            }
+            "open" if theirs.as_ref().is_some_and(|f| desk.open_file(&step.app, f)) => {
+                with = theirs;
+                Ok(true)
             }
             // One that isn't here is no reason to stop.
             "open" => match open_or_bring(s, &step, &open, desk) {
@@ -3307,11 +3396,27 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     }
                     let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
+                // In a text editor the page has the keyboard already. A click
+                // beside the line numbers takes it away, and nothing typed
+                // after that arrives; and "add it at the end" is a key.
+                if step.action == "type" && on_the_page(&step) {
+                    let first = !s.done.iter().any(|d| d.starts_with("Type ") && d.contains(&step.app));
+                    if at_the_end(s) && (first || step.x.is_some()) {
+                        let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                        (step.x, step.y) = (None, None);
+                        // "apples" has no line end after it: a line of its own.
+                        if first && their_file(s).is_some_and(|f| desk.line_open(&f)) && !step.text.starts_with('\n') {
+                            step.text.insert(0, '\n');
+                        }
+                    }
+                }
                 // With its search open, Files hears neither of these.
                 if step.action == "key" && !box_up && in_files(&step.app) && matches!(key_codes(&step.keys).as_deref(), Some([29, 42, 49] | [29, 38])) {
                     let _ = desk.act(&Step { action: "key".into(), keys: "esc".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
-                desk.act(&step, x, y).map(|()| true)
+                // Off the line numbers, for a click that stays.
+                let off = if step.action == "type" && on_the_page(&step) && step.x.is_some_and(|x| x <= 30.0) { 90 } else { 0 };
+                desk.act(&step, x + off, y).map(|()| true)
             }
         };
         match did {
@@ -3359,6 +3464,18 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
         // The keys alone don't say what they moved, and it moved it back.
         let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
+        // Files that changed in the last moments, with this key.
+        let w = if step.action == "key" && saves(&step) {
+            desk.settle();
+            let files = desk.files_since(pressed, &[]);
+            if files.is_empty() { w } else { format!("{w}{SAVED}{})", files[..files.len().min(2)].join(", ")) }
+        } else {
+            w
+        };
+        let w = match &with {
+            Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
+            None => w,
+        };
         // The answer takes the sum's place, and it took that for a wrong number.
         let w = if new_sum(&step) && step.text.ends_with('\n') { format!("{w} (the calculator shows the answer now{}{ITS_ANSWER}", answer_to(&step.text).map_or(String::new(), |a| format!(", {a}"))) } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
@@ -3366,7 +3483,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         (step.x, step.y) = given;
         box_up = box_in_files(box_up, &step);
         took = Some(step.clone());
-        again = 0;
+        again = if step.action == "type" { 0 } else { again };
+        if step.action == "type" && on_the_page(&step) {
+            written.push(step.clone());
+        }
+        // Taken back or wiped out: it may write it anew.
+        if step.action == "key" && key_codes(&step.keys).is_some_and(|k| k == [29, 44] || k.contains(&14) || k.contains(&111)) {
+            written.clear();
+        }
         if !s.shown.is_empty() {
             let what = [&step.target, &step.real, &step.app];
             s.pad.took(&step.action, if step.action == "open" { what[2] } else { what.into_iter().take(2).find(|w| !w.is_empty()).unwrap_or(&step.target) });
@@ -5254,6 +5378,81 @@ mod tests {
     }
 
     #[test]
+    fn an_app_comes_up_with_the_file_they_named() {
+        let s = |task: &str| Session { task: task.into(), there: ["Documents/shopping.txt", "Documents/plan.txt", "Documents/week plan.txt", "Documents/rent.txt", "Downloads/rent.txt", "Downloads/run.sh", "Documents"].map(String::from).to_vec(), ..Default::default() };
+        let of = |task: &str| their_file(&s(task));
+        assert_eq!(of("Open shopping.txt from my Documents in the text editor, add eggs").as_deref(), Some("Documents/shopping.txt"));
+        assert_eq!(of("add a line to \u{201c}Week plan.txt\u{201d}").as_deref(), Some("Documents/week plan.txt"));
+        assert_eq!(of("Change rent.txt in Downloads.").as_deref(), Some("Downloads/rent.txt"));
+        // Which one isn't plain, or it is a name to give, or nothing to open.
+        for t in ["change rent.txt", "copy shopping.txt into plan.txt", "write a list and save it as shopping.txt", "open run.sh", "open my-shopping.txt", "open shopping.txts", "open the calculator"] {
+            assert_eq!(of(t), None, "{t}");
+        }
+        struct Opens(Vec<String>);
+        impl Desk for Opens {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+            fn open(&mut self, name: &str) -> Result<(), String> {
+                self.0.push(name.into());
+                Ok(())
+            }
+            fn open_file(&mut self, app: &str, file: &str) -> bool {
+                self.0.push(format!("{app} {file}"));
+                app == "Text Editor"
+            }
+            fn files_there(&self) -> Vec<String> {
+                vec!["Documents/shopping.txt".into()]
+            }
+        }
+        let (mut d, mut now) = (Opens(vec![]), Session { task: "open shopping.txt in the text editor".into(), ..Default::default() });
+        run(&mut now, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"open","app":"Text Editor"}"#, r#"{"action":"open","app":"Calculator"}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(d.0, ["Text Editor Documents/shopping.txt", "Calculator Documents/shopping.txt", "Calculator"]);
+        assert!(now.done[0].ends_with("with \u{201c}Documents/shopping.txt\u{201d} in it"), "{:?}", now.done);
+    }
+
+    #[test]
+    fn what_is_added_goes_to_the_end_of_the_page() {
+        let go = |task: &str, steps: Vec<&'static str>| {
+            let mut d = Told::new(&[("COSMIC Text Editor", true)]);
+            run(&mut Session { task: task.into(), opened: vec!["COSMIC Text Editor".into()], ..Default::default() }, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            d.did
+        };
+        let at = r#"{"action":"type","app":"COSMIC Text Editor","target":"the text area","text":"eggs","x":10,"y":100,"undoable":true}"#;
+        let did = go("open shopping.txt, add eggs and milk at the end", vec![at, r#"{"action":"type","app":"COSMIC Text Editor","text":"milk","undoable":true}"#]);
+        assert!(did.len() == 3 && did[0].contains("Ctrl + End") && did[1].contains("eggs") && did[2].contains("milk"), "{did:?}");
+        assert_eq!(go("write eggs at the top of the list", vec![at]).len(), 1);
+        assert_eq!(go("add eggs", vec![r#"{"action":"type","app":"COSMIC Text Editor","target":"the find box","text":"eggs","x":500,"y":900,"undoable":true}"#]).len(), 1);
+    }
+
+    #[test]
+    fn saving_is_told_by_the_file() {
+        struct Saves(Vec<String>, bool);
+        impl Desk for Saves {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0.push(words(s));
+                Ok(())
+            }
+            fn files_since(&self, _: i64, _: &[String]) -> Vec<String> {
+                if self.1 { vec!["\u{201c}Documents/a.txt\u{201d} (9 bytes)".into()] } else { vec![] }
+            }
+        }
+        let save = r#"{"action":"key","app":"Text Editor","keys":"ctrl+s","left":"save it","undoable":true}"#;
+        for (works, times) in [(true, 1), (false, 3)] {
+            let mut d = Saves(vec![], works);
+            let mut s = Session { task: "save it".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+            let end = run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![save, save, save], vec![]), &AtomicBool::new(false), &mut |_| {});
+            assert!(matches!(end, End::Done(_)) && d.0.len() == times && s.done[0].contains(SAVED) == works, "{:?} {:?}", d.0, s.done);
+        }
+    }
+
+    #[test]
     fn the_same_words_are_typed_once() {
         let go = |steps: Vec<&'static str>| {
             let mut d = Told::new(&[("Text Editor", true)]);
@@ -5267,6 +5466,10 @@ mod tests {
         // Another box ("your address", "your address again") is another matter.
         let c = r#"{"action":"type","app":"Text Editor","target":"the second field","text":"11.61","x":650,"y":400,"undoable":true}"#;
         assert_eq!(go(vec![a, c]).1.len(), 2);
+        // Nor once more after saving, unless it was taken back.
+        let key = |k: &str| -> &'static str { Box::leak(format!(r#"{{"action":"key","app":"Text Editor","keys":"{k}","undoable":true}}"#).into_boxed_str()) };
+        assert_eq!(go(vec![a, key("ctrl+s"), b, b]).1.len(), 2);
+        assert_eq!(go(vec![a, key("ctrl+z"), b]).1.len(), 3);
     }
 
     #[test]

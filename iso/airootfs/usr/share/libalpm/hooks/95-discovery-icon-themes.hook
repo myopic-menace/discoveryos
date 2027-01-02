@@ -5,8 +5,18 @@ Type = Path
 Target = usr/share/icons/*/index.theme
 Target = usr/share/backgrounds/cosmic/*
 Target = usr/share/cosmic/com.system76.CosmicBackground*
+Target = usr/share/applications/avahi-discover.desktop
+Target = usr/share/applications/bssh.desktop
+Target = usr/share/applications/bvnc.desktop
+Target = usr/share/applications/cups.desktop
+Target = usr/share/applications/gscriptor.desktop
+Target = usr/share/applications/lstopo.desktop
+Target = usr/share/applications/qt5ct.desktop
+Target = usr/share/applications/qt6ct.desktop
+Target = usr/share/applications/qv4l2.desktop
+Target = usr/share/applications/qvidcap.desktop
 
 [Action]
-Description = Keeping Discovery's icons, cursors and wallpapers...
+Description = Keeping Discovery's icons, cursors, wallpapers and app list...
 When = PostTransaction
 Exec = /usr/lib/discovery/bin/apply-defaults
