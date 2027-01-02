@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: MIT
+# DiscoveryOS's look: the theme's own font, the big clock or Orbit on the
+# lock screen, and one line for each notification.
+#
+# Against Omarchy 4.5.0-3, after 0001 to 0056.
+
+diff --git a/shell/Commons/Style.qml b/shell/Commons/Style.qml
+index 6016cce..1242f4f 100644
+--- a/shell/Commons/Style.qml
++++ b/shell/Commons/Style.qml
+@@ -268,7 +268,12 @@ QtObject {
+   // component follows the fontconfig alias `omarchy-font-set` writes.
+   // Themes can override per-token via [font] in shell.toml, but the
+   // family stays system-wide.
+-  property string fontFamily: "monospace"
++  // DiscoveryOS: [font] family in shell.toml names the theme's own face;
++  // icon glyphs still come from the Nerd Font through fontconfig.
++  readonly property string fontFamily: {
++    var v = fontOverrides["family"]
++    return typeof v === "string" && v.length > 0 ? v : "monospace"
++  }
+ 
+   // The concrete family `monospace` resolves to right now, e.g.
+   // "JetBrainsMono Nerd Font". Bind `font.family` to `fontFamily` (so the
+@@ -422,6 +427,7 @@ QtObject {
+       var key = fullKey.substr(dot + 1)
+       var raw = v[fullKey]
+       if (section === "font") {
++        if (key === "family") { fontOut[key] = raw; continue }
+         var ival = parseInt(raw, 10)
+         if (!isFinite(ival)) continue
+         if (key === "base-size") nextBase = ival
+diff --git a/shell/plugins/lock/LockGlance.qml b/shell/plugins/lock/LockGlance.qml
+index b3443d6..93515d4 100644
+--- a/shell/plugins/lock/LockGlance.qml
++++ b/shell/plugins/lock/LockGlance.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import QtQuick.Shapes
+ import Quickshell
+ import Quickshell.Io
+ import qs.Commons
+@@ -49,6 +50,9 @@ Item {
+   readonly property string home: Quickshell.env("HOME")
+   property bool hideText: false
+   property bool doNotDisturb: false
++  // DiscoveryOS's second lock screen, the clock inside an orbit:
++  // `omarchy-toggle lock-orbit`. Off is the big clock on the wallpaper.
++  property bool orbit: false
+   property string barClockFormat: ""
+   property string notificationsRaw: ""
+   property string weatherRaw: ""
+@@ -379,6 +383,16 @@ Item {
+     onFileChanged: reload()
+   }
+ 
++  FileView {
++    path: glance.home + "/.local/state/omarchy/toggles/lock-orbit"
++    blockLoading: true
++    watchChanges: true
++    printErrors: false
++    onLoaded: glance.orbit = true
++    onLoadFailed: glance.orbit = false
++    onFileChanged: reload()
++  }
++
+   FileView {
+     // The bar's clock format, read whatever the lock shows, at once (a small
+     // file), again on every change and each time the glance comes back. A
+@@ -452,50 +466,105 @@ Item {
+       Column {
+         id: header
+         anchors.horizontalCenter: parent.horizontalCenter
+-        y: Math.round(parent.height * 0.113)
++        y: Math.round(parent.height * (glance.orbit ? 0.13 : 0.1))
+         width: Math.min(Style.space(380), parent.width - Style.space(32))
+         spacing: 0
+ 
++        // ---------- the big clock: the date, then hours over minutes
+         Text {
+-          id: timeLabel
+-          objectName: "lockGlanceTime"
++          objectName: "lockGlanceDate"
++          visible: !glance.orbit
+           width: parent.width
+-          horizontalAlignment: Text.AlignHCenter
++          leftPadding: Style.space(6)
+           textFormat: Text.PlainText
+-          text: Glance.glanceTime(clock.date, glance.twelveHour)
++          text: Qt.formatDate(clock.date, "dddd, MMMM d") + (glance.weatherText ? "  ·  " + glance.weatherText.split(",")[0] : "")
+           color: Commons.Color.lock.text
+           font.family: Style.font.family
+-          font.weight: Font.Light
+-          font.pixelSize: Math.round(Style.font.displayLarge * 3.7)
+-          fontSizeMode: Text.HorizontalFit
+-          minimumPixelSize: Style.font.display
++          font.pixelSize: Math.round(Style.font.heading * 1.1)
++          elide: Text.ElideRight
+         }
+ 
+         Text {
+-          objectName: "lockGlanceDate"
++          id: timeLabel
++          objectName: "lockGlanceTime"
++          visible: !glance.orbit
+           width: parent.width
+-          topPadding: Style.space(14)
+-          horizontalAlignment: Text.AlignHCenter
++          topPadding: -Style.space(6)
++          bottomPadding: -Style.space(18)
+           textFormat: Text.PlainText
+-          text: Qt.formatDate(clock.date, "dddd, MMMM d")
++          text: Glance.glanceTime(clock.date, glance.twelveHour).replace(":", "\n")
+           color: Commons.Color.lock.text
+           font.family: Style.font.family
+-          font.pixelSize: Style.font.heading
+-          elide: Text.ElideRight
++          font.weight: Font.Light
++          font.pixelSize: Math.round(Style.space(132))
++          font.letterSpacing: -Style.space(3)
++          lineHeight: 0.74
+         }
+ 
+-        Text {
+-          objectName: "lockGlanceWeather"
+-          width: parent.width
+-          topPadding: Style.space(6)
+-          visible: glance.weatherText.length > 0
+-          horizontalAlignment: Text.AlignHCenter
+-          textFormat: Text.PlainText
+-          text: glance.weatherText
+-          color: Commons.Color.lock.placeholder
+-          font.family: Style.font.family
+-          font.pixelSize: Style.font.title
+-          elide: Text.ElideRight
++        // ---------- the orbit: the ring is the day, the dot is now
++        Item {
++          id: orbitClock
++          objectName: "lockOrbit"
++          visible: glance.orbit
++          anchors.horizontalCenter: parent.horizontalCenter
++          width: Math.min(parent.width, Style.space(290))
++          height: width
++          readonly property real day: (clock.date.getHours() * 60 + clock.date.getMinutes()) / 1440
++          readonly property real ring: width / 2 - Style.space(8)
++
++          Shape {
++            anchors.fill: parent
++            preferredRendererType: Shape.CurveRenderer
++            ShapePath {
++              strokeColor: Util.alpha(Commons.Color.lock.text, 0.13)
++              strokeWidth: Style.space(4)
++              fillColor: "transparent"
++              PathAngleArc { centerX: orbitClock.width / 2; centerY: orbitClock.height / 2; radiusX: orbitClock.ring; radiusY: orbitClock.ring; startAngle: 0; sweepAngle: 360 }
++            }
++          }
++          // The part of the day that has passed, from mint to lilac.
++          Repeater {
++            model: glance.orbit ? 72 : 0
++            Rectangle {
++              required property int index
++              readonly property real at: (index + 0.5) / 72
++              visible: at <= orbitClock.day
++              width: orbitClock.ring * 2 * Math.PI / 72 + Style.space(5)
++              height: Style.space(6)
++              radius: height / 2
++              x: orbitClock.width / 2 + Math.sin(at * 2 * Math.PI) * orbitClock.ring - width / 2
++              y: orbitClock.height / 2 - Math.cos(at * 2 * Math.PI) * orbitClock.ring - height / 2
++              rotation: at * 360
++              color: at < 0.5 ? Qt.tint("#5ce6d6", Util.alpha("#788fff", at * 2)) : Qt.tint("#788fff", Util.alpha("#c280fa", at * 2 - 1))
++            }
++          }
++          Rectangle {
++            width: Style.space(18); height: width; radius: width / 2
++            color: Commons.Color.lock.text
++            x: orbitClock.width / 2 + Math.sin(orbitClock.day * 2 * Math.PI) * orbitClock.ring - width / 2
++            y: orbitClock.height / 2 - Math.cos(orbitClock.day * 2 * Math.PI) * orbitClock.ring - height / 2
++          }
++          Column {
++            anchors.centerIn: parent
++            spacing: -Style.space(6)
++            Text {
++              anchors.horizontalCenter: parent.horizontalCenter
++              textFormat: Text.PlainText
++              text: Glance.glanceTime(clock.date, glance.twelveHour)
++              color: Commons.Color.lock.text
++              font.family: Style.font.family
++              font.weight: Font.Light
++              font.pixelSize: Math.round(Style.space(76))
++            }
++            Text {
++              anchors.horizontalCenter: parent.horizontalCenter
++              textFormat: Text.PlainText
++              text: Qt.formatDate(clock.date, "ddd, MMM d")
++              color: Commons.Color.lock.placeholder
++              font.family: Style.font.family
++              font.pixelSize: Style.font.heading
++            }
++          }
+         }
+       }
+ 
+@@ -513,7 +582,8 @@ Item {
+           id: cardsColumn
+           objectName: "lockGlanceCards"
+           width: parent.width
+-          spacing: Style.space(10)
++          // A hairline between the lines of one card.
++          spacing: 1
+ 
+           LockMedia {
+             id: glanceMedia
+@@ -531,42 +601,79 @@ Item {
+             id: cardsRepeater
+             model: glance.shownCards
+ 
+-            NotificationCard {
++            // One line each, all in one card. The touch area below drives
++            // swipeOffset, swipeVelocity and finishSwipe.
++            Rectangle {
++              id: line
+               required property var modelData
+               required property int index
+               objectName: "lockGlanceCard"
+-              width: cardsColumn.width
+-              visible: index < glance.fitCount
+-              app: modelData.app
+-              appIcon: modelData.appIcon
+-              image: modelData.image
+-              glyph: modelData.glyph
+-              urgency: modelData.urgency
+-              timestamp: modelData.timestamp
+-              summary: modelData.summary
+-              body: modelData.body
+-              detail: modelData.detail
++              readonly property int last: Math.min(glance.fitCount, glance.shownCards.length) - 1
+               readonly property bool open: !!glance.expanded[modelData.file]
+-              summaryLines: open ? 2 : 1
+-              bodyLines: open ? 4 : 1
+-              cornerRadius: Style.cornerRadius
+-              fontFamily: Style.font.family
+-              swipeEnabled: false
+-              closeButtonShown: false
+-              // No actions from the lock: a tap opens or closes the card
+-              // (the glance's touch area below does it; this is the same
+-              // for a click that reaches the card), and a card swiped off
+-              // its side (the touch area moves it, the card's own
+-              // finishSwipe from patch 0017 decides) is forgotten.
+-              onCardClicked: glance.toggleCard(modelData.file)
+-              onCloseRequested: glance.dismiss(modelData.file)
+-              // Its height when last on screen (refit)
++              property real swipeOffset: 0
++              property real swipeVelocity: 0
++              property bool dismissing: false
+               property real shownHeight: 0
++              function finishSwipe() {
++                if (Math.abs(swipeOffset) > width * 0.35 || Math.abs(swipeVelocity) > Style.space(900)) {
++                  dismissing = true
++                  glance.dismiss(modelData.file)
++                } else swipeOffset = 0
++              }
++              width: cardsColumn.width
++              implicitHeight: Math.max(Style.space(50), lineText.implicitHeight + Style.space(24))
++              height: implicitHeight
++              visible: index < glance.fitCount
++              opacity: 1 - 0.6 * Math.min(1, Math.abs(swipeOffset) / Math.max(1, width))
++              transform: Translate { x: line.swipeOffset }
++              color: Util.alpha(Commons.Color.lock.background, 0.85)
++              topLeftRadius: index === 0 ? Style.cornerRadius : 0
++              topRightRadius: topLeftRadius
++              bottomLeftRadius: index === last ? Style.cornerRadius : 0
++              bottomRightRadius: bottomLeftRadius
+               onImplicitHeightChanged: {
+                 if (visible) shownHeight = implicitHeight
+                 Qt.callLater(glance.refit)
+               }
+-              onOpenChanged: if (!open) shownHeight = 0
++
++              Text {
++                id: lineGlyph
++                anchors.left: parent.left
++                anchors.leftMargin: Style.space(14)
++                anchors.verticalCenter: parent.verticalCenter
++                textFormat: Text.PlainText
++                text: line.modelData.glyph || "󰂚"
++                color: line.modelData.urgency === 2 ? Commons.Color.urgent : Commons.Color.accent
++                font.family: Style.font.family
++                font.pixelSize: Style.font.iconLarge
++              }
++              Text {
++                id: lineText
++                anchors.left: lineGlyph.right
++                anchors.leftMargin: Style.space(12)
++                anchors.right: lineAge.left
++                anchors.rightMargin: Style.space(10)
++                anchors.verticalCenter: parent.verticalCenter
++                textFormat: Text.PlainText
++                text: [line.modelData.summary, line.modelData.body].filter(function(t) { return !!t }).join(": ").replace(/\s+/g, " ")
++                color: Commons.Color.lock.text
++                font.family: Style.font.family
++                font.pixelSize: Style.font.title
++                wrapMode: line.open ? Text.Wrap : Text.NoWrap
++                maximumLineCount: line.open ? 5 : 1
++                elide: Text.ElideRight
++              }
++              Text {
++                id: lineAge
++                anchors.right: parent.right
++                anchors.rightMargin: Style.space(14)
++                anchors.verticalCenter: parent.verticalCenter
++                textFormat: Text.PlainText
++                text: line.modelData.detail
++                color: Commons.Color.lock.placeholder
++                font.family: Style.font.family
++                font.pixelSize: Style.font.body
++              }
+             }
+           }
+ 
+@@ -578,25 +685,12 @@ Item {
+             topPadding: Style.space(2)
+             horizontalAlignment: Text.AlignHCenter
+             textFormat: Text.PlainText
+-            text: glance.moreText
++            text: glance.moreText.replace(/ from .*$/, "")
+             color: Commons.Color.lock.placeholder
+             font.family: Style.font.family
+             font.pixelSize: Style.font.subtitle
+             elide: Text.ElideRight
+           }
+-
+-          Text {
+-            objectName: "lockGlanceQuiet"
+-            width: parent.width
+-            visible: glance.cards.length === 0
+-            horizontalAlignment: Text.AlignHCenter
+-            topPadding: glanceMedia.visible ? Style.space(14) : 0
+-            textFormat: Text.PlainText
+-            text: "No new notifications"
+-            color: Commons.Color.lock.placeholder
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.title
+-          }
+         }
+       }
+ 
+@@ -613,10 +707,12 @@ Item {
+           : glance.lock && glance.lock.keypadClearsSensor ? glance.sensorTop + Style.space(26)
+           : parent.height - (glance.lock ? glance.lock.keypadBottomMargin : 0) - height
+         textFormat: Text.PlainText
+-        text: glance.lock && glance.lock.fingerprintConfigured ? "Touch the fingerprint sensor or swipe up" : "Swipe up to unlock"
++        // The fingerprint, or an arrow for the swipe up.
++        text: glance.lock && glance.lock.fingerprintConfigured ? "󰈷" : "󰅃"
++        Accessible.name: glance.lock && glance.lock.fingerprintConfigured ? "Touch the fingerprint sensor or swipe up" : "Swipe up to unlock"
+         color: Commons.Color.lock.text
+         font.family: Style.font.family
+-        font.pixelSize: Style.font.subtitle
++        font.pixelSize: Math.round(Style.space(34))
+         wrapMode: Text.WordWrap
+         horizontalAlignment: Text.AlignHCenter
+       }
+diff --git a/shell/plugins/lock/LockView.qml b/shell/plugins/lock/LockView.qml
+index e2eb361..6ff9067 100644
+--- a/shell/plugins/lock/LockView.qml
++++ b/shell/plugins/lock/LockView.qml
+@@ -315,6 +315,20 @@ Item {
+       blurMax: 128
+       blurMultiplier: 1.25
+       contrast: -0.08
++      // DiscoveryOS: the wallpaper is clear under the phone's glance and
++      // blurs as the PIN view comes in.
++      opacity: root.keypad ? 1 - glance.progress : 1
++      visible: opacity > 0
++    }
++
++    Rectangle {
++      anchors.fill: parent
++      visible: root.keypad && glance.orbit
++      gradient: Gradient {
++        GradientStop { position: 0; color: "#04091a" }
++        GradientStop { position: 0.55; color: "#141f38" }
++        GradientStop { position: 1; color: "#000103" }
++      }
+     }
+ 
+     MouseArea {
+diff --git a/shell/plugins/notifications/Toast.qml b/shell/plugins/notifications/Toast.qml
+index eaa045c..287a86b 100644
+--- a/shell/plugins/notifications/Toast.qml
++++ b/shell/plugins/notifications/Toast.qml
+@@ -419,7 +419,7 @@ Item {
+                    - Style.space(8))
+             text: card.redacted ? I18n.t("notifications.redactedSummary") : String(card.row.summary || "")
+             color: Commons.Color.notifications.text
+-            font.family: "Liberation Sans"
++            font.family: Style.font.family
+             font.pixelSize: Style.font.title
+             font.bold: true
+             wrapMode: Text.Wrap
+@@ -512,7 +512,7 @@ Item {
+ 
+         FontMetrics {
+           id: metrics
+-          font.family: "Liberation Sans"
++          font.family: Style.font.family
+           font.pixelSize: Style.font.title
+         }
+ 
+@@ -530,7 +530,7 @@ Item {
+           text: card.redacted ? I18n.t("notifications.redactedBody") : String(card.row.bodyRich || "")
+           color: card.bodyColor
+           linkColor: Commons.Color.notifications.countdown
+-          font.family: "Liberation Sans"
++          font.family: Style.font.family
+           font.pixelSize: Style.font.title
+           wrapMode: Text.Wrap
+           maximumLineCount: card.bodyLines

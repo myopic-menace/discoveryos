@@ -1,0 +1,12 @@
+# DiscoveryOS on the phone: Ground Control, Local AI, the look and the icons.
+# phone/build.sh puts the files beside this one.
+pkgname=discoveryos-phone
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="DiscoveryOS on the phone: Ground Control, the desktop's Local AI, the look and the icons"
+arch=(aarch64)
+url="https://github.com/myopic-menace/discoveryos"
+license=(MIT AGPL-3.0-only OFL-1.1)
+depends=(omamobile-shell omamobile-settings omarchy quickshell python restic udisks2 util-linux gmp zlib openssl)
+options=(!strip !debug)
+package() { "$startdir/install" "$pkgdir"; }

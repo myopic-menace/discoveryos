@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Local AI on the phone: the phone's end of the conversation that the
+desktop's Local AI already has with linked phones (Settings > Phone there,
+crates/discovery-core/src/localai_phone.rs). No model runs on the phone.
+
+SimpleX's own library carries the messages, encrypted from end to end. No
+port is opened here or on the desktop, and only a phone that used an
+invitation made on the desktop can write to it.
+
+  discoveryos-ai run            for the app: JSON lines in and out
+  discoveryos-ai link ADDRESS   link to the desktop (the app must be closed)
+
+In:  {"do":"ask","text":..} {"do":"stop"} {"do":"new"} {"do":"link","address":..} {"do":"unlink"}
+Out: {"linked":bool,"linking":bool,"reach":"ok|waiting|no","busy":bool,"error":str,
+      "messages":[{"me":bool,"text":str,"at":int,"seen":bool}]}
+"""
+import ctypes as C
+import fcntl
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+
+LIB = os.environ.get("DISCOVERYOS_SIMPLEX", "/usr/lib/discoveryos-phone/simplex/libsimplex.so")
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "discoveryos-phone/ai")
+SERVERS = os.environ.get("DISCOVERYOS_SIMPLEX_SERVERS", "")  # for the tests
+# The desktop puts a thumbs up on a question the moment it has it. This long
+# without one, and the desktop is off, asleep or offline.
+REACH_SECS = 15
+# The same as on the desktop: what SimpleX keeps of the conversation.
+KEEP_SECS = 7 * 86400
+MOST = 200
+COMMANDS = ("/new", "/stop", "/help")
+ADDRESS = re.compile(r"^(https://[A-Za-z0-9.-]+/|simplex:/)\S{10,4000}$")
+
+
+class Simplex:
+    def __init__(self, folder):
+        self.lib = lib = C.CDLL(LIB)
+        words = [b"simplex", b"+RTS", b"-A16m", b"-H16m", b"-xn", b"--install-signal-handlers=no"]
+        self._args = (C.c_char_p * (len(words) + 1))(*words, None)
+        self._n = C.c_int(len(words))
+        self._at = C.cast(self._args, C.POINTER(C.c_char_p))
+        lib.hs_init_with_rtsopts.argtypes = [C.POINTER(C.c_int), C.POINTER(C.POINTER(C.c_char_p))]
+        lib.hs_init_with_rtsopts(C.byref(self._n), C.byref(self._at))
+        self.libc = C.CDLL(None)
+        self.libc.free.argtypes = [C.c_void_p]
+        for name, args in (("chat_migrate_init", [C.c_char_p] * 3 + [C.POINTER(C.c_void_p)]),
+                           ("chat_send_cmd", [C.c_void_p, C.c_char_p]),
+                           ("chat_recv_msg_wait", [C.c_void_p, C.c_int]),
+                           ("chat_close_store", [C.c_void_p])):
+            f = getattr(lib, name)
+            f.argtypes, f.restype = args, C.c_void_p
+        self.ctl = C.c_void_p()
+        said = self._take(lib.chat_migrate_init(os.path.join(folder, "simplex").encode(), b"", b"yesUp", C.byref(self.ctl)))
+        if not self.ctl.value or json.loads(said or "{}").get("type") != "ok":
+            raise RuntimeError("What was kept of the conversation can't be opened.")
+
+    def _take(self, p):
+        if not p:
+            return ""
+        text = C.string_at(p).decode("utf-8", "replace")
+        self.libc.free(p)
+        return text
+
+    def cmd(self, text):
+        v = json.loads(self._take(self.lib.chat_send_cmd(self.ctl, text.replace("\0", "").encode())))
+        if isinstance(v.get("result"), dict):
+            return v["result"]
+        raise RuntimeError(json.dumps(v.get("error")))
+
+    def next(self, seconds):
+        said = self._take(self.lib.chat_recv_msg_wait(self.ctl, int(seconds * 1e6)))
+        return (json.loads(said).get("result") or {}) if said else None
+
+    def close(self):
+        self._take(self.lib.chat_close_store(self.ctl))
+
+
+class Talk:
+    """The state the app shows, and what changes it."""
+
+    def __init__(self, line, show):
+        self.line, self.show = line, show
+        self.lock = threading.RLock()
+        self.desktop = None       # SimpleX's number for the desktop
+        self.linking = False
+        self.error = ""
+        self.messages = []        # {id, me, text, at, seen}
+        self.asked = 0.0          # when the unanswered question was sent
+        self.fresh = False        # /new was sent: its reply isn't shown
+        self.shown = None
+        try:
+            self.user = line.cmd("/u")["user"]["userId"]
+        except (RuntimeError, KeyError):
+            profile = {"displayName": "Pixel 9a", "fullName": "",
+                       "preferences": {"calls": {"allow": "no"}, "files": {"allow": "always"}}}
+            self.user = line.cmd("/_create user " + json.dumps({"profile": profile, "pastTimestamp": False, "userChatRelay": False, "clientService": False}))["user"]["userId"]
+        line.cmd("/_start main=on")
+        if SERVERS:
+            line.cmd("/smp " + SERVERS)
+        line.cmd("/_files_folder " + os.path.join(DATA, "files"))
+        try:
+            line.cmd("/_ttl %d %d" % (self.user, KEEP_SECS))
+        except RuntimeError:
+            pass
+        self.find()
+
+    # ---------------------------------------------------------------- state
+
+    def find(self):
+        """The desktop among SimpleX's contacts, and what was said."""
+        with self.lock:
+            ready = [c for c in self.line.cmd("/_contacts %d" % self.user).get("contacts", [])
+                     if ((c.get("activeConn") or {}).get("connStatus") or {}).get("type") == "ready" or (c.get("activeConn") or {}).get("connStatus") == "ready"]
+            self.desktop = ready[-1]["contactId"] if ready else None
+            self.messages = []
+            if self.desktop:
+                chat = self.line.cmd("/_get chat @%d count=%d" % (self.desktop, MOST))["chat"]
+                for i in chat.get("chatItems", []):
+                    self.add(i, old=True)
+                if self.messages and self.messages[-1]["me"]:
+                    self.asked = self.messages[-1]["at"]
+
+    def snapshot(self):
+        last = self.messages[-1] if self.messages else None
+        busy = bool(self.asked) and bool(last) and last["me"]
+        reach = "ok"
+        if busy and not last["seen"]:
+            reach = "no" if time.time() - self.asked > REACH_SECS else "waiting"
+        return {"linked": self.desktop is not None, "linking": self.linking, "reach": reach, "busy": busy, "error": self.error,
+                "messages": [{k: m[k] for k in ("me", "text", "at", "seen")} for m in self.messages[-MOST:]]}
+
+    def tick(self):
+        with self.lock:
+            now = self.snapshot()
+            if now != self.shown:
+                self.shown = now
+                self.show(now)
+
+    # ------------------------------------------------------------- listening
+
+    def add(self, item, old=False):
+        it = item.get("chatItem") or item
+        content = it.get("content") or {}
+        said = content.get("msgContent") or {}
+        text = (said.get("text") or "").strip()
+        if (it.get("meta") or {}).get("itemDeleted") or not text:
+            name = (it.get("file") or {}).get("fileName")
+            if not name:
+                return
+            text = name
+        me = (it.get("chatDir") or {}).get("type") == "directSnd"
+        if me and text == "/new":
+            self.messages, self.asked, self.fresh = [], 0.0, True
+            return
+        if me and text in COMMANDS:
+            return
+        if not me and self.fresh:
+            self.fresh = False
+            return
+        if not me and text.startswith("Hi! I'm Local AI on your computer"):
+            return
+        number = it["meta"]["itemId"]
+        if any(m["id"] == number for m in self.messages):
+            return
+        seen = any((r.get("reaction") or {}).get("emoji") for r in it.get("reactions") or [])
+        if not me:
+            # It answers: it has everything from before, too.
+            self.asked = 0.0
+            for m in self.messages:
+                m["seen"] = True
+        self.messages.append({"id": number, "me": me, "text": text, "at": int(time.time()) if not old else stamp(it["meta"].get("itemTs")), "seen": seen})
+
+    def happened(self, e):
+        kind = e.get("type", "")
+        with self.lock:
+            if kind == "contactConnected":
+                self.linking, self.error = False, ""
+                self.desktop = e["contact"]["contactId"]
+            elif kind == "contactDeletedByContact" and (e.get("contact") or {}).get("contactId") == self.desktop:
+                self.forget()
+                self.error = "Your PC removed this phone."
+            elif kind == "newChatItems":
+                for i in e.get("chatItems", []):
+                    if ((i.get("chatInfo") or {}).get("contact") or {}).get("contactId") == self.desktop:
+                        self.add(i)
+            elif kind == "chatItemReaction":
+                r = (e.get("reaction") or {}).get("chatReaction") or {}
+                number = ((r.get("chatItem") or {}).get("meta") or {}).get("itemId")
+                for m in self.messages:
+                    if m["id"] == number:
+                        m["seen"] = bool(e.get("added", True))
+
+    # --------------------------------------------------------------- asking
+
+    def send(self, text):
+        made = self.line.cmd("/_send @%d json %s" % (self.desktop, json.dumps([{"msgContent": {"type": "text", "text": text}, "mentions": {}}])))
+        for i in made.get("chatItems", []):
+            self.add(i)
+
+    def do(self, ask):
+        what = ask.get("do")
+        with self.lock:
+            self.error = ""
+            try:
+                if what == "ask" and self.desktop:
+                    text = str(ask.get("text", "")).strip()[:10000]
+                    if text:
+                        self.send(text)
+                        self.asked = 0.0 if text in COMMANDS else time.time()
+                elif what in ("stop", "new") and self.desktop:
+                    self.send("/" + what)
+                elif what == "unlink":
+                    if self.desktop:
+                        self.line.cmd("/_delete @%d full" % self.desktop)
+                    self.forget()
+                elif what == "link":
+                    self.link(str(ask.get("address", "")).strip())
+            except (RuntimeError, KeyError) as e:
+                print("discoveryos-ai:", e, file=sys.stderr)
+                self.linking = False
+                self.error = "No internet right now." if what != "link" else "That link doesn't work any more. Make a new one on your PC."
+
+    def link(self, address):
+        if not ADDRESS.match(address):
+            self.error = "That isn't a link from Local AI."
+            return
+        if self.desktop:
+            self.line.cmd("/_delete @%d full" % self.desktop)
+            self.forget()
+        self.linking = True
+        self.tick()
+        self.line.cmd("/c " + address)
+
+    def forget(self):
+        self.desktop, self.messages, self.asked, self.linking = None, [], 0.0, False
+
+
+def stamp(text):
+    try:
+        import datetime
+        return int(datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+    except (AttributeError, ValueError):
+        return 0
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what not in ("run", "link") or (what == "link") != (len(sys.argv) == 3):
+        sys.exit(__doc__.strip())
+    os.umask(0o077)
+    os.makedirs(os.path.join(DATA, "files"), exist_ok=True)
+
+    def out(v):
+        print(json.dumps(v), flush=True)
+
+    hold = open(os.path.join(DATA, "lock"), "w")
+    for _ in range(30):  # the app that was just closed may still be ending
+        try:
+            fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.2)
+    else:
+        sys.exit("Local AI is open already.")
+    try:
+        line = Simplex(DATA)
+        talk = Talk(line, out if what == "run" else lambda v: None)
+    except (OSError, RuntimeError) as e:
+        print("discoveryos-ai:", e, file=sys.stderr)
+        out({"linked": False, "linking": False, "reach": "no", "busy": False, "messages": [], "error": "Local AI couldn't start."})
+        sys.exit(1)
+    over = threading.Event()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: over.set())
+
+    if what == "link":
+        talk.do({"do": "link", "address": sys.argv[2]})
+        until = time.time() + 90
+        while talk.linking and time.time() < until and not over.is_set():
+            e = line.next(0.5)
+            if e:
+                talk.happened(e)
+        print("Linked to your PC." if talk.desktop else talk.error or "Your PC didn't answer.")
+        line.cmd("/_stop")
+        sys.exit(0 if talk.desktop else 1)
+
+    def read():
+        for l in sys.stdin:
+            try:
+                talk.do(json.loads(l))
+            except ValueError:
+                continue
+            talk.tick()
+        over.set()  # the app is gone
+
+    threading.Thread(target=read, daemon=True).start()
+    talk.tick()
+    while not over.is_set():
+        e = line.next(0.5)
+        if e:
+            talk.happened(e)
+        talk.tick()
+    try:
+        line.cmd("/_stop")
+    except RuntimeError:
+        pass
+    os._exit(0)  # the library's own threads don't end by themselves
+
+
+main()

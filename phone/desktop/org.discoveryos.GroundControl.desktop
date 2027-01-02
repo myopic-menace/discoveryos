@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ground Control
+Exec=discoveryos-phone open ground-control
+Icon=org.discoveryos.Welcome
+Categories=System;Settings;
+Keywords=Update;Backup;Help;Wallpaper;Lock;
+StartupWMClass=org.discoveryos.GroundControl

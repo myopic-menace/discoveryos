@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""What Ground Control on the phone asks and does.
+
+  discoveryos-phone status          one line of JSON: what runs, backup, looks
+  discoveryos-phone updates         one line of JSON: is there an update
+  discoveryos-phone fix ID          start a service that stopped
+  discoveryos-phone lock clock|orbit
+  discoveryos-phone wallpaper FILE
+  discoveryos-phone backup          copy your files to the plugged-in drive
+  discoveryos-phone restore         bring the newest copy back
+  discoveryos-phone open NAME       open ground-control or local-ai
+  discoveryos-phone setup           put on DiscoveryOS's look, at the first login
+"""
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state", "discoveryos-phone")
+SERVICES = os.environ.get("DISCOVERYOS_SERVICES", "/usr/lib/omamobile-settings/backends/services.sh")
+WALLS = os.environ.get("DISCOVERYOS_WALLS", "/usr/share/discoveryos-phone/theme/duskfall/backgrounds")
+REPO = "DiscoveryOS phone backup"
+# Made again by themselves, or the system's and not the person's.
+LEAVE = [".cache", ".local/share/Trash", ".local/state/omamobile/update", ".local/share/waydroid", ".npm", ".cargo"]
+NAMES = {"network": "Wi-Fi", "wifilogin": "Wi-Fi", "bluetooth": "Bluetooth", "sound": "Sound", "soundroutes": "Sound",
+         "modem": "Calls", "phone": "Calls", "data": "Mobile data"}
+
+
+def run(*cmd, secs=30):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=secs)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 1, "", str(e))
+
+
+def last_json(out):
+    try:
+        return json.loads(out.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def troubles():
+    """What stopped. None when the phone wouldn't say."""
+    said = last_json(run(SERVICES, "get").stdout)
+    if not isinstance(said, dict) or "services" not in said:
+        return None
+    out = []
+    for s in said["services"]:
+        if s.get("state") == "failed":
+            out.append({"id": s["id"], "name": NAMES.get(s["id"], s["id"]), "restart": s.get("fix") != "start"})
+    return out
+
+
+def removable():
+    """Plugged-in drives' partitions with files on them, the biggest first."""
+    said = last_json(run("lsblk", "-Jbo", "PATH,TYPE,FSTYPE,MOUNTPOINT,SIZE,RM,HOTPLUG,LABEL").stdout.replace("\n", " "))
+    found = []
+    for d in (said or {}).get("blockdevices", []):
+        for p in d.get("children") or [d]:
+            if (p.get("rm") or p.get("hotplug") or d.get("rm") or d.get("hotplug")) and p.get("fstype"):
+                found.append({"path": p["path"], "at": p.get("mountpoint"), "size": int(p.get("size") or 0), "label": p.get("label") or "Drive"})
+    return sorted(found, key=lambda p: -p["size"])
+
+
+def drive(mount=False):
+    for p in removable():
+        if mount and not p["at"]:
+            run("udisksctl", "mount", "--no-user-interaction", "-b", p["path"])
+            p = next((q for q in removable() if q["path"] == p["path"]), p)
+        if p["at"] or not mount:
+            return p
+    return None
+
+
+def last_backup():
+    try:
+        with open(STATE + "/backup.json") as f:
+            return json.load(f).get("at")
+    except (OSError, ValueError):
+        return None
+
+
+def status():
+    walls = sorted(glob.glob(WALLS + "/*")) + sorted(
+        f for f in glob.glob(HOME + "/Pictures/*") if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")))
+    d = drive()
+    return {
+        "troubles": troubles(),
+        "drive": d["label"] if d else None,
+        "backup": last_backup(),
+        "lock": "orbit" if os.path.exists(HOME + "/.local/state/omarchy/toggles/lock-orbit") else "clock",
+        "wallpaper": os.path.realpath(HOME + "/.local/state/omarchy/current/background"),
+        "wallpapers": walls[:60],
+    }
+
+
+def updates():
+    said = last_json(run("omamobile-update", "check", "--json", secs=240).stdout)
+    if not isinstance(said, dict):
+        return {"checked": False, "count": 0}
+    return {"checked": bool(said.get("checked")), "count": said.get("update_count") or 0, "running": bool(said.get("running"))}
+
+
+def restic(at, *rest):
+    # The copy is as open as the files would be on any drive: no password to lose.
+    return subprocess.run(["restic", "--insecure-no-password", "-q", "-r", os.path.join(at, REPO), *rest], text=True, capture_output=True)
+
+
+def need_drive():
+    d = drive(mount=True)
+    if not d or not d["at"]:
+        sys.exit("No drive is plugged in.")
+    return d["at"]
+
+
+def backup():
+    at = need_drive()
+    if not os.path.exists(os.path.join(at, REPO, "config")):
+        made = restic(at, "init")
+        if made.returncode:
+            sys.exit("This drive can't be written to.")
+    skip = [x for p in LEAVE for x in ("--exclude", os.path.join(HOME, p))]
+    done = restic(at, "backup", HOME, *skip, "--exclude", at)
+    # 3: a file changed or couldn't be read while copying; the rest is there.
+    if done.returncode not in (0, 3):
+        full = "no space" in done.stderr.lower()
+        sys.exit("The drive is full." if full else "The backup didn't finish.")
+    restic(at, "forget", "--prune", "--keep-daily", "7", "--keep-weekly", "8", "--keep-monthly", "12")
+    os.sync()
+    os.makedirs(STATE, exist_ok=True)
+    with open(STATE + "/backup.json.new", "w") as f:
+        json.dump({"at": int(time.time())}, f)
+    os.replace(STATE + "/backup.json.new", STATE + "/backup.json")
+
+
+def restore():
+    at = need_drive()
+    if not os.path.exists(os.path.join(at, REPO, "config")):
+        sys.exit("There's no backup on this drive.")
+    # Nothing newer is thrown away: files made since stay, and a file that
+    # changed since the backup is kept too.
+    done = restic(at, "restore", "latest", "--target", "/", "--overwrite", "if-newer")
+    if done.returncode:
+        sys.exit("The files didn't all come back.")
+
+
+def open_app(name):
+    """Show the app, or the window it already has: Local AI keeps one
+    conversation, so there is only ever one of each."""
+    app = {"ground-control": "org.discoveryos.GroundControl", "local-ai": "org.discoveryos.LocalAI"}[name]
+    windows = last_json(run("hyprctl", "clients", "-j", secs=5).stdout.replace("\n", " "))
+    for w in windows if isinstance(windows, list) else []:
+        if w.get("class") == app:
+            run("omamobile-launch", "own-screen", w["address"], secs=5)
+            return run("hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:%s" })' % w["address"], secs=5).returncode
+    os.execvp("quickshell", ["quickshell", "-p", "/usr/lib/discoveryos-phone/apps/%s.qml" % name])
+
+
+def setup():
+    """Once: later the look is the person's to change."""
+    themes = HOME + "/.config/omarchy/themes"
+    os.makedirs(themes, exist_ok=True)
+    if not os.path.lexists(themes + "/duskfall"):
+        os.symlink("/usr/share/discoveryos-phone/theme/duskfall", themes + "/duskfall")
+    if run("omarchy-theme-set", "duskfall", secs=120).returncode:
+        return 1  # tried again at the next login
+    for key, value in (("icon-theme", "Discovery"), ("font-name", "Jost 12"), ("color-scheme", "prefer-dark")):
+        run("gsettings", "set", "org.gnome.desktop.interface", key, value)
+    os.makedirs(STATE, exist_ok=True)
+    open(STATE + "/look", "w").close()
+    return 0
+
+
+def main(a):
+    what = a[0] if a else ""
+    if what in ("status", "updates"):
+        print(json.dumps({"status": status, "updates": updates}[what](), ensure_ascii=False))
+    elif what == "fix" and len(a) == 2:
+        said = last_json(run(SERVICES, "start", a[1], secs=60).stdout)
+        return 0 if said and "error" not in said else 1
+    elif what == "lock" and len(a) == 2 and a[1] in ("clock", "orbit"):
+        return run("omarchy-toggle", "lock-orbit", "on" if a[1] == "orbit" else "off").returncode
+    elif what == "wallpaper" and len(a) == 2:
+        return run("omarchy-theme-bg-set", a[1]).returncode
+    elif what == "backup":
+        backup()
+    elif what == "restore":
+        restore()
+    elif what == "open" and len(a) == 2 and a[1] in ("ground-control", "local-ai"):
+        return open_app(a[1])
+    elif what == "setup":
+        return setup()
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

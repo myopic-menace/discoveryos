@@ -1,0 +1,32 @@
+# Duskfall, DiscoveryOS's look (docs/DESIGN.md), in Omarchy's words.
+mode = "dark"
+
+accent = "#b4c0ff"
+selection = "#3a4876"
+muted = "#aeb6cc"
+
+background = "#0b1122"
+dark_background = "#070c1a"
+darker_background = "#03081a"
+lighter_background = "#151c2e"
+
+foreground = "#f4f6fa"
+dark_foreground = "#aeb6cc"
+light_foreground = "#f4f6fa"
+bright_foreground = "#ffffff"
+
+red = "#ffb0c8"
+yellow = "#f4dca8"
+orange = "#f6c3a0"
+green = "#9fffe6"
+cyan = "#baf8f0"
+blue = "#b4c0ff"
+magenta = "#e4c0f4"
+brown = "#b89a86"
+
+bright_red = "#ffc6d7"
+bright_yellow = "#fae8c0"
+bright_green = "#c2fff0"
+bright_cyan = "#d6fbf6"
+bright_blue = "#ccd4ff"
+bright_magenta = "#efd6fa"
