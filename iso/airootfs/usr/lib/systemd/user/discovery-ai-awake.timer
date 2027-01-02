@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: awake for Local AI's overnight jobs
+
+[Timer]
+# Switched on with discovery-ai-jobs.timer. A job given later in the evening
+# starts the service itself.
+OnCalendar=*-*-* 21:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

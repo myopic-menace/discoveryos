@@ -3,7 +3,6 @@
 use super::*;
 use cosmic::iced::widget::{column, row};
 use discovery_core::localai_place as pl;
-use std::io::BufRead;
 
 /// Where the models are now.
 #[derive(Debug, Clone, Default)]
@@ -270,7 +269,7 @@ fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::proces
     let mut c = Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "move"]).arg(picked).arg("--app").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("The models couldn't be moved ({e})."))?;
     *held(input) = c.stdin.take();
     let (mut to, mut lost) = (None, String::new());
-    for l in std::io::BufReader::new(c.stdout.take().ok_or("The models couldn't be moved.")?).lines().map_while(Result::ok) {
+    for l in discovery_core::util::lines_of(c.stdout.take().ok_or("The models couldn't be moved.")?) {
         if let Some(rest) = l.strip_prefix("@ ") {
             let mut p = rest.splitn(3, ' ');
             if let (Some(Ok(a)), Some(Ok(b)), Some(w)) = (p.next().map(str::parse), p.next().map(str::parse), p.next()) {

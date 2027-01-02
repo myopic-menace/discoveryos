@@ -1045,7 +1045,7 @@ fn write_locked(uuid: &str) -> bool {
 /// Run something that writes to (or reads from) a drive, saying how far it
 /// is while it goes: `far` looks at how much is there now.
 fn watched(argv: &[&str], env: &[(&str, &str)], far: &mut dyn FnMut()) -> Result<()> {
-    use std::io::{Read, Seek};
+    use std::io::Seek;
     if util::Unstopped::told() {
         crate::bail!("{STOPPED}");
     }
@@ -1080,9 +1080,8 @@ fn watched(argv: &[&str], env: &[(&str, &str)], far: &mut dyn FnMut()) -> Result
     if util::Unstopped::told() || matches!(st.signal(), Some(libc::SIGINT | libc::SIGHUP | libc::SIGTERM)) {
         crate::bail!("{STOPPED}");
     }
-    let mut said = String::new();
     let _ = file.rewind();
-    let _ = file.read_to_string(&mut said);
+    let said = util::all_of(&file);
     let last: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).rev().take(4).collect();
     let last: Vec<&str> = last.into_iter().rev().collect();
     util::log(&format!("  exit {}: {}", st.code().unwrap_or(-1), last.join(" | ")));

@@ -94,7 +94,11 @@ fn times(ask: &str, body: &str) -> Option<(f64, String)> {
     if w.windows(3).any(|p| p[0] == "or" && (count(&p[1]).is_some() || p[1] == "for" && count(&p[2]).is_some())) {
         return None;
     }
-    let wanted: Vec<f64> = mine.iter().filter(|x| !x.1).map(|x| x.0).collect();
+    let mut wanted: Vec<f64> = mine.iter().filter(|x| !x.1).map(|x| x.0).collect();
+    // "A recipe for 2 people ... What is it for 4?"
+    if let ([a, b], true) = (&mine[..], wanted.is_empty()) {
+        wanted.extend((a.0 != b.0).then_some(b.0));
+    }
     if let (Some(b), [n]) = (base, &wanted[..]) {
         return (*n != b).then(|| (n / b, format!("for {} instead of {}", short(*n), short(b))));
     }
@@ -121,6 +125,51 @@ pub fn recipe(ask: &str, body: &str) -> Option<String> {
         return None;
     }
     let (by, how) = times(ask, body)?;
+    // All in one sentence: "for 4 people: 250 g flour, 500 ml milk".
+    let body = &plain_numbers(body);
+    let inline: String = body.replace([',', ';', ':'], "\n").replace(". ", "\n").replace(" and ", "\n");
+    let mut out = scaled(body, by);
+    if out.len() < 2 && !body.contains(',') {
+        return None;
+    }
+    if out.len() < 2 {
+        out = scaled(&inline, by);
+    }
+    if !(2..=60).contains(&out.len()) {
+        return None;
+    }
+    Some(format!("(Worked out by the app, exactly, {how}, each amount times {}: {}. Use these amounts and don't work them out again.)", short(by), out.join("; ")))
+}
+
+/// "What do I need for 6 people then?", and the recipe stands in something
+/// they wrote before.
+pub fn recipe_before(ask: &str, said: &[&str]) -> Option<String> {
+    let low = ask.to_lowercase();
+    if !["people", "servings", "persons", "guests"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    said.iter().rev().find(|t| t.to_lowercase().contains("recipe")).and_then(|t| recipe(&format!("{ask} (recipe)"), t))
+}
+
+/// "1,000 g" as 1000 and "1,5 l" as 1.5: a comma inside a number.
+fn plain_numbers(t: &str) -> String {
+    let c: Vec<char> = t.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut out = String::with_capacity(t.len());
+    for (i, x) in c.iter().enumerate() {
+        if *x == ',' && i > 0 && digit(i - 1) && digit(i + 1) {
+            if !(digit(i + 2) && digit(i + 3) && !digit(i + 4)) {
+                out.push('.');
+            }
+        } else {
+            out.push(*x);
+        }
+    }
+    out
+}
+
+/// Every line that begins with an amount, times `by`.
+fn scaled(body: &str, by: f64) -> Vec<String> {
     let mut out = Vec::new();
     for l in body.lines() {
         let l = l.trim().trim_start_matches(['-', '*', '\u{2022}', ' ']);
@@ -146,12 +195,9 @@ pub fn recipe(ask: &str, body: &str) -> Option<String> {
             Some((unit, twice, (_, end))) if UNITS.contains(&unit.trim().to_lowercase().trim_end_matches('.')) && twice.trim_start().starts_with(|c: char| c.is_ascii_digit()) => format!("{}{end}", unit.trim_end()),
             _ => rest.to_string(),
         };
-        out.push(format!("{now}{rest}"));
+        out.push(format!("{now}{}", rest.trim_end_matches(['.', '?'])));
     }
-    if !(2..=60).contains(&out.len()) {
-        return None;
-    }
-    Some(format!("(Worked out by the app, exactly, {how}, each amount times {}: {}. Use these amounts and don't work them out again.)", short(by), out.join("; ")))
+    out
 }
 
 /// A tip, a discount or a tax on the one price a question names, and what
@@ -276,6 +322,15 @@ mod tests {
         let r = "This recipe is for 4, I'm cooking for 6. What do I need?\n\n400 g chickpeas\n2 onions\n300 ml coconut milk\n1 tsp cumin\n1 1/2 cups rice\n\u{bd} lemon\n2-3 cloves of garlic";
         let s = recipe(r, r).unwrap();
         assert!(s.contains("for 6 instead of 4, each amount times 1.5: 600 g chickpeas; 3 onions; 450 ml coconut milk; 1.5 tsp cumin; 2.25 cups rice; 0.75 lemon; 3 to 4.5 cloves of garlic."), "{s}");
+        // In one sentence, and asked about again later.
+        let one = "This is my pancake recipe for 4 people: 250 g flour, 500 ml milk, 2 eggs, 30 g butter, 1 pinch of salt. What do I need for 6?";
+        let s = recipe(one, one).unwrap();
+        assert!(s.contains("375 g flour; 750 ml milk; 3 eggs; 45 g butter; 1.5 pinch of salt."), "{s}");
+        let again = recipe_before("OK, write me the shopping list for the 6 people version after all. I already have the salt and the butter.", &[one, "How are you?"]).unwrap();
+        assert!(again.contains("375 g flour"), "{again}");
+        assert!(recipe_before("How many people can I make it for then, and how much flour is that?", &[one]).is_none());
+        let s = recipe("I have a recipe for 2 people: 1,5 l stock, 1,000 g potatoes. What is it for 4?", "I have a recipe for 2 people: 1,5 l stock, 1,000 g potatoes. What is it for 4?").unwrap();
+        assert!(s.contains("3 l stock; 2000 g potatoes."), "{s}");
         // From a file, with its steps and oven left alone.
         let file = "Plum cake\nServes 8\n\n- 200g flour\n- 4 eggs\n\n1. Heat the oven to 180 \u{b0}C.\n2. Bake it.\n40 minutes";
         let s = recipe("Can you make this recipe for two people?", file).unwrap();

@@ -187,7 +187,7 @@ crate::save("things.json", &self.things);      // after every change to keep
 let file = crate::folder().join("picture.png"); // other files belong there too
 ```
 
-What is saved derives `Serialize, Deserialize, Clone, Default`.
+What is saved derives `Serialize, Deserialize, Clone, Default`, with `#[serde(default)]` under the derive of each struct: then it may gain a field later. Never rename a saved field or change its type: what the person entered before couldn't be read.
 
 ## A clock, and keys
 
