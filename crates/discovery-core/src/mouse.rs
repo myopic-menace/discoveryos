@@ -51,17 +51,17 @@ const fn b(id: &'static str, name: &'static str, place: &'static str, solaar: &'
 
 const MX3_BUTTONS: [Button; 5] = [
     b("middle", "Wheel click", "Press the scroll wheel", "Middle Button", false),
-    b("shift", "SmartShift button", "The small button behind the wheel", "Smart Shift", false),
-    b("fwd", "Forward button", "Side, the front one of the pair", "Forward Button", false),
-    b("back", "Back button", "Side, the back one of the pair", "Back Button", false),
-    b("gesture", "Gesture button", "Press down on the thumb rest", "Mouse Gesture Button", true),
+    b("shift", "Behind the wheel", "The small button behind the wheel", "Smart Shift", false),
+    b("fwd", "Front side button", "Side, the front one of the pair", "Forward Button", false),
+    b("back", "Back side button", "Side, the back one of the pair", "Back Button", false),
+    b("gesture", "Thumb rest", "Press down on the thumb rest", "Mouse Gesture Button", true),
 ];
 const MX4_BUTTONS: [Button; 5] = [
     b("middle", "Wheel click", "Press the scroll wheel", "Middle Button", false),
-    b("shift", "SmartShift button", "The small button behind the wheel", "Smart Shift", false),
-    b("gesture", "Gesture button", "Side, the front one of the three small buttons", "Mouse Gesture Button", true),
-    b("fwd", "Forward button", "Side, the middle small button", "Forward Button", false),
-    b("back", "Back button", "Side, the back small button", "Back Button", false),
+    b("shift", "Behind the wheel", "The small button behind the wheel", "Smart Shift", false),
+    b("gesture", "Front side button", "Side, the front one of the three small buttons", "Mouse Gesture Button", true),
+    b("fwd", "Middle side button", "Side, the middle small button", "Forward Button", false),
+    b("back", "Back side button", "Side, the back small button", "Back Button", false),
 ];
 const PEBBLE_BUTTONS: [Button; 1] = [b("middle", "Wheel click", "Press the scroll wheel", "middlemouse", false)];
 

@@ -137,6 +137,9 @@ pub enum Popup {
     Built,
     Plan,
     Skill,
+    /// The dots or the plus of any other row in Settings: what it is about
+    /// is in `row_menu`, like "phone:3".
+    Line,
 }
 
 /// What to begin a new chat with.
@@ -181,6 +184,24 @@ pub struct Voice {
     /// What it was doing when someone started talking (to go back to it
     /// when that was only a cough or its own voice).
     before: Option<Phase>,
+    /// The button was pressed again: they have finished.
+    enough: Arc<AtomicBool>,
+    /// Return was pressed while it listened: the question goes off with it.
+    send: bool,
+    /// Somebody is talking this moment.
+    talking: bool,
+    /// Turns still being made into words.
+    hearing: u32,
+    /// The start of a sentence they stopped in the middle of, and which of
+    /// the waits for its end counts.
+    half: Option<String>,
+    wait: u32,
+}
+
+impl Voice {
+    fn new(live: bool, phase: Phase) -> Voice {
+        Voice { live, stop: Arc::default(), speaking: Arc::default(), phase, before: None, enough: Arc::default(), send: false, talking: false, hearing: 0, half: None, wait: 0 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -500,12 +521,14 @@ pub enum Msg {
     RecordDrop,
     RecordKeep,
     RecordFinish,
-    Recorded(Box<Chat>, Result<ai::Attachment, String>),
+    Recorded(Result<Box<Chat>, String>),
     RecordingFound(Option<Box<Chat>>),
     TodosToToday(usize),
     VoiceMode,
     Heard(Heard),
     HeardText(Result<String, String>),
+    /// Nothing more came after half a sentence.
+    HalfOver(u32),
     SpeechDone,
     SpeechFailed(String),
     PrefVoice(VoicePick),
@@ -1396,7 +1419,7 @@ impl App {
                     t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(which))]);
                 }
                 Ok("voice") => {
-                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None });
+                    a.voice = Some(Voice::new(true, Phase::Listening));
                     a.level = 0.45;
                 }
                 _ => {}
@@ -2103,12 +2126,12 @@ impl App {
         if live && self.elsewhere.is_some() && !self.can_ask() {
             return Task::none();
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let speaking = Arc::new(AtomicBool::new(false));
-        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None });
+        let v = Voice::new(live, Phase::Listening);
+        let (stop, enough, speaking) = (v.stop.clone(), v.enough.clone(), v.speaking.clone());
+        self.voice = Some(v);
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
-            let heard = caught(|| voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
+            let heard = caught(|| voice::listen(&stop, &enough, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
                 let _ = tx.unbounded_send(h);
             }));
             if heard.is_none() {
@@ -2285,6 +2308,66 @@ impl App {
             }
         }
         self.leave_chat();
+    }
+
+    /// Half a sentence is waiting for its end: not for ever.
+    fn wait_for_more(&mut self) -> Task<Msg> {
+        let Some(v) = self.voice.as_mut().filter(|v| v.half.is_some() && !v.talking && v.hearing == 0) else { return Task::none() };
+        v.wait += 1;
+        let n = v.wait;
+        Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(1600)) }, move |_| Msg::HalfOver(n))
+    }
+
+    /// Spoken words go into the box where the cursor is.
+    fn write_in(&mut self, words: &str) {
+        let (at, text) = (self.draft.cursor(), self.draft.text());
+        // A box nobody has clicked in has its cursor before the first letter.
+        if text.trim().is_empty() {
+            self.draft = text_editor::Content::new();
+        } else if at.selection.is_none() && (at.position.line, at.position.column) == (0, 0) {
+            self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        }
+        // What is selected is replaced.
+        let at = self.draft.cursor();
+        let spot = |p: text_editor::Position| (p.line, p.column);
+        let here = spot(at.position);
+        let (from, to) = at.selection.map_or((here, here), |s| (here.min(spot(s)), here.max(spot(s))));
+        let line = |n: usize| self.draft.line(n).map(|l| l.text.to_string()).unwrap_or_default();
+        let before = line(from.0).get(..from.1).and_then(|t| t.chars().last());
+        let after = line(to.0).get(to.1..).and_then(|t| t.chars().next());
+        let words = voice::fitted(before, words, after);
+        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(words))));
+    }
+
+    /// Said in a talk, whole: ask it.
+    fn said(&mut self, mut t: String) -> Task<Msg> {
+        if let Some(b) = &self.busy {
+            b.store(true, Ordering::Relaxed);
+            // Said in two goes while it was stopping: both count.
+            self.queued = Some(match self.queued.take() {
+                Some(q) => format!("{q} {t}"),
+                None => t,
+            });
+            return Task::none();
+        }
+        if !self.can_ask() {
+            self.end_voice();
+            // Nothing here can answer: the words wait in the box.
+            self.write_in(&t);
+            return Task::none();
+        }
+        // More came before the answer had begun: it is all one question.
+        if let [.., q, a] = &self.chat.msgs[..] {
+            let begun = !a.text.trim().is_empty() || !a.tools.is_empty() || !a.files.is_empty();
+            if self.voice.is_some() && q.user && q.attachments.is_empty() && !a.user && !begun && a.error.is_empty() {
+                t = format!("{} {t}", q.text);
+                self.chat.msgs.truncate(self.chat.msgs.len() - 2);
+            }
+        }
+        self.chat.msgs.push(Turn::ask(t));
+        self.in_project = None;
+        let a = self.ask(false);
+        Task::batch([a, to("chat", 1.0)])
     }
 
     fn end_voice(&mut self) {
@@ -2501,7 +2584,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || self.popup == Popup::Line && matches!(&msg, Msg::FolderShare(..) | Msg::FolderPick | Msg::IndexStart | Msg::SkillEdit(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2728,6 +2811,13 @@ impl App {
             Msg::Send if self.copying == Some(self.attachment_epoch) || !self.copy_queue.is_empty() || self.copying_project => {
                 self.notice = Some("Files are still being added. Send when they finish.".into());
             }
+            // Still listening: it goes off once the words are in.
+            Msg::Send if self.voice.as_ref().is_some_and(|v| !v.live && !v.send) => {
+                if let Some(v) = &mut self.voice {
+                    v.send = true;
+                    v.enough.store(true, Ordering::Relaxed);
+                }
+            }
             Msg::Send => {
                 let q = ai::from_box(self.draft.text().trim());
                 // "Go ahead" typed or said instead of pressed.
@@ -2921,7 +3011,7 @@ impl App {
                         }
                         // Something said while it was stopping goes next.
                         if let Some(q) = self.queued.take() {
-                            return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
+                            return Task::batch([back, self.said(q)]);
                         }
                         let look = self.models_gone(failed && !stopped);
                         if let Some(u) = &mut self.in_use {
@@ -3685,21 +3775,22 @@ impl App {
                 let mut chat = Chat::new("", &self.recording_model(), self.prefs.default_effort);
                 let (home, id) = (self.home.clone(), chat.id.clone());
                 chat.title = r.name();
-                let chat = Box::new(chat);
-                return Task::perform(async move { std::thread::spawn(move || r.finish(&home, &id)).join().unwrap_or_else(|_| Err("The recording couldn't be kept.".into())) }, move |a| Msg::Recorded(chat.clone(), a));
+                // A chat on the drive from the start: whatever happens to its
+                // notes, the recording is there to find.
+                let keep = move || {
+                    r.finish(&home, &id, &mut |a| {
+                        notes_to_come(&mut chat, a.clone());
+                        ai::save_chat(&home, &chat).map_err(|e| e.0)
+                    })?;
+                    Ok(Box::new(chat))
+                };
+                return Task::perform(async move { std::thread::spawn(keep).join().unwrap_or_else(|_| Err("The recording couldn't be kept.".into())) }, Msg::Recorded);
             }
-            Msg::Recorded(chat, kept) => {
+            Msg::Recorded(kept) => {
                 self.recording_kept = false;
                 match kept {
                     Err(e) => self.notice = Some(e),
-                    Ok(a) => {
-                        // A chat on the drive from the start: whatever happens
-                        // to its notes, the recording is there to find.
-                        let (mut chat, file) = (chat, a.path.clone());
-                        notes_to_come(&mut chat, a);
-                        if let Err(e) = ai::save_chat(&self.home, &chat) {
-                            self.notice = Some(format!("The chat with the recording couldn't be saved ({e}). The recording is {file}."));
-                        }
+                    Ok(chat) => {
                         self.refresh_lists();
                         if self.answering() {
                             self.recorded = Some(chat);
@@ -3742,14 +3833,23 @@ impl App {
                 });
             }
             Msg::Mic => {
+                match &self.voice {
+                    // Pressed again when they have finished: what was said
+                    // counts (5.178; it was thrown away).
+                    Some(v) if !v.live && v.phase == Phase::Listening && !v.enough.load(Ordering::Relaxed) => {
+                        v.enough.store(true, Ordering::Relaxed);
+                        return Task::none();
+                    }
+                    Some(v) if !v.live => {
+                        self.end_voice();
+                        return Task::none();
+                    }
+                    _ => {}
+                }
                 if !voice::ready(&self.home) {
                     self.tab = Tab::Voice;
                     self.sheet = Sheet::Settings;
                     self.notice = Some("To talk to Local AI, get the voice first (about 0.8 GB, all on this computer).".into());
-                    return Task::none();
-                }
-                if self.voice.as_ref().map(|v| !v.live).unwrap_or(false) {
-                    self.end_voice();
                     return Task::none();
                 }
                 self.end_voice();
@@ -3775,6 +3875,9 @@ impl App {
                     // The answer is stopped only once real words come back
                     // (HeardText), so a cough or its own voice can't cut it short.
                     if let Some(v) = &mut self.voice {
+                        v.talking = true;
+                        // More of the sentence is on its way.
+                        v.wait += 1;
                         if v.live && matches!(v.phase, Phase::Speaking | Phase::Thinking) {
                             v.before = Some(v.phase);
                             if let Some(sp) = &self.speaker {
@@ -3784,9 +3887,24 @@ impl App {
                         v.phase = Phase::Listening;
                     }
                 }
-                Heard::Nothing => self.carry_on_speaking(),
+                Heard::Nothing => {
+                    if let Some(v) = &mut self.voice {
+                        v.talking = false;
+                    }
+                    self.carry_on_speaking();
+                    return self.wait_for_more();
+                }
+                Heard::Ended => {
+                    let send = self.voice.as_ref().is_some_and(|v| v.send);
+                    self.end_voice();
+                    if send {
+                        return self.update(Msg::Send);
+                    }
+                }
                 Heard::Done(wav) => {
                     if let Some(v) = &mut self.voice {
+                        v.talking = false;
+                        v.hearing += 1;
                         v.phase = Phase::Hearing;
                     }
                     let h = self.home.clone();
@@ -3804,14 +3922,26 @@ impl App {
                     );
                 }
                 Heard::Failed(e) => {
+                    if let Some(h) = self.voice.as_mut().and_then(|v| v.half.take()) {
+                        self.write_in(&h);
+                    }
                     self.end_voice();
                     self.notice = Some(e);
                 }
             },
             // The window was closed while the last words were written out.
             Msg::HeardText(_) if self.away => {}
+            Msg::HalfOver(n) => {
+                if let Some(h) = self.voice.as_mut().filter(|v| v.wait == n && !v.talking && v.hearing == 0).and_then(|v| v.half.take()) {
+                    return self.said(h);
+                }
+            }
             Msg::HeardText(r) => {
                 let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
+                let send = self.voice.as_ref().is_some_and(|v| v.send);
+                if let Some(v) = &mut self.voice {
+                    v.hearing = v.hearing.saturating_sub(1);
+                }
                 match r {
                     Err(e) => {
                         self.notice = Some(e);
@@ -3819,6 +3949,7 @@ impl App {
                             self.end_voice();
                         } else if let Some(v) = &mut self.voice {
                             v.phase = Phase::Listening;
+                            return self.wait_for_more();
                         }
                     }
                     Ok(t) if !live => {
@@ -3827,11 +3958,8 @@ impl App {
                             // Say so, rather than the microphone just going quiet.
                             self.notice = Some("I heard you, but couldn't make out any words. Try again, a little closer to the microphone.".into());
                         } else {
-                            let now = self.draft.text();
-                            let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
-                            self.draft = text_editor::Content::with_text(&joined);
-                            self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                            return Task::none();
+                            self.write_in(&t);
+                            return if send { self.update(Msg::Send) } else { Task::none() };
                         }
                     }
                     Ok(t) => {
@@ -3840,7 +3968,7 @@ impl App {
                         let said = self.chat.msgs.last().filter(|m| !m.user).map(|m| m.text.clone()).unwrap_or_default();
                         if t.trim().is_empty() || (over_voice && voice::is_echo(&t, &said)) {
                             self.carry_on_speaking();
-                            return Task::none();
+                            return self.wait_for_more();
                         }
                         // While it works on the screen, that job listens for itself
                         // ("stop", "wait", or what to change), so voice mode stays out of it.
@@ -3856,26 +3984,23 @@ impl App {
                         }
                         if let Some(b) = &self.busy {
                             b.store(true, Ordering::Relaxed);
-                            // Said in two goes while it was stopping: both count.
-                            self.queued = Some(match self.queued.take() {
-                                Some(q) => format!("{q} {t}"),
+                        }
+                        // A pause for thought isn't the end of the question:
+                        // one cut in two was answered before it was asked (5.178).
+                        if let Some(v) = &mut self.voice {
+                            let t = match v.half.take() {
+                                Some(h) => format!("{h} {t}"),
                                 None => t,
-                            });
-                            return Task::none();
+                            };
+                            if v.talking || v.hearing > 0 || voice::unfinished(&t) {
+                                v.half = Some(t);
+                                if !v.talking && v.hearing == 0 {
+                                    v.phase = Phase::Listening;
+                                }
+                                return self.wait_for_more();
+                            }
+                            return self.said(t);
                         }
-                        if !self.can_ask() {
-                            self.end_voice();
-                            // Nothing here can answer: the words wait in the box.
-                            let now = self.draft.text();
-                            let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
-                            self.draft = text_editor::Content::with_text(&joined);
-                            self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                            return Task::none();
-                        }
-                        self.chat.msgs.push(Turn::ask(t));
-                        self.in_project = None;
-                        let a = self.ask(false);
-                        return Task::batch([a, to("chat", 1.0)]);
                     }
                 }
             }
@@ -4536,7 +4661,7 @@ impl App {
                                     return Task::none();
                                 }
                             }
-                            let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press Do it here, or ask for it in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
+                            let said = if f.shown { format!("Saved \u{201c}{0}\u{201d}. Press its arrow, or ask in a chat: \u{201c}do {0}\u{201d}.", sk::title(&k.name)) } else { format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)) };
                             let from = f.from.clone();
                             self.skill_form = None;
                             if let Some(chat) = from {
@@ -5987,9 +6112,12 @@ fn speaker_msg(n: Option<String>) -> Msg {
 fn recording_left(home: &Path, model: &str, from: &Path, began: i64) -> Option<Chat> {
     let mut chat = Chat::new("", model, 1);
     chat.title = sound::name_for(began);
-    let a = sound::save_cut_short(home, from, began, &chat.id).ok()?;
-    notes_to_come(&mut chat, a);
-    ai::save_chat(home, &chat).ok()?;
+    let id = chat.id.clone();
+    sound::save_cut_short(home, from, began, &id, &mut |a| {
+        notes_to_come(&mut chat, a.clone());
+        ai::save_chat(home, &chat).map_err(|e| e.0)
+    })
+    .ok()?;
     Some(chat)
 }
 

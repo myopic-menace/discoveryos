@@ -444,15 +444,6 @@ pub fn pick_font(selected: bool) -> Font {
     if selected { BOLD } else { BODY }
 }
 
-/// A small tile that can be picked (an app category): as `row_card`, with a
-/// tile's 12 corners.
-pub fn tile_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |t, s| {
-        let b = row_card(selected)(t, s);
-        button::Style { border: Border { radius: R_BTN.into(), ..b.border }, ..b }
-    }
-}
-
 /// A chip that can be picked (`sk-chip`): white at 9% with an edge of white
 /// at 22%, 12 corners; once picked, accent 1 to 3 with ink, 600.
 pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -539,30 +530,6 @@ pub fn dropdown(_: &Theme) -> menu::Style {
 
 // ---------------------------------------------------------------- app picker
 
-/// An app card: the raised surface; a picked one is lifted with accent 2 round it.
-pub fn app_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        flat(
-            Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }),
-            TEXT,
-            if selected { a2() } else { OUTLINE_FAINT },
-            R_S,
-            SHADOW_CONTACT,
-        )
-    }
-}
-
-/// The coloured square holding an app's initials, or a category's icon.
-pub fn tile(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(VOID), ..Default::default() }
-}
-
-/// A small outlined label such as "Rust".
-pub fn tag(color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { border: border(alpha(color, 0.45), 1.0, 999.0), text_color: Some(color), ..Default::default() }
-}
-
 /// The round mark on an app card.
 pub fn tick_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -580,6 +547,12 @@ pub fn chip(_: &Theme) -> container::Style {
 pub fn ghost(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style { background: if hot { Some(ice(0.12).into()) } else { None }, text_color: if hot { TEXT } else { MUTED }, border: border(Color::TRANSPARENT, 0.0, 999.0), shadow: Shadow::default() }
+}
+
+/// A line in a card that is pressed as a whole.
+pub fn row_line(_: &Theme, s: button::Status) -> button::Style {
+    let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
+    button::Style { background: if hot { Some(ice(0.07).into()) } else { None }, text_color: TEXT, border: border(Color::TRANSPARENT, 0.0, R_BTN), shadow: Shadow::default() }
 }
 
 /// A row in a list of search results.

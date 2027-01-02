@@ -691,6 +691,29 @@ fn mirror(url: &str) -> Option<String> {
     url.strip_prefix("https://repo1.maven.org/maven2/").map(|p| format!("https://maven-central.storage-download.googleapis.com/maven2/{p}"))
 }
 
+/// One at a time for each add-on: the window getting a kit ready again by
+/// itself, somebody pressing Get and `discovery ai kit` are threads and
+/// programs of their own, and two downloads into one file spoil it. None
+/// where no lock can be had (it goes on without). Err: stopped while waiting.
+fn my_turn(home: &Path, key: &str, stop: &AtomicBool) -> std::result::Result<Option<fs::File>, String> {
+    use std::os::unix::io::AsRawFd;
+    let Ok(f) = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root(home).join(format!(".getting-{key}"))) else { return Ok(None) };
+    loop {
+        // SAFETY: flock on a descriptor this function owns; closing it lets go.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(f));
+        }
+        let e = std::io::Error::last_os_error().raw_os_error();
+        if !matches!(e, Some(libc::EWOULDBLOCK | libc::EINTR)) {
+            return Ok(None);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Fetch, check and unpack an add-on. `progress(done, total)` in bytes.
 /// A download that was cut short carries on from where it stopped next time.
 pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
@@ -702,6 +725,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     let d = dir(home, a.key);
     let parts_dir = root(home).join(".parts");
     fs::create_dir_all(&d).and_then(|_| fs::create_dir_all(&parts_dir)).map_err(|e| format!("Couldn't make the add-on's folder: {e}"))?;
+    let _turn = my_turn(home, a.key, stop)?;
     let total = a.bytes();
     // Got before: archives already unpacked stay as they are.
     let had = marker(home, a.key).exists();
@@ -974,18 +998,21 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
 /// Take an add-on away again.
 pub fn remove(home: &Path, key: &str) {
     let d = dir(home, key);
-    let Some(a) = kit(key) else {
-        let _ = fs::remove_dir_all(d);
-        return;
-    };
-    // A kit is tens of thousands of files: gone from sight at once, then
-    // from the drive. Whatever a switched-off computer left goes too.
+    // Gone from sight at once, then from the drive: a kit is tens of
+    // thousands of files, and a voice taken away halfway still passed for
+    // one that is here. Whatever a switched-off computer left goes too.
     let gone = root(home).join(format!(".removing-{key}"));
     let _ = fs::remove_dir_all(&gone);
     if fs::rename(&d, &gone).is_err() {
+        let _ = fs::remove_file(marker(home, key));
         let _ = fs::remove_dir_all(&d);
     }
-    for p in &a.parts {
+    let whole = match key {
+        "voice" => Some(voice()),
+        "phone" => Some(phone()),
+        _ => kit(key),
+    };
+    for p in whole.iter().flat_map(|a| &a.parts) {
         let _ = fs::remove_file(root(home).join(".parts").join(piece(p)));
     }
     let _ = fs::remove_dir_all(gone);
@@ -1031,6 +1058,84 @@ mod tests {
         assert_eq!(last.0, last.1);
         remove(&home, "test");
         assert!(!ready(&home, "test"));
+    }
+
+    /// The window getting a kit ready and `discovery ai kit` in a terminal:
+    /// both wrote into one file.
+    #[test]
+    fn two_never_get_the_same_addon_at_once() {
+        let (src, home) = (tmp("twosrc"), tmp("two"));
+        fs::write(src.join("model.bin"), b"weights").unwrap();
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static BOTH: AtomicBool = AtomicBool::new(false);
+        fn slow(_: &Path, _: &AtomicBool) -> std::result::Result<(), String> {
+            if BUSY.swap(true, Ordering::SeqCst) {
+                BOTH.store(true, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            BUSY.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        let part = Part { url: format!("file://{}", src.join("model.bin").display()), sha256: Box::leak(sha256(&src.join("model.bin")).unwrap().into_boxed_str()), bytes: 7, unpack: Unpack::Keep("model.bin") };
+        let a = Addon { key: "test", name: "Test", parts: vec![part], finish: Some(slow), ..Default::default() };
+        let get = || install(&home, &a, &AtomicBool::new(false), &mut |_, _| {});
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..3).map(|_| s.spawn(get)).collect();
+            assert!(all.into_iter().all(|t| t.join().unwrap().is_ok()));
+        });
+        assert!(!BOTH.load(Ordering::SeqCst) && ready(&home, "test"));
+        // Waiting for one's turn can be stopped.
+        let held = my_turn(&home, "test", &AtomicBool::new(false)).unwrap();
+        assert_eq!(install(&home, &a, &AtomicBool::new(true), &mut |_, _| {}).unwrap_err(), "Stopped.");
+        drop(held);
+        for d in [home, src] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    /// The computer went off while the voice was taken away: its engine was
+    /// still there, its voices weren't, and it passed for ready.
+    #[test]
+    fn a_voice_half_taken_away_is_not_ready() {
+        // Drives give their folders out in different orders.
+        for engine_first in [true, false] {
+            let home = tmp("halfgone");
+            let d = dir(&home, "voice");
+            let f = voice_files(&home);
+            let mut all = vec![f.kokoro.join("x"), f.parakeet.join("y")];
+            all.insert(if engine_first { 0 } else { 2 }, f.tts.clone());
+            fs::create_dir_all(&d).unwrap();
+            fs::write(marker(&home, "voice"), b"").unwrap();
+            for p in all {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, b"x").unwrap();
+            }
+            for n in 0..2000 {
+                fs::write(f.tts.with_file_name(format!("f{n}")), b"").unwrap();
+                fs::write(f.parakeet.join(format!("f{n}")), b"").unwrap();
+            }
+            fs::create_dir_all(root(&home).join(".parts")).unwrap();
+            let paused = root(&home).join(".parts").join(piece(&voice().parts[1]));
+            fs::write(&paused, b"half").unwrap();
+            // Another program looks while it goes: never ready with a piece missing.
+            let over = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let look = s.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        let here = f.kokoro.join("x").exists() && f.parakeet.join("y").exists();
+                        if !here && ready(&home, "voice") {
+                            return false;
+                        }
+                    }
+                    true
+                });
+                remove(&home, "voice");
+                over.store(true, Ordering::Relaxed);
+                assert!(look.join().unwrap(), "ready without its voices");
+            });
+            assert!(!d.exists() && !paused.exists());
+            let _ = fs::remove_dir_all(home);
+        }
     }
 
     #[test]

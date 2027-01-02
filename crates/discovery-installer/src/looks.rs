@@ -239,6 +239,28 @@ fn faults_with<M: 'static>(r: &mut iced::Renderer, name: &str, size: Size, view:
     report(out)
 }
 
+/// The words on this screen that show without scrolling or pressing.
+pub fn words<M: 'static>(size: Size, view: Element<'_, M>) -> Vec<String> {
+    use iced::advanced::Renderer as _;
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    fonts();
+    let mut r: iced::Renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::style::BODY, Pixels(16.0)));
+    r.clear();
+    let mut ui = UserInterface::build(view, size, Cache::default(), &mut r);
+    ui.draw(&mut r, &crate::style::theme(), &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Unavailable);
+    let iced::Renderer::Secondary(r) = &mut r else { unreachable!() };
+    let mut out = Vec::new();
+    for item in r.layers().iter().flat_map(|l| &l.text) {
+        for t in item.as_slice() {
+            let Text::Paragraph { paragraph, position, .. } = t else { continue };
+            if let Some(p) = paragraph.upgrade().filter(|p| position.y + p.min_bounds().height <= size.height) {
+                out.push(p.buffer().lines.iter().map(|l| l.text()).collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    out
+}
+
 /// Fails with the whole list, so one run shows everything there is to fix.
 pub fn none(faults: Vec<String>) {
     assert!(faults.is_empty(), "{} things look wrong:\n{}", faults.len(), faults.join("\n"));

@@ -310,22 +310,23 @@ impl App {
         let f = &self.forge;
         let say = |m: ForgeMsg| Some(Msg::Forge(m));
         let mut c = Column::new().spacing(16);
-        c = c.push(body("Ask for an app in any chat. Forge asks a few questions, shows a short plan, then builds and tries it piece by piece. Stop any time and carry on later."));
+        const ABOUT: &str = "Ask for an app in any chat. Forge asks a few questions, shows a short plan, then builds and tries it piece by piece. Stop any time and carry on later.";
 
         // The apps it made.
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if f.apps.is_empty() {
+            c = c.push(body(ABOUT));
             rows.push(self.item("None yet", "Say \u{201c}make me an app that tells me which plants to water\u{201d} in a chat.", None));
         }
         for p in &f.apps {
             let made = p.pieces.iter().filter(|x| !matches!(x.state, build::State::Todo | build::State::LeftOut)).count();
-            let about = if p.goes_on() { format!("{made} of {} pieces done", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { "In your app menu".to_string() };
-            let mut b = Row::new().spacing(4).align_y(Alignment::Center);
+            let about = if p.goes_on() { format!("{made} of {} pieces", p.pieces.len()) } else if p.kind.phone() { "For your phone".into() } else { String::new() };
+            let mut ends = Vec::new();
             if !p.made.is_empty() && !p.kind.phone() {
-                b = b.push(btn("Open", say(ForgeMsg::Open(p.id.clone()))));
+                ends.push(btn("Open", say(ForgeMsg::Open(p.id.clone()))));
             }
-            b = b.push(self.dots(Popup::Built, &p.id, "More"));
-            rows.push(column![self.slim_row(&p.name, about, b.into())].into());
+            ends.push(self.dots(Popup::Built, &p.id, "More"));
+            rows.push(Item::Row(self.line(&p.name, about, Tone::Plain, ends)));
             if f.open.as_ref() == Some(&p.id) {
                 let mut l = Column::new().spacing(8);
                 l = l.push(small(if f.going_back { "Going back. A phone app takes a few minutes." } else if f.points.is_empty() { "None yet: there's one after every piece that works." } else { "The app as it was after each step, the newest first. What you entered in it stays." }));
@@ -338,16 +339,40 @@ impl App {
         c = c.push(section("Apps it made", rows));
 
         // What can be fetched for it.
-        let mut kits = vec![
+        let kits = vec![
             self.kit_row(discovery_core::localai_kit::KEY, "COSMIC desktop apps", RUST_KIT),
             self.kit_row(discovery_core::localai_kit_android::KEY, "Apps for your phone", ANDROID_KIT),
         ];
-        kits.extend(discovery_core::localai_guides::Guide::ALL.map(|g| self.kit_row(g.key(), "Examples to build from", g.about())));
-        c = c.push(section("Extras for Forge", kits.into_iter().flatten().collect()));
+        let keys: Vec<&'static str> = [discovery_core::localai_kit::KEY, discovery_core::localai_kit_android::KEY].into_iter().chain(discovery_core::localai_guides::Guide::ALL.map(|g| g.key())).collect();
+        let kits: Vec<Item<Msg>> = kits.into_iter().chain(discovery_core::localai_guides::Guide::ALL.map(|g| self.kit_row(g.key(), "Examples to build from", g.about()))).flatten().collect();
+        let have = keys.iter().filter(|k| addons::ready(&self.home, k)).count();
+        let getting = self.addon.as_ref().is_some_and(|a| keys.contains(&a.0));
+        let what = match (have, kits.len().saturating_sub(have)) {
+            _ if getting => "Getting one\u{2026}".to_string(),
+            (0, n) => format!("None yet, {n} to get"),
+            (n, 0) => format!("{n} ready"),
+            (n, m) => format!("{n} ready, {m} to get"),
+        };
+        let mut rows = vec![Item::Row(self.fold_head("kits", "Kits and guides", what))];
+        if self.unfolded.contains("kits") {
+            rows.push(Item::Row(small(ABOUT).into()));
+            rows.extend(kits);
+        }
+        c = c.push(section("", rows));
 
         // Their own code.
-        let mut mine: Vec<Item<Msg>> = Vec::new();
         let busy = f.saving.is_some();
+        // What is waited for, or went wrong, shows by itself.
+        let open = self.unfolded.contains("code") || busy || f.error.is_some() || f.sign_in.is_some() || f.key.is_some();
+        let what = match (&f.saving, f.here.len()) {
+            (Some(_), _) => "Saving\u{2026}".to_string(),
+            (_, 0) => String::new(),
+            (_, n) => format!("{n} app{} here", if n == 1 { "" } else { "s" }),
+        };
+        let mut mine: Vec<Item<Msg>> = vec![Item::Row(self.fold_head("code", "Your apps' code from GitHub", what))];
+        if !open {
+            return c.push(section("", mine)).into();
+        }
         let save = if busy { btn("Stop", say(ForgeMsg::Stop)) } else { go("Save my apps' code", say(ForgeMsg::Save)) };
         mine.push(column![
             ui::beside(self.narrow(), label("Save the code of all your apps", "Brings them here from GitHub, so Forge can change them without internet. Nothing is sent to GitHub, and your changes here are never written over."), Some(save)),
@@ -382,7 +407,7 @@ impl App {
             (None, false) => ("Only if you have any: they need you to sign in to GitHub once".into(), Some(btn("Sign in", say(ForgeMsg::SignIn)))),
         };
         mine.push(self.item("Private apps", what, right));
-        c = c.push(section("Your apps' code", mine));
+        c = c.push(section("", mine));
 
         // The keys.
         if !f.phone.is_empty() {

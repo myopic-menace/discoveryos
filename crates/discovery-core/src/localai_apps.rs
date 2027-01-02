@@ -286,6 +286,36 @@ fn with_telling(launcher: &str) -> Option<String> {
     done.then_some(out)
 }
 
+/// The kinds of file with this name's ending, as launchers name them. Only
+/// plain documents and pictures: nothing that runs.
+pub fn kinds_of(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name.rsplit_once('.')?.1.to_lowercase().as_str() {
+        "txt" | "log" | "ini" | "conf" => &["text/plain"],
+        "md" => &["text/markdown", "text/plain"],
+        "csv" => &["text/csv", "text/plain"],
+        "pdf" => &["application/pdf"],
+        "png" => &["image/png"],
+        "jpg" | "jpeg" => &["image/jpeg"],
+        "webp" => &["image/webp"],
+        "odt" => &["application/vnd.oasis.opendocument.text"],
+        "ods" => &["application/vnd.oasis.opendocument.spreadsheet"],
+        "odp" => &["application/vnd.oasis.opendocument.presentation"],
+        "docx" => &["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+        "xlsx" => &["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+        "pptx" => &["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+        _ => return None,
+    })
+}
+
+/// Is this an app for such a file, by its own account? Not a browser or a file
+/// manager, which are opened for something else.
+pub fn is_for(a: &App, file: &str) -> bool {
+    let Some(kinds) = kinds_of(file) else { return false };
+    let launcher = fs::read_to_string(&a.path).unwrap_or_default();
+    let opens: Vec<&str> = launcher.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or_default().split(';').collect();
+    !a.web && !opens.contains(&"inode/directory") && opens.iter().any(|m| kinds.contains(m))
+}
+
 /// Open a web page in this browser.
 pub fn open_with(a: &App, url: &str) -> Result<(), String> {
     start(Command::new("gio").arg("launch").arg(telling(a).as_deref().unwrap_or(&a.path)).arg(url), &a.name)
@@ -583,6 +613,22 @@ fn names_app(what: &str, all: &[App]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_for_a_file_says_so_itself() {
+        let dir = std::env::temp_dir().join(format!("isfor-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let app = |id: &str, mime: &str| {
+            let p = dir.join(format!("{id}.desktop"));
+            let text = format!("[Desktop Entry]\nType=Application\nName={id}\nExec={id} %F\nMimeType={mime}\n");
+            fs::write(&p, &text).unwrap();
+            read(&p, &text).unwrap()
+        };
+        let (edit, files, web) = (app("edit", "text/plain;application/json;"), app("files", "inode/directory;text/plain;"), app("web", "text/plain;application/pdf;x-scheme-handler/https;"));
+        assert!(is_for(&edit, "Documents/a.TXT") && is_for(&edit, "a.md") && !is_for(&edit, "a.pdf") && !is_for(&edit, "a.sh") && !is_for(&edit, "notes"));
+        assert!(!is_for(&files, "a.txt") && !is_for(&web, "a.pdf"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn brave_is_started_so_that_it_tells_its_names() {
