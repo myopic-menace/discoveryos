@@ -480,6 +480,20 @@ fn an_apps_style_leaves_the_ready_parts_alone() {
 }
 
 #[test]
+fn what_came_from_the_example_is_noticed() {
+    let guide = |n: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/forge/web/topics/{n}.md"))).unwrap();
+    let example = format!("\nA WORKING EXAMPLE\n\n## Settings\n{}\n## Find\n{}", guide("settings"), guide("search"));
+    let f = |t: &str| -> Files { [("a.js".to_string(), t.to_string())].into_iter().collect() };
+    let copied = f("settingsList(choice('Weights in', [], 1), stepper('Glasses of water a day', 8), toggle('Show tips', true))");
+    let asks = ["A packing list for trips, with things I always take.".to_string()];
+    assert_eq!(from_example(&example, &copied, &asks), ["Glasses of water a day", "Show tips", "Weights in"]);
+    // One alone may be chance, and an app about the same may well say the same.
+    assert!(from_example(&example, &f("toggle('Show tips', true)"), &asks).is_empty());
+    assert!(from_example(&example, &copied, &["Keep track of the water I drink".into()]).is_empty());
+    assert!(from_example(&example, &f("h('option', null, 'By title'), h('option', null, 'By writer'), 'Longest first'"), &["My books, sorted".into()]).is_empty());
+}
+
+#[test]
 fn a_value_named_like_its_function_gets_its_own_name() {
     let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
     let now = told_apart(js);

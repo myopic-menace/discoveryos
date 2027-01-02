@@ -1160,6 +1160,31 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// Words of the example that stand in the app now: a small model took a
+/// packing list's settings from it, "Glasses of water a day" and all. None
+/// when the example is about the same thing as the app, as far as can be told.
+fn from_example(example: &str, f: &Files, asks: &[String]) -> Vec<String> {
+    let of = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 3).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let asked = of(&asks.join(" "));
+    let app: String = f.iter().filter(|(n, _)| n.ends_with(".js")).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    for topic in example.split("\n## ").skip(1) {
+        // The labels in it: two words or more, as a person reads them.
+        let mut said: Vec<&str> = topic.lines().flat_map(|l| l.split('\'').skip(1).step_by(2)).filter(|q| (8..60).contains(&q.len()) && q.contains(' ') && q.starts_with(char::is_uppercase) && !q.contains(['<', '{', '='])).collect();
+        said.sort_unstable();
+        said.dedup();
+        if said.iter().any(|q| of(q).iter().any(|w| asked.contains(w))) {
+            continue;
+        }
+        let there: Vec<&&str> = said.iter().filter(|q| app.contains(&format!("'{q}'"))).collect();
+        if there.len() > 1 {
+            out.extend(there.iter().map(|q| q.to_string()));
+        }
+    }
+    out.truncate(6);
+    out
+}
+
 /// Did the person say how it should look? Then the app's own style may
 /// change the ready parts too.
 fn wants_a_look(asks: &[String]) -> bool {
@@ -1905,6 +1930,7 @@ impl Work<'_> {
             let mut looked = 0;
             let mut stuck = false;
             let mut first_tests: Option<String> = None;
+            let mut copied = 0;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
@@ -1916,6 +1942,8 @@ impl Work<'_> {
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
                 let (mut next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let borrowed = if p.kind.web() && copied < 2 { from_example(example, &next, &p.asks) } else { Vec::new() };
+                copied += usize::from(!borrowed.is_empty());
                 if p.kind.web() && !wants_a_look(&p.asks) {
                     for (_, t) in next.iter_mut().filter(|(n, t)| n.ends_with(".css") && now.get(*n) != Some(*t)) {
                         *t = without_kit_rules(t);
@@ -1942,6 +1970,9 @@ impl Work<'_> {
                 }
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
+                if !borrowed.is_empty() {
+                    told.push(format!("{} came from the example, which is another app: this one has nothing to do with them. Take out everything that is about them, and its tests.", borrowed.iter().map(|b| format!("\u{201c}{b}\u{201d}")).collect::<Vec<_>>().join(", ")));
+                }
                 if cut {
                     told.insert(0, "The answer was too long and was cut off. Write less at a time: smaller files, or EDIT blocks.".into());
                 } else if nothing && told.is_empty() {
