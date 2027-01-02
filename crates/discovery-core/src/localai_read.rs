@@ -850,6 +850,19 @@ fn a_timesheet_is_added_up_in_hours() {
     }
 }
 
+#[test]
+fn short_shifts_are_not_rounded_before_adding() {
+    let mut sheet = String::from("Name,Start,End\n");
+    for _ in 0..6 {
+        sheet.push_str("Mia,09:00,09:10\n");
+        sheet.push_str("Leo,23:50,00:10\n");
+    }
+    let answer = worked_out("shifts.csv", &sheet, "How many hours did Mia work?").unwrap();
+    assert!(answer.contains("Name Mia): 6 rows, sum of Hours 1,"), "{answer}");
+    assert!(answer.contains("Hours: sum 3,"), "{answer}");
+    assert!(answer.contains("Leo 2 (6 rows), Mia 1 (6 rows)"), "{answer}");
+}
+
 /// The hours of each row of a timesheet: a start, an end, perhaps a break.
 /// Models read 8:30 to 14:45 as 6.15, and forgot the breaks.
 fn hours_worked(names: &[String], rows: &[Vec<String>]) -> Option<Vec<f64>> {
@@ -880,7 +893,9 @@ fn hours_worked(names: &[String], rows: &[Vec<String>]) -> Option<Vec<f64>> {
         let at = |c: usize| r.get(c).map_or("", |x| x.as_str());
         let (a, b) = (clock(at(from))?, clock(at(to))?);
         let all = if b < a { b + 1440.0 - a } else { b - a } - breaks.map_or(Some(0.0), |c| off(at(c)))?;
-        (0.0..=960.0).contains(&all).then(|| (all / 60.0 * 100.0).round() / 100.0)
+        // Keep minute precision until the totals are rendered. Rounding each
+        // shift first would turn six ten-minute shifts into 1.02 hours.
+        (0.0..=960.0).contains(&all).then(|| all / 60.0)
     }).collect()
 }
 
