@@ -75,7 +75,7 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
     // which passes by itself and says nothing about wear.
     let only_temperature = s.critical_warning == Some(2);
     if s.prefail_threshold {
-        return Some(Check::problem("A drive health measurement has reached its failure threshold", backup));
+        return Some(Check::problem("The drive says it may fail soon", backup));
     }
     if s.passed == Some(false) && !only_temperature {
         return Some(Check::problem("The drive reports that it is failing", backup));
