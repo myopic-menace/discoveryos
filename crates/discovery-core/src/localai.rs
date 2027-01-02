@@ -3143,6 +3143,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                 t.push_str(&format!("\n\n{s}"));
             }
         }
+        if let Some(s) = crate::localai_days::spelled(&m.text) {
+            t.push_str(&format!("\n\n{s}"));
+        }
     }
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.156).
@@ -3414,7 +3417,7 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
         }
     }
     if let Some(said) = check::worked_out_loud(req, code_on(&prefs), stop, &mut |w| emit(Event::Status(w.into()))) {
-        emit(check::mark("Worked it out with a program"));
+        emit(check::mark("Worked it out exactly"));
         emit(Event::Text(said));
         return emit(Event::Done(None));
     }

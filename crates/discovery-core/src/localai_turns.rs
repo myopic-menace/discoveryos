@@ -310,7 +310,7 @@ impl Turns {
         self.room = self.room.max(self.hum.now());
         let (loud, from, to) = nearest(&std::mem::take(&mut self.levels), self.room);
         // In a café the next table is heard too, and became a question of
-        // its own (5.180): much fainter than the one it talks with.
+        // its own (5.181): much fainter than the one it talks with.
         if loud < self.them * LOW_VOICE && self.room > self.them * NOISY {
             // Unless they stay away: then they are heard after a few tries.
             self.them *= 0.95;

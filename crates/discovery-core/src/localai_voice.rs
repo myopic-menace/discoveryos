@@ -381,7 +381,7 @@ pub fn is_echo(heard: &str, said: &str) -> bool {
     hits * 10 >= h.len() * 7
 }
 
-/// Words that aren't for the model (5.180): each got an answer of its own.
+/// Words that aren't for the model (5.181): each got an answer of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aside {
     /// "Mm-hmm": they are listening.
@@ -639,7 +639,7 @@ pub fn speakable(md: &str) -> String {
         // The line in "taxes_2026.pdf" is part of the name.
         let c: Vec<char> = s.chars().collect();
         // "42.60 * 0.15" and "4 x 6": the star was left out, and both numbers
-        // were said one after the other (5.180).
+        // were said one after the other (5.181).
         let times = |i: usize| {
             let side = |j: Option<usize>, back: bool| {
                 let mut j = j;

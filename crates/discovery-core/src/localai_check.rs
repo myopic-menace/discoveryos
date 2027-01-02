@@ -642,10 +642,21 @@ fn in_hours(line: &str) -> String {
     out.join(" ")
 }
 
+fn localai_now(what: &str) -> i64 {
+    crate::util::fmt_time(crate::util::now_unix(), what, true).parse().unwrap_or(1)
+}
+
 /// Talking, a model on this computer answers without thinking first, and then
 /// got questions of several steps wrong two times in three. So it writes a
-/// small program instead, and what that prints is the answer (5.180).
+/// small program instead, and what that prints is the answer (5.181).
 pub fn worked_out_loud(req: &Request, code_on: bool, stop: &AtomicBool, status: &mut dyn FnMut(&str)) -> Option<String> {
+    if req.chat.spoken && !req.carry_on {
+        let asked = req.chat.msgs.iter().rfind(|m| m.user).filter(|m| m.attachments.is_empty())?;
+        let (y, m, d) = (localai_now("%Y"), localai_now("%m"), localai_now("%d"));
+        if let Some(t) = crate::localai_days::told(&asked.text, crate::localai_today::days_from_civil(y, m as _, d as _)) {
+            return Some(t);
+        }
+    }
     if !req.chat.spoken || req.chat.effort != 1 || !code_on || req.model.online || req.carry_on || !cfg!(test) && !tools::sandbox_ready() {
         return None;
     }
@@ -734,7 +745,7 @@ impl Look<'_> {
         let mut v = self.sums(&q, text, status);
         v.done = v.done.or(ran);
         // Talking, people wait for the first word: one sum of two numbers, the
-        // kind the calculator does, isn't worked out again (5.180).
+        // kind the calculator does, isn't worked out again (5.181).
         let small = self.req.chat.spoken && numbers(&q).len() <= 2 && q.len() < 120;
         if self.stopped() || v.note.is_some() || small || !self.twice_too(&q) || !text.contains(|c: char| c.is_ascii_digit()) {
             return v;

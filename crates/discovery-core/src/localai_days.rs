@@ -189,6 +189,13 @@ pub fn named(text: &str, today: i64) -> Option<String> {
     }
     let low = text.to_lowercase();
     let found = spans(text);
+    if found.is_empty() {
+        if let Some((name, n)) = holiday(&low, today) {
+            let (y, m, d) = civil_from_days(n);
+            let month = MONTHS[m as usize - 1];
+            return Some(format!("(By the calendar: {name} is {}, {}{} {d}, {y}{}. The app counted these days exactly: give these numbers.)", DAYS[(n + 3).rem_euclid(7) as usize], month[..1].to_uppercase(), &month[1..], away(n - today)));
+        }
+    }
     let past = low.split(|c: char| !c.is_alphanumeric()).any(|x| matches!(x, "was" | "were" | "did" | "had" | "last" | "ago" | "since"));
     let mut days: Vec<i64> = Vec::new();
     for (m, d, m2, d2, y) in found {
@@ -238,6 +245,94 @@ pub fn named(text: &str, today: i64) -> Option<String> {
     };
     let exact = if how_long { " The app counted these days exactly: give these numbers." } else { "" };
     Some(format!("(By the calendar: {}{between}{weekends}.{exact})", words.join("; ")))
+}
+
+/// The next one of a holiday the question asks the day of, or how long it is
+/// until then: "How long until Christmas?" got 34 days on January 2 (5.181).
+fn holiday(low: &str, today: i64) -> Option<(&'static str, i64)> {
+    let low = low.replace('\u{2019}', "'");
+    if !["how long", "how many", "until", "till", "when is", "when's", "what day", "what date", "how far"].iter().any(|a| low.contains(a)) || low.len() > 120 {
+        return None;
+    }
+    // The n-th of a weekday (0 is Monday) in a month; 0 for its last.
+    let nth = |y: i64, m: u32, day: i64, n: i64| {
+        if n == 0 {
+            let end = count(y, m, 31).or_else(|| count(y, m, 30))?;
+            return Some(end - (end + 3 - day).rem_euclid(7));
+        }
+        let first = count(y, m, 1)?;
+        Some(first + (day - (first + 3)).rem_euclid(7) + (n - 1) * 7)
+    };
+    let easter = |y: i64| {
+        let (a, b, c) = (y % 19, y / 100, y % 100);
+        let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+        let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7;
+        let m = (a + 11 * h + 22 * l) / 451;
+        let x = h + l - 7 * m + 114;
+        count(y, (x / 31) as u32, (x % 31 + 1) as u32)
+    };
+    type On<'a> = &'a dyn Fn(i64) -> Option<i64>;
+    let all: [(&str, &'static str, On); 14] = [
+        ("christmas eve", "Christmas Eve", &|y| count(y, 12, 24)),
+        ("christmas", "Christmas Day", &|y| count(y, 12, 25)),
+        ("new year's eve", "New Year's Eve", &|y| count(y, 12, 31)),
+        ("new year", "New Year's Day", &|y| count(y, 1, 1)),
+        ("halloween", "Halloween", &|y| count(y, 10, 31)),
+        ("valentine", "Valentine's Day", &|y| count(y, 2, 14)),
+        ("independence day", "Independence Day", &|y| count(y, 7, 4)),
+        ("thanksgiving", "Thanksgiving", &|y| nth(y, 11, 3, 4)),
+        ("mother's day", "Mother's Day", &|y| nth(y, 5, 6, 2)),
+        ("father's day", "Father's Day", &|y| nth(y, 6, 6, 3)),
+        ("memorial day", "Memorial Day", &|y| nth(y, 5, 0, 0)),
+        ("labor day", "Labor Day", &|y| nth(y, 9, 0, 1)),
+        ("easter", "Easter Sunday", &easter),
+        ("st. patrick's day", "St. Patrick's Day", &|y| count(y, 3, 17)),
+    ];
+    let (_, name, on) = all.into_iter().find(|h| low.contains(h.0))?;
+    let this = civil_from_days(today).0;
+    [this, this + 1].into_iter().filter_map(on).find(|n| *n >= today).map(|n| (name, n))
+}
+
+/// "Spell necessary for me": its letters, which a small model got wrong or
+/// took for a question about the word (5.181).
+pub fn spelled(text: &str) -> Option<String> {
+    let t = text.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
+    let t = t.trim_end_matches(" please").trim_end_matches(" for me").trim_end_matches(" please");
+    let w = ["how do you spell ", "how do i spell ", "how is ", "can you spell ", "could you spell ", "please spell ", "spell "].iter().find_map(|a| t.strip_prefix(a))?;
+    let w = if t.starts_with("how is ") { w.strip_suffix(" spelled")? } else { w };
+    let w = w.trim_start_matches("the word ").trim_matches(['"', '\'', '\u{201c}', '\u{201d}']);
+    if !(2..=30).contains(&w.chars().count()) || !w.chars().all(char::is_alphabetic) || matches!(w, "it" | "that" | "this" | "check") {
+        return None;
+    }
+    let letters: Vec<String> = w.chars().map(|c| c.to_uppercase().collect()).collect();
+    Some(format!("(They want the letters of the word. It is spelled {}.)", letters.join("-")))
+}
+
+/// A short spoken question the calendar or the alphabet answers for certain.
+/// Given the right day, a small model that doesn't think still said another.
+pub fn told(text: &str, today: i64) -> Option<String> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    if text.split_whitespace().count() > 9 || [" and ", " or ", " if ", "last "].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    if let Some(s) = spelled(text) {
+        let letters = s.trim_end_matches(".)").rsplit(' ').next()?;
+        let word = letters.replace('-', "").to_lowercase();
+        return Some(format!("{}{} is spelled {}.", word[..1].to_uppercase(), &word[1..], letters.replace('-', ", "))).filter(|_| word.is_ascii());
+    }
+    if !["how long until", "how long till", "how long is it until", "how long is it till", "how many days until", "how many days till", "how many days is it", "when is", "when's", "what day is", "what date is"].iter().any(|a| low.starts_with(a)) || low.contains("how many days a") {
+        return None;
+    }
+    let (name, n) = holiday(&low, today)?;
+    let (y, m, d) = civil_from_days(n);
+    let month = MONTHS[m as usize - 1];
+    let on = format!("{}, {}{} {d}{}", DAYS[(n + 3).rem_euclid(7) as usize], month[..1].to_uppercase(), &month[1..], if y == civil_from_days(today).0 { String::new() } else { format!(", {y}") });
+    Some(match n - today {
+        0 => format!("{name} is today."),
+        1 => format!("{name} is tomorrow, {on}."),
+        days if low.starts_with("how") => format!("{days} days. {name} is on {on}."),
+        days => format!("{name} is on {on}. That's {days} days from today."),
+    })
 }
 
 /// "120 days (that is 17 weeks and 1 day)".
@@ -307,6 +402,27 @@ mod tests {
         assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes.)");
         for no in ["Friday and Sunday", "We meet Friday 6 PM", "Friday 6 PM or Sunday 8 PM?", ""] {
             assert_eq!(stay(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn holidays_and_letters() {
+        let now = days_from_civil(2027, 1, 2);
+        let n = |t: &str| named(t, now).unwrap_or_default();
+        for (q, a) in [("How long until Christmas?", "Christmas Day is Saturday, December 25, 2027, 357 days"), ("When is Thanksgiving?", "Thursday, November 25, 2027"), ("How many days till Halloween", "Sunday, October 31, 2027"), ("When is Easter this year?", "Sunday, March 28, 2027"), ("What day is Mother\u{2019}s Day?", "Sunday, May 9, 2027"), ("When is Memorial Day?", "Monday, May 31, 2027"), ("When's Labor Day?", "Monday, September 6, 2027"), ("How long until New Year's?", "Saturday, January 1, 2028")] {
+            assert!(n(q).contains(a), "{q} {}", n(q));
+        }
+        assert_eq!(named("What should I cook for Christmas?", now), None);
+        for (q, a) in [("How long until Christmas?", "357 days. Christmas Day is on Saturday, December 25."), ("When is Easter this year?", "Easter Sunday is on Sunday, March 28. That's 85 days from today."), ("Spell necessary for me.", "Necessary is spelled N, E, C, E, S, S, A, R, Y.")] {
+            assert_eq!(told(q, now).as_deref(), Some(a));
+        }
+        for q in ["How long until Christmas if I skip weekends?", "When is the Christmas dinner at my sister's and who comes along?", "What should I cook for Christmas?", "When is my dentist appointment?"] {
+            assert_eq!(told(q, now), None, "{q}");
+        }
+        assert!(spelled("Spell necessary for me.").unwrap().contains("N-E-C-E-S-S-A-R-Y"));
+        assert!(spelled("How is rhythm spelled?").unwrap().contains("R-H-Y-T-H-M"));
+        for no in ["Spell check this letter", "How is the weather?", "Spell it", "How do you spell two words", ""] {
+            assert_eq!(spelled(no), None, "{no}");
         }
     }
 
