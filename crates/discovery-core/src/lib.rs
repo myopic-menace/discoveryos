@@ -43,6 +43,7 @@ pub mod perms;
 pub mod layout;
 pub mod library;
 pub mod localai;
+pub mod localai_benchmark;
 pub mod localai_letters;
 pub mod localai_manual;
 pub mod localai_math;
@@ -224,6 +225,7 @@ Extras:
   discovery ask setup            Add or remove your Claude key, the monthly limit, who answers
   discovery ai                   Show how the Local AI extra is set up
   discovery ai on|off            Start or stop the chat page for your account
+  discovery ai benchmark [MODEL]  Check an installed local model with sample tasks (no personal data)
   discovery ai folders           Show which folders the assistant may look in
   discovery ai share FOLDER      Let it look in a folder (unshare takes it back, never keeps one off limits)
   discovery ai edit on|off       Let it change files in every shared folder, or only read them

@@ -2414,3 +2414,28 @@ fn a_correction_is_read_once_the_answer_is_there_and_waits_for_questions() {
     assert!(a.notebook.reading.is_none() && !a.at_work());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+#[test]
+fn model_check_is_explicit_and_preserves_unsent_question() {
+    let mut a = app("model-check");
+    a.models.push(Model { id: "remote".into(), online: true, ..Default::default() });
+    let _ = a.update(Msg::ModelCheck("remote".into()));
+    assert!(a.model_check.is_none()); // not a downloaded model
+    let stop = Arc::new(AtomicBool::new(false));
+    a.notebook.reading = Some((stop.clone(), a.chat.clone()));
+    let _ = a.update(Msg::ModelCheck("m:7b".into()));
+    assert!(a.model_check.is_none(), "do not compete with correction learning");
+    a.notebook.reading = None;
+    a.model_check = Some(("m:7b".into(), 0, 10, stop.clone()));
+    a.draft = text_editor::Content::with_text("Keep these words");
+    let _ = a.update(Msg::Send);
+    assert!(a.chat.msgs.is_empty());
+    assert_eq!(a.draft.text().trim(), "Keep these words");
+    let _ = a.update(Msg::ModelChecked(ModelCheckEvent::Progress(2, 10)));
+    assert_eq!(a.model_check.as_ref().unwrap().1, 2);
+    let _ = a.update(Msg::ModelCheckStop);
+    assert!(stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::ModelChecked(ModelCheckEvent::Done(Err("Check stopped.".into()))));
+    assert!(a.model_check.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
