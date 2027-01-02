@@ -18,7 +18,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
       - name: Compile the tests
         run: |
           set -euo pipefail

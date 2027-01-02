@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request stops the check of the one before.
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -17,12 +22,76 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools the tests use
-        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck btrfs-progs python3-cryptography squashfs-tools attr libarchive-tools libxkbcommon-dev poppler-utils
-      - uses: Swatinem/rust-cache@v2
+        run: bash tools/ci/apt.sh shellcheck btrfs-progs python3-cryptography squashfs-tools attr libarchive-tools libxkbcommon-dev poppler-utils flatpak ostree
+      # The libraries as compiled by main's last check (tools/ci/build-parts.sh).
+      - id: parts
+        run: bash tools/ci/build-parts.sh key tests
+      - id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: &parts |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ steps.parts.outputs.key }}
+          restore-keys: ${{ steps.parts.outputs.near }}
+      - name: Compile
+        run: |
+          bash tools/ci/build-parts.sh ready
+          cargo test --workspace --locked --no-run
+          cargo build --locked
       # A browser won't start as root in another user's home, so before sudo.
+      # What the rest still needs is compiled meanwhile.
       - name: Pages in a real browser
         env: { DISCOVERY_PAGE_BROWSER: firefox }
-        run: cargo test --locked -p discovery-core --lib -- localai_page localai_make localai_apk localai_build localai_guides
+        run: |
+          nice cargo test --profile quick --locked -p local-ai --no-run > pressing.log 2>&1 & pressing=$!
+          cargo test --workspace --locked --lib -- localai_page localai_make localai_apk localai_build localai_guides
+          wait "$pressing" || { cat pressing.log; exit 1; }
+          rm pressing.log
       - name: Every test that does not need a real Arch system
-        # Two tests make scratch Btrfs disks, so the suite runs as root.
+        # Some make scratch Btrfs disks, so the suite runs as root.
         run: sudo -E env "PATH=$PATH" bash tests/run-all.sh
+      # Only main keeps them: every pull request reads main's, and GitHub's
+      # room for all of them together is small.
+      - name: Only the libraries are kept
+        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        run: bash tools/ci/build-parts.sh trim
+      - if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *parts
+          key: ${{ steps.parts.outputs.key }}
+
+  # The same for "Virtual computers", which seldom runs on main. Seconds when
+  # they are there already.
+  parts:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - id: parts
+        run: bash tools/ci/build-parts.sh key quick
+      - id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: &quick |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ steps.parts.outputs.key }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          bash tools/ci/apt.sh libxkbcommon-dev
+          bash tools/ci/build-parts.sh ready
+          cargo build --profile quick --locked
+          bash tools/ci/build-parts.sh trim
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *quick
+          key: ${{ steps.parts.outputs.key }}

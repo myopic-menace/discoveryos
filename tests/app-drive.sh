@@ -197,8 +197,8 @@ import os, signal, subprocess, sys, time
 def size(): return sum(os.path.getsize(os.path.join(d, f)) for d, _, n in os.walk(sys.argv[2]) for f in n if os.path.exists(os.path.join(d, f)))
 start = size()
 p = subprocess.Popen([sys.argv[1], "app-drive", "--at", sys.argv[2], "add", "org.test.Big"], start_new_session=True, stdin=subprocess.DEVNULL)
-while p.poll() is None and size() < start + 20_000_000:
-    time.sleep(0.01)
+while p.poll() is None and size() < start + 2_000_000:
+    time.sleep(0.001)
 if p.poll() is None:
     os.killpg(p.pid, signal.SIGHUP)
 p.wait()

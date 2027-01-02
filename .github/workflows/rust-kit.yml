@@ -32,7 +32,7 @@ jobs:
       - name: The starter and every example in HOWTO.md compile
         run: |
           set -euo pipefail
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev libasound2-dev >/dev/null
+          bash tools/ci/apt.sh libxkbcommon-dev libasound2-dev
           export RUSTUP_TOOLCHAIN="$(cat data/rust-kit/RUST)" CARGO_TARGET_DIR="$RUNNER_TEMP/target"
           cd data/rust-kit
           cargo build --locked -p starter

@@ -1,35 +1,107 @@
 #!/usr/bin/env bash
 # Runs every check that does not need a real Arch system. Needs root for the
-# two that use scratch disks (they stay inside temporary folders).
+# ones that use scratch disks (they stay inside temporary folders).
+#
+# After compiling, four groups run at the same time: the programs' own tests,
+# and three of scripts that mostly wait for drives. As root each group has its
+# own view of what is mounted, with a /tmp of its own in memory. (Seeing each
+# other's scratch drives, one could keep an old copy of another's drive open.)
 # shellcheck disable=SC2013
 set -euo pipefail
 cd "$(dirname "$0")/.."
-echo "== unit tests"
-cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
+
+# ------------------------------------------------------------------ the groups
+
+# A title, then the last line of what follows; all of it when that fails.
+part() {
+    local title="$1" from=$EPOCHSECONDS log
+    shift
+    log="$(mktemp)"
+    echo "== $title"
+    if "$@" > "$log" 2>&1; then { [ "$1" = unit ] && cat "$log"; } || grep . "$log" | tail -n1; rm -f "$log"
+    else tail -n60 "$log"; echo "  FAILED: $title"; rm -f "$log"; exit 1; fi
+    echo "  ($((EPOCHSECONDS - from)) s)"
+}
+unit() {
+    local log; log="$(mktemp)"
+    cargo test --workspace --locked --quiet > "$log" 2>&1 || { grep -E "FAILED|panicked|error" -A3 "$log"; exit 1; }
+    grep -E "^test result" "$log"
+}
 # The pages once more with none of this computer's fonts, as where the ISO is
 # built: words are wider there, and 5.157 was stopped by it after its merge.
-FONTCONFIG_FILE="$PWD/tests/no-fonts.conf" cargo test --workspace --locked --quiet looks > /tmp/discovery-looks.log 2>&1 || { grep -E "FAILED|squeezed|runs out|panicked|error" /tmp/discovery-looks.log; exit 1; }
-grep -E "^test result" /tmp/discovery-unit.log
-cargo build --quiet
-echo "== pressing everything: thousands of random presses in Local AI"
-# With an empty home and no programs to start. PRESSING=20 goes on for longer.
-# As released: a debug build stops at things that do no harm.
-cargo test --release --quiet --locked -p local-ai -- --ignored pressing_everything > /tmp/discovery-pressing.log 2>&1 || { grep -vE '^$' /tmp/discovery-pressing.log | head -40; exit 1; }
-echo "  ok"
+looks_without_fonts() {
+    local log; log="$(mktemp)"
+    FONTCONFIG_FILE="$PWD/tests/no-fonts.conf" cargo test --workspace --locked --quiet looks > "$log" 2>&1 || { grep -E "FAILED|squeezed|runs out|panicked|error" -A3 "$log"; exit 1; }
+    echo "  ok"
+}
+# And all of them without the files build.sh doesn't copy, which aren't there
+# where the ISO is built (5.158 was stopped by a test that read a file of the
+# image, after its merge).
+unit_from_the_copy() {
+    unshare -m true 2>/dev/null || { echo "  (needs root, skipped)"; return 0; }
+    local log; log="$(mktemp)"
+    # shellcheck disable=SC2016
+    unshare -m bash -c 'for d in iso tests tools docs .github; do mount -t tmpfs none "$d"; done; exec cargo test --workspace --locked --quiet' > "$log" 2>&1 || { grep -E "FAILED|panicked|error" -A3 "$log"; exit 1; }
+    echo "  ok"
+}
+group_programs() {
+    part "unit tests" unit
+    part "the looks without this computer's fonts" looks_without_fonts
+    part "the unit tests from what the ISO build copies" unit_from_the_copy
+    # With an empty home and no programs to start. PRESSING=20 goes on for longer.
+    # As released: a debug build stops at things that do no harm.
+    part "pressing everything: thousands of random presses in Local AI" \
+        cargo test --profile quick --quiet --locked -p local-ai -- --ignored pressing_everything
+}
+group_drives() {
+    part "updates, going back, clean-up (scratch Btrfs)" bash tests/versions.sh target/debug/discovery
+    part "starting that stops part way (scratch Btrfs, a drive a power cut damaged)" bash tests/start-problem.sh
+    part "installer disk work (scratch devices)" bash tests/install.sh target/debug/discovery-installer
+    part "bringing files back from a backup (scratch drives, a spoiled backup)" bash tests/bring-back.sh target/debug/discovery target/debug/discovery-installer
+    part "dividing up drives (image files, a real Windows filesystem)" bash tests/disk.sh target/debug/discovery-installer
+}
+# Every third step here; without --every it stops at each one.
+group_cuts() {
+    part "a power cut or a kill at every step of an update, first half" python3 tests/power-cut.py target/debug/discovery --every 3 --part 1/2
+    part "zip and tar files" bash tests/archives.sh
+    part "fonts" bash tests/fonts.sh
+    part "Power Saver on battery" bash tests/power.sh
+    part "moving AI models preserves the original if verification fails" bash tests/model-move.sh
+    part "memory settings for compressed memory" bash tests/memory.sh
+    part "apps set up in the background (stand-in programs)" bash tests/setup-queue.sh target/debug/discovery
+    # (On a real drive: one of its checks stops a copy halfway, and memory is too quick for that.)
+    part "the offline app drive (a small store of its own, real Flatpak)" env TMPDIR=/var/tmp bash tests/app-drive.sh target/debug/discovery
+    part "upgrade file (rehearsed as a normal user)" upgrade_file
+    part "upgrade from GitHub Releases (a pretend GitHub, rehearsed as a normal user)" as_a_person bash tests/online-upgrade.sh target/debug/discovery
+}
+upgrade_file() {
+    local up
+    # shellcheck disable=SC2012  # our own file names
+    up="$(ls -t out/discovery-upgrade-build*.tar.gz 2>/dev/null | head -n1 || true)"
+    if [ -z "$up" ] || [ ! -x target/release/discovery ]; then echo "  no upgrade file in out/ (bash tools/make-upgrade.sh), skipped"
+    else as_a_person bash tests/upgrade.sh "$up" target/release/discovery; fi
+}
+as_a_person() {
+    if [ "$(id -u)" != 0 ]; then "$@"
+    elif [ -n "${SUDO_USER:-}" ]; then sudo -u "$SUDO_USER" "$@"
+    else echo "  run as yourself to include it ($*)"; fi
+}
+group_waiting() {
+    part "a power cut or a kill at every step of an update, second half" python3 tests/power-cut.py target/debug/discovery --every 3 --part 2/2
+}
+if [ "${1:-}" = --group ]; then
+    if [ "$(id -u)" = 0 ] && [ "$2" != programs ]; then mount -t tmpfs -o mode=1777,size=8G none /tmp; export TMPDIR=/tmp; fi
+    "group_$2"
+    exit 0
+fi
+
+# ------------------------------------------------------------------ quick ones first
+
 echo "== the programs compile from what the ISO build copies"
 # build.sh compiles from a copy holding only Cargo.toml, Cargo.lock, crates,
 # vendor, data, assets and keys: nothing else may be compiled in.
 if grep -rnE 'include_(str|bytes)!\("(\.\./)+(iso|tools|tests|docs|\.github)/' crates --include='*.rs'; then
     echo "  the lines above build in a file the ISO build does not have (read it at run time instead)"; exit 1
-fi
-echo "  ok"
-# And their tests run there too, without the rest (5.158 was stopped by one
-# that read a file of the image, after its merge).
-if unshare -m true 2>/dev/null; then
-    # shellcheck disable=SC2016
-    unshare -m bash -c 'for d in iso tests tools docs .github; do mount -t tmpfs none "$d"; done; exec cargo test --workspace --locked --quiet' > /tmp/discovery-copy.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-copy.log; exit 1; }
-else
-    echo "  (their tests without the image's files need root, skipped)"
 fi
 echo "  ok"
 echo "== every window takes its colours from style.rs (the Moonglass look, docs/DESIGN.md)"
@@ -117,51 +189,25 @@ echo "== Local AI literal call claims"
 python3 tests/local-ai-check-literal.py | tail -1
 echo "== Android app files"
 bash tests/android.sh | tail -1
-echo "== zip and tar files"
-bash tests/archives.sh | tail -1
-bash tests/fonts.sh | tail -1
-echo "== Power Saver on battery"
-bash tests/power.sh | tail -1
-echo "== moving AI models preserves the original if verification fails"
-bash tests/model-move.sh | tail -1
-echo "== memory settings for compressed memory"
-bash tests/memory.sh | tail -1
-echo "== apps set up in the background (stand-in programs)"
-bash tests/setup-queue.sh target/debug/discovery | tail -1
-echo "== the offline app drive (a small store of its own, real Flatpak)"
-bash tests/app-drive.sh target/debug/discovery | tail -1
-echo "== updates, going back, clean-up (scratch Btrfs)"
-bash tests/versions.sh target/debug/discovery | tail -1
-echo "== starting that stops part way (scratch Btrfs, a drive a power cut damaged)"
-bash tests/start-problem.sh | tail -1
-echo "== a power cut or a kill at every step of the same (scratch Btrfs, a few minutes)"
-# Every third step here; without --every it stops at each one.
-python3 tests/power-cut.py target/debug/discovery --every 3 | tail -1
-echo "== installer disk work (scratch devices)"
-bash tests/install.sh target/debug/discovery-installer | tail -1
-echo "== bringing files back from a backup (scratch drives, a spoiled backup)"
-bash tests/bring-back.sh target/debug/discovery target/debug/discovery-installer | tail -1
-echo "== dividing up drives (image files, a real Windows filesystem)"
-bash tests/disk.sh target/debug/discovery-installer | tail -1
-echo "== upgrade file (rehearsed as a normal user)"
-# shellcheck disable=SC2012  # our own file names
-up="$(ls -t out/discovery-upgrade-build*.tar.gz 2>/dev/null | head -n1 || true)"
-if [ -n "$up" ] && [ -x target/release/discovery ]; then
-    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
-        sudo -u "$SUDO_USER" bash tests/upgrade.sh "$up" target/release/discovery | tail -1
-    elif [ "$(id -u)" != 0 ]; then
-        bash tests/upgrade.sh "$up" target/release/discovery | tail -1
-    else
-        echo "  run as yourself to include it (bash tests/upgrade.sh $up target/release/discovery)"
-    fi
-else
-    echo "  no upgrade file in out/ (bash tools/make-upgrade.sh), skipped"
-fi
-echo "== upgrade from GitHub Releases (a pretend GitHub, rehearsed as a normal user)"
-if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    sudo -u "$SUDO_USER" bash tests/online-upgrade.sh target/debug/discovery | tail -1
-elif [ "$(id -u)" != 0 ]; then
-    bash tests/online-upgrade.sh target/debug/discovery | tail -1
-else
-    echo "  run as yourself to include it (bash tests/online-upgrade.sh target/debug/discovery)"
-fi
+echo "== compiling"
+cargo test --workspace --locked --quiet --no-run
+cargo build --locked --quiet
+cargo test --profile quick --quiet --locked -p local-ai --no-run
+echo "  ok"
+
+# ------------------------------------------------------------------ the rest
+
+logs="$(mktemp -d)"
+names=(programs drives cuts waiting)
+alone=(); if unshare -m true 2>/dev/null; then alone=(unshare -m); fi
+pids=()
+trap 'kill "${pids[@]}" 2>/dev/null || true; rm -rf "$logs"' EXIT
+for g in "${names[@]}"; do
+    "${alone[@]}" bash "$0" --group "$g" > "$logs/$g" 2>&1 & pids+=($!)
+done
+bad=""
+for i in "${!names[@]}"; do
+    wait "${pids[i]}" || bad+=" ${names[i]}"
+    cat "$logs/${names[i]}"
+done
+[ -z "$bad" ] || { echo "Failed:$bad (the lines above say which)"; exit 1; }

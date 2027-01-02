@@ -9,29 +9,38 @@ on:
       scenarios:
         description: Only these scenarios (names with spaces between), or empty for all
         default: ''
+      as_released:
+        description: Programs compiled exactly as for a release (10 minutes instead of 3); always so for all scenarios
+        type: boolean
+        default: false
+  # A push starts only what it is about: the ones in tests/vm/only, else the
+  # scenarios whose lines changed (tests/vm/pick.py).
   push:
     branches: ['claude/**']
-    paths: ['tests/vm/**', '.github/workflows/vm.yml']
+    paths: ['tests/vm/**']
   schedule:
     - cron: "41 8 * * 0"
 
 permissions:
   contents: read
 
+# A push doesn't stop a round started by hand, nor the other way round.
 concurrency:
-  group: vm-${{ github.ref }}
+  group: vm-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  pick:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     outputs:
       list: ${{ steps.pick.outputs.list }}
+      profile: ${{ steps.pick.outputs.profile }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0, filter: 'blob:none' }
       - id: pick
-        env: { ONLY: '${{ inputs.scenarios }}' }
+        env: { ONLY: '${{ inputs.scenarios }}', AS_RELEASED: '${{ inputs.as_released }}' }
         run: |
           set -euo pipefail
           all="tv week-sound week-desk week-drives week-print week-apps week-files everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab bad-session power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer overnight show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 newcomer newcomer-small newcomer-windows old-5.76 old-5.144 net-drops package-cuts full-packages left-midway asleep-midway little-things silent-hang silent-kernel silent-image silent-drivers damaged-record damaged-drive repair-hands"
@@ -39,21 +48,64 @@ jobs:
           [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands sys-cuts"
           # A push can name the ones it is about in tests/vm/only.
           only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -z "${only//[[:space:]]/}" ]; then
+              all="$(python3 tests/vm/pick.py "$(git merge-base origin/main HEAD)")"
+          fi
           list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2
-      - name: Compile this branch and make its upgrade file
+          echo "list=$list" | tee -a "$GITHUB_OUTPUT"
+          # The full round tries exactly what a release ships; a few named ones
+          # the same code without the long linking (Cargo.toml, profile.quick).
+          profile=quick
+          if [ "$AS_RELEASED" = true ] || { [ "$GITHUB_EVENT_NAME" != push ] && [ -z "${only//[[:space:]]/}" ]; }; then profile=release; fi
+          echo "profile=$profile" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: pick
+    if: needs.pick.outputs.list != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The same files were built before: that build is used again.
+      - id: same
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: vm-build-${{ needs.pick.outputs.profile }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', 'vendor/**', 'data/**', 'assets/**', 'keys/**', 'iso/**', 'tools/**') }}
+      - if: steps.same.outputs.cache-hit != 'true'
+        id: parts
+        run: bash tools/ci/build-parts.sh key ${{ needs.pick.outputs.profile }}
+      # The libraries as compiled on main (check.yml, tools/ci/build-parts.sh).
+      - if: steps.same.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ steps.parts.outputs.key }}
+          restore-keys: ${{ steps.parts.outputs.near }}
+      - if: steps.same.outputs.cache-hit != 'true'
+        name: Compile this branch and make its upgrade file
         run: |
           # Ground Control's toolkit asks for it (build.sh has the same).
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev >/dev/null
-          cargo build --release --locked
+          bash tools/ci/apt.sh libxkbcommon-dev
+          bash tools/ci/build-parts.sh ready
+          cargo build --profile ${{ needs.pick.outputs.profile }} --locked
+          export DISCOVERY_BIN="$PWD/target/${{ needs.pick.outputs.profile }}"
           bash tools/make-upgrade.sh
-          cp target/release/discovery-installer out/
+          cp "$DISCOVERY_BIN/discovery-installer" out/
+      - if: steps.same.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out
+          key: ${{ steps.same.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with: { name: build, path: out/*, compression-level: 0, retention-days: 3 }
 
   vm:
-    needs: build
+    needs: [pick, build]
     runs-on: ubuntu-24.04
     # NAME@MINUTES: one that goes on for hours (tests/vm/stress.py).
     # NAME+NAME: one after the other on the same machine, when machines are scarce
@@ -62,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJson(needs.build.outputs.list) }}
+        scenario: ${{ fromJson(needs.pick.outputs.list) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -73,14 +125,14 @@ jobs:
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng ntfs-3g dosfstools xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri libegl1 >/dev/null
+          bash tools/ci/apt.sh qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng ntfs-3g dosfstools xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri libegl1
           # Ubuntu only lets swtpm (the security chip) write in a few places.
           sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
           # released-5.111, old-5.111 and newcomer-update-5.111 start from that release instead.
           name='${{ matrix.scenario }}'; tag=; case "$name" in released-*|old-5.*|newcomer*-5.*) tag="v5.${name##*-5.}" ;; esac
-          # The connection breaks off now and then.
-          for n in 1 2 3; do gh release download $tag --clobber --pattern '*.iso*' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 3 ]; sleep 20; done
+          # The connection breaks off or stalls now and then (it takes 20 seconds when well).
+          for n in 1 2 3 4; do timeout $((n * 150)) gh release download $tag --clobber --pattern '*.iso*' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 4 ]; sleep 20; done
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > /mnt/vm/latest.json
           # Some older releases came in parts.
           (cd /mnt/vm && if ls ./*.iso.part0 >/dev/null 2>&1; then name=$(ls ./*.iso.part0); cat ./*.iso.part? > "${name%.part0}"; rm ./*.iso.part?; fi)

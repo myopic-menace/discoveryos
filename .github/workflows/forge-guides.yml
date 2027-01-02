@@ -32,9 +32,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      # Only main keeps the compiled libraries; GitHub's room for them is small.
+      - id: kept
+        uses: actions/cache/restore@v4
         with:
-          path: |
+          path: &parts |
             ~/.cargo/registry
             ~/.cargo/git
             target/forge-guide
@@ -42,9 +44,14 @@ jobs:
           restore-keys: forge-cosmic-${{ hashFiles('data/rust-kit/Cargo.lock', 'data/rust-kit/RUST') }}-
       - run: |
           set -euo pipefail
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev libasound2-dev >/dev/null
+          bash tools/ci/apt.sh libxkbcommon-dev libasound2-dev
           v="$(cat data/rust-kit/RUST)"; rustup toolchain install "$v" --profile minimal
           CARGO="cargo +$v" python3 tools/try-cosmic-guide.py --pictures pictures
+      - if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *parts
+          key: ${{ steps.kept.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: cosmic, path: pictures, retention-days: 7 }
@@ -54,11 +61,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
       # The very kit Forge uses, fetched and made ready the way Local AI does.
       - run: |
           set -euo pipefail
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends bubblewrap libarchive-tools >/dev/null
+          bash tools/ci/apt.sh bubblewrap libarchive-tools
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cargo build -q -p discovery
           echo y | target/debug/discovery ai kit android get
