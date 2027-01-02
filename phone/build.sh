@@ -80,7 +80,11 @@ packages() {
   cd "$tree"
   [[ -d keys/tegu ]] || tools/local-key-init tegu
   tools/fetch-published --channel development out/tegu/published
-  tools/build-packages --local tegu --nocheck --import out/tegu/published \
+  # The published ones alone first: they are listed only once the run ends,
+  # and ours need them (their aquamarine is the one that installs).
+  [[ -f out/tegu/repo/aarch64/omamobile.db ]] ||
+    tools/build-packages --local tegu --import out/tegu/published
+  tools/build-packages --local tegu --nocheck \
     packages/{omamobile-shell,omamobile-omarchy,omamobile-device-tegu,omaphone,discoveryos-phone}
 }
 

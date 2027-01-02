@@ -10,11 +10,9 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: phone-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   tests:
+    concurrency: { group: "phone-tests-${{ github.ref }}", cancel-in-progress: true }
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 60
@@ -47,6 +45,7 @@ jobs:
             echo "# $t"; runuser -u ci -- "tests/$t"
           done
 
+  # No newer push stops this one: what it makes is kept for the next.
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -57,7 +56,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: kept/kernel-out.tar
-          key: phone-kernel-${{ hashFiles('phone/pins', 'phone/patches/device.patch', 'phone/build.sh') }}
+          key: phone-kernel-1-${{ hashFiles('phone/pins', 'phone/patches/device.patch') }}
       - if: steps.kept.outputs.cache-hit != 'true'
         run: |
           phone/build.sh kernel "$RUNNER_TEMP/phone"
@@ -69,6 +68,7 @@ jobs:
           retention-days: 30
 
   system:
+    concurrency: { group: "phone-system-${{ github.ref }}", cancel-in-progress: true }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
     steps:
