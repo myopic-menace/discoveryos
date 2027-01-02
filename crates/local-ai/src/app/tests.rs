@@ -2414,3 +2414,99 @@ fn a_correction_is_read_once_the_answer_is_there_and_waits_for_questions() {
     assert!(a.notebook.reading.is_none() && !a.at_work());
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+fn asked(a: &mut App, answer: Turn) {
+    a.chat.msgs = vec![Turn::ask("What is a comet?"), answer];
+    a.chat.title = "Comets".into();
+}
+
+#[test]
+fn a_full_drive_loses_no_chat() {
+    let mut a = app("no-room");
+    asked(&mut a, Turn { text: "A ball of ice.".into(), ..Default::default() });
+    // A file where the folder goes: nothing can be written there.
+    let chats = ai::data_dir(&a.home).join("chats");
+    std::fs::create_dir_all(chats.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&chats);
+    std::fs::write(&chats, "").unwrap();
+    a.save();
+    assert!(a.notice.as_ref().is_some_and(|n| n.contains("isn't saved yet")), "{:?}", a.notice);
+    let id = a.chat.id.clone();
+    // Another chat is opened, and the first is still there to come back to.
+    let _ = a.update(Msg::NewChat);
+    assert!(a.chat.id != id && a.unsaved.len() == 1 && !a.save_again());
+    let _ = a.update(Msg::OpenChat(id.clone()));
+    assert_eq!(a.chat.msgs.len(), 2);
+    let _ = a.update(Msg::NewChat);
+    // Closing asks first.
+    let _ = a.update(Msg::CloseRequested);
+    assert!(a.sure.as_ref().is_some_and(|s| s.what.contains("Comets")));
+    a.sure = None;
+    std::fs::remove_file(&chats).unwrap();
+    a.now = 0;
+    assert!(a.save_again() && a.unsaved.is_empty());
+    assert_eq!(ai::load_chat(&a.home, &id).unwrap().msgs[1].text, "A ball of ice.");
+    assert!(a.chats.iter().any(|c| c.id == id));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn try_again_that_comes_to_nothing_keeps_the_answer() {
+    let mut a = app("try-nothing");
+    a.prefs = Prefs::default();
+    asked(&mut a, Turn { text: "A ball of ice.".into(), ..Default::default() });
+    let _ = a.update(Msg::Retry);
+    assert!(a.busy.is_some() && a.chat.msgs[1].text.is_empty());
+    // On the drive the old one is there too, should the power go now.
+    assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].earlier.as_ref().unwrap().text, "A ball of ice.");
+    let _ = a.update(Msg::Engine(Event::Done(Some("No memory.".into()))));
+    assert!(a.chat.msgs[1].text == "A ball of ice." && a.chat.msgs[1].error.is_empty());
+    assert_eq!(a.notice.as_deref(), Some("No memory. Your earlier answer is back."));
+    assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text, "A ball of ice.");
+    // One that works takes its place for good.
+    let _ = a.update(Msg::Retry);
+    let _ = a.update(Msg::Engine(Event::Text("Ice and dust.".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(a.chat.msgs[1].text == "Ice and dust." && a.chat.msgs[1].earlier.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn an_answer_cut_off_opens_again_with_continue() {
+    let mut a = app("cut-off");
+    a.prefs = Prefs::default();
+    asked(&mut a, Turn::default());
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.chat.msgs[1].text = "A ball".into();
+    a.keep_unfinished();
+    assert!(!a.chat.msgs[1].cut_off && !a.chat.msgs[1].stopped);
+    // The power goes; the next start.
+    let mut b = app("cut-off");
+    let _ = b.pick_up();
+    assert!(b.chat.id == a.chat.id && b.chat.msgs[1].cut_off && b.chat.msgs[1].stopped);
+    whole(&b);
+    let _ = b.update(Msg::Continue);
+    assert!(b.busy.is_some() && b.chat.msgs[1].text == "A ball" && !b.chat.msgs[1].cut_off);
+    let _ = b.update(Msg::Engine(Event::Text(" of ice.".into())));
+    let _ = b.update(Msg::Engine(Event::Done(None)));
+    let kept = ai::load_chat(&b.home, &b.chat.id).unwrap();
+    assert!(!kept.msgs[1].cut_off && !kept.msgs[1].stopped);
+    // Finished: the next start begins with a new chat.
+    let mut c = app("cut-off");
+    let _ = c.pick_up();
+    assert!(c.chat.msgs.is_empty());
+    let _ = std::fs::remove_dir_all(&b.home);
+}
+
+#[test]
+fn stopped_before_a_word_it_begins_again() {
+    let tool = |n: &str| ai::ToolNote { name: n.into(), words: n.into(), ..Default::default() };
+    for (name, tools, clean) in [("research", vec!["research", "research"], true), ("timer", vec!["set_timer"], false)] {
+        let mut a = app(&format!("anew-{name}"));
+        a.prefs = Prefs::default();
+        asked(&mut a, Turn { tools: tools.iter().map(|t| tool(t)).collect(), stopped: true, ..Default::default() });
+        let _ = a.update(Msg::Continue);
+        assert!(a.busy.is_some() && a.chat.msgs.len() == 2 && a.chat.msgs[1].tools.is_empty() == clean, "{name}");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}

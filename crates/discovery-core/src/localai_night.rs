@@ -151,8 +151,14 @@ impl Keeper {
             Event::Tool(_) | Event::File(_) => 1,
             _ => return,
         };
-        // The first words at once: they say that this model can.
-        if self.last.elapsed() >= KEEP_EVERY || p.grown_before == 0 && p.answer.is_none() {
+        // The first words at once: they say that this model can. A file made
+        // or a step taken too, so that it isn't done twice after a cut.
+        let took = match e {
+            Event::Tool(t) => !t.failed && !localai::only_looks(&t.name),
+            Event::File(_) => true,
+            _ => false,
+        };
+        if took || self.last.elapsed() >= KEEP_EVERY || p.grown_before == 0 && p.answer.is_none() {
             self.last = Instant::now();
             p.answer = Some(answer.clone());
             p.save(home, job);
@@ -286,6 +292,10 @@ mod tests {
         a.text.push_str(" and more");
         k.note(&h, "j1", &mut p, &Event::Text(" and more".into()), &a);
         assert_eq!(Progress::load(&h, "j1").answer.unwrap().text, "First words");
+        let t = localai::ToolNote { name: "save_file".into(), words: "Saved a.txt".into(), ..Default::default() };
+        a.tools.push(t.clone());
+        k.note(&h, "j1", &mut p, &Event::Tool(t), &a);
+        assert_eq!(Progress::load(&h, "j1").answer.unwrap(), a);
         Progress::forget(&h, "j1");
         assert_eq!(Progress::load(&h, "j1"), Progress::default());
         let w = AtWork::new(&h);

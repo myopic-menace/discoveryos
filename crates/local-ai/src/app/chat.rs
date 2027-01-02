@@ -718,7 +718,7 @@ impl App {
             c = c.push(body(m.error.clone()).tone(Tone::Bad));
         }
         if m.stopped {
-            c = c.push(small("Stopped."));
+            c = c.push(small(if m.cut_off { "Cut off before it was done." } else { "Stopped." }));
         }
         // Notes on a recording: what was promised can go on the Today list.
         let recording = !busy_here && i > 0 && self.chat.msgs[i - 1].attachments.iter().any(|a| sound::is_sound(Path::new(&a.path)));

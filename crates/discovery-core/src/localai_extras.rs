@@ -632,7 +632,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         drop(turn);
         // Ended in the middle by a restart, or by a model that couldn't go on:
         // the answer carries on from there.
-        let so_far = p.answer.clone().filter(|a| !scheduled && !a.text.trim().is_empty());
+        let so_far = p.answer.clone().filter(|a| !scheduled && (!a.text.trim().is_empty() || a.tools.iter().any(|t| !t.failed && !localai::only_looks(&t.name))));
         let carry_on = so_far.is_some();
         chat.msgs.push(Msg { user: false, at: began, by: format!("{by} \u{00b7} {}", if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..so_far.unwrap_or_default() });
         if let Some(a) = chat.msgs.last_mut() {
