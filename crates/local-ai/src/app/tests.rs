@@ -2119,6 +2119,23 @@ fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
 }
 
 #[test]
+fn a_folder_is_added_and_taken_back_from_its_menus() {
+    let mut a = app("line-menus");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+    let _ = a.update(Msg::ToolPage(Some("files")));
+    std::fs::create_dir_all(a.home.join("Music")).unwrap();
+    let had = a.folders.folders.iter().any(|f| f == "Music");
+    let _ = a.update(Msg::RowMenu(Popup::Line, 0, "add-folder".into()));
+    assert!(a.popup == Popup::Line && !had);
+    let _ = a.update(Msg::FolderShare("Music".into(), true));
+    assert!(a.popup == Popup::None && a.folders.folders.iter().any(|f| f == "Music"));
+    let _ = a.update(Msg::RowMenu(Popup::Line, 0, "folder:Music".into()));
+    let _ = a.update(Msg::FolderShare("Music".into(), false));
+    assert!(a.popup == Popup::None && !a.folders.folders.iter().any(|f| f == "Music"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn earlier_chat_recall_is_opt_in_and_persists() {
     let mut a = app("recall-setting");
     a.prefs = Prefs::default();

@@ -8,7 +8,7 @@ use crate::ui::{arrow, beside, bold, buttons, card, copyable, danger, folds, ite
 use cosmic::iced::widget::{image, stack, svg};
 use cosmic::iced::{Alignment, Color, Length};
 use cosmic::theme;
-use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, dropdown, flex_row, progress_bar, row, scrollable, secure_input, settings, text_input, toggler, Column, Row, Space};
+use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, dropdown, flex_row, progress_bar, row, scrollable, secure_input, text_input, toggler, Column, Row, Space};
 use cosmic::Theme;
 
 /// Pages are never wider than this, as in COSMIC Settings.
@@ -85,6 +85,11 @@ impl App {
         (opens(self.narrow(), name, say, Tone::Plain, open, msg, None), open.then(rows))
     }
 
+    /// One line that leads somewhere: another page, app or website.
+    fn goes<'a>(&self, name: impl Into<String>, say: impl Into<String>, msg: Option<Msg>) -> Item<'a> {
+        Item::Press(widget::list::button(line(self.narrow(), name, say, Tone::Plain, vec![symbol("go-next-symbolic", 16, Tone::Plain)])).on_press_maybe(msg))
+    }
+
     /// The "i" that shows the longer words about a row.
     fn info<'a>(&self, key: &str) -> El<'a> {
         let b = button::icon(widget::icon::from_name("dialog-information-symbolic")).selected(self.open.contains(key)).name(format!("About {key}")).on_press(Msg::Open(key.to_string()));
@@ -108,8 +113,13 @@ impl App {
 
     /// The three dots of a row, and what is in them when they are open.
     fn dots<'a>(&self, key: &str, what: Vec<(String, Option<Msg>)>) -> El<'a> {
+        self.menu(key, "view-more-symbolic", "More", what)
+    }
+
+    /// An icon that opens a short list of things to do.
+    fn menu<'a>(&self, key: &str, icon: &'static str, name: &'static str, what: Vec<(String, Option<Msg>)>) -> El<'a> {
         let open = self.dots.as_deref() == Some(key);
-        let b = button::icon(widget::icon::from_name("view-more-symbolic")).selected(open).name("More").on_press(Msg::Dots((!open).then(|| key.to_string())));
+        let b = button::icon(widget::icon::from_name(icon)).selected(open).name(name).on_press(Msg::Dots((!open).then(|| key.to_string())));
         let p = widget::popover(b).position(widget::popover::Position::Bottom);
         if !open {
             return p.into();
@@ -275,21 +285,20 @@ impl App {
         let mut page = page(greeting(), today);
 
         if let Some(r) = self.rollback.as_ref().filter(|r| !r.answered) {
-            let mut b = column![
-                row![mark(Tone::Warn, 24), bold("An update did not start, so your computer went back").width(Length::Fill)].spacing(room()).align_y(Alignment::Center),
-                words(format!(
-                    "The update prepared {} did not start properly, so you are using the version from {}. Nothing was lost: your files, apps and settings are as they were.",
+            let say = column![widget::text::title4("An update didn't start"), words("You're back on the version before it. Nothing was lost.")].spacing(gap()).width(Length::Fill);
+            let more = self.is_open("rollback").then(|| {
+                small(format!(
+                    "The update prepared {} didn't start properly, so you are using the version from {}. Your files, apps and settings are as they were. Keeping this version is recommended: next week's update brings newer packages, which usually fix it.",
                     deploy::id_when(&r.failed),
                     deploy::id_when(&r.running)
-                )),
-                small("Keeping this version is recommended. Next week's update brings newer packages, which usually fix it."),
-                buttons(vec![
-                    primary("Keep using this version", free.then_some(Msg::RollbackKeep)),
-                    plain("Try the update again", free.then_some(Msg::RollbackRetry)),
-                    plain("Save a report", Some(Msg::RollbackReport)),
-                ]),
-            ]
-            .spacing(room());
+                ))
+            });
+            let acts = vec![
+                primary("Keep this version", free.then_some(Msg::RollbackKeep)),
+                plain("Try again", free.then_some(Msg::RollbackRetry)),
+                self.dots("rollback", vec![("What happened".into(), Some(Msg::Open("rollback".into()))), ("Save a report".into(), Some(Msg::RollbackReport))]),
+            ];
+            let mut b = column![row![mark(Tone::Warn, 32), say].spacing(room()).align_y(Alignment::Center)].push_maybe(more).push(buttons(acts)).spacing(room());
             b = b.push_maybe(self.status_line(Page::Home));
             page = page.push(card(b));
         }
@@ -393,11 +402,7 @@ impl App {
         let (head, about): (String, String) = match st {
             UpdState::UpToDate if held.is_some() => (
                 "An update is waiting for your OK".into(),
-                format!(
-                    "Arch Linux, where the packages come from, says it may need a step done by hand: \u{201c}{}\u{201d}. Nothing has changed.{} If you update anyway and the new version has trouble starting, the computer goes back to this one by itself.",
-                    held.map(|h| h.0.as_str()).unwrap_or_default(),
-                    u.held_reminder.as_deref().map(|r| format!(" {r}")).unwrap_or_default()
-                ),
+                format!("It may need a step done by hand.{}", u.held_reminder.as_deref().map(|r| format!(" {r}")).unwrap_or_default()),
             ),
             UpdState::UpToDate => (
                 "You're up to date".into(),
@@ -415,33 +420,28 @@ impl App {
                     Some(b) => format!("DiscoveryOS {b} is ready"),
                     None => "An update is ready".into(),
                 },
-                format!("Prepared {}. Restart when it suits you. If it ever gives trouble, the computer goes back to this version by itself.", u.waiting.clone().unwrap_or_default()),
+                "Restart when it suits you.".into(),
             ),
             UpdState::Failed => (
                 "The update could not be prepared".into(),
-                format!("{} Nothing was changed, and the computer keeps using this version.", self.upd.failed.clone().unwrap_or_default()),
+                format!("{} Nothing was changed.", self.upd.failed.clone().unwrap_or_default()),
             ),
         };
-        // Nothing going on: one line, and the button beside it.
-        let calm = st == UpdState::UpToDate && held.is_none() && !n;
+        // One line, and the button beside it, but for while it works.
+        let calm = !matches!(st, UpdState::Checking | UpdState::Preparing) && !n;
         let mut side = column![widget::text::title4(head), words(about)].spacing(gap());
         if st == UpdState::Preparing {
             side = side.push(steps_list(&self.upd));
         }
         let act: El<'_> = match st {
-            UpdState::UpToDate if held.is_some() => {
-                let mut b = vec![primary("Update anyway", free.then_some(Msg::UpdAnyway))];
-                if held.is_some_and(|h| h.1.starts_with("https://")) {
-                    b.push(plain("Read the news", Some(Msg::UpdNews)));
-                }
-                b.push(plain("Check again", free.then_some(Msg::UpdCheck)));
-                buttons(b)
-            }
+            UpdState::UpToDate if held.is_some() => buttons(vec![primary("Update anyway", free.then_some(Msg::UpdAnyway)), self.dots("update", vec![("Check again".into(), free.then_some(Msg::UpdCheck))])]),
             UpdState::UpToDate => primary("Check for updates", free.then_some(Msg::UpdCheck)),
             UpdState::Checking => primary("Checking\u{2026}", None),
             UpdState::Preparing => small("You can keep working, and close this window: it finishes first.").into(),
-            UpdState::Ready => buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), plain("Later", Some(Msg::UpdLater)), quiet("Don't use it", free.then_some(Msg::UpdDrop))]),
-            UpdState::Failed => buttons(vec![primary("Try again", free.then_some(Msg::UpdCheck)), plain("Fix a problem", Some(Msg::Go(Page::Tools)))]),
+            UpdState::Ready => {
+                buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), self.dots("update", vec![("Later".into(), Some(Msg::UpdLater)), ("Don't use it".into(), free.then_some(Msg::UpdDrop))])])
+            },
+            UpdState::Failed => buttons(vec![primary("Try again", free.then_some(Msg::UpdCheck)), self.dots("update", vec![("Fix a problem".into(), Some(Msg::Go(Page::Tools)))])]),
         };
         let mut beside_it = None;
         if calm {
@@ -461,7 +461,19 @@ impl App {
             side = side.push_maybe(self.explain_ui("update".into(), log));
         }
         side = side.push_maybe(self.status_line(Page::Updates));
-        let mut page = page("Updates", "").push(card(beside(n, hero(n, self.ring(st, self.upd.pct), side), beside_it)));
+        let mut page = page("Updates", "").push(card(beside(n, hero(n, if held.is_some() { mark(Tone::Warn, 72) } else { self.ring(st, self.upd.pct) }, side), beside_it)));
+
+        // What an update that waits is about, and the way back from it.
+        let back = match st {
+            UpdState::UpToDate if held.is_some() => Some("Nothing has changed yet. If you update anyway and the new version has trouble starting, the computer goes back to this one by itself.".to_string()),
+            UpdState::Ready => Some(format!("This update was prepared {}. If it ever gives trouble, the computer goes back to the version you use now by itself.", u.waiting.clone().unwrap_or_default())),
+            _ => None,
+        };
+        if let Some(back) = back {
+            let news = held.map(|h| self.goes("What Arch Linux says about it", h.0.clone(), h.1.starts_with("https://").then_some(Msg::UpdNews)));
+            let back = self.opening("back".into(), "If it goes wrong", "It goes back by itself", Tone::Plain, || small(back).into());
+            page = page.push(section("", news.into_iter().chain([back]).collect()));
+        }
 
         // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
         let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
@@ -655,34 +667,47 @@ impl App {
             let now = st.current().map(|c| format!("Apps use {}, which doesn't hear you well.", c.description)).unwrap_or_else(|| "Apps don't use a microphone that hears you.".into());
             rows.push(self.item(format!("{} hears you clearly", b.description), format!("{now} Use this one instead, for every app and website."), Some(primary("Use this one", Some(Msg::MicUse(b.name.clone()))))));
         }
-        let (head, about) = if m.testing {
-            ("Listening\u{2026}", "To every microphone, for 5 seconds. Say something in your normal voice.")
-        } else if results.is_empty() {
-            ("Test your microphones", "Listens to every microphone at once for 5 seconds, so you can see which ones hear you. Talk during it and watch the bars.")
-        } else {
-            ("The test is done", "The bars show the loudest each one heard.")
-        };
-        rows.push(self.item(head, about, Some(plain("Test", (!m.testing).then_some(Msg::MicTest)))));
+        // Each on one line: what it hears, and whether apps use it.
         for (i, x) in st.mics.iter().enumerate() {
             let in_use = x.name == st.default;
             let levels = if m.testing { &m.level } else { &m.peak };
             let shown = if same { levels.get(i).copied().unwrap_or(0.0) } else { 0.0 };
-            let setting = if x.unplugged { "nothing plugged into it".to_string() } else if x.muted { "muted".into() } else { format!("turned to {}%", x.volume) };
-            let about = if in_use { format!("In use by every app, {setting}") } else { sentence_case(&setting).trim_end_matches('.').to_string() };
-            let pick = (!in_use).then(|| plain("Use this one", (!m.testing).then(|| Msg::MicUse(x.name.clone()))));
-            let mut c = column![beside(self.narrow(), label(x.description.clone(), about), pick), meter(shown)].spacing(gap());
-            if let Some((h, _)) = results.get(i) {
-                let (what, tone) = match h {
-                    Heard::Fine => ("Heard you clearly.", Tone::Good),
-                    Heard::Quiet => ("Heard you, but quietly.", Tone::Plain),
-                    Heard::Faint => ("Heard only the faintest sound: not you.", Tone::Warn),
-                    Heard::Silence => ("Only silence: it's switched off somewhere, or not a working microphone.", Tone::Warn),
-                    Heard::Nothing => ("Couldn't be opened.", Tone::Warn),
-                };
-                c = c.push(small(what).class(tone.class()));
-            }
-            rows.push(Item::Row(c.into()));
+            let heard = results.get(i).map(|r| r.0);
+            let (say, tone) = match heard {
+                Some(Heard::Silence) => ("Only silence", Tone::Warn),
+                Some(Heard::Faint) => ("Doesn't hear you", Tone::Warn),
+                Some(Heard::Nothing) => ("Couldn't be opened", Tone::Warn),
+                _ if x.unplugged => ("Nothing plugged in", Tone::Plain),
+                _ if x.muted => ("Muted", Tone::Warn),
+                Some(Heard::Quiet) => ("Hears you quietly", Tone::Plain),
+                _ if in_use => ("In use", Tone::Good),
+                _ => ("", Tone::Plain),
+            };
+            let pick = || (!m.testing).then(|| Msg::MicUse(x.name.clone()));
+            let end: El<'_> = if in_use && say != "In use" {
+                small(format!("In use. {say}")).class(tone.class()).into()
+            } else if say.is_empty() {
+                plain("Use", pick())
+            } else if in_use {
+                small(say).class(tone.class()).into()
+            } else {
+                row![small(say).class(tone.class()), self.dots(&format!("mic:{}", x.name), vec![("Use it anyway".into(), pick())])].spacing(gap()).align_y(Alignment::Center).into()
+            };
+            let bar = widget::tooltip(container(meter(shown)).width(150), widget::text::body(format!("Turned to {}%", x.volume)), widget::tooltip::Position::Bottom);
+            let end = container(end).align_x(Alignment::End).width(170);
+            rows.push(Item::Row(if self.narrow() {
+                column![words(x.description.clone()), row![bar, end.width(Length::Fill)].spacing(room()).align_y(Alignment::Center)].spacing(gap()).into()
+            } else {
+                row![words(x.description.clone()).width(Length::Fill), bar, end].spacing(room()).align_y(Alignment::Center).into()
+            }));
         }
+        let (say, again) = if m.testing { ("Say something", "Listening\u{2026}") } else { ("5 seconds", if results.is_empty() { "Test" } else { "Test again" }) };
+        rows.push(Item::Row(self.about_line(
+            "Test them all",
+            say,
+            "Listens to every microphone at once, so you can see which ones hear you. Talk in your normal voice during it and watch the bars. Afterwards they show the loudest each one heard.",
+            Some(plain(again, (!m.testing).then_some(Msg::MicTest))),
+        )));
         if let Some((t, ok)) = &m.note {
             rows.push(Item::Row(toned(t.clone(), if *ok { Tone::Good } else { Tone::Bad }).into()));
         }
@@ -904,7 +929,7 @@ impl App {
         };
         for (i, b) in m.buttons().into_iter().enumerate() {
             let a = mu.conf.get(m, b.id);
-            rows.push(self.item(format!("{}. {}", i + 1, b.name), b.place, Some(picker(b.id, None, &a, b.gestures))));
+            rows.push(self.item(format!("{}. {}", i + 1, b.name), "", Some(picker(b.id, None, &a, b.gestures))));
             rows.extend(typing_box(b.id, None));
             if let MouseAction::Gestures(g) = &a {
                 rows.push(Item::Row(small("Hold the button and move the mouse. A press without moving does nothing.").into()));
@@ -915,26 +940,27 @@ impl App {
                 }
             }
         }
-        if m != MouseModel::Pebble {
-            rows.push(self.item("Thumb wheel", "Scrolls sideways. More choices for it are planned.", None));
-        }
-        if m == MouseModel::Mx4 {
-            rows.push(self.item("Haptic panel", "Solaar can't change what a press of it does yet.", None));
-        }
-        let undo = home().map(|h| mouse::previous(&h).is_some()).unwrap_or(false);
-        let mut actions = vec![primary(if mu.busy { "Saving\u{2026}" } else { "Save" }, (free && mu.conf != mu.saved).then_some(Msg::MouseSave))];
-        if undo {
-            actions.push(plain("Undo last save", free.then_some(Msg::MouseUndo)));
+        // The rest is behind one "i": what can't be changed, how it is kept,
+        // and the ways out when a button doesn't do what was picked.
+        let (name, say, cannot) = match m {
+            MouseModel::Mx4 => ("Thumb wheel and panel", "Can't be changed yet", "The thumb wheel scrolls sideways. Solaar can't change what a press of the haptic panel does yet. "),
+            MouseModel::Mx3 => ("Thumb wheel", "Can't be changed yet", "It scrolls sideways. "),
+            MouseModel::Pebble => ("How this works", "", ""),
+        };
+        let how = if m.solaar() {
+            "A choice is saved right away as a Solaar rule, so it works in every app. Solaar runs hidden in the background and starts over by itself after a dock, receiver or sleep. Reconnect mice does the same by hand."
+        } else {
+            "A choice is saved right away for keyd, which turns the click into keys for every app. Changing it asks for your password."
+        };
+        let mut acts = Vec::new();
+        if home().map(|h| mouse::previous(&h).is_some()).unwrap_or(false) {
+            acts.push(plain("Undo the last change", free.then_some(Msg::MouseUndo)));
         }
         if m.solaar() && mouse::solaar_installed() {
-            actions.push(plain("Reconnect mice", free.then_some(Msg::MouseReconnect)));
+            acts.push(plain("Reconnect mice", free.then_some(Msg::MouseReconnect)));
         }
-        let how = if m.solaar() {
-            "Saved as Solaar rules, so they work in every app. Solaar runs hidden in the background and starts over by itself after a dock, receiver or sleep. Reconnect mice does the same by hand."
-        } else {
-            "Saved for keyd, which turns the click into keys for every app. Changing it asks for your password."
-        };
-        rows.push(Item::Row(column![buttons(actions), small(how)].spacing(gap()).into()));
+        let more = self.is_open(name).then(|| column![small(format!("{cannot}{how}"))].push_maybe((!acts.is_empty()).then(|| buttons(acts))).spacing(gap()));
+        rows.push(Item::Row(column![line(n, name, say, Tone::Plain, vec![self.info(name)])].push_maybe(more).spacing(gap()).width(Length::Fill).into()));
         rows
     }
 
@@ -952,12 +978,13 @@ impl App {
         } else {
             ("Android is stopped", vec![plain("Start", free.then_some(Msg::AndroidUser("start", None))), reset])
         };
-        let set = |title: &'static str, about: String, on: bool, word: &'static str, yes: &'static str, no: &'static str| {
-            switch(title, about, on, free.then_some(move |v: bool| Msg::AndroidRun(["android", word, if v { yes } else { no }].map(String::from).to_vec())))
+        let set = |title: &'static str, say: String, about: String, on: bool, word: &'static str, yes: &'static str, no: &'static str| {
+            self.about_switch(title, say, about, on, free.then_some(move |v: bool| Msg::AndroidRun(["android", word, if v { yes } else { no }].map(String::from).to_vec())))
         };
         let mut switches = vec![
             set(
                 "Apps made for phone chips",
+                String::new(),
                 match &a.arm {
                     Some(l) => format!("On ({l}). Lets phone-only apps and games install, such as Kilonotes."),
                     None => "Lets phone-only apps and games install, such as Kilonotes. Off now.".into(),
@@ -967,16 +994,17 @@ impl App {
                 "on",
                 "off",
             ),
-            set("Copy and paste", "Copy in an Android app and paste on the desktop, and the other way round.".into(), a.clipboard, "clipboard", "on", "off"),
-            set("Stop by itself", format!("Android stops {} minutes after its last app closes, to save battery and memory.", discovery_core::android::AUTOSTOP_MINUTES), a.autostop, "autostop", "on", "off"),
-            set("Apps in their own windows", "Each Android app opens in its own window, like your other apps. Off: inside Android's full screen.".into(), a.own_windows, "windows", "own", "full"),
+            set("Copy and paste", String::new(), "Copy in an Android app and paste on the desktop, and the other way round.".into(), a.clipboard, "clipboard", "on", "off"),
+            set("Stop by itself", format!("After {} minutes", discovery_core::android::AUTOSTOP_MINUTES), format!("Android stops {} minutes after its last app closes, to save battery and memory.", discovery_core::android::AUTOSTOP_MINUTES), a.autostop, "autostop", "on", "off"),
+            set("Apps in their own windows", String::new(), "Each Android app opens in its own window, like your other apps. Off: inside Android's full screen.".into(), a.own_windows, "windows", "own", "full"),
         ];
         if a.arm.is_some() {
-            switches.push(self.item(
-                "An app still says it isn't compatible?",
-                "Some apps work with only one of the two translation layers. This swaps to the other one.",
-                Some(plain("Try the other one", free.then(|| Msg::AndroidRun(v(&["android", "arm", "other"]))))),
-            ));
+            switches.push(Item::Row(self.about_line(
+                "An app says it isn't compatible?",
+                "",
+                "Some apps work with only one of the two translation layers. Fix swaps to the other one.",
+                Some(plain("Fix", free.then(|| Msg::AndroidRun(v(&["android", "arm", "other"]))))),
+            )));
         }
 
         let mut apps = Vec::new();
@@ -1026,25 +1054,19 @@ impl App {
     fn personal_page(&self) -> Col<'_> {
         let free = self.free();
         let s = &self.settings;
-        let mut page = page("Personalization", "How DiscoveryOS looks, from the first screen you see.");
-
-        // Duskfall has one palette and no theme picker (5.120). The row says
-        // which look the desktop has, and puts Duskfall back on a desktop
-        // that has another.
+        // Duskfall has one palette and no theme picker (5.120). The line says
+        // which look the desktop has, and a desktop that has another is
+        // offered Duskfall back.
         let on_desk = home().map(|h| discovery_core::look::is_duskfall(&h)).unwrap_or(true);
-        let duskfall = if on_desk {
-            self.item("Duskfall", "DiscoveryOS's own colours: quiet, soft and dark.", Some(small("In use").class(Tone::Good.class()).into()))
-        } else {
-            self.item("Duskfall", "DiscoveryOS's own colours: quiet, soft and dark. The desktop has another look right now.", Some(plain("Use on the desktop", Some(Msg::Palette("duskfall")))))
-        };
-        page = page.push(section(
-            "Look",
-            vec![
-                duskfall,
-                self.item("Colours, light or dark, and window style", "COSMIC Settings, Appearance.", Some(plain("Open", Some(Msg::CosmicSettings("appearance"))))),
-                self.item("Wallpaper", "Discovery's pictures, your own, or a slideshow.", Some(plain("Open", Some(Msg::CosmicSettings("wallpaper"))))),
-            ],
-        ));
+        let mut parts = vec![(self.goes("Colors and windows", if on_desk { "Duskfall" } else { "Another look" }, Some(Msg::CosmicSettings("appearance"))), None)];
+        if !on_desk {
+            parts.push((Item::Row(self.about_line("Duskfall", "", "DiscoveryOS's own colors: quiet, soft and dark.", Some(plain("Use", Some(Msg::Palette("duskfall")))))), None));
+        }
+        parts.push((self.goes("Wallpaper", "", Some(Msg::CosmicSettings("wallpaper"))), None));
+        if Path::new("/").join(discovery_core::icons::THEME_INDEX).exists() {
+            parts.extend(self.icon_sets());
+        }
+        let mut page = page("Personalization", "").extend(folds(parts));
 
         if !s.designs.is_empty() {
             let mut picks = Vec::new();
@@ -1060,24 +1082,18 @@ impl App {
                 let in_use = s.unlock == *name;
                 let face: El<'_> = if picture.exists() { image(image::Handle::from_path(picture)).width(176).height(110).into() } else { container(widget::text::body(title)).center_x(176).center_y(110).into() };
                 let b = button::custom_image_button(face, None::<Msg>).padding(0).selected(in_use).class(theme::Button::Image).name(title).on_press_maybe(free.then_some(Msg::UnlockDesign(name)));
-                picks.push(column![b, widget::text::body(title), quiet("Play it", Some(Msg::UnlockPreview(name)))].spacing(4).align_x(Alignment::Center).into());
+                let play = button::icon(widget::icon::from_name("media-playback-start-symbolic")).name(format!("Play {title}")).on_press(Msg::UnlockPreview(name));
+                let play = widget::tooltip(play, widget::text::body("See it full screen"), widget::tooltip::Position::Bottom);
+                picks.push(column![b, row![widget::text::body(title), play].spacing(4).align_y(Alignment::Center)].spacing(2).align_x(Alignment::Center).into());
             }
-            page = page.push(section(
-                "Unlock screen",
-                vec![Item::Row(
-                    column![small("What you see when typing the drive password at startup. Pick one to use it from the next start; Play it shows it full screen."), flex_row(picks).spacing(room())].spacing(room()).into(),
-                )],
-            ));
-        }
-        if Path::new("/").join(discovery_core::icons::THEME_INDEX).exists() {
-            page = page.push(self.icon_sets_section());
+            page = page.push(section("Unlock screen", vec![Item::Row(flex_row(picks).spacing(room()).into())]));
         }
         page
     }
 
     /// The icon sets, each a row with the same four apps so they can be
     /// compared, and the ways to add one.
-    fn icon_sets_section(&self) -> Column<'_, Msg, Theme> {
+    fn icon_sets(&self) -> Vec<(Item<'_>, Option<Vec<Item<'_>>>)> {
         use discovery_core::icons::{self, COSMIC, DISCOVERY, SETS};
         let free = self.free();
         const SAME_APPS: [&str; 4] = ["com.system76.CosmicFiles", "com.system76.CosmicTerm", "com.system76.CosmicEdit", "com.system76.CosmicStore"];
@@ -1145,13 +1161,8 @@ impl App {
             right.insert(0, pictures.into());
         }
         let head = Item::Press(widget::list::button(line(self.narrow(), "Icons", now.0, Tone::Plain, right)).on_press(Msg::Open("icons".into())));
-        let mut all = vec![head];
         // One just downloaded is offered also while the rest is folded away.
-        all.extend(found);
-        if open {
-            all.extend(rows);
-        }
-        column![section("", all)]
+        std::iter::once((head, open.then_some(rows))).chain(found.into_iter().map(|f| (f, None))).collect()
     }
 
     // ---------------------------------------------------------------- fix a problem
@@ -1472,26 +1483,39 @@ impl App {
         }
         // Settings are folded away: the page is for asking, most days (5.15).
         if c.has_key || self.ai.is_some() {
-            let say = if self.ai.is_some() { "Who answers, limits, folders and models" } else { "Who answers and limits" };
-            page = page.extend(folds(vec![self.part("Settings", say, self.claude_settings, Msg::Fold(3), || {
-                let mut rows = vec![Item::Row(bold("Who answers").into())];
-                rows.extend(self.who_rows());
-                if let Some(a) = &self.ai {
-                    rows.push(Item::Row(bold("Local AI's folders and models").into()));
-                    rows.extend(self.local_rows(a));
+            page = page.extend(folds(vec![self.part("Settings", "", self.claude_settings, Msg::Fold(3), || vec![self.who_row()])]));
+            if self.claude_settings {
+                if c.has_key {
+                    page = page.push(section("Claude", self.claude_rows()));
                 }
-                rows
-            })]));
+                if let Some(a) = &self.ai {
+                    page = page.push(section("Local AI", self.local_rows(a)));
+                }
+            }
         }
         page
     }
 
-    fn who_rows(&self) -> Vec<Item<'_>> {
+    fn who_row(&self) -> Item<'_> {
         use claude::Who;
+        const ALL: [Who; 3] = [Who::Claude, Who::Local, Who::Battery];
+        let now = ALL.iter().position(|w| self.claude.who == Some(*w));
+        let pick = dropdown(ALL.map(|w| w.words().to_string()).to_vec(), now, |i| Msg::Who(ALL[i]));
+        let about = "Local AI answers whenever Claude can't: no key, or this month's limit is reached.";
+        // Its words are long: in a narrow window the list goes under the name.
+        Item::Row(if self.narrow() {
+            column![self.about_line("Who answers", "", about, None), pick].spacing(gap()).into()
+        } else {
+            self.about_line("Who answers", "", about, Some(pick.into()))
+        })
+    }
+
+    /// What Claude may spend, and its key.
+    fn claude_rows(&self) -> Vec<Item<'_>> {
         let c = &self.claude;
-        let mut rows: Vec<Item<'_>> = [Who::Claude, Who::Local, Who::Battery].into_iter().map(|w| Item::Press(settings::item::builder(w.words()).radio(w, c.who, Msg::Who))).collect();
-        rows.push(Item::Row(small("Local AI answers whenever Claude can't: no key, or this month's limit is reached.").into()));
-        if c.has_key {
+        let open = self.is_open("limit");
+        let mut rows = vec![opens(self.narrow(), "Monthly limit", c.spent.clone(), Tone::Plain, open, Msg::Open("limit".into()), None)];
+        if open {
             let limit = row![
                 widget::text::body("$"),
                 text_input("10", c.limit_input.as_str()).on_input(Msg::LimitInput).on_submit(|_| Msg::LimitSave).width(96),
@@ -1499,109 +1523,117 @@ impl App {
             ]
             .spacing(gap())
             .align_y(Alignment::Center);
-            rows.push(self.item("Used this month", format!("{} ({}).", c.spent, plural(c.asked as usize, "question", "questions")), None));
-            rows.push(self.item("Monthly limit", "Claude stops answering at this amount each month and says so. Empty or 0 means no limit.", Some(limit.into())));
-            rows.push(self.item("Your key", "Kept on this computer, readable only by you, and sent only to Anthropic.", Some(danger("Remove key", Some(Msg::KeyRemove)))));
+            let about = format!("{} this month. Claude stops answering at this amount and says so. Empty or 0 means no limit.", plural(c.asked as usize, "question", "questions"));
+            rows.push(Item::Row(beside(self.narrow(), small(about).width(Length::Fill).into(), Some(limit.into()))));
         }
+        let key = self.dots("key", vec![("Remove key".into(), Some(Msg::KeyRemove))]);
+        rows.push(Item::Row(self.about_line("Your key", "Saved", "Kept on this computer, readable only by you, and sent only to Anthropic.", Some(key))));
         rows
     }
 
     /// Local AI's folders, each with its own choice: only read, or read and
     /// edit (5.69; before, one choice for all of them), and its models.
     fn local_rows<'a>(&'a self, a: &'a discovery_core::ai::Settings) -> Vec<Item<'a>> {
-        let mut rows = vec![self.item(
-            "Folders it may look in",
-            if a.folders.is_empty() { "No folders shared yet. Add one below." } else { "For each folder: only read, or read and edit. When it changes a file, the earlier copy is kept." },
-            None,
-        )];
+        let n = self.narrow();
+        let mut rows = Vec::new();
         for f in &a.folders {
             let name = f.clone();
             let modes = vec!["Only read".to_string(), "Read and edit".to_string()];
             let mode = dropdown(modes, Some(a.can_edit(f) as usize), move |i| Msg::AiEdit(name.clone(), i == 1));
-            rows.push(self.item(f.clone(), "", Some(buttons(vec![mode.into(), quiet("Stop sharing", Some(Msg::AiFolder(f.clone(), false)))]))));
+            let more = self.dots(&format!("folder:{f}"), vec![("Stop sharing".into(), Some(Msg::AiFolder(f.clone(), false)))]);
+            rows.push(Item::Row(line(n, f.clone(), "", Tone::Plain, vec![mode.into(), more])));
         }
         for f in &a.never {
-            rows.push(self.item(f.clone(), "It never looks in here.", Some(quiet("Take off this list", Some(Msg::AiNever(f.clone()))))));
+            let more = self.dots(&format!("never:{f}"), vec![("Take off this list".into(), Some(Msg::AiNever(f.clone())))]);
+            rows.push(Item::Row(line(n, f.clone(), "Never looks in here", Tone::Plain, vec![more])));
         }
-        let mut add: Vec<El<'_>> = AI_FOLDERS.iter().filter(|f| !a.folders.iter().any(|x| x == *f)).map(|f| plain(format!("Add {f}"), Some(Msg::AiFolder(f.to_string(), true)))).collect();
+        let mut add: Vec<(String, Option<Msg>)> = AI_FOLDERS.iter().filter(|f| !a.folders.iter().any(|x| x == *f)).map(|f| (f.to_string(), Some(Msg::AiFolder(f.to_string(), true)))).collect();
         // The desktop's file chooser, instead of typing a path (5.15).
-        add.push(plain("Add another folder\u{2026}", Some(Msg::AiPick(false))));
-        add.push(plain("Never look in a folder\u{2026}", Some(Msg::AiPick(true))));
-        rows.push(Item::Row(buttons(add)));
-        rows.push(self.item(
+        add.push(("Another folder\u{2026}".into(), Some(Msg::AiPick(false))));
+        add.push(("Never look in a folder\u{2026}".into(), Some(Msg::AiPick(true))));
+        rows.push(Item::Row(self.about_line(
+            "Add a folder",
+            if a.folders.is_empty() { "None shared yet" } else { "" },
+            "Local AI looks only in the folders here. For each one: only read, or read and edit. When it changes a file, the earlier copy is kept.",
+            Some(self.menu("add-folder", "list-add-symbolic", "Add a folder", add)),
+        )));
+        rows.push(Item::Row(self.about_line(
             "Where models are kept",
+            "",
             "Models are large (4 to 40 GB each). A folder on another drive keeps them through a reinstall.",
-            Some(plain("Choose a folder\u{2026}", self.free().then_some(Msg::ModelsPick))),
-        ));
+            Some(plain("Choose", self.free().then_some(Msg::ModelsPick))),
+        )));
         rows
     }
 
     // ---------------------------------------------------------------- apps, backup, help, guide
 
     fn apps_page(&self) -> Col<'_> {
-        let page = page("Your apps", "").push(section(
-            "",
-            vec![
-                self.item(
-                    "Apps and use cases",
-                    "Games, AI assistants, developer tools, creative and office apps, and more. New picks download in the background.",
-                    Some(primary("Change your apps", Some(Msg::Apps))),
-                ),
-                self.item("Anything else", "The COSMIC Store has thousands more apps from Flathub.", Some(plain("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))))),
-            ],
-        ));
-        let page = self.app_drive_part(page);
+        let n = self.narrow();
+        let first = vec![
+            Item::Row(line(n, "Apps and use cases", "", Tone::Plain, vec![primary("Change", Some(Msg::Apps))])),
+            self.goes("COSMIC Store", "Thousands more", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))),
+        ];
         // Pages of their own, reached from here.
         let mut more = Vec::new();
         if android_installed() {
-            more.push(link("Android", "smartphone-symbolic", if self.android.running { "Running".into() } else { String::new() }, Tone::Plain, Msg::Go(Page::Android)));
+            more.push((link("Android", "smartphone-symbolic", if self.android.running { "Running".into() } else { String::new() }, Tone::Plain, Msg::Go(Page::Android)), None));
         }
         let names: Vec<&str> = self.boxes.list.iter().filter(|b| b.2).map(|b| box_title(&b.0)).collect();
-        more.push(link("Dev boxes", "package-x-generic-symbolic", name_list(&names, 3), Tone::Plain, Msg::Go(Page::Boxes)));
-        page.push(section("", more))
+        more.push((link("Dev boxes", "package-x-generic-symbolic", name_list(&names, 3), Tone::Plain, Msg::Go(Page::Boxes)), None));
+        more.push(self.app_drives_part());
+        page("Your apps", "").push(section("", first)).extend(folds(more))
     }
 
     /// Apps on a USB drive (`discovery app-drive`). Each button opens a panel
     /// that shows what happens.
-    fn app_drive_part<'a>(&'a self, page: Col<'a>) -> Col<'a> {
+    fn app_drives_part(&self) -> (Item<'_>, Option<Vec<Item<'_>>>) {
         use discovery_core::appdrive::age;
         let free = self.free();
         let go = |what, title, drive: &str| free.then(|| Msg::AppDrive(what, title, drive.to_string()));
-        let name = "Offline app drive";
-        if self.app_drives.is_empty() {
-            return page.push(section(
-                name,
-                vec![self.item(
+        let name = "Apps on a USB drive";
+        let ready = match self.app_drives.as_slice() {
+            [] => String::new(),
+            [d] => format!("{}, {} ready", d.name, plural(d.apps.len(), "app", "apps")),
+            all => format!("{} drives ready", all.len()),
+        };
+        let open = self.is_open("drives");
+        let head = row![symbol("drive-removable-media-symbolic", 20, Tone::Plain), line(self.narrow(), name, ready, Tone::Plain, vec![arrow(open)])].spacing(room()).align_y(Alignment::Center);
+        let head = Item::Press(widget::list::button(head).on_press(Msg::Open("drives".into())));
+        let rows = || {
+            let mut rows = Vec::new();
+            for d in &self.app_drives {
+                let about = format!("{} free. Refresh brings its apps up to date while this computer is online.", util::human_size(d.free));
+                let can = buttons(vec![
+                    plain("Install from it", go("install", "Install from the drive", &d.uuid)),
+                    plain("Choose apps", go("choose", name, &d.uuid)),
+                    plain("Refresh", go("refresh", "Refresh the drive", &d.uuid)),
+                ]);
+                rows.push(Item::Row(column![ui::label(format!("{}: {} ready", d.name, plural(d.apps.len(), "app", "apps")), about), can].spacing(gap()).into()));
+            }
+            if self.app_drives.is_empty() {
+                rows.push(self.item(
                     "Install apps without the internet",
                     "Put apps on a USB drive, and any DiscoveryOS computer can install them from it. Everything else on the drive stays as it is.",
                     Some(plain("Make a drive", go("choose", name, ""))),
-                )],
-            ));
-        }
-        let mut rows = Vec::new();
-        for d in &self.app_drives {
-            let about = format!("{} free. Refresh brings its apps up to date while this computer is online.", util::human_size(d.free));
-            let can = buttons(vec![
-                plain("Install from it", go("install", "Install from the drive", &d.uuid)),
-                plain("Choose apps", go("choose", name, &d.uuid)),
-                plain("Refresh", go("refresh", "Refresh the drive", &d.uuid)),
-            ]);
-            rows.push(Item::Row(column![ui::label(format!("{}: {} ready", d.name, plural(d.apps.len(), "app", "apps")), about), can].spacing(gap()).into()));
-        }
-        if self.app_drive_more {
-            rows.push(self.item("Another drive", "Apps can go on more than one.", Some(plain("Make a drive", go("choose", name, "")))));
-        }
-        let several = self.app_drives.len() > 1;
-        page.push(section(name, rows)).extend(folds(vec![self.part("Apps on it", "", self.app_drive_open, Msg::Fold(9), || {
-            let mut apps = Vec::new();
-            for d in &self.app_drives {
-                if several {
-                    apps.push(Item::Row(bold(d.name.clone()).into()));
-                }
-                apps.extend(d.apps.iter().map(|a| item(false, a.name.clone(), "", Some(small(age(a.when)).into()))));
+                ));
+                return rows;
             }
-            apps
-        })]))
+            if self.app_drive_more {
+                rows.push(self.item("Another drive", "Apps can go on more than one.", Some(plain("Make a drive", go("choose", name, "")))));
+            }
+            rows.push(opens(self.narrow(), "What is on it", "", Tone::Plain, self.app_drive_open, Msg::Fold(9), None));
+            if self.app_drive_open {
+                for d in &self.app_drives {
+                    if self.app_drives.len() > 1 {
+                        rows.push(Item::Row(bold(d.name.clone()).into()));
+                    }
+                    rows.extend(d.apps.iter().map(|a| item(false, a.name.clone(), "", Some(small(age(a.when)).into()))));
+                }
+            }
+            rows
+        };
+        (head, open.then(rows))
     }
 
     fn backup_page(&self) -> Col<'_> {
@@ -1675,24 +1707,29 @@ impl App {
     fn backup_folders(&self) -> Vec<Item<'_>> {
         use discovery_core::backup::QUICK_FOLDERS;
         let p = &self.backup_pick;
-        let tick = |name: String, on: bool, set: Option<Box<dyn Fn(bool) -> Msg>>| Item::Press(settings::item::builder(name).checkbox_maybe(on, set));
-        let mut rows = vec![tick("Everything in my home folder".into(), p.everything, Some(Box::new(Msg::BackupEverything)))];
-        let quick = QUICK_FOLDERS.iter().map(|f| f.to_string());
-        let added = p.folders.iter().filter(|f| !QUICK_FOLDERS.contains(&f.as_str())).cloned();
-        for f in quick.chain(added) {
-            let on = p.everything || p.folders.contains(&f);
-            let name = f.clone();
-            rows.push(tick(f, on, (!p.everything).then(|| Box::new(move |v| Msg::BackupFolder(name.clone(), v)) as Box<dyn Fn(bool) -> Msg>)));
-        }
-        let about = if p.everything {
-            "Your whole home folder, apart from caches, the wastebasket and games that download again. Other drives are never copied, even when you see one in your home folder."
-        } else if p.folders.is_empty() {
-            "Nothing of yours is copied right now. Tick a folder to start."
-        } else {
-            "Only these folders are copied. Other drives are never copied, even when you see one in your home folder."
+        let tick = |name: String, on: bool, set: Box<dyn Fn(bool) -> Msg>| {
+            let press = set(!on);
+            Item::Press(widget::list::button(row![checkbox(on).on_toggle(set), words(name).width(Length::Fill)].spacing(room()).align_y(Alignment::Center)).on_press(press))
         };
-        rows.push(self.item("Another folder", about, Some(plain("Add a folder\u{2026}", (!p.everything).then_some(Msg::BackupPick)))));
-        rows.push(self.item("To get a file back from the drive", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None));
+        let other = "Other drives are never copied, even when you see one in your home folder.";
+        let mut rows = vec![tick("Everything in my home folder".into(), p.everything, Box::new(Msg::BackupEverything))];
+        if p.everything {
+            rows.push(Item::Row(self.about_line("What is left out", "", format!("Caches, the wastebasket and games that download again. {other}"), None)));
+        } else {
+            let one = |f: &String| {
+                let name = f.clone();
+                tick(f.clone(), p.folders.contains(f), Box::new(move |v| Msg::BackupFolder(name.clone(), v)))
+            };
+            rows.extend(p.folders.iter().map(one));
+            let (say, tone) = if p.folders.is_empty() { ("Nothing of yours is copied yet", Tone::Warn) } else { ("", Tone::Plain) };
+            let open = self.is_open("more-folders") || p.folders.is_empty();
+            rows.push(opens(self.narrow(), "More folders", say, tone, open, Msg::Open("more-folders".into()), None));
+            if open {
+                rows.extend(QUICK_FOLDERS.iter().map(|f| f.to_string()).filter(|f| !p.folders.contains(f)).map(|f| one(&f)));
+                rows.push(self.item("Another folder", format!("Only the folders picked here are copied. {other}"), Some(plain("Add a folder\u{2026}", Some(Msg::BackupPick)))));
+            }
+        }
+        rows.push(Item::Row(self.about_line("Get a file back", "", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None)));
         rows
     }
 
@@ -1787,7 +1824,17 @@ impl App {
     }
 
     fn guide_page(&self) -> Col<'_> {
-        let mut rows = vec![Item::Row(column![bold(format!("Build {} (this one)", self.release.version)), bullets(self.release.changes().iter())].spacing(gap()).into())];
+        let first = vec![self.goes("The owner's guide", "", Path::new(GUIDE).exists().then_some(Msg::Guide)), self.goes("The tour", "", Some(Msg::TourAgain))];
+        let n = self.release.changes().iter().count();
+        let open = self.is_open("new");
+        let new = opens(self.narrow(), format!("New in {}", self.release.version), plural(n, "change", "changes"), Tone::Plain, open, Msg::Open("new".into()), None);
+        let new = (new, open.then(|| vec![Item::Row(bullets(self.release.changes().iter()).into())]));
+        let earlier = self.part("Earlier versions", "", self.is_open("earlier"), Msg::Open("earlier".into()), || self.earlier_rows());
+        page("Guide and what's new", "").push(section("", first)).extend(folds(vec![new, earlier]))
+    }
+
+    fn earlier_rows(&self) -> Vec<Item<'_>> {
+        let mut rows = Vec::new();
         for (i, b) in self.release.earlier().enumerate() {
             let open = self.build_open == Some(i);
             let head = row![
@@ -1802,9 +1849,7 @@ impl App {
                 rows.push(Item::Row(bullets(b.changes.iter()).into()));
             }
         }
-        page("Guide and what's new", "The owner's guide is on this computer, so it opens without the internet.")
-            .push(buttons(vec![primary("Open the guide", Path::new(GUIDE).exists().then_some(Msg::Guide)), plain("Take the tour again", Some(Msg::TourAgain))]))
-            .push(section("What's changed", rows))
+        rows
     }
 
     // ---------------------------------------------------------------- tour
