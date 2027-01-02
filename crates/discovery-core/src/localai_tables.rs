@@ -796,6 +796,10 @@ fn asked_only(v: &Value, asked: &str) -> Value {
     if let Some(o) = v.as_object_mut().filter(|_| !["doubl", "duplic", "twice", "repeat", "dedup", "unique", "same ", "only once", "clean", "distinct", "each only", "copies"].iter().any(|w| q.contains(w))) {
         o.remove("no_doubles_by");
     }
+    // A list that was only to be tidied came back in another order.
+    if let Some(o) = v.as_object_mut().filter(|o| o.len() > 2 && !["sort", "order", "alphabet", "biggest", "newest", "oldest", "first", "last", "top ", "rank", "largest", "smallest", "highest", "lowest", "most ", "least ", "arrange", "cheapest", "latest", "earliest", "a to z", " by "].iter().any(|w| q.contains(w))) {
+        o.remove("sort_by");
+    }
     // "Put this price list into a spreadsheet", and the plants' names were
     // left out. A column goes when they say so, or name the ones they want.
     let words = ["column", "without", "leave out", "drop ", "remove", "just the", "field", "nothing but"].iter().any(|w| q.contains(w));
@@ -907,6 +911,8 @@ mod tests {
     fn nobody_is_dropped_unasked() {
         let v = json!({ "sort_by": "Name", "no_doubles_by": ["all"] });
         assert!(asked_only(&v, "Sort this by name")["no_doubles_by"].is_null() && asked_only(&v, "Sort it and take out the duplicates")["no_doubles_by"].is_array());
+        let v = json!({ "sort_by": "Name", "file": "a.csv", "tidy": [{ "column": "Name", "like": "Proper Capitals" }] });
+        assert!(asked_only(&v, "Clean up the names")["sort_by"].is_null() && asked_only(&v, "Clean up the names and sort them")["sort_by"].is_string());
         let v = json!({ "columns": ["Pot", "Price"], "save_as": "list.xlsx" });
         assert!(asked_only(&v, "Put this price list into a spreadsheet.")["columns"].is_null());
         for yes in ["Only the pot and the prices, as a spreadsheet", "A spreadsheet without the plants"] {
