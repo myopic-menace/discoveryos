@@ -127,7 +127,7 @@ def two_screens(r):
     """A second screen that comes and goes, a window over on it, a screenshot of both."""
     say(r, "screens", "cosmic-randr list; ls /sys/class/drm; cat /sys/class/drm/card*-Virtual-*/status")
     desk(r, "(setsid cosmic-edit ~/typed.txt >/dev/null 2>&1 &); sleep 6")
-    r.m.screen(2, True)
+    r.m.second_screen(2, True)
     time.sleep(4)
     got, said = say(r, "two screens", "cosmic-randr list | grep -vE ' Hz'")
     fell(r, "with the second screen")
@@ -155,10 +155,10 @@ def two_screens(r):
     panel = "ps -u test -o comm= | grep -E '^cosmic-(panel|app-list|comp|bg|osd|notifications|workspaces|launcher)' | sort | uniq -c"
     say(r, "parts", panel)
     for n in range(4):
-        r.m.screen(2, False)
-        r.m.screen(2, True)
+        r.m.second_screen(2, False)
+        r.m.second_screen(2, True)
         fell(r, f"out and in, time {n + 1}")
-    r.m.screen(2, False)
+    r.m.second_screen(2, False)
     time.sleep(5)
     r.m.shot("one-again")
     say(r, "one screen", "cosmic-randr list | head -20")
@@ -171,12 +171,12 @@ def two_screens(r):
 
 def lock_and_sleep(r):
     """Locked with two screens, unlocked with one; then asleep."""
-    r.m.screen(2, True)
+    r.m.second_screen(2, True)
     r.m.key("meta_l", "esc")
     time.sleep(5)
     r.m.shot("locked-first")
     r.m.shot("locked-second", 1)
-    r.m.screen(2, False)
+    r.m.second_screen(2, False)
     r.m.shot("locked-one")
     r.m.type(PW + "\n")
     time.sleep(6)

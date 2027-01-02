@@ -41,7 +41,7 @@ ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [
 """
 DROPIN = "[Unit]\nWants=%s\n"
 
-KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma", ";": "semicolon", "'": "apostrophe",
+KEYS = {"\t": "tab", " ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma", ";": "semicolon", "'": "apostrophe",
         "=": "equal", "`": "grave_accent", "\\": "backslash", "[": "bracket_left", "]": "bracket_right"}
 SHIFTED = {":": "semicolon", "?": "slash", "_": "minus", "+": "equal", "~": "grave_accent", "|": "backslash", '"': "apostrophe", "<": "comma", ">": "dot",
            "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
@@ -70,6 +70,11 @@ class Machine:
         self.graphics = False
         # Sleeps the way laptops do (s2idle): the firmware here starts over instead of waking from the deeper kind.
         self.light_sleep = False
+        # A real USB stick: this file is the stick, and the drive is there from
+        # the start. Its size on the screen, and a mouse that goes where it is told.
+        self.stick = None
+        self.screen = None
+        self.firmware = "/usr/share/OVMF/OVMF_CODE_4M" + (".secboot" if secure else "") + ".fd"
         self.proc = None
         self.buf = b""
         self.n = 0
@@ -78,7 +83,7 @@ class Machine:
         self.others = []
         # The keyboard the person types on: letter -> key (COLEMAK). Empty: a US one.
         self.keys = {}
-        # Screens that can be connected (plug_in_screen), the first one always is.
+        # Screens that can be connected (second_screen), the first one always is.
         self.screens = 1
         # Speakers and a microphone, as a sound card on the board has them (silent).
         self.sound = False
@@ -110,7 +115,7 @@ class Machine:
         # A plain mouse: the VMware one swallows moves sent to it (nudge).
         a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,vmport=off" + (",smm=on" if self.secure else ""), "-accel", "kvm" if self.kvm else "tcg,thread=multi",
              "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
-             "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
+             "-drive", f"if=pflash,format=raw,readonly=on,file={self.firmware}",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
              "-device", "qemu-xhci,id=xhci",
@@ -141,6 +146,10 @@ class Machine:
         # entries of its own, "DiscoveryOS" among them. To start from the USB
         # stick, the drive is plugged in once the stick's system runs.
         self.disk_in = not iso
+        if self.screen:
+            a += ["-device", "usb-tablet,bus=xhci.0", "-global", f"virtio-vga.xres={self.screen[0]}", "-global", f"virtio-vga.yres={self.screen[1]}"]
+        if self.stick:
+            a += ["-drive", f"if=none,id=stick,format=raw,file={self.stick}", "-device", "usb-storage,id=stick,drive=stick,removable=on,bus=xhci.0"]
         if iso:
             a += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd"]
         else:
@@ -242,7 +251,7 @@ class Machine:
         self.qmp("device_del", id=f"u-{name}")
         time.sleep(3)
 
-    def screen(self, n, on, size=(1600, 900)):
+    def second_screen(self, n, on, size=(1600, 900)):
         """Screen `n` is plugged in, or taken away. A window onto it that says how big it is does that (VNC's own message)."""
         import socket
         import struct

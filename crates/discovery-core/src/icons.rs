@@ -183,6 +183,45 @@ pub fn unpin_gone_firefox(home: &Path, root: &Path) -> bool {
     }
 }
 
+/// Zen comes down after the first sign-in, so new accounts start without its
+/// place in the panel: pinned from the start it was a grey cogwheel that
+/// opened nothing, and stayed one until the next sign-in (5.177). Once Zen is
+/// here it gets the first place; `waits` is the note new accounts have until
+/// then. True when the panel changed.
+pub fn pin_zen_once_here(home: &Path, root: &Path, waits: &Path) -> bool {
+    const ZEN: &str = "app.zen_browser.zen";
+    if !waits.exists() || !["var/lib/flatpak/exports/share/applications", "usr/share/applications"].iter().any(|d| root.join(d).join(format!("{ZEN}.desktop")).exists()) {
+        return false;
+    }
+    let file = home.join(PINNED);
+    let list = util::read_opt(&file).unwrap_or_default();
+    let changed = match with_pin_first(&list, ZEN) {
+        Some(t) if util::write_atomic(&file, t.as_bytes(), 0o644).is_err() => return false,
+        Some(_) => true,
+        None => false,
+    };
+    let _ = std::fs::remove_file(waits);
+    changed
+}
+
+/// `list` with the app `id` in front. None: it is in it, or this is no list.
+fn with_pin_first(list: &str, id: &str) -> Option<String> {
+    let rest = list.trim_start().strip_prefix('[')?;
+    if list.contains(&format!("\"{id}\"")) {
+        return None;
+    }
+    Some(format!("[\n    \"{id}\",{}{rest}", if rest.starts_with('\n') { "" } else { "\n" }))
+}
+
+/// The pinned apps know only the programs there were when the panel started.
+/// The panel starts them again by itself.
+pub fn refresh_pins() {
+    for p in processes(Path::new("/proc"), unsafe { libc::getuid() }).iter().filter(|p| p.is("cosmic-app-list")) {
+        // SAFETY: a plain call; the number is one process of this account.
+        unsafe { libc::kill(p.pid, libc::SIGTERM) };
+    }
+}
+
 /// An icon set the person added themselves, in their own icons folder.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Added {
@@ -603,6 +642,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), left);
         assert!(unpin_gone_firefox(&home, &root));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zen_is_pinned_once_it_is_here() {
+        let d = std::env::temp_dir().join(format!("discovery-pin-{}", std::process::id()));
+        let (home, root, waits) = (d.join("home"), d.join("root"), d.join("waits"));
+        let (file, apps) = (home.join(PINNED), root.join("var/lib/flatpak/exports/share/applications"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(&file, "[\n    \"firefox\",\n    \"com.system76.CosmicFiles\",\n]").unwrap();
+        fs::write(&waits, "").unwrap();
+        assert!(!pin_zen_once_here(&home, &root, &waits) && waits.exists(), "not before it is here");
+        fs::write(apps.join("app.zen_browser.zen.desktop"), "").unwrap();
+        assert!(pin_zen_once_here(&home, &root, &waits));
+        let now = fs::read_to_string(&file).unwrap();
+        assert_eq!(now, "[\n    \"app.zen_browser.zen\",\n    \"firefox\",\n    \"com.system76.CosmicFiles\",\n]");
+        // Once: someone who takes it out of the panel keeps it that way.
+        fs::write(&file, "[]").unwrap();
+        assert!(!pin_zen_once_here(&home, &root, &waits));
+        assert_eq!(with_pin_first("[]", "a").as_deref(), Some("[\n    \"a\",\n]"));
+        assert_eq!(with_pin_first("[\"b\", \"a\"]", "a"), None);
+        assert_eq!(with_pin_first("", "a"), None);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

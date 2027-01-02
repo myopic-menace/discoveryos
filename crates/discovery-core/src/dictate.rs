@@ -1268,9 +1268,7 @@ fn processor_in(list: &str) -> Option<String> {
 }
 
 fn copy(words: &str) -> bool {
-    let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
-    let sent = c.stdin.take().is_some_and(|mut i| std::io::Write::write_all(&mut i, words.as_bytes()).is_ok());
-    c.wait().is_ok_and(|s| s.success()) && sent
+    crate::localai_words::copy(words)
 }
 
 /// Nothing is being said or written out, so Handy can be started over.
