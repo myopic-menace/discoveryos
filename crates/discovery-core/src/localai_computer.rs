@@ -711,6 +711,15 @@ pub trait Desk {
     fn open(&mut self, name: &str) -> Result<(), String> {
         Err(format!("There is no app called {name} here."))
     }
+    /// Open the app with this file of the person's in it. False: it can't, or
+    /// isn't an app for such a file.
+    fn open_file(&mut self, _app: &str, _file: &str) -> bool {
+        false
+    }
+    /// Does this file of theirs end in the middle of a line?
+    fn line_open(&self, _file: &str) -> bool {
+        false
+    }
     /// Open a web page, in the browser these words name if they name one.
     /// Gives back that browser's name.
     fn open_page(&mut self, url: &str, _words: &str) -> Result<Option<String>, String> {
@@ -1489,6 +1498,18 @@ impl Desk for Cosmic {
     }
     fn files_there(&self) -> Vec<String> {
         files_there(&self.home)
+    }
+
+    fn open_file(&mut self, app: &str, file: &str) -> bool {
+        let Some(a) = apps::find(&self.all, app).filter(|a| !apps::is_terminal(a) && !apps::is_own(a) && apps::is_for(a, file)) else { return false };
+        apps::open_with(a, &self.home.join(file).display().to_string()).is_ok()
+    }
+
+    fn line_open(&self, file: &str) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut last = [b'\n'];
+        let read = fs::File::open(self.home.join(file)).and_then(|mut f| f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut last)));
+        read.is_ok() && last != [b'\n']
     }
 
     fn open_page(&mut self, url: &str, words: &str) -> Result<Option<String>, String> {
@@ -2557,6 +2578,43 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     s
 }
 
+/// Words for the page of a text editor, not for its box to search in.
+fn on_the_page(s: &Step) -> bool {
+    let (app, t) = (s.app.to_lowercase(), s.target.to_lowercase());
+    (app.contains("text editor") || app == "cosmic edit") && !["find", "search", "replace", "name", "box", "dialog"].iter().any(|w| contains_word(&t, w))
+}
+
+/// Do they want it added to what is there ("add eggs at the end")?
+fn at_the_end(s: &Session) -> bool {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| contains_word(&asked, w));
+    has(&["add", "append", "end", "bottom"]) && !has(&["top", "beginning", "start", "first line", "above", "below", "under", "before", "after", "between", "replace", "line 1", "line 2", "line 3"])
+}
+
+/// "Open shopping.txt from my Documents in the text editor": the one file the
+/// person named, where it is, so that the app comes up with it instead of with
+/// a menu and a window to find it in. None where it isn't plain which one, or
+/// where the name is one to give ("save it as total.txt").
+fn their_file(s: &Session) -> Option<String> {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'));
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_lowercase();
+    let mut named: Vec<(&String, String)> = s.there.iter().map(|p| (p, base(p))).filter(|(_, n)| apps::kinds_of(n).is_some() && asked.match_indices(n.as_str()).any(|(i, _)| !part(asked[..i].chars().next_back()) && !part(asked[i + n.len()..].chars().next()))).collect();
+    // "week plan.txt" isn't "plan.txt" too.
+    let all: Vec<String> = named.iter().map(|n| n.1.clone()).collect();
+    named.retain(|(_, n)| !all.iter().any(|o| o != n && o.ends_with(n.as_str())));
+    let first = named.first()?.1.clone();
+    let before = asked[..asked.find(&first)?].trim_end_matches(|c: char| !c.is_alphanumeric());
+    if named.iter().any(|(_, n)| *n != first) || ["as", "called", "named", "new"].iter().any(|w| before.ends_with(&format!(" {w}"))) {
+        return None;
+    }
+    // Two of that name: the one in the folder they said.
+    if named.len() > 1 {
+        named.retain(|(p, _)| p.rsplit('/').nth(1).is_some_and(|d| contains_word(&asked, &d.to_lowercase())));
+    }
+    if let [(p, _)] = named[..] { Some(p.clone()) } else { None }
+}
+
 /// May it open this web page? Only one the person named, by its address or,
 /// for a site's front page, by its name ("YouTube" is youtube.com): an address
 /// read on the screen could be a trap, or carry something of theirs away.
@@ -3273,6 +3331,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // A web page opens in the browser the person named, else in the one it
         // is already using, else in the person's own.
         let mut browser = None;
+        let fresh = step.action == "open" && !desk.app_called(&step.app).is_some_and(|a| s.opened.contains(&a));
+        let (theirs, mut with) = (if fresh { their_file(s) } else { None }, None);
         let did = match step.action.as_str() {
             "open" if step.app.contains("://") => {
                 // The last one named counts: the model's own word for it only
@@ -3284,6 +3344,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     browser = b;
                     true
                 })
+            }
+            "open" if theirs.as_ref().is_some_and(|f| desk.open_file(&step.app, f)) => {
+                with = theirs;
+                Ok(true)
             }
             // One that isn't here is no reason to stop.
             "open" => match open_or_bring(s, &step, &open, desk) {
@@ -3307,11 +3371,27 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     }
                     let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+a".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
+                // In a text editor the page has the keyboard already. A click
+                // beside the line numbers takes it away, and nothing typed
+                // after that arrives; and "add it at the end" is a key.
+                if step.action == "type" && on_the_page(&step) {
+                    let first = !s.done.iter().any(|d| d.starts_with("Type ") && d.contains(&step.app));
+                    if at_the_end(s) && (first || step.x.is_some()) {
+                        let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                        (step.x, step.y) = (None, None);
+                        // "apples" has no line end after it: a line of its own.
+                        if first && their_file(s).is_some_and(|f| desk.line_open(&f)) && !step.text.starts_with('\n') {
+                            step.text.insert(0, '\n');
+                        }
+                    }
+                }
                 // With its search open, Files hears neither of these.
                 if step.action == "key" && !box_up && in_files(&step.app) && matches!(key_codes(&step.keys).as_deref(), Some([29, 42, 49] | [29, 38])) {
                     let _ = desk.act(&Step { action: "key".into(), keys: "esc".into(), app: step.app.clone(), ..Default::default() }, x, y);
                 }
-                desk.act(&step, x, y).map(|()| true)
+                // Off the line numbers, for a click that stays.
+                let off = if step.action == "type" && on_the_page(&step) && step.x.is_some_and(|x| x <= 30.0) { 90 } else { 0 };
+                desk.act(&step, x + off, y).map(|()| true)
             }
         };
         match did {
@@ -3359,6 +3439,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let w = if step.action == "click" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w}{SLIDER}") } else { w };
         // The keys alone don't say what they moved, and it moved it back.
         let w = if step.action == "key" && contains_word(&step.target.to_lowercase(), "slider") { format!("{w} (that moved the {}: if it shows what they want now, this part is done)", clip(step.target.trim_start_matches("the "), 60)) } else { w };
+        let w = match &with {
+            Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
+            None => w,
+        };
         // The answer takes the sum's place, and it took that for a wrong number.
         let w = if new_sum(&step) && step.text.ends_with('\n') { format!("{w} (the calculator shows the answer now{}{ITS_ANSWER}", answer_to(&step.text).map_or(String::new(), |a| format!(", {a}"))) } else { w };
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
@@ -5251,6 +5335,57 @@ mod tests {
         assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
         assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
         assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
+    }
+
+    #[test]
+    fn an_app_comes_up_with_the_file_they_named() {
+        let s = |task: &str| Session { task: task.into(), there: ["Documents/shopping.txt", "Documents/plan.txt", "Documents/week plan.txt", "Documents/rent.txt", "Downloads/rent.txt", "Downloads/run.sh", "Documents"].map(String::from).to_vec(), ..Default::default() };
+        let of = |task: &str| their_file(&s(task));
+        assert_eq!(of("Open shopping.txt from my Documents in the text editor, add eggs").as_deref(), Some("Documents/shopping.txt"));
+        assert_eq!(of("add a line to \u{201c}Week plan.txt\u{201d}").as_deref(), Some("Documents/week plan.txt"));
+        assert_eq!(of("Change rent.txt in Downloads.").as_deref(), Some("Downloads/rent.txt"));
+        // Which one isn't plain, or it is a name to give, or nothing to open.
+        for t in ["change rent.txt", "copy shopping.txt into plan.txt", "write a list and save it as shopping.txt", "open run.sh", "open my-shopping.txt", "open shopping.txts", "open the calculator"] {
+            assert_eq!(of(t), None, "{t}");
+        }
+        struct Opens(Vec<String>);
+        impl Desk for Opens {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+            fn open(&mut self, name: &str) -> Result<(), String> {
+                self.0.push(name.into());
+                Ok(())
+            }
+            fn open_file(&mut self, app: &str, file: &str) -> bool {
+                self.0.push(format!("{app} {file}"));
+                app == "Text Editor"
+            }
+            fn files_there(&self) -> Vec<String> {
+                vec!["Documents/shopping.txt".into()]
+            }
+        }
+        let (mut d, mut now) = (Opens(vec![]), Session { task: "open shopping.txt in the text editor".into(), ..Default::default() });
+        run(&mut now, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"open","app":"Text Editor"}"#, r#"{"action":"open","app":"Calculator"}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(d.0, ["Text Editor Documents/shopping.txt", "Calculator Documents/shopping.txt", "Calculator"]);
+        assert!(now.done[0].ends_with("with \u{201c}Documents/shopping.txt\u{201d} in it"), "{:?}", now.done);
+    }
+
+    #[test]
+    fn what_is_added_goes_to_the_end_of_the_page() {
+        let go = |task: &str, steps: Vec<&'static str>| {
+            let mut d = Told::new(&[("COSMIC Text Editor", true)]);
+            run(&mut Session { task: task.into(), opened: vec!["COSMIC Text Editor".into()], ..Default::default() }, Rules::default(), None, &mut d, &mut Script(steps, vec![]), &AtomicBool::new(false), &mut |_| {});
+            d.did
+        };
+        let at = r#"{"action":"type","app":"COSMIC Text Editor","target":"the text area","text":"eggs","x":10,"y":100,"undoable":true}"#;
+        let did = go("open shopping.txt, add eggs and milk at the end", vec![at, r#"{"action":"type","app":"COSMIC Text Editor","text":"milk","undoable":true}"#]);
+        assert!(did.len() == 3 && did[0].contains("Ctrl + End") && did[1].contains("eggs") && did[2].contains("milk"), "{did:?}");
+        assert_eq!(go("write eggs at the top of the list", vec![at]).len(), 1);
+        assert_eq!(go("add eggs", vec![r#"{"action":"type","app":"COSMIC Text Editor","target":"the find box","text":"eggs","x":500,"y":900,"undoable":true}"#]).len(), 1);
     }
 
     #[test]
