@@ -914,6 +914,9 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             // An app that has been used here since: two sets of its files
             // must not be mixed.
             util::log(&format!("bring back: {key} is in use here already and stays as it is"));
+            // The old app data was deliberately not restored. Keep its
+            // backup source and tell the person it stayed on the drive.
+            leave(&mut job, false);
         } else {
             let links = linked(&from, r, to.home, &rules);
             for x in &links {
@@ -1357,7 +1360,21 @@ mod tests {
         begin(&r.l, &r.pick(), "al").unwrap();
         r.go(true, &|| false).unwrap();
         assert!(r.home(".config/used/x").is_none());
+        assert_eq!(r.home(".config/used/y").unwrap(), "here");
         assert_eq!(r.home(".config/new/x").unwrap(), "old");
+        let job = record(&r.l).unwrap();
+        assert!(job.left.iter().any(|x| x.name == ".config/used" && !x.no_room));
+        assert_eq!(job.keep().stamp, r.pick().snapshot);
+        assert!(job.keep().paths.contains(&"al/.config/used".to_string()));
+        // A subsequent backup on the same day would ordinarily prune this copy.
+        let source = r.base.join("next");
+        fs::create_dir_all(&source).unwrap();
+        fs::rename(r.base.join("home"), source.join("al")).unwrap();
+        let day = util::Day { y: 2026, m: 12, d: 7 }.to_days() * 86400;
+        let now = (day..day + 3 * 86400).step_by(900)
+            .find(|&t| backup::stamp(t) == "2026-12-07_2300").unwrap();
+        backup::copy_to(&source, &r.base.join("drive"), "study", "ext4", &[], &[], now, false, &job.keep()).unwrap();
+        assert_eq!(fs::read_to_string(r.pick().on(&r.base.join("drive")).join(".config/used/x")).unwrap(), "old");
     }
 
     #[test]
