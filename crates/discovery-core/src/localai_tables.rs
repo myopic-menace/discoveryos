@@ -422,11 +422,12 @@ pub fn hint(tables: &[(&str, &str)], ask: &str) -> Option<String> {
     // 40 rows a small model still writes out right, in about a minute.
     let long = rows > 40 || text.len() > 3_000;
     let file = has(&["file", "sheet", "list", "table", "sort", "only", "column", "remove", "delete", "take out", "double", "duplicate", "filter", "csv", "excel"]) && !has(&["word document", "as a pdf", "slides", " deck", "presentation"]);
+    let messy = has(&["clean up", "clean this", "tidy", "messy", "capital", "same format", "same way", "phone numbers like", "numbers like", "dates like", "into first and last", "first name and last name", "first and last name"]) && !q.trim_end().ends_with('?');
     let many = tables.len() > 1 && has(&["together", "merge", "combine", "one file", "one list", "one spreadsheet", "one table"]);
-    if !(each && file || long && file && (!q.trim_end().ends_with('?') || q.contains("can you") || q.contains("could you")) || long && many) {
+    if !(each && file || messy || long && file && (!q.trim_end().ends_with('?') || q.contains("can you") || q.contains("could you")) || long && many) {
         return None;
     }
-    Some(format!("(From the app, not the person: {name} has {} rows. If they want a file of it, don't write the rows out yourself: call {TOOL} once with {} and what is to change. It does every row exactly and saves the new file{}.)", rows - 1, if many { format!("files [{}]", tables.iter().map(|t| format!("\"{}\"", t.0)).collect::<Vec<_>>().join(", ")) } else { format!("the file {name}") }, if each { ". For a separate file for each, give the column in file_for_each" } else { "" }))
+    Some(format!("(From the app, not the person: {name} has {} rows. If they want a file of it, don't write the rows out yourself: call {TOOL} once with {} and what is to change. It does every row exactly and saves the new file{}.)", rows - 1, if many { format!("files [{}]", tables.iter().map(|t| format!("\"{}\"", t.0)).collect::<Vec<_>>().join(", ")) } else { format!("the file {name}") }, if each { ". For a separate file for each, give the column in file_for_each" } else if messy { ". How cells are to be written goes in tidy, one for each column: like is Proper Capitals, or an example of a phone number or date; a column into two goes in split_column" } else { "" }))
 }
 
 /// "Turn this into a spreadsheet": a list in JSON as rows with commas. A
