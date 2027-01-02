@@ -75,6 +75,8 @@ pub mod localai_sums;
 pub mod localai_words;
 pub mod localai_days;
 pub mod localai_doc;
+mod localai_cells;
+mod localai_word;
 pub mod localai_jam;
 pub mod localai_corrections;
 pub mod localai_lesson;

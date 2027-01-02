@@ -16,14 +16,21 @@
 //! tests/local-ai-jobs/count.py adds up JOBS_OUT. Jobs of several steps,
 //! with office files, recordings, lessons and the like, are in day.rs, and
 //! two versions of a document and earlier chats in versions.rs, a week of
-//! small things in week.rs, more of them in home.rs, and in desk.rs
-//! opening things, settings and Undo.
+//! small things in week.rs, more of them in home.rs, and files changed again
+//! and again in files.rs. Folders, to-dos and reminders are in folders.rs,
+//! and questions typed in a hurry in sloppy.rs. Papers of an office and a household are in papers.rs, sums of everyday life in counts.rs,
+//! and opening things, settings and Undo in desk.rs.
 
 mod answers;
 mod day;
 mod guide;
 mod versions;
+mod files;
+mod folders;
 mod home;
+mod counts;
+mod papers;
+mod sloppy;
 mod week;
 mod desk;
 
@@ -856,7 +863,7 @@ fn everyday_jobs() {
     let old: Vec<Value> = fs::read_to_string(&out).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let (mut good, mut all) = (0, 0);
     for n in 1..=times {
-        for (name, job) in JOBS.iter().chain(day::JOBS).chain(versions::JOBS).chain(week::JOBS).chain(home::JOBS).chain(desk::JOBS).chain(answers::JOBS).chain(guide::JOBS) {
+        for (name, job) in JOBS.iter().chain(day::JOBS).chain(versions::JOBS).chain(week::JOBS).chain(home::JOBS).chain(files::JOBS).chain(folders::JOBS).chain(sloppy::JOBS).chain(papers::JOBS).chain(counts::JOBS).chain(desk::JOBS).chain(answers::JOBS).chain(guide::JOBS) {
             if !only.is_empty() && !only.split(',').any(|o| name.contains(o)) {
                 continue;
             }
@@ -895,7 +902,7 @@ fn the_jobs_add_up() {
     assert!(search_page("Corvane K2 kettle price").find("2023").unwrap() < search_page("Corvane K2 kettle price").find("homelab").unwrap());
     assert!(search_page("Marrowby lighthouse tours opening date 2027").contains("no-results"));
     assert!(real_links(&format!("[x](http://ferry.test:{PORT}/fares).")).is_empty() && !real_links("https://ferry.test/boats").is_empty());
-    let mut names: Vec<&str> = JOBS.iter().chain(day::JOBS).chain(versions::JOBS).chain(week::JOBS).chain(home::JOBS).chain(desk::JOBS).chain(answers::JOBS).chain(guide::JOBS).map(|j| j.0).collect();
+    let mut names: Vec<&str> = JOBS.iter().chain(day::JOBS).chain(versions::JOBS).chain(week::JOBS).chain(home::JOBS).chain(files::JOBS).chain(folders::JOBS).chain(sloppy::JOBS).chain(papers::JOBS).chain(counts::JOBS).chain(desk::JOBS).chain(answers::JOBS).chain(guide::JOBS).map(|j| j.0).collect();
     let all = names.len();
     names.sort();
     names.dedup();

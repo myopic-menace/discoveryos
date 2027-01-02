@@ -862,7 +862,7 @@ pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     // Tools for changing a file: from the start where one is about to be made
     // too. Tools that turn up halfway make the model read everything again
     // (5.143).
-    let to_change = wanted.contains(&"changing") || crate::localai_make::any_to_change(ctx) || crate::localai_make::guide(ctx.chat).is_some();
+    let to_change = wanted.contains(&"changing") || crate::localai_make::any_to_change(ctx) || crate::localai_make::guide(ctx.chat).is_some() || ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| crate::localai_make::dropped_there(m).is_some());
     let all: Vec<Tool> = all.into_iter().filter(|x| x.name != "tidy_movies" || wanted.contains(&"movies")).filter(|x| to_change || !matches!(x.name.as_str(), "edit_file" | "page_to_android_app" | "look_in_file")).collect();
     // The builder where an app comes up, or one was made here before.
     let app = crate::localai_build::offered(ctx);
@@ -1197,6 +1197,24 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "shared_folders" | "list_folder" | "search_files" | "read_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
             let g = crate::ai::Guard::new(&ai, ctx.home);
+            // A file made in this chat, asked for by its bare name.
+            let bare = Path::new(&a("path").if_empty(&a("name"))).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let made_now = || ctx.chat.msgs.iter().flat_map(|m| m.files.iter()).cloned().chain(ctx.trail.borrow().made.iter().map(|m| m.0.display().to_string())).any(|f| Path::new(&f).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&bare)));
+            if name == "read_file" && !bare.is_empty() && !dropped_in(ctx, &bare) && made_now() && g.existing(&a("path"), ctx.home).is_err() {
+                if let Ok(mut v) = crate::localai_make::look_in(ctx, &bare, "", 1) {
+                    v["to_change_it"] = json!("It was made in this chat: edit_file changes it.");
+                    return Outcome { words: format!("Looked in {bare}"), result: v, file: None };
+                }
+            }
+            // Dropped into the chat, and looked for in their folders: read all
+            // the same, with how it is changed.
+            if name == "read_file" && !bare.is_empty() && dropped_in(ctx, &bare) && g.existing(&a("path"), ctx.home).is_err() {
+                let mut o = run(ctx, "read_document", &json!({ "name": bare, "words": a("words") }));
+                if o.result["error"].is_null() && o.result.is_object() {
+                    o.result["to_change_it"] = json!("It was dropped into this chat: edit_file changes it, with no plan.");
+                    return o;
+                }
+            }
             // A PDF or an office document is read as its text.
             if name == "read_file" && (a("path").to_lowercase().ends_with(".pdf") || localai::is_office(std::path::Path::new(&a("path")))) {
                 return read_document_there(ctx, &g, &a("path"), args);
@@ -1288,7 +1306,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             // An omitted or non-text replacement is not permission to delete.
             // Check the entire batch before the editor sees any of it.
             let Some(list) = list.as_array() else {
-                return err("Send changes as a list of find and replace text. Nothing was changed.", "Couldn't change the file");
+                return err("Send changes as a list, like [{\"find\": \"the old words, copied exactly\", \"replace\": \"the new words\"}]. Nothing was changed.", "Couldn't change the file");
             };
             let mut changes = Vec::with_capacity(list.len());
             for (i, v) in list.iter().enumerate() {
@@ -1307,6 +1325,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(_) if !a("words").is_empty() && ctx.chat.msgs.iter().flat_map(|m| &m.attachments).any(|x| !x.image && x.name.eq_ignore_ascii_case(&a("name"))) => run_one(ctx, "read_document", args),
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
+        // The words for the dates tool, put into the sum: five times over.
+        "calculate" if serde_json::from_str::<Value>(&a("expression")).is_ok_and(|v| { let v = if v.is_array() { &v[0] } else { &v }; v["date"].is_string() }) => {
+            let v: Value = serde_json::from_str(&a("expression")).unwrap_or_default();
+            run(ctx, "dates", if v.is_array() { &v[0] } else { &v })
+        }
         "calculate" => match calc(&a("expression")) {
             Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
             Err(e) => match calc_several(&a("expression")) {
@@ -1438,6 +1461,14 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let want = a("name");
             let mut all: Vec<&localai::Attachment> = ctx.chat.msgs.iter().rev().flat_map(|m| m.attachments.iter()).filter(|x| !x.image).collect();
             all.dedup_by_key(|x| &x.path);
+            // "garden_report_2026.pptx" made from "Garden report 2026.docx":
+            // the deck was asked for, and the report came.
+            let made_here = ctx.chat.msgs.iter().flat_map(|m| m.files.iter()).cloned().chain(ctx.trail.borrow().made.iter().map(|m| m.0.display().to_string())).any(|f| Path::new(&f).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&want)));
+            if made_here && !all.iter().any(|x| x.name.eq_ignore_ascii_case(&want)) {
+                if let Ok(v) = crate::localai_make::look_in(ctx, &want, &a("words"), 1) {
+                    return Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None };
+                }
+            }
             let pick = all.iter().find(|x| x.name.eq_ignore_ascii_case(&want)).or_else(|| all.iter().find(|x| !want.is_empty() && x.name.to_lowercase().contains(&want.to_lowercase()))).or_else(|| (want.is_empty() || all.len() == 1).then(|| all.first()).flatten());
             let Some(x) = pick else { return err(&format!("There's no attached document by that name. Attached: {}.", all.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")), "Couldn't find the document") };
             match ctx.cache.managed(ctx.home, &localai::attachments_dir(ctx.home, ctx.chat_id), Path::new(&x.path), ctx.stop) {
@@ -1540,9 +1571,21 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         }
         "today_list" => {
             use crate::localai_today as td;
+            let said = own_words(ctx.chat).collect::<Vec<_>>().join("\n");
+            let to_add = date_made_up(&a("text"), &said, td::local_days(crate::util::now_unix()));
             match a("action").as_str() {
                 "add" if a("text").is_empty() => err("Say what to add.", "Nothing to add"),
-                "add" => match td::add_todo(ctx.home, &a("text")) {
+                "add" if each_to_do(&to_add).len() > 1 => {
+                    let mut all = Vec::new();
+                    for t in each_to_do(&to_add) {
+                        match td::add_todo(ctx.home, &t) {
+                            Ok(i) => all.push(i.title),
+                            Err(e) => return err(&e.to_string(), "Couldn't add them all"),
+                        }
+                    }
+                    Outcome { words: format!("Added {} to-dos to Today", all.len()), result: json!({ "added": all, "note": "Each is a to-do of its own." }), file: None }
+                }
+                "add" => match td::add_todo(ctx.home, &to_add) {
                     Ok(i) => Outcome { result: json!({ "added": i.title }), words: format!("Added \u{201c}{}\u{201d} to Today", i.title), file: None },
                     Err(e) => err(&e.to_string(), "Couldn't add it"),
                 },
@@ -1678,6 +1721,45 @@ fn dropped_in(ctx: &Ctx, name: &str) -> bool {
     ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).any(|a| a.name.eq_ignore_ascii_case(name))
 }
 
+/// "Call the printer by Friday (2026-02-07)": last year, and a Saturday. A
+/// date in brackets that nobody said and that can't be right goes.
+fn date_made_up(text: &str, said: &str, today: i64) -> String {
+    use crate::localai_today::{days_from_civil, weekday};
+    const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let mut out = text.to_string();
+    for (i, _) in text.match_indices('(') {
+        let Some(d) = text.get(i + 1..i + 11).filter(|_| text[i + 1..].get(10..11) == Some(")") && !said.contains(&text[i + 1..i + 11])) else { continue };
+        let n: Vec<i64> = d.split('-').filter_map(|p| p.parse().ok()).collect();
+        let [y, m @ 1..=12, day @ 1..=31] = n[..] else { continue };
+        let on = days_from_civil(y, m as u32, day as u32);
+        let low = text.to_lowercase();
+        let named = DAYS.iter().position(|w| low.contains(w));
+        if on < today || named.is_some_and(|w| w as u32 != weekday(on)) {
+            out = out.replace(&format!(" ({d})"), "").replace(&format!("({d})"), "");
+        }
+    }
+    out
+}
+
+/// "buy stamps, call Ines, clean the grill" is three to-dos: as one, ticking
+/// off the grill took all three away. "Buy milk, eggs and bread" is one.
+fn each_to_do(text: &str) -> Vec<String> {
+    const DO: [&str; 52] = ["buy", "call", "clean", "return", "pay", "book", "send", "email", "write", "fix", "pick", "order", "make", "get", "take", "bring", "water", "wash", "cancel", "renew", "check", "ask", "find", "print", "finish", "plan", "schedule", "feed", "walk", "drop", "mail", "text", "read", "sign", "submit", "replace", "vacuum", "mow", "move", "sell", "visit", "sweep", "pack", "cook", "bake", "charge", "invite", "change", "file", "register", "prepare", "look"];
+    let tidy = |p: &str| p.trim().trim_start_matches(['-', '*', '\u{2022}']).trim().trim_start_matches("and ").trim_end_matches(['.', ',']).trim().to_string();
+    let lines: Vec<String> = text.split(['\n', ';']).map(tidy).filter(|p| !p.is_empty()).collect();
+    lines.iter().flat_map(|l| {
+        let mut parts: Vec<String> = l.split(',').map(tidy).filter(|p| !p.is_empty()).collect();
+        if let Some((a, b)) = parts.last().filter(|_| parts.len() > 1).and_then(|p| p.split_once(" and ")).map(|(a, b)| (tidy(a), tidy(b))) {
+            if b.split(' ').next().is_some_and(|w| DO.contains(&w.to_lowercase().as_str())) {
+                parts.pop();
+                parts.extend([a, b]);
+            }
+        }
+        let each = parts.len() > 1 && parts.iter().all(|p| p.split_whitespace().count() > 1 && p.split(' ').next().is_some_and(|w| DO.contains(&w.to_lowercase().as_str())));
+        if each { parts } else { vec![l.clone()] }
+    }).collect()
+}
+
 /// Do these words ask for something to be changed?
 pub fn asks_for_change(t: &str) -> bool {
     const WORDS: [&str; 23] = ["rename", "take", "drop", "reorder", "move", "add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
@@ -1696,6 +1778,15 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         if one.action == "save_skill" && words(&one.path) > 6 && (1..=6).contains(&words(&one.subject)) {
             std::mem::swap(&mut one.path, &mut one.subject);
         }
+        // "skills/trip-sheet-skill.md", and the list had "Skills trip sheet skill md".
+        if one.action == "save_skill" {
+            let bare = one.path.trim().rsplit('/').next().unwrap_or("");
+            let bare = bare.strip_suffix(".md").unwrap_or(bare);
+            let bare = ["-skill", "_skill", " skill"].iter().find_map(|e| bare.strip_suffix(e)).unwrap_or(bare);
+            if !bare.trim().is_empty() {
+                one.path = bare.trim().to_string();
+            }
+        }
         // "Skills" for a name: not found again, and the next one of that
         // name would take its place.
         let says_nothing = one.path.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| ["skill", "skills", "new", "my", "the", "a", "saved", "save", "custom", "md"].contains(&w));
@@ -1706,6 +1797,7 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
     // "2026-04 plumber.pdf" came out as "2026-04-plumber.pdf": a name they
     // put between quotes is spelled their way.
     let there = |f: &str| crate::ai::meant(ctx.home, f).exists();
+    renamed_in_place(&mut p, asked);
     for s in &mut p.steps {
         match s.action.as_str() {
             "move" if !there(&s.to) => s.to = spelled(&s.to, asked),
@@ -1716,10 +1808,70 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
     }
     if let (Some(said), [one]) = (said, p.steps.as_mut_slice()) {
         if one.action == "save_skill" && !one.text.contains(said) {
-            one.text = format!("{}\n\nThe person's own words, which count over the steps above: {said}", one.text.trim_end());
+            one.text = format!("{}\n\n{} {said}", one.text.trim_end(), crate::localai_skills::OWN_WORDS);
         }
     }
     p
+}
+
+/// "Rename the photos to Lake 1, Lake 2 and so on": a small model moved them
+/// out of their folder, as "Lake_Photo_01.jpg". Renaming moves nothing, and
+/// names that count up are theirs, in the order of the names now.
+fn renamed_in_place(p: &mut crate::localai_actions::Plan, asked: &str) {
+    let q = asked.to_lowercase();
+    let has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
+    if !has(&["rename", "renamed"]) || has(&["move", "put", "sort", "into"]) {
+        return;
+    }
+    let of = |f: &str| f.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string()));
+    for s in p.steps.iter_mut().filter(|s| s.action == "move") {
+        if let (Some((dir, _)), Some((to, name))) = (of(&s.path), of(&s.to)) {
+            if dir != to && !name.is_empty() {
+                s.to = format!("{dir}/{name}");
+            }
+        }
+    }
+    // "to Lake 1, Lake 2": the words before the 1, and the same before the 2.
+    let series = || -> Option<String> {
+        let i = q.match_indices(" 1").map(|m| m.0).find(|i| !q[i + 2..].starts_with(|c: char| c.is_alphanumeric()))?;
+        // Both must be cut at the same place: no letter that changes its length.
+        let before = asked.get(..i).filter(|_| asked.len() == q.len())?;
+        let name = before.rsplit_once(" to ").map_or(before, |x| x.1).trim().trim_matches(['"', '\u{201c}', '\u{201d}', '\'']).trim_start_matches("be ").to_string();
+        let again = q[i + 2..].trim_start_matches([',', '"', '\u{201d}', ' ']).trim_start_matches("and ").trim_start_matches(['"', '\u{201c}']);
+        (!name.is_empty() && name.split_whitespace().count() < 6 && !name.contains('/') && again.starts_with(&format!("{} 2", name.to_lowercase()))).then_some(name)
+    };
+    let all_moves = p.steps.len() > 1 && p.steps.iter().all(|s| s.action == "move");
+    let one_folder = all_moves && p.steps.iter().all(|s| of(&s.path).map(|x| x.0) == of(&p.steps[0].path).map(|x| x.0));
+    if let Some(name) = Some(()).filter(|_| one_folder).and_then(|_| series()) {
+        p.steps.sort_by_key(|s| s.path.to_lowercase());
+        for (i, s) in p.steps.iter_mut().enumerate() {
+            let Some((dir, old)) = of(&s.path) else { return };
+            let end = old.rsplit_once('.').map(|(_, e)| format!(".{e}")).unwrap_or_default();
+            s.to = format!("{dir}/{name} {}{end}", i + 1);
+        }
+    }
+}
+
+/// "Change the milk to oat milk and take the eggs off": the milk stood there
+/// still, and the bread had become ebread. What is wrong with the new text of
+/// a short list, told by what they asked for.
+fn not_asked(asked: &str, old: &str, new: &str) -> Option<String> {
+    let bare = |l: &str| l.trim().trim_start_matches(['-', '*', '\u{2022}', ' ']).trim_start_matches("[ ]").trim().to_lowercase();
+    let (was, is): (Vec<String>, Vec<String>) = (old.lines().map(bare).filter(|l| !l.is_empty()).collect(), new.lines().map(bare).filter(|l| !l.is_empty()).collect());
+    let q: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if was.len() > 60 || was.iter().any(|l| l.split_whitespace().count() > 8) || q.iter().any(|w| ["all", "every", "everything", "each", "rewrite", "translate", "shorten", "shorter", "clean", "only", "except", "tidy", "correct", "spelling", "format", "number", "capital", "capitals"].contains(w)) {
+        return None;
+    }
+    // "Change the milk to oat milk", and the milk is still a line of its own.
+    for x in was.iter().filter(|l| is.contains(l)) {
+        let after = |v: &str| ["", "the ", "my "].iter().any(|t| asked.contains(&format!("{v} {t}{x} to ")) || asked.contains(&format!("{v} {t}{x} with ")));
+        if ["change", "replace", "rename"].iter().any(|v| after(v)) && was.iter().filter(|l| *l == x).count() == is.iter().filter(|l| *l == x).count() {
+            return Some(format!("\u{201c}{x}\u{201d} is still there, and it was to be changed."));
+        }
+    }
+    let named = |l: &str| l.split(|c: char| !c.is_alphanumeric()).any(|w| w.chars().count() > 2 && q.iter().any(|x| x.trim_end_matches('s') == w.trim_end_matches('s')));
+    let gone: Vec<&str> = was.iter().filter(|l| !is.contains(l) && !named(l)).map(String::as_str).collect();
+    (!gone.is_empty() && gone.len() < 4 && gone.len() * 2 < was.len()).then(|| format!("They said nothing about \u{201c}{}\u{201d}, and it isn't in the new text as it was.", gone.join("\u{201d}, \u{201c}")))
 }
 
 /// "And put the raincoat first", and the list came with the raincoat second:
@@ -1892,6 +2044,9 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
             }
         }
         let lost = text_of(&f).map_or(0, |t| crate::localai_actions::lines_lost(&t, &s.text, &asked));
+        if let Some(w) = text_of(&f).and_then(|t| not_asked(&asked, &t, &s.text)).filter(|_| lost == 0 && first(format!("not asked {}", f.display()))) {
+            return Err(format!("{w} Nothing was laid out yet. {whole} It is now:\n{}", text_of(&f).unwrap_or_default()));
+        }
         if lost > 0 && first(format!("lines lost {}", f.display())) {
             return Err(format!("This would take {lost} line{} that {} has now out of it. Nothing was laid out yet. {whole}", if lost == 1 { "" } else { "s" }, name(&f)));
         }
@@ -4340,6 +4495,31 @@ mod tests {
                 assert_eq!(said_cancel(&Ctx { chat: &chat, ..ctx() }), want.map(|w| json!({ "cancel": w })), "{said}");
             }
             run(&Ctx { chat: &chat, ..ctx() }, "timers", &json!({ "cancel": "all" }));
+            {
+                let old = "milk\neggs\nbread\ncoffee\napples\n";
+                let q = "in shopping.txt, change the milk to oat milk and take the eggs off.";
+                assert!(not_asked(q, old, "milk\noat milk\nbread\ncoffee\napples").unwrap().contains("\u{201c}milk\u{201d} is still there"));
+                assert!(not_asked(q, old, "oat milk\nebread\ncoffee\napples").unwrap().contains("bread"));
+                assert!(not_asked(q, old, "oat milk\nbread\ncoffee\napples").is_none());
+                let mv = |a: &str, b: &str| crate::localai_actions::Step { action: "move".into(), path: a.into(), to: b.into(), ..Default::default() };
+                let to = |q: &str, steps: Vec<crate::localai_actions::Step>| { let mut p = crate::localai_actions::Plan { steps, ..Default::default() }; renamed_in_place(&mut p, q); p.steps.into_iter().map(|s| s.to).collect::<Vec<_>>() };
+                let two = || vec![mv("/h/Lake/IMG_2.jpg", "/h/Lake_Photo_01.jpg"), mv("/h/Lake/IMG_1.jpg", "/h/Lake_Photo_02.jpg")];
+                assert_eq!(to("Rename the photos in Documents/Lake to Lake 1, Lake 2 and so on, in the order they are now.", two()), ["/h/Lake/Lake 1.jpg", "/h/Lake/Lake 2.jpg"]);
+                assert_eq!(to("Rename the photos so they say lake photo", two()), ["/h/Lake/Lake_Photo_01.jpg", "/h/Lake/Lake_Photo_02.jpg"]);
+                assert_eq!(to("Rename them and move them up a folder", two()), ["/h/Lake_Photo_01.jpg", "/h/Lake_Photo_02.jpg"]);
+            }
+            assert_eq!(each_to_do("buy stamps, call Ines, and clean the grill"), ["buy stamps", "call Ines", "clean the grill"]);
+            assert_eq!(each_to_do("Buy stamps, call Ines and clean the grill."), ["Buy stamps", "call Ines", "clean the grill"]);
+            // 2 January 2027 is a Saturday.
+            let today = crate::localai_today::days_from_civil(2027, 1, 2);
+            for (said, left) in [("Call the printer by Friday (2026-02-07) for posters", "Call the printer by Friday for posters"), ("Call by Friday (2027-01-08)", "Call by Friday (2027-01-08)"), ("Call by Friday (2027-01-09)", "Call by Friday"), ("Pay (the rent é)", "Pay (the rent é)")] {
+                assert_eq!(date_made_up(said, "", today), left);
+            }
+            assert_eq!(date_made_up("File the 2026-02-07 form (2026-02-07)", "the form (2026-02-07)", today), "File the 2026-02-07 form (2026-02-07)");
+            assert_eq!(each_to_do("- pay rent\n- milk\n"), ["pay rent", "milk"]);
+            for one in ["Buy milk, eggs and bread", "Call Tom, the plumber", "buy stamps and call Ines", "Pick up, then drop off"] {
+                assert_eq!(each_to_do(one), [one]);
+            }
             assert_eq!(in_its_place("Tent\nRaincoat\nStove\n", "And put the raincoat first."), "Raincoat\nTent\nStove\n");
             assert_eq!(in_its_place("- Tent\n- Stove\n- Mug", "move the tent to the bottom, please"), "- Stove\n- Mug\n- Tent");
             for (t, q) in [("# Trip\nTent\nRaincoat", "put the raincoat first"), ("Tent\nRaincoat", "first add a raincoat"), ("Tent\nRaincoat", "Put the umbrella first")] {
@@ -4508,7 +4688,7 @@ mod tests {
     fn a_skill_has_a_name_that_says_something() {
         let (chat, stop, prefs, cache) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default(), localai::ExtractionCache::default());
         let ctx = Ctx { home: Path::new("/nonexistent"), chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
-        for (path, subject, name) in [("skills", "trip sheet for a place", "trip sheet for a place"), ("New skill", "When the person asks for a trip sheet", "trip sheet"), ("trip-sheet", "trips", "trip-sheet"), ("skills", "", "skills")] {
+        for (path, subject, name) in [("skills", "trip sheet for a place", "trip sheet for a place"), ("New skill", "When the person asks for a trip sheet", "trip sheet"), ("trip-sheet", "trips", "trip-sheet"), ("skills/trip-sheet-skill.md", "trip sheet", "trip-sheet"), ("skills", "", "skills")] {
             let step = crate::localai_actions::Step { action: "save_skill".into(), path: path.into(), subject: subject.into(), text: "1. x".into(), ..Default::default() };
             let p = keep_their_words(&ctx, crate::localai_actions::Plan { steps: vec![step], ..Default::default() });
             assert_eq!(p.steps[0].path, name);

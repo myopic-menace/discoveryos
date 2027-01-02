@@ -14,7 +14,7 @@ use std::process::Command;
 
 impl Stage {
     /// "Do it" under the plan, as the window does it. None: there was none.
-    fn ok(&self) -> Option<Vec<(String, bool, String)>> {
+    pub(super) fn ok(&self) -> Option<Vec<(String, bool, String)>> {
         let id = self.chat.borrow().id.clone();
         let p = act::pending(&self.home, &id)?;
         let r = act::carry_out(&self.home, &id, &p);
