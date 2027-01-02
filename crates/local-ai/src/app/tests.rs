@@ -2179,3 +2179,40 @@ fn what_is_shared_online_goes_with_one_question_only() {
     assert!(!a.share_about);
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+/// "Overnight" on: the question waits for the night as it is, the next one is
+/// answered at once without it, and it can be taken back.
+#[test]
+fn a_question_is_left_for_the_night() {
+    let mut a = app("overnight");
+    let _ = a.update(Msg::Overnight);
+    assert!(a.overnight);
+    a.draft = text_editor::Content::with_text("Compare my three insurance offers");
+    a.pending = vec![ai::Attachment { name: "offers.pdf".into(), path: "/tmp/offers.pdf".into(), ..Default::default() }];
+    let _ = a.update(Msg::Send);
+    assert!(a.busy.is_none() && !a.overnight && a.draft.text().trim().is_empty());
+    assert_eq!(a.chat.msgs.len(), 1);
+    assert_eq!(a.chat.msgs[0].attachments.len(), 1);
+    assert!(!a.chat.title.is_empty());
+    assert!(a.tonight.len() == 1 && a.tonight[0].is_for(&a.chat.msgs[0]));
+    let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    assert!(a.tonight[0].is_for(&kept.msgs[0]), "the runner finds it in the saved chat");
+    // Done while the window is open: the answer shows by itself.
+    let mut done = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    done.msgs.push(Turn { text: "The second one.".into(), by: "M \u{b7} overnight".into(), at: 5, ..Default::default() });
+    ai::save_chat(&a.home, &done).unwrap();
+    a.chat_stamp = None;
+    a.now = 8;
+    let _ = a.update(Msg::Tick);
+    assert_eq!(a.chat.msgs.last().unwrap().text, "The second one.");
+    let _ = a.update(Msg::CancelJob(a.tonight[0].id.clone()));
+    assert!(a.tonight.is_empty() && extras::jobs(&a.home).is_empty());
+    // A private chat leaves nothing behind, so nothing for the night either.
+    a.chat = Chat { temporary: true, ..Chat::new("", "m:7b", 1) };
+    let _ = a.update(Msg::Overnight);
+    a.models[0].online = true;
+    a.draft = text_editor::Content::with_text("Anything");
+    let _ = a.update(Msg::Send);
+    assert!(extras::jobs(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}

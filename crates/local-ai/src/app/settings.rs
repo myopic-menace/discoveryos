@@ -544,11 +544,19 @@ impl App {
                     rows.push(self.item(if j.title.is_empty() { &j.task } else { &j.title }, &state, Some(act)));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("Nothing for tonight", "Say \u{201c}summarize my tax papers by morning\u{201d}. It's done at night, while the computer is plugged in and idle.", None));
+                    rows.push(self.item("Nothing for tonight", "In a chat, press + and Overnight, or say \u{201c}by morning\u{201d}", None));
                 }
                 c = c.push(section("", rows));
                 if js.iter().any(|j| !j.done) {
                     c = c.push(row![fill(), btn("Do them now", Some(Msg::RunJobsNow))]);
+                }
+                // Which model does them: the best one here, unless one is picked.
+                let order = discovery_core::localai_night::order(&self.models, &ai::Prefs { night_model: String::new(), ..self.prefs.clone() }, false, self.run_room);
+                if let Some(best) = order.first() {
+                    let ids: Vec<String> = std::iter::once(String::new()).chain(order.iter().map(|m| m.id.clone())).collect();
+                    let names: Vec<String> = std::iter::once(format!("Best here \u{00b7} {}", best.label())).chain(order.iter().map(|m| m.label())).collect();
+                    let on = ids.iter().position(|i| *i == self.prefs.night_model).unwrap_or(0);
+                    c = c.push(section("", vec![self.item("Model", "", Some(ui::choose(names, Some(on), move |i| Msg::NightModel(ids[i].clone()))))]));
                 }
                 let n = jobs::all(&self.home).iter().filter(|s| s.on).count();
                 c = c.push(section("", vec![self.item("At times you set", &if n == 0 { "Like every Friday at 5 PM".to_string() } else { format!("{n} job{} set", if n == 1 { "" } else { "s" }) }, Some(btn("Open Schedules", Some(Msg::SettingsTab(Tab::Schedules)))))]));
