@@ -529,6 +529,19 @@ fn style_nobody_asked_for_is_not_planned() {
 }
 
 #[test]
+fn what_the_kit_has_is_not_written_again() {
+    let js = "const all = () => load('packing', []);\nconst today = () => new Date().toISOString().split('T')[0];\nconst addDays = (d, n) => {\n  const date = new Date(d);\n  return date.toISOString().split('T')[0];\n};\nconst id = () => Math.random().toString(36).substr(2, 9);\nfunction load(key, fallback) {\n  try {\n    return JSON.parse(localStorage.getItem(key)) || fallback;\n  } catch (e) { return fallback; }\n}\nconst save = () => store(all());\nconst list = () => load('books', []);\naddScreen({ id: 'a' });\n";
+    assert_eq!(without_kit_parts(js), "const all = () => load('packing', []);\nconst save = () => store(all());\nconst list = () => load('books', []);\naddScreen({ id: 'a' });\n");
+    let own = "const all = () => load('a', []);\nconst loaded = 1;\nconst today = today();\n";
+    assert_eq!(without_kit_parts(own), own);
+    // An app that has kept its things its own way all along goes on so.
+    let w = |t: &str| Written { whole: vec![("a.js".into(), t.into())], ..Default::default() };
+    let put = |f: &Files| put_in(Kind::Desktop, f, &w(js), "tests-01.js", &|_| None).0["a.js"].clone();
+    assert!(!put(&Files::new()).contains("JSON.parse"));
+    assert!(put(&Files::from([("a.js".into(), js.replace("books", "book"))])).contains("JSON.parse"));
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);

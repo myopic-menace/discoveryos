@@ -1291,6 +1291,50 @@ fn told_apart(js: &str) -> String {
     out
 }
 
+/// A file without functions the kit has under the same name and with as many
+/// values: a small model writes them out again, and then the app keeps its
+/// things apart from the copy to bring back, and counts days by the hour.
+/// Only names that can mean one thing; an app's own `list` stays.
+fn without_kit_parts(js: &str) -> String {
+    const PARTS: [(&str, usize); 13] = [("load", 2), ("save", 2), ("id", 0), ("today", 0), ("addDays", 2), ("daysBetween", 2), ("niceDate", 1), ("niceTime", 1), ("lastDays", 1), ("weekOf", 1), ("mmss", 1), ("toast", 1), ("h", 3)];
+    let again = |l: &str| {
+        let (name, rest) = match l.strip_prefix("const ").or(l.strip_prefix("let ")).and_then(|r| r.split_once('=')) {
+            Some((n, r)) => (n.trim(), r.trim_start()),
+            None => match l.strip_prefix("function ").and_then(|r| r.find('(').map(|i| r.split_at(i))) {
+                Some((n, r)) => (n.trim(), r),
+                None => return false,
+            },
+        };
+        let Some((_, n)) = PARTS.iter().find(|p| p.0 == name) else { return false };
+        let takes = match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            Some((v, _)) => v.split(',').filter(|v| !v.trim().is_empty()).count(),
+            None if rest.split_once("=>").is_some_and(|(v, _)| v.trim().chars().all(|c| c.is_alphanumeric())) => 1,
+            None => return false,
+        };
+        takes == *n
+    };
+    let lines: Vec<&str> = js.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if again(lines[i]) {
+            // To the line where all it opened is closed again.
+            let mut open = 0;
+            let end = (i..lines.len()).find(|&n| {
+                open += lines[n].chars().map(|c| match c { '(' | '{' | '[' => 1, ')' | '}' | ']' => -1, _ => 0 }).sum::<i32>();
+                open <= 0 && !lines[n].trim_end().ends_with("=>")
+            });
+            if let Some(end) = end.filter(|&e| open == 0 && e - i < 40 && lines.get(e + 1).is_none_or(|l| l.trim().is_empty() || !l.starts_with([' ', '\t', '.', '}']))) {
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    if out.len() == lines.len() { js.into() } else { out.join("\n") + "\n" }
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -1412,6 +1456,10 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     }
     if kind.web() {
         for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".js") && f.get(*n) != Some(*t)) {
+            // An app that kept its things its own way before goes on so.
+            if f.values().all(|was| without_kit_parts(was) == *was) {
+                *t = without_kit_parts(t);
+            }
             *t = told_apart(t);
         }
     }
