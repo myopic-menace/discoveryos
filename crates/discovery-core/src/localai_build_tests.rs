@@ -542,6 +542,16 @@ fn what_the_kit_has_is_not_written_again() {
 }
 
 #[test]
+fn a_bracket_too_many_is_taken_out() {
+    let bad = "addScreen({\n  draw(el) {\n    if (!l.length) return el.append(button('Add', () => form('Add', [{ name: 'a' }], {}, v => { put(v); }, { remove() { /* no } undo */ } }) }, 'main'));\n    el.append(`${l.map(x => `{${x}`)}) items`, /[)}]/.test(a / b) ? ')' : \"}\");\n  },\n  actions: () => iconButton('add', 'Add', () => form('Add', [], {}, v => { put(v); }) }, 'main')\n});\n";
+    let good = bad.replace("}) }, 'main')", "}) , 'main')");
+    assert_ne!(good, bad);
+    assert_eq!(closed_right(bad).as_deref(), Some(good.as_str()));
+    assert_eq!(closed_right("f(a, [1, 2);\n").as_deref(), Some("f(a, [1, 2]);\n"));
+    assert!(closed_right(&good).is_none() && closed_right("function a() {\n").is_none());
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);

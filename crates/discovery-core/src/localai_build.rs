@@ -1291,6 +1291,121 @@ fn told_apart(js: &str) -> String {
     out
 }
 
+/// The brackets of a script with their places; those in words, comments and
+/// patterns aside.
+fn brackets(js: &str) -> Vec<(usize, u8)> {
+    let b = js.as_bytes();
+    let (mut out, mut i, mut before) = (Vec::new(), 0, b'(');
+    // Inside of `words ${code}`: how deep the code's own braces are.
+    let mut code: Vec<usize> = Vec::new();
+    let mut words = false;
+    while i < b.len() {
+        let c = b[i];
+        if words {
+            match c {
+                b'\\' => i += 1,
+                b'`' => (words, before) = (false, b'x'),
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    code.push(0);
+                    (words, before) = (false, b'(');
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'/' if b.get(i + 1) == Some(&b'/') => i += js[i..].find('\n').unwrap_or(js.len() - i),
+            b'/' if b.get(i + 1) == Some(&b'*') => i += js[i..].find("*/").map_or(js.len() - i, |x| x + 1),
+            b'`' => words = true,
+            // A pattern, where a value is due; else it divides.
+            b'/' if b"(,=:[!&|?{};+>".contains(&before) => {
+                let mut set = false;
+                i += 1;
+                while i < b.len() && b[i] != b'\n' && (b[i] != b'/' || set) {
+                    match b[i] {
+                        b'\\' => i += 1,
+                        b'[' => set = true,
+                        b']' => set = false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                before = b'x';
+            }
+            b'"' | b'\'' => {
+                i += 1;
+                while i < b.len() && b[i] != c && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                before = b'x';
+            }
+            b'}' if code.last() == Some(&0) => {
+                code.pop();
+                words = true;
+            }
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
+                if let Some(n) = code.last_mut() {
+                    if c == b'{' { *n += 1 } else if c == b'}' { *n -= 1 }
+                }
+                out.push((i, c));
+                before = c;
+            }
+            _ if !c.is_ascii_whitespace() => before = c,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A script that doesn't open over a bracket too many or too few, with the
+/// fewest changes after which all of them close: the slip small models make
+/// most, and one they take minutes over, mending one place of two. Only for a
+/// file that is known to be broken; whoever asks tries it out afterwards.
+fn closed_right(js: &str) -> Option<String> {
+    let all = brackets(js);
+    // What was taken out (None) or put in before a place, and what is open.
+    type Way = (usize, Vec<u8>, Vec<(usize, Option<u8>)>);
+    let mut ways: Vec<Way> = vec![(0, Vec::new(), Vec::new())];
+    for _ in 0..4 {
+        let mut next: Vec<Way> = Vec::new();
+        for (mut i, mut open, changes) in std::mem::take(&mut ways) {
+            loop {
+                let Some(&(at, c)) = all.get(i) else {
+                    if open.is_empty() && !changes.is_empty() {
+                        let mut t = js.to_string();
+                        for (at, put) in changes.iter().rev() {
+                            match put {
+                                Some(c) => t.insert(*at, *c as char),
+                                None => { t.remove(*at); }
+                            }
+                        }
+                        return Some(t);
+                    }
+                    break;
+                };
+                match c {
+                    b'(' | b'[' | b'{' => open.push(match c { b'(' => b')', b'[' => b']', _ => b'}' }),
+                    _ if open.last() == Some(&c) => { open.pop(); }
+                    _ => {
+                        let with = |put: Option<u8>| { let mut l = changes.clone(); l.push((at, put)); l };
+                        next.push((i + 1, open.clone(), with(None)));
+                        if let Some(due) = open.pop() {
+                            next.push((i, open, with(Some(due))));
+                        }
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        }
+        ways = next;
+    }
+    None
+}
+
 /// A file without functions the kit has under the same name and with as many
 /// values: a small model writes them out again, and then the app keeps its
 /// things apart from the copy to bring back, and counts days by the hour.
@@ -2086,6 +2201,22 @@ impl Work<'_> {
                         if let Some(f) = self.beat(|home, stop| native::put_right(home, p, &now, stop))? {
                             now = f;
                             t = self.tried(p, &now)?.without(&known);
+                        }
+                    }
+                    // A bracket too many or too few, where the browser says so.
+                    if p.kind.web() {
+                        let hurt: Vec<String> = now.keys().filter(|n| n.ends_with(".js") && t.broken.iter().any(|b| b.starts_with(&format!("{n}, line ")) && ["missing ", "nexpected token", "expected expression", "got '"].iter().any(|w| b.contains(w)))).cloned().collect();
+                        let mut f = now.clone();
+                        for n in &hurt {
+                            if let Some(x) = closed_right(&now[n]) {
+                                f.insert(n.clone(), x);
+                            }
+                        }
+                        if f != now {
+                            let u = self.tried(p, &f)?.without(&known);
+                            if !u.broken.iter().any(|b| hurt.iter().any(|n| b.starts_with(&format!("{n}, line ")))) {
+                                (now, t) = (f, u);
+                            }
                         }
                     }
                     // Too much on a screen is told once: it works all the same.
