@@ -173,6 +173,13 @@ pub fn cells(row: &str) -> Vec<String> {
     out.into_iter().map(|c| c.trim().to_string()).collect()
 }
 
+/// A heading and a row with bars all around, and no line of dashes between:
+/// small models leave it out, and the table came out as one line of text.
+pub fn bare_table(t: &str, next: &str) -> bool {
+    let bars = |l: &str| { let l = l.trim(); (l.len() > 4 && l.starts_with('|') && l.ends_with('|')).then(|| cells(l).len()) };
+    bars(t).is_some_and(|n| n > 1 && bars(next) == Some(n))
+}
+
 pub fn is_divider(row: &str) -> bool {
     let t = row.trim();
     t.contains('-') && t.contains('|') && t.chars().all(|c| "|-: ".contains(c))
@@ -253,10 +260,10 @@ fn from_markdown(text: &str) -> Vec<Block> {
             out.push(Block::Picture(name, alt));
             continue;
         }
-        if t.contains('|') && i < lines.len() && is_divider(lines[i]) {
+        if t.contains('|') && i < lines.len() && (is_divider(lines[i]) || bare_table(t, lines[i])) {
             flush(&mut para, &mut out);
             let mut rows = vec![cells(t)];
-            i += 1;
+            i += usize::from(is_divider(lines[i]));
             while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
                 rows.push(cells(lines[i]));
                 i += 1;
@@ -614,6 +621,55 @@ pub fn spans(l: &[Run]) -> String {
         o.push_str(&t);
     }
     o
+}
+
+/// A certificate as one is hung on a wall: lying down, a frame, the name
+/// large in the middle, lines to sign on at the bottom. As a document it was
+/// a headline with a few lines of text at the top of a white page. None for
+/// one that is longer, or has lists and tables.
+pub fn certificate(title: &str, blocks: &[Block], letter: bool) -> Option<String> {
+    let text = |l: &Line| plain(l).trim().to_string();
+    let blank = |t: &str| t.contains("__") || t.ends_with("....");
+    let (mut top, mut mid, mut sign) = (String::new(), String::new(), Vec::new());
+    let (mut named, mut size) = (false, 0);
+    for b in blocks {
+        match b {
+            Block::Heading(1, l) if top.is_empty() => top = format!("<h1>{}</h1>", spans(l)),
+            Block::Para(l) | Block::Centered(l) | Block::Heading(_, l) | Block::Quote(l) => {
+                let t = text(l);
+                if t.is_empty() {
+                    continue;
+                }
+                let bare = t.trim_end_matches([':', ' ']).to_lowercase();
+                if blank(&t) || ["signature", "signed", "signed by", "date", "instructor", "teacher", "coach"].contains(&bare.as_str()) {
+                    // "Signature: ________   Date: ________"
+                    sign.extend(t.replace("....", "__").split("__").map(|x| x.trim_matches(|c: char| "_.:|".contains(c) || c.is_whitespace()).to_string()).filter(|x| x.chars().any(char::is_alphabetic) && x.len() < 60));
+                    continue;
+                }
+                // "Signed by Coach Dan Reyes", or the name under the line.
+                let signer = ["signed by", "signature:", "signed:", "signature of"].iter().find(|w| t.to_lowercase().starts_with(**w)).map(|w| t[w.len()..].trim_matches([':', ' ']).to_string());
+                if let Some(who) = signer.or_else(|| (!sign.is_empty() && t.chars().count() < 50 && !t.ends_with('.')).then(|| t.clone())).filter(|w| !w.is_empty()) {
+                    match sign.iter_mut().find(|s| s.to_lowercase().starts_with("sign")) {
+                        Some(s) => *s = who,
+                        None => sign.insert(0, who),
+                    }
+                    continue;
+                }
+                size += t.len();
+                let name = !named && t.len() < 50 && (matches!(b, Block::Heading(..)) && !mid.is_empty() || l.iter().all(|r| r.bold || r.text.trim().is_empty()));
+                named |= name;
+                mid += &format!("<p{}>{}</p>", if name { " class=\"n\"" } else { "" }, spans(l));
+            }
+            Block::Rule => {}
+            _ => return None,
+        }
+    }
+    if top.is_empty() || mid.is_empty() || size > 700 || sign.len() > 3 {
+        return None;
+    }
+    let (w, h) = if letter { (27.94, 21.59) } else { (29.7, 21.0) };
+    let lines: String = sign.iter().map(|s| format!("<div>{}</div>", esc(s))).collect();
+    Some(format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{}</title><style>*{{box-sizing:border-box;margin:0}}body{{width:{w}cm;height:{:.2}cm;padding:1cm;font-family:Georgia,'Noto Serif','Liberation Serif','DejaVu Serif',serif;color:#22303d;overflow:hidden}}main{{width:100%;height:100%;border:3px solid #a8853f;outline:1px solid #a8853f;outline-offset:-10px;padding:1.6cm 2.6cm;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:.5cm}}h1{{font-size:38pt;font-weight:400;letter-spacing:.5pt;line-height:1.15;color:#1b3a57;margin-bottom:.4cm}}p{{font-size:15pt;line-height:1.5;max-width:19cm;text-wrap:balance}}p strong,p b{{font-weight:600}}.n,.n strong,.n b{{font-size:32pt;line-height:1.25;font-weight:400;font-style:italic}}.n{{padding:0 1.2cm .15cm;border-bottom:1px solid #a8853f}}footer{{display:flex;gap:3cm;margin-top:1.5cm}}footer div{{width:6.5cm;border-top:1px solid #22303d;padding-top:.15cm;font-size:11pt}}</style></head><body><main>{top}{mid}{}</main></body></html>", esc(title), h - 0.05, if lines.is_empty() { String::new() } else { format!("<footer>{lines}</footer>") }))
 }
 
 /// The blocks as a finished page. `picture` finds a picture by its name.
@@ -1000,6 +1056,31 @@ mod tests {
         let t = b.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).unwrap();
         assert_eq!(plain(&t[2][0]), "Rose | red");
         assert!(b.contains(&Block::Code("let a = 1;".into())));
+    }
+
+    #[test]
+    fn a_certificate_has_a_name_and_a_place_to_sign() {
+        let t = "# Certificate of Completion\n\nThis certifies that\n\n**Mila Novak**\n\nhas finished the swimming course on January 9, 2027.\n\nSignature: ____________   Date: __________\n";
+        let h = certificate("c", &read(t), crate::localai_page::letter_paper()).unwrap();
+        assert!(h.contains("<p class=\"n\">") && h.contains("<footer><div>Signature</div><div>Date</div></footer>") && !h.contains("___"), "{h}");
+        assert!(certificate("c", &read(&format!("{t}\n- one\n")), true).is_none() && certificate("c", &read("# A\n"), true).is_none());
+        for who in ["Signature: ____ Date: ____\n\nCoach Dan Reyes", "Date: ____\n\nSigned by Coach Dan Reyes", "**Signature:** Coach Dan Reyes\n\nDate: ____"] {
+            let h = certificate("c", &read(&t.replace("Signature: ____________   Date: __________", who)), true).unwrap();
+            assert!(h.contains("<footer><div>Coach Dan Reyes</div><div>Date</div></footer>"), "{who}: {h}");
+        }
+        if crate::localai_page::available() {
+            let b = crate::localai_page::pdf_lying(&h).unwrap();
+            assert!(String::from_utf8_lossy(&b).matches("/MediaBox").count() == 1);
+            if let Ok(d) = std::env::var("KEEP_CERT") { std::fs::write(d, b).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn a_table_without_its_dashes_is_one() {
+        let b = read("## Costs\n| What | Price |\n| Laundry | $4 |\n| Parking | $12 |\nQuestions: 555-0144");
+        assert!(matches!(&b[1], Block::Table(t) if t.len() == 3 && plain(&t[2][1]) == "$12"), "{b:?}");
+        assert!(matches!(&b[2], Block::Para(_)));
+        assert!(!read("| a |\n| b |\n").iter().any(|b| matches!(b, Block::Table(_))));
     }
 
     #[test]

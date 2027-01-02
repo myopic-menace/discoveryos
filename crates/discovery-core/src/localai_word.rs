@@ -564,6 +564,91 @@ fn one(x: &str, find: &str, new: &str, every: bool) -> Result<String, No> {
     Ok(x)
 }
 
+/// Words side by side in one look.
+struct Group {
+    pieces: Vec<Piece>,
+    look: String,
+    /// Another look than most of the stretch.
+    other: bool,
+}
+
+impl Group {
+    fn text(&self) -> String {
+        self.pieces.iter().flat_map(|p| p.text.iter()).collect()
+    }
+}
+
+/// What a paragraph says between its tabs and line breaks.
+fn stretches(x: &str, p: &Para) -> Vec<Vec<Group>> {
+    let look = |q: &Piece| {
+        let before = &x[p.from..q.from];
+        let run = before.rfind("<w:r>").max(before.rfind("<w:r "));
+        let l = run.and_then(|i| between(&before[i..], "<w:rPr>", "</w:rPr>")).unwrap_or("");
+        // Only what somebody made stand out: the size or the font of a word
+        // changes all over the place in some documents.
+        ["<w:b/>", "<w:b ", "<w:i/>", "<w:i ", "<w:u ", "<w:strike", "<w:highlight", "<w:color ", "<w:shd ", "<w:rStyle ", "<w:vertAlign "].iter().filter_map(|o| between(l, o, ">")).filter(|t| !t.contains("\"0\"") && !t.contains("\"auto\"") && !t.contains("\"none\"")).collect::<String>()
+    };
+    p.pieces.split(|q| q.fixed).filter(|s| !s.is_empty()).map(|s| {
+        let mut out: Vec<Group> = Vec::new();
+        for q in s {
+            let l = look(q);
+            // A space alone goes with what is before it.
+            match out.last_mut().filter(|g| g.look == l || q.text.iter().all(|c| c.is_whitespace())) {
+                Some(g) => g.pieces.push(q.clone()),
+                None => out.push(Group { pieces: vec![q.clone()], look: l, other: false }),
+            }
+        }
+        let size = |l: &str| out.iter().filter(|g| g.look == l).map(|g| g.text().len()).sum::<usize>();
+        let most = out.iter().map(|g| g.look.clone()).max_by_key(|l| size(l)).unwrap_or_default();
+        out.iter_mut().for_each(|g| g.other = g.look != most);
+        out
+    }).collect()
+}
+
+fn marked(s: &[Group]) -> String {
+    s.iter().map(|g| {
+        let t = g.text();
+        let bare = t.trim();
+        if !g.other || bare.is_empty() {
+            return t;
+        }
+        let from = t.find(bare).unwrap_or(0);
+        format!("{}**{bare}**{}", &t[..from], &t[from + bare.len()..])
+    }).collect()
+}
+
+/// New words for each group, by the ** around them. Where these don't fit,
+/// everything goes into the look that most of it had.
+fn shared_out(s: &[Group], t: &str) -> Vec<String> {
+    let mut out = vec![String::new(); s.len()];
+    let others: Vec<usize> = (0..s.len()).filter(|i| s[*i].other && !s[*i].text().trim().is_empty()).collect();
+    let parts: Vec<&str> = t.split("**").collect();
+    let fits = parts.len() == others.len() * 2 + 1 && parts.iter().enumerate().all(|(i, w)| {
+        if i % 2 == 1 {
+            return true;
+        }
+        // Between two marked ones: there must be a place for plain words.
+        let (from, to) = (if i == 0 { 0 } else { others[i / 2 - 1] + 1 }, others.get(i / 2).copied().unwrap_or(s.len()));
+        w.trim().is_empty() || from < to
+    });
+    if !fits {
+        let most = (0..s.len()).filter(|i| !s[*i].other).max_by_key(|i| s[*i].text().len()).unwrap_or(0);
+        out[most] = t.replace("**", "");
+        return out;
+    }
+    for (i, w) in parts.iter().enumerate() {
+        if i % 2 == 1 {
+            out[others[i / 2]] += w;
+        } else {
+            let (from, to) = (if i == 0 { 0 } else { others[i / 2 - 1] + 1 }, others.get(i / 2).copied().unwrap_or(s.len()));
+            // A space between two looks without a place goes to the one before.
+            let at = if from < to { from } else { from.saturating_sub(1) };
+            out[at] += w;
+        }
+    }
+    out
+}
+
 /// A Word document opened to be changed.
 pub struct Word {
     files: Vec<(String, Vec<u8>)>,
@@ -619,6 +704,45 @@ impl Word {
         if done { Ok(()) } else { Err(format!("\u{201c}{}\u{201d} isn't in the file. Copy the words exactly as they are.", find.trim().chars().take(60).collect::<String>())) }
     }
 
+    /// Every stretch of words, for a translation: between two tabs or line
+    /// breaks, with ** around what looks unlike the rest of it.
+    pub fn units(&self) -> Vec<String> {
+        self.parts().filter_map(|(_, x)| Some(paras(x)?.iter().flat_map(|p| stretches(x, p)).map(|s| marked(&s)).collect::<Vec<_>>())).flatten().collect()
+    }
+
+    /// The same stretches with other words, each in the look it had.
+    pub fn fill(&mut self, new: &[String]) -> Result<(), String> {
+        let names: Vec<String> = self.parts().map(|p| p.0.to_string()).collect();
+        let mut new = new.iter();
+        for n in names {
+            let Some(f) = self.files.iter_mut().find(|f| f.0 == n) else { continue };
+            let Some((x, all)) = std::str::from_utf8(&f.1).ok().and_then(|x| Some((x.to_string(), paras(x)?))) else { continue };
+            let mut puts: Vec<(usize, usize, String)> = Vec::new();
+            for s in all.iter().flat_map(|p| stretches(&x, p)) {
+                let t = new.next().ok_or("The translation is too short.")?;
+                if *t == marked(&s) {
+                    continue;
+                }
+                for (g, words) in s.iter().zip(shared_out(&s, t)) {
+                    for (i, q) in g.pieces.iter().enumerate() {
+                        puts.push((q.from, q.to, format!("<w:t xml:space=\"preserve\">{}</w:t>", if i == 0 { escape(&words) } else { String::new() })));
+                    }
+                }
+            }
+            // A box in a paragraph has paragraphs of its own.
+            puts.sort_by_key(|p| std::cmp::Reverse(p.0));
+            let mut y = x;
+            for (from, to, t) in puts {
+                y.replace_range(from..to, &t);
+            }
+            if paras(&y).is_none() {
+                return Err("That would break the document.".into());
+            }
+            f.1 = y.into_bytes();
+        }
+        Ok(())
+    }
+
     pub fn bytes(&self) -> Vec<u8> {
         zip(&self.files, false)
     }
@@ -636,6 +760,26 @@ mod tests {
 
     fn xml(w: &Word) -> String {
         String::from_utf8(w.files[1].1.clone()).unwrap()
+    }
+
+    #[test]
+    fn a_translation_keeps_the_look() {
+        let mut w = word(DOC);
+        let u = w.units();
+        assert_eq!(u[1], "The swap is on **March 6**, in the hall & yard.");
+        assert_eq!(u.len(), 8);
+        w.fill(&u).unwrap();
+        assert_eq!(xml(&w), DOC);
+        let mut t = u.clone();
+        t[0] = "Club de jard\u{ed}n".into();
+        t[1] = "El **6 de marzo** es el trueque, en la sala & el patio.".into();
+        w.fill(&t).unwrap();
+        assert_eq!(w.units(), t);
+        assert!(xml(&w).contains("<w:b/></w:rPr><w:t xml:space=\"preserve\">6 de marzo</w:t>"), "{}", xml(&w));
+        // The marks got lost: the words are all there, none of them bold.
+        t[1] = "El trueque es el 6 de marzo.".into();
+        w.fill(&t).unwrap();
+        assert_eq!(w.text().lines().nth(1), Some("El trueque es el 6 de marzo."));
     }
 
     #[test]

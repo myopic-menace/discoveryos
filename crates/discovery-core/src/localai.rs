@@ -2921,7 +2921,7 @@ const JOB_NUDGE: &str = "(From the app, not the person.) Nothing has happened on
 
 /// Tools that do a job for the person's apps, or set it up for their OK.
 fn does_the_job(tool: &str) -> bool {
-    matches!(tool, "use_computer" | "run_command" | "propose_plan" | crate::localai_direct::TOOL | crate::localai_undo::TOOL)
+    matches!(tool, "use_computer" | "run_command" | "propose_plan" | crate::localai_swap::TOOL | crate::localai_direct::TOOL | crate::localai_undo::TOOL)
 }
 
 /// "Undo that", and "open Firefox and turn on dark mode": done by the app
@@ -3245,6 +3245,10 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                 let sums = crate::localai_amounts::per_unit(&m.text, &x).filter(|_| crate::localai_read::is_table(&a.name)).or_else(|| crate::localai_read::worked_out(&a.name, &x, &ask)).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
                 if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
                     tables.push((&a.name, x.clone()));
+                } else if a.name.to_lowercase().ends_with(".json") && x.len() < 2_000_000 {
+                    tables.extend(crate::localai_tables::json_rows(&x).map(|t| (a.name.as_str(), t.into())));
+                } else if a.name.to_lowercase().ends_with(".pdf") && x.len() < 400_000 && ["spreadsheet", "excel", "csv", "xlsx"].iter().any(|w| m.text.to_lowercase().contains(w)) {
+                    tables.extend(crate::localai_tables::pdf_rows(&x).map(|t| (a.name.as_str(), t.into())));
                 }
                 let ends = crate::localai_days::runs_out(&m.text, &x, asked_on);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
@@ -3261,7 +3265,21 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         }
     }
     let tables: Vec<(&str, &str)> = tables.iter().map(|(n, x)| (*n, &**x)).collect();
-    if let Some(s) = crate::localai_lists::ready(&tables, &m.text) {
+    if let Some(s) = crate::localai_swap::hint(&m.text).filter(|_| m.user && tools && m.attachments.is_empty()) {
+        t.push_str(&format!("\n\n{s}"));
+    }
+    if let Some(s) = crate::localai_events::hint(&m.text).filter(|_| m.user && tools) {
+        t.push_str(&format!("\n\n{s}"));
+    }
+    let names: Vec<&str> = m.attachments.iter().filter(|a| !a.image).map(|a| a.name.as_str()).collect();
+    let every: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+    if let Some(s) = crate::localai_handy::hint(&every, &m.text).filter(|_| tools) {
+        t.push_str(&format!("\n\n{s}"));
+    } else if let Some(s) = crate::localai_translate::hint(&names, &m.text).filter(|_| tools) {
+        t.push_str(&format!("\n\n{s}"));
+    } else if let Some(s) = crate::localai_tables::hint(&tables, &m.text).filter(|_| tools) {
+        t.push_str(&format!("\n\n{s}"));
+    } else if let Some(s) = crate::localai_lists::ready(&tables, &m.text) {
         t.push_str(&format!("\n\n{s}"));
     } else if let Some(s) = tables.first().filter(|_| tools && tables.len() == 1).and_then(|f| crate::localai_lists::wants_it_back(f.0, &m.text)) {
         t.push_str(&format!("\n\n{s}"));
@@ -4086,7 +4104,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "check_computer" {
         emit(Event::Status("Looking for the cause\u{2026}".into()));
     }
-    if matches!(name, "save_file" | "edit_file" | "page_to_android_app") {
+    if matches!(name, "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
     let steered = ctx.trail.borrow_mut().steers_away(ctx.chat, name, args);
@@ -4128,6 +4146,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         match instead.as_ref().and_then(|v| v.as_str()) {
             Some(old) => emit(Event::FileInstead(old.to_string(), f.clone())),
             None => emit(Event::File(f.clone())),
+        }
+        for more in result.as_object_mut().and_then(|m| m.remove("_more_files")).iter().flat_map(|v| v.as_array()).flatten().filter_map(|v| v.as_str()) {
+            emit(Event::File(more.to_string()));
         }
     }
     if let Some(m) = result.as_object_mut() {
@@ -4880,10 +4901,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
             pad.did(&name, &args, &result);
-            if name == "propose_plan" {
+            if matches!(name.as_str(), "propose_plan" | crate::localai_swap::TOOL) {
                 plan_failed = !result["error"].is_null();
             }
-            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
+            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL) {
                 let ok = result["error"].is_null();
                 made_file |= ok;
                 file_failed = !ok;
@@ -5001,7 +5022,7 @@ impl LongJob {
     fn only_a_file(&self) -> bool {
         let is = |l: &String, w: &[&str]| w.iter().any(|w| l.strip_prefix("- ").is_some_and(|l| l.starts_with(&format!("{w} "))));
         let makes = |l: &&String| is(l, &["save_file", "edit_file"]);
-        self.did.iter().rfind(makes).is_some_and(|l| l.ends_with(": worked")) && !self.did.iter().any(|l| is(l, &["propose_plan", "remember"]) && l.ends_with(": worked") || is(l, &["use_computer", "run_command", "schedule_job", "set_timer", "today_list", "start_helper", "do_overnight", "make_book", "tidy_movies"]))
+        self.did.iter().rfind(makes).is_some_and(|l| l.ends_with(": worked")) && !self.did.iter().any(|l| is(l, &["propose_plan", crate::localai_swap::TOOL, "remember"]) && l.ends_with(": worked") || is(l, &["use_computer", "run_command", "schedule_job", "set_timer", "today_list", "start_helper", "do_overnight", "make_book", "tidy_movies"]))
     }
 
     fn what_was_done(&self) -> String {
@@ -5391,13 +5412,13 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     let t = text.to_lowercase().replace('\u{2019}', "'").replace(['*', '_', '`', '\u{201c}', '\u{201d}', '"'], "");
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     let used = |w: &[&str]| asked.iter().any(|a| w.iter().any(|w| a.starts_with(w)));
-    if !planned && !used(&["propose_plan", "run_command", "use_computer", "write_file", crate::localai_direct::TOOL]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
+    if !planned && !used(&["propose_plan", crate::localai_swap::TOOL, "run_command", "use_computer", "write_file", crate::localai_direct::TOOL]) && has(&["press do it", "click do it", "tap do it", "plan is ready", "plan is waiting", "plan for your ok", "waiting for your ok"]) {
         return Some(NotDone::Plan);
     }
     let q = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let q_has = |w: &[&str]| q.split(|c: char| !c.is_alphanumeric()).any(|x| w.contains(&x));
     let asks_back = t.trim_end().ends_with('?');
-    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", "run_command", "use_computer", "write_file", "save_file", "edit_file", "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
+    let acted = used(&[crate::localai_direct::TOOL, crate::localai_undo::TOOL, "propose_plan", crate::localai_swap::TOOL, "run_command", "use_computer", "write_file", "save_file", "edit_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "remember", "forget", "schedule_job", "set_timer", "do_overnight", "start_helper"]);
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
@@ -5482,7 +5503,7 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if says_so && !acted && !used(&["run_python", "page_to_android_app"]) {
         return Some(NotDone::Change);
     }
-    if did && !used(&["edit_file", "save_file", "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
+    if did && !used(&["edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "page_to_android_app", "propose_plan", "run_python"]) && (made.iter().any(|f| t.contains(f.as_str())) || !made.is_empty() && has(&["your spreadsheet", "the spreadsheet", "the file", "your file", "updated file", "changed file", "new version", "the document", "your document", "the deck", "your deck", "the slides", "the sheet", "your sheet", "the page", "your page", "the letter", "your letter", "the table"])) {
         return Some(NotDone::Change);
     }
     if asked.is_empty() && chat.project.is_empty() && made_up_source(text, chat) {
@@ -5547,7 +5568,7 @@ fn said_set(t: &str, q: &str, chat: &Chat, asked: &[String], used: &dyn Fn(&[&st
     // "Done, I've updated it to 8", and the job or the timer was as before.
     let newest = || chat.msgs.iter().rev().take(6).flat_map(|m| m.tools.iter().rev()).find_map(|x| ["schedule_job", "set_timer"].into_iter().find(|w| x.name == *w));
     let begins: String = t.trim_start().chars().take(160).collect();
-    if tools::changes_the_last(q) && !used(&["schedule_job", "set_timer", "today_list", "edit_file", "save_file", "propose_plan"]) && ["done", "updated", "changed", "moved", "it's now", "is now", "set to", "set for", "switched", "i'll "].iter().any(|w| begins.contains(w)) {
+    if tools::changes_the_last(q) && !used(&["schedule_job", "set_timer", "today_list", "edit_file", "save_file", crate::localai_cues::TOOL, crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "propose_plan"]) && ["done", "updated", "changed", "moved", "it's now", "is now", "set to", "set for", "switched", "i'll "].iter().any(|w| begins.contains(w)) {
         if let Some(tool) = newest() {
             return Some(NotDone::When(tool));
         }

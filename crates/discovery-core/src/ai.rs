@@ -572,36 +572,42 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             if p.is_dir() {
                 return fail(400, "That is a folder, not a file.".into());
             }
-            // A file that was private, or could be run, stays so.
-            let mode = {
-                use std::os::unix::fs::PermissionsExt;
-                fs::metadata(&p).ok().filter(|m| m.is_file()).map_or(0o644, |m| m.permissions().mode() & 0o777)
-            };
-            // Keep what was there, so that any change can be taken back.
-            let mut kept = String::new();
-            if p.is_file() {
-                let stamp = util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true);
-                let rel = p.strip_prefix("/").unwrap_or(&p);
-                let copy = home.join(".local/share/discovery/ai-changes").join(stamp).join(rel);
-                // A second change in the same second keeps the first copy:
-                // that one holds the contents from before both. It is there
-                // whole or not at all, and settled before the file changes:
-                // cut off, half a copy passed for the earlier contents.
-                if !copy.exists() {
-                    let made = copy.parent().is_some_and(|parent| fs::create_dir_all(parent).is_ok()) && util::copy_whole(&p, &copy).is_ok();
-                    if !made {
-                        return fail(500, "The file's earlier contents could not be kept safe first, so nothing was changed.".into());
-                    }
-                }
-                kept = copy.display().to_string();
-            }
-            match util::write_atomic(&p, content.as_bytes(), mode) {
-                Ok(()) => (200, json!({ "path": p.display().to_string(), "saved": true, "earlier_copy": kept })),
-                Err(e) => fail(500, format!("The file could not be saved: {e}")),
+            match write_over(home, &p, content.as_bytes()) {
+                Ok(kept) => (200, json!({ "path": p.display().to_string(), "saved": true, "earlier_copy": kept })),
+                Err(e) => fail(500, e),
             }
         }
         _ => fail(404, "No such action.".into()),
     }
+}
+
+/// New contents for a file they may change, with the earlier ones kept so
+/// that any change can be taken back: where that copy is, or nothing for a
+/// new file.
+pub(crate) fn write_over(home: &Path, p: &Path, content: &[u8]) -> std::result::Result<String, String> {
+    // A file that was private, or could be run, stays so.
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).ok().filter(|m| m.is_file()).map_or(0o644, |m| m.permissions().mode() & 0o777)
+    };
+    let mut kept = String::new();
+    if p.is_file() {
+        let stamp = util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true);
+        let rel = p.strip_prefix("/").unwrap_or(p);
+        let copy = home.join(".local/share/discovery/ai-changes").join(stamp).join(rel);
+        // A second change in the same second keeps the first copy:
+        // that one holds the contents from before both. It is there
+        // whole or not at all, and settled before the file changes:
+        // cut off, half a copy passed for the earlier contents.
+        if !copy.exists() {
+            let made = copy.parent().is_some_and(|parent| fs::create_dir_all(parent).is_ok()) && util::copy_whole(p, &copy).is_ok();
+            if !made {
+                return Err("The file's earlier contents could not be kept safe first, so nothing was changed.".into());
+            }
+        }
+        kept = copy.display().to_string();
+    }
+    util::write_atomic(p, content, mode).map(|_| kept).map_err(|e| format!("The file could not be saved: {e}"))
 }
 
 /// The description Open WebUI reads to learn what this service can do.

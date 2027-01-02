@@ -165,7 +165,7 @@ fn chat_private(chat: &localai::Chat) -> bool {
 /// command or a program prints, and what a model wrote about its work, may
 /// be put together from what this chat knows.
 fn brings_addresses(name: &str) -> bool {
-    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
+    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL)
 }
 
 /// Every http(s) address written out in a text.
@@ -268,9 +268,9 @@ impl Trail {
     /// again: a second timer, the same page read twice. Not where the answer
     /// may be another one by then, and not when it went wrong.
     pub fn keep(&mut self, name: &str, call: String, result: &Value) {
-        const STAYS: [&str; 19] = ["look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
+        const STAYS: [&str; 24] = [crate::localai_handy::TOOL, crate::localai_events::TOOL, crate::localai_cues::TOOL, crate::localai_translate::TOOL, crate::localai_tables::TOOL, "look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
         // These can change what there is to read.
-        if matches!(name, "run_command" | "use_computer" | "save_file" | "edit_file") {
+        if matches!(name, "run_command" | "use_computer" | "save_file" | "edit_file" | crate::localai_tables::TOOL | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL) {
             const SET: [&str; 6] = ["set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
             self.done.retain(|k, _| SET.contains(&k.split(' ').next().unwrap_or("")));
         }
@@ -529,13 +529,13 @@ fn asked_for(chat: &localai::Chat, words: &[&str]) -> bool {
 /// Tools that read what is the person's own: their files, notes and mail,
 /// what a command printed, what was on their screen, what helpers found.
 fn reads_private(name: &str) -> bool {
-    matches!(name, "recalled_chats" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers" | crate::localai_here::TOOL | crate::localai_undo::TOOL)
+    matches!(name, "recalled_chats" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers" | crate::localai_here::TOOL | crate::localai_undo::TOOL)
 }
 
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
+    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -1008,6 +1008,44 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if crate::localai_book::offered(ctx) {
         add("make_book", "save", "Turn a PDF into an EPUB, a book for an e-reader app, with the PDF's own cover, its chapters and its pictures. The only way to make an EPUB. For a PDF in this chat, or one in the person's shared folders by its full path (search_files finds it).", obj(json!({ "pdf": s("The PDF's file name, or its full path; empty for the newest in this chat") }), &[]));
     }
+    if crate::localai_tables::offered(ctx) {
+        add(crate::localai_tables::TOOL, "save", "Make a new file from a whole table (.csv, .xlsx or .json) of this chat or of their folders: the app does every row exactly, however many there are. You only say what. Use it to pick rows, sort, take out doubles, work a column out for every row, add up for each kind, make a separate file for each kind, put files together, or turn one kind of file into the other. Fill in only what was asked for.", obj(json!({
+            "file": s("The table's file name, or its whole path in their folders"),
+            "files": { "type": "array", "items": { "type": "string" }, "description": "Instead of file: several to put together, one under the other" },
+            "column_with_file_name": s("With files: the name of a first column that says which file each row is from, like Month"),
+            "sheet": s("Only for a file with several sheets: which one"),
+            "keep": { "type": "array", "description": "Only the rows that pass all of these", "items": obj(json!({ "column": s("Column"), "test": { "type": "string", "enum": crate::localai_tables::TESTS }, "value": s("What to compare with") }), &["column", "test"]) },
+            "no_doubles_by": { "type": "array", "items": { "type": "string" }, "description": "Columns that make two rows the same, or [\"all\"]" },
+            "new_column": obj(json!({ "name": s("Its name; an old column's name works that one out anew"), "formula": s("With column names, like Price * 1.05 or Price * Quantity"), "decimals": { "type": "integer" } }), &["name", "formula"]),
+            "tidy": { "type": "array", "description": "Write every cell of a column one way", "items": obj(json!({ "column": s("Column"), "like": s("Proper Capitals, CAPITALS, small letters, no extra spaces, or an example: 555-010-2244 for phone numbers, 2027-01-31 for dates") }), &["column", "like"]) },
+            "split_column": obj(json!({ "column": s("Column"), "into": { "type": "array", "items": { "type": "string" }, "description": "The new columns, like First name and Last name" }, "at": s("Optional: the sign between them, like a comma") }), &["column", "into"]),
+            "one_row_for_each": s("A column: one row for each thing in it, with the sums"),
+            "sort_by": s("Column"),
+            "biggest_first": { "type": "boolean" },
+            "first_rows_only": { "type": "integer" },
+            "columns": { "type": "array", "items": { "type": "string" }, "description": "Only these columns, in this order" },
+            "file_for_each": s("A column: a separate file for each thing in it"),
+            "save_as": s("Optional: the new file's name, ending in .xlsx, .csv, .json or .vcf (contact cards)")
+        }), &[]));
+    }
+    if crate::localai_translate::offered(ctx) {
+        add(crate::localai_translate::TOOL, "save", "Translate a whole file of this chat (.docx, .srt, .vtt, .txt, .md, .csv, .xlsx) into another language. The app goes through all of it, keeps how it looks and saves a new file; never write the translation of a file out yourself.", obj(json!({ "file": s("The file's name; empty for the newest"), "language": s("Like Spanish, or Brazilian Portuguese") }), &["language"]));
+    }
+    if crate::localai_events::offered(ctx) {
+        let (what, params) = crate::localai_events::describe();
+        add(crate::localai_events::TOOL, "save", what, params);
+    }
+    if crate::localai_swap::offered(ctx) {
+        let (what, params) = crate::localai_swap::describe();
+        add(crate::localai_swap::TOOL, "act", what, params);
+    }
+    if crate::localai_handy::offered(ctx) {
+        let (what, params) = crate::localai_handy::describe();
+        add(crate::localai_handy::TOOL, "save", what, params);
+    }
+    if crate::localai_cues::offered(ctx) {
+        add(crate::localai_cues::TOOL, "save", "Move the times of all subtitles in a .srt or .vtt file, when they come too early or too late. The app does every one exactly; never work the times out yourself.", obj(json!({ "file": s("The file's name; empty for the newest"), "later_by_seconds": { "type": "number", "description": "2.5 to show them 2.5 seconds later, -2.5 for earlier" }, "only_from": s("Optional: only those from this time on, like 00:45:10") }), &["later_by_seconds"]));
+    }
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
     {
         let (what, params) = crate::localai_build::describe(ctx.home);
@@ -1190,6 +1228,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
         },
+        crate::localai_swap::TOOL => crate::localai_swap::tool(ctx, args),
         "tidy_movies" => match tidy_movies(ctx, &a("folder")) {
             Ok(o) => o,
             Err(e) => err(&e, "Couldn't tidy the movies"),
@@ -1322,6 +1361,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             made(crate::localai_make::edit(ctx, &a("name"), &changes), "Changed")
         }
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
+        crate::localai_tables::TOOL => crate::localai_tables::tool(ctx, args),
+        crate::localai_cues::TOOL => crate::localai_cues::tool(ctx, args),
+        crate::localai_handy::TOOL => crate::localai_handy::tool(ctx, args),
+        crate::localai_events::TOOL => crate::localai_events::tool(ctx, args),
+        crate::localai_translate::TOOL => crate::localai_translate::tool(ctx, args),
         "look_in_file" => match crate::localai_make::look_in(ctx, &a("name"), &a("words"), args["from_line"].as_u64().unwrap_or(1) as usize) {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
             // A document in the chat, looked through for a word it doesn't use:
@@ -1662,6 +1706,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "schedule_job" | "scheduled_jobs" if ctx.private => err("Private chats can't set jobs for later.", "Not in a private chat"),
         // Words in a web page or an email must not set the computer to work week after week.
         "schedule_job" if ctx.trail.borrow().read_outside() => err("A job can't be set in an answer that has read files, mail or web pages. Tell the person to ask for it in a message by itself, or to set it in Settings \u{203a} Schedules.", "Didn't set a job (ask for it by itself)"),
+        "schedule_job" if ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| crate::localai_events::asked(&m.text)) => err(&format!("They want a file for their calendar, not a job here. Call {} with the events.", crate::localai_events::TOOL), "Made no job of it"),
         "schedule_job" if outside(ctx) && !own_words(ctx.chat).rev().take(3).any(|t| set_times(&format!(" {} ", t.to_lowercase()))) => err("The person didn't ask for a job at a set time, and this chat has read files, mail or web pages. Tell the person to ask for it with its days and time, or to set it in Settings \u{203a} Schedules.", "Didn't set a job you didn't ask for"),
         "schedule_job" => schedule_job(ctx, args),
         "scheduled_jobs" if a("action") != "list" && outside(ctx) && !asked_for(ctx.chat, &["remove", "delete", "stop", "cancel", "end ", "pause", "resume", "start", "turn o", "switch o", "get rid", "take off", "no longer", "don't need", "again"]) => err("The person's last message didn't ask for that, and this chat has read files, mail or web pages. Leave the jobs as they are.", "Left your jobs as they are"),
@@ -2066,10 +2111,21 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     if let Err((why, unread)) = checked {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
+        // The others it would write over as well: told one by one, a small
+        // model gave up at the second.
+        let (mut more, mut size) = (String::new(), 0);
+        for s in p.steps.iter().filter(|s| s.action == "write_file") {
+            let o = crate::ai::meant(ctx.home, &s.path);
+            let Some(t) = text_of(&o).filter(|t| o != f && o.is_file() && !seen(&o) && size + t.len() <= 8_000) else { continue };
+            size += t.len();
+            first(format!("read_file {}", o.display()));
+            ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
+            more += &format!("And this is in {} now:\n{t}\n", name(&o));
+        }
         return Err(match text_of(&f).filter(|t| t.len() <= 8_000) {
             Some(t) => {
                 ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
-                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{whole}")
+                format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{more}{whole}")
             }
             None => format!("{why} Nothing was laid out yet. Read it with read_file first, then call propose_plan again with the whole new contents."),
         });
@@ -2421,13 +2477,13 @@ pub fn group_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
-        "write_file" | "propose_plan" | "tidy_movies" | crate::localai_undo::TOOL => "act",
+        "write_file" | "propose_plan" | "tidy_movies" | crate::localai_swap::TOOL | crate::localai_undo::TOOL => "act",
         "use_skill" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW => "skills",
         "find_notes" | "read_note" => "notes",
         "use_computer" | crate::localai_direct::TOOL => "computer",
         "run_command" => "terminal",
         "check_computer" | "fix_computer" | crate::localai_here::TOOL => "fix",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" => "save",
+        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" | crate::localai_cues::TOOL | crate::localai_handy::TOOL | crate::localai_events::TOOL | crate::localai_translate::TOOL | crate::localai_tables::TOOL => "save",
         "calculate" | "dates" => "calc",
         "remember" | "forget" => "memory",
         "open_web_page" => "web",
