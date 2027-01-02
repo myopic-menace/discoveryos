@@ -2811,7 +2811,8 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if !req.model.online && !c.msgs[i].not_theirs {
         let ask = &c.msgs[i].text;
-        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
+        let said: Vec<&str> = c.msgs[..i].iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str()).collect();
+        for s in [crate::localai_amounts::recipe(ask, ask).or_else(|| crate::localai_amounts::recipe_before(ask, &said)), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
             t.push_str(&format!("\n\n{s}"));
         }
     }

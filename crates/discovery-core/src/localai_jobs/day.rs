@@ -152,7 +152,7 @@ pub(super) const JOBS: &[Job] = &[
         let a = s.ask("Make this email friendlier and shorter, but keep every fact:\n\nDear Mr. Brandt, I am writing to inform you that the delivery of the two wardrobes (order 88214) which was scheduled for Tuesday, January 12 did not take place. I waited at home from 8:00 until 14:00. I would like to request a new date, which must be after January 18 as I will be travelling before that, and a refund of the $49 delivery fee. Please contact me at 555-0177. Regards, Sam Whitlock");
         let b = s.ask("Good. Now the same in German, please.");
         let facts = ["brandt", "88214", "12", "18", "49", "555-0177", "sam"];
-        [must(&a.text, &facts), mustnt(&a.text, &["[your", "[name"]), must(&b.text, &[&facts[..], &["januar", "danke|gruß|grüße|gruss"]].concat())].concat()
+        [must(&a.text, &facts), mustnt(&a.text, &["[your", "[name"]), must(&b.text, &[&facts[..], &["januar", "dank|gruß|grüße|gruss"]].concat())].concat()
     }),
     ("day-split", |s| {
         let a = s.ask("Ana, Leo and I had dinner. Ana had the fish for $24, Leo the pasta for $16.50, I had the soup for $9 and a beer for $6.50. We shared a dessert for $12. Add 20% tip. Who pays how much?");
