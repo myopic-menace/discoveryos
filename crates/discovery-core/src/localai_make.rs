@@ -291,8 +291,10 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Android => "an Android app",
     };
     let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
-    let first = if k == Kind::Page && asked_for(&last.text).is_some() && sums::asked_for(&last.text) { sums::HOW } else { "" };
-    Some(format!("\n\nIf this asks for {what}: {first}{how}{calm} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
+    // Only this: with the way to write a whole page after it, a small model
+    // mixed the two.
+    let (how, calm) = if k == Kind::Page && asked_for(&last.text).is_some() && chat.msgs.iter().all(|m| m.files.is_empty()) && sums::asked_for(&last.text) { (sums::HOW.trim_end(), String::new()) } else { (how, calm) };
+    Some(format!("\n\nIf this asks for {what}: {how}{calm} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
 
 fn ext_of(name: &str) -> String {

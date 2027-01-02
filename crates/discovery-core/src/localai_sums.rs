@@ -7,10 +7,12 @@
 pub const HOW: &str = include_str!("../assets/sums/HOW.md");
 const AROUND: &str = include_str!("../assets/sums/around.html");
 
-/// "Work out how much paint I need", "a tip calculator".
+/// "Work out how much paint I need", "a tip calculator": boxes and a result
+/// are all of it. With a chart or a list in it, it's a page like any other.
 pub fn asked_for(text: &str) -> bool {
     let t = text.to_lowercase();
-    ["work out", "works out", "calculat", "convert", "figure out", "how much", "how many"].iter().any(|w| t.contains(w))
+    let has = |l: &[&str]| l.iter().any(|w| t.contains(w));
+    t.len() < 400 && has(&["work out", "works out", "calculat", "convert", "figure out", "how much", "how many"]) && !has(&["chart", "graph", "history", "log ", "track", "list of", "website", "web site", "landing", "game", "quiz"])
 }
 
 /// The whole page, of one that is only boxes and a `work(v)`. None for any
@@ -58,7 +60,7 @@ mod tests {
         assert!(page("<h1>Bakery</h1><p>Open at 7</p>").is_none() && page("<form></form><script>draw()</script>").is_none());
         let t = page("<h1>Tip</h1><form><label>Bill <input name=\"b\"></label><button type=\"submit\">Calculate</button></form><script>const work = v => v.b * 0.2;</script>").unwrap();
         assert!(t.contains("<title>Tip</title>") && !t.contains("Calculate"));
-        assert!(asked_for("Make me a page to work out how much paint I need") && !asked_for("A page about my bakery"));
+        assert!(asked_for("Make me a page to work out how much paint I need") && !asked_for("A page about my bakery") && !asked_for("A page to track how much I walk, with a chart"));
     }
 
     #[test]
