@@ -57,11 +57,12 @@ pub enum Order {
     Open { chat: String },
 }
 
-fn now_file() -> PathBuf {
+/// Where Local AI says how things stand: changes here are waited for (watch.rs).
+pub fn now_file() -> PathBuf {
     util::runtime_dir().join("discovery-local-ai.now")
 }
 
-fn order_file() -> PathBuf {
+pub fn order_file() -> PathBuf {
     util::runtime_dir().join("discovery-local-ai.order")
 }
 

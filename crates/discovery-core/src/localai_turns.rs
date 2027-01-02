@@ -165,6 +165,9 @@ pub struct Turns {
     pub echo_cancelled: bool,
     /// How loud its own voice comes back while it speaks.
     echo: f32,
+    /// How loud that can be taken to be this time it speaks.
+    echo_most: f32,
+    spoken_before: bool,
     /// Frames since it last spoke (its voice lingers in the room a moment).
     since_spoke: u32,
     /// Frames it has been speaking, this time.
@@ -173,7 +176,7 @@ pub struct Turns {
 
 impl Turns {
     pub fn new(end_after_ms: u32, echo_cancelled: bool) -> Turns {
-        Turns { floor: 300.0, hum: Hum::default(), ear: Ear::default(), talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, beats: 0, speech: 0.0, said: Vec::new(), before: VecDeque::new(), end_after_ms, echo_cancelled, echo: 0.0, since_spoke: 1000, spoke_for: 0 }
+        Turns { floor: 300.0, hum: Hum::default(), ear: Ear::default(), talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, beats: 0, speech: 0.0, said: Vec::new(), before: VecDeque::new(), end_after_ms, echo_cancelled, echo: 0.0, echo_most: 0.0, spoken_before: false, since_spoke: 1000, spoke_for: 0 }
     }
 
     /// Take one frame. `speaking`: it is speaking now, so only clearly
@@ -186,8 +189,17 @@ impl Turns {
         // Its voice still rings in the room for most of a second after it stops.
         let over_speech = self.since_spoke * 20 < 800;
         self.spoke_for = if over_speech { self.spoke_for.saturating_add(speaking as u32) } else { 0 };
-        if !over_speech {
-            self.echo *= 0.98;
+        if speaking && self.spoke_for <= 1 {
+            // What comes back of its voice can have grown since the last time
+            // (the speakers were turned up), but not by any amount: that is a
+            // person who talks just as it begins, and taking them for its own
+            // voice made it deaf to them for seconds (5.180).
+            self.echo_most = match (self.spoken_before, self.echo_cancelled) {
+                (true, _) => self.echo * 2.0 + 300.0,
+                (false, true) => 1000.0,
+                (false, false) => f32::MAX,
+            };
+            self.spoken_before = true;
         }
         let (bar, min_ms) = if !over_speech {
             ((self.floor * 3.0).max(150.0), 120)
@@ -201,7 +213,10 @@ impl Turns {
         if speaking && !self.talking && (self.spoke_for * 20 <= 600 || !loud) {
             // How loud its own voice comes back: learnt from the start of
             // what it says, then only from what isn't someone talking over it.
-            self.echo = if level > self.echo { self.echo * 0.7 + level * 0.3 } else { self.echo * 0.995 + level * 0.005 };
+            // Quickly only as it begins: the first half of a word of someone
+            // talking over it is not loud yet.
+            let rise = if self.spoke_for * 20 <= 600 { 0.3 } else { 0.02 };
+            self.echo = if level > self.echo { (self.echo + (level - self.echo) * rise).min(self.echo_most.max(self.echo)) } else { self.echo * 0.99 + level * 0.01 };
         }
         if !self.talking {
             // The hum follows the room slowly upward and quickly downward,
@@ -219,7 +234,9 @@ impl Turns {
             while self.before.len() > keep {
                 self.before.pop_front();
             }
-            self.loud_frames = if loud { self.loud_frames + 1 } else { 0 };
+            // Words have dips in them: over its own voice, where it takes the
+            // longest to be sure, one of those doesn't begin the count anew.
+            self.loud_frames = if loud { self.loud_frames + 1 } else if over_speech { self.loud_frames.saturating_sub(3) } else { 0 };
             // Over a fan a voice doesn't stand out by its loudness.
             let soft = !over_speech && level > (self.floor * 1.3).max(90.0) && self.ear.lately(10) >= 7;
             if self.loud_frames * 20 >= min_ms || soft {
@@ -305,6 +322,37 @@ mod tests {
         got.extend(feed(&mut t, &tone(40, 1000), false));
         assert_eq!(got.first(), Some(&Turn::Started));
         assert!(matches!(got.last(), Some(Turn::Done(_))), "{got:?}");
+    }
+
+    #[test]
+    fn someone_talking_as_its_voice_begins_is_heard() {
+        for (earlier, left) in [(0, 20), (2, 20), (2, 300)] {
+            let mut t = Turns::new(700, true);
+            feed(&mut t, &tone(20, 1000), false);
+            for _ in 0..earlier {
+                assert!(feed(&mut t, &tone(left, 3000), true).is_empty(), "its own voice, {left} left of it");
+                feed(&mut t, &tone(20, 1500), false);
+            }
+            let got = feed(&mut t, &tone(2800, 700), true);
+            assert_eq!(got.first(), Some(&Turn::Started), "{earlier} {left}");
+        }
+    }
+
+    #[test]
+    fn words_with_dips_are_heard_over_its_voice() {
+        let mut t = Turns::new(700, true);
+        feed(&mut t, &tone(20, 1000), false);
+        assert!(feed(&mut t, &tone(5, 2800), true).is_empty());
+        // "Stop. What about", as it came through echo cancelling.
+        let words: Vec<i16> = [(130, 40), (800, 40), (2600, 180), (10, 60), (3500, 160), (2300, 120), (225, 40), (1600, 200)].iter().flat_map(|(l, ms)| tone(*l, *ms)).collect();
+        assert_eq!(feed(&mut t, &words, true).first(), Some(&Turn::Started));
+        // What is left of its own voice, in the same rhythm, is not.
+        let mut t = Turns::new(700, true);
+        feed(&mut t, &tone(20, 1000), false);
+        let own: Vec<i16> = words.iter().map(|x| x / 5).collect();
+        for _ in 0..5 {
+            assert!(feed(&mut t, &own, true).is_empty());
+        }
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub struct Trail {
     pub done: std::collections::HashMap<String, Value>,
     /// Actual readable web pages from this answer (not search snippets).
     web_pages: Vec<String>,
+    /// What those pages say, to tell which one an answer is from.
+    web_says: Vec<(String, String)>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -291,10 +293,12 @@ impl Trail {
         if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
             if name == "open_web_page" && result["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                 self.read_page(&result["url"], true);
+                self.web_says.push((result["url"].as_str().unwrap_or("").into(), result["text"].as_str().unwrap_or("").to_lowercase()));
             } else if name == "web_search" {
                 for r in result["results"].as_array().into_iter().flatten().take(100) {
                     if r["page"].is_null() && r["page_says"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                         self.read_page(&r["url"], false);
+                        self.web_says.push((r["url"].as_str().unwrap_or("").into(), r["page_says"].as_str().unwrap_or("").to_lowercase()));
                     }
                 }
             }
@@ -350,6 +354,38 @@ impl Trail {
             }
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// An answer from the web that forgot to say from where: the pages that
+    /// have its figures and names, which the question didn't have already.
+    pub fn sources_left_out(&self, chat: &localai::Chat, answer: &str) -> Option<String> {
+        let low = answer.to_lowercase();
+        if self.web_pages.is_empty() || low.contains("http") || low.contains("sources:") || self.web_pages.iter().filter_map(|u| url_host(u)).any(|h| low.contains(h.trim_start_matches("www."))) {
+            return None;
+        }
+        let asked = own_words(chat).next_back().unwrap_or("").to_lowercase();
+        let told = |t: &str| -> Vec<String> {
+            t.split(|c: char| !c.is_alphanumeric() && !matches!(c, ':' | '.' | ',')).map(|w| w.trim_matches([':', '.', ',']))
+                .filter(|w| w.chars().count() > 1 && w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())).map(str::to_lowercase).collect()
+        };
+        let mut want: Vec<String> = told(answer).into_iter().filter(|w| !asked.contains(w.as_str()) && !["the", "they", "their", "this", "it", "is", "no", "yes", "if", "in", "on", "there", "you", "based", "here", "for", "but", "and"].contains(&w.as_str())).collect();
+        want.sort();
+        want.dedup();
+        let fits = |says: &str| {
+            let has: Vec<&str> = says.split(|c: char| !c.is_alphanumeric() && !matches!(c, ':' | '.' | ',')).map(|w| w.trim_matches([':', '.', ','])).collect();
+            want.iter().filter(|w| has.contains(&w.as_str())).map(|w| if w.starts_with(|c: char| c.is_ascii_digit()) { 2 } else { 1 }).sum::<usize>()
+        };
+        let mut found: Vec<(usize, &str)> = Vec::new();
+        for (u, says) in self.web_says.iter().filter(|(u, _)| self.web_pages.contains(u)) {
+            let n = fits(says);
+            if n >= 2 && !found.iter().any(|f| f.1 == u) {
+                found.push((n, u));
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let most = found.first()?.0;
+        let list: Vec<String> = found.iter().filter(|f| f.0 * 2 >= most).take(2).filter_map(|(_, u)| Some(format!("[{}](<{u}>)", url_host(u)?))).collect();
+        (!list.is_empty()).then(|| format!("\n\nSources: {}", list.join(", ")))
     }
 
     fn brought(&self, name: &str, result: &Value) -> Vec<String> {
@@ -602,6 +638,8 @@ pub fn route(text: &str) -> Vec<&'static str> {
         || has(&["right now", "come out", "comes out", "coming out", "should i buy", "worth buying", "traffic", "who is the president", "who is the prime minister", "who is the ceo", "who's the president", "how much is a", "how much are ", "how much does a", "is it open", "closing time", "what time does", "best place", "good place", "places to eat", "restaurant", "tickets", "flights", "on sale", "showtimes", "find me a", "playing near", "nearby", "what time is the", "are there any new", "happening in", "this weekend"])
         || ["open on ", "open late", "open until", "still open"].iter().any(|w| t.contains(w)) && [" is ", " are ", " when "].iter().any(|w| t.contains(w))
         || t.contains(" good ") && t.contains(" places")
+        || changes_with_time(&t)
+        || asks_about_a_name(text)
     {
         g.push("search");
         g.push("web");
@@ -675,6 +713,112 @@ fn tidy_movies(ctx: &Ctx, folder: &str) -> std::result::Result<Outcome, String> 
     let n = steps.len();
     act::propose(ctx.home, ctx.chat_id, &act::Plan { summary: "Give your movies clear names".into(), steps, made: util::now_unix() }).map_err(|e| e.to_string())?;
     Ok(Outcome { result: json!({ "waiting_for_ok": true, "renames": n, "more_after_this": more, "movies_not_sure": unsure, "note": format!("The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop. {rest}") }), words: format!("Laid out {n} new name{} for your OK", if n == 1 { "" } else { "s" }), file: None })
+}
+
+/// The world moves on after a model is made: who holds an office, records,
+/// prices, dates of what comes next, what to buy. Asked without these tools
+/// at hand, a small model answers from what it learned years ago (5.177).
+fn changes_with_time(t: &str) -> bool {
+    let t = format!(" {} ", t.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '$' && c != '\u{2019}').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").replace('\u{2019}', "'"));
+    let has = |all: &[&str]| all.iter().any(|w| t.contains(&format!(" {w} ")));
+    let asks = has(&["who", "who's", "what", "what's", "when", "when's", "where", "where's", "which", "how", "is", "are", "did", "does", "do", "has", "have", "any", "will", "can"]);
+    asks && (
+        // Who it is now.
+        has(&["president", "prime minister", "mayor", "governor", "senator", "ceo", "champion", "champions", "record holder", "pope", "king of", "queen of", "in charge of", "leader of", "head of", "coach of", "owner of", "who owns", "who runs", "who leads", "still alive", "these days", "nowadays", "at the moment", "lately", "so far", "anymore"])
+        // The most there is, and what is new or next.
+        || has(&["tallest", "richest", "fastest", "largest", "biggest", "longest", "most expensive", "most popular", "best selling", "highest paid"]) && has(&["world", "us", "country", "europe", "now", "ever", "america", "phone", "car", "laptop"])
+        || has(&["newest", "new version", "latest version", "new season", "next season", "new episode", "new model", "new album", "new book by", "is the next", "'s the next", "when's the next", "what's the next", "is out yet", "out yet", "been released", "supposed to come out"])
+        // Figures that are set again and again.
+        || has(&["exchange rate", "minimum wage", "interest rates", "interest rate", "mortgage rates", "inflation", "population", "salary of", "average salary", "gas prices", "prices", "fee", "fees", "fare", "deadline for", "tax bracket", "tax brackets", "how much is", "how much are", "how much does"]) && !has(&["my", "our", "this", "these", "attached", "the lease", "the letter", "the document", "the receipt", "the invoice"])
+        // Games, shows and days.
+        || has(&["did the"]) && has(&["win", "lose", "play"]) || has(&["who plays", "who won", "who's playing", "super bowl", "world cup", "world series", "olympics", "standings", "playoffs", "box office", "in theaters", "in theatres", "in cinemas", "on netflix", "on hulu", "on tv", "streaming", "eclipse", "clocks change", "clocks go", "meteor shower", "road closed", "roads closed", "strike"])
+        || t.trim_start().starts_with("is ") && has(&["open", "closed", "down", "discontinued", "recalled"]) && !has(&["my", "file", "window", "door", "app"])
+        // What to buy, and what others think of it.
+        || has(&["where can i buy", "where can i get", "where do i buy", "where do they sell", "best budget", "best cheap", "which phone", "which laptop", "which tv", "which car", "should i get", "reviews", "review of", "any good", "worth it", "worth the money", "recall on", "coupon"]) && !has(&["my draft", "my essay"])
+        || t.contains("$") && has(&["under", "below", "for less than"]) && has(&["which", "best", "good"])
+        // What one shouldn't be told from memory.
+        || has(&["can i take", "speed limit", "side effects", "side effect", "interact with", "interactions", "safe to take", "phone number of", "phone number for", "address of", "visa for", "entry requirements"])
+    )
+}
+
+/// Told in so many words to look online.
+pub fn asks_to_search(q: &str) -> bool {
+    let t = q.to_lowercase();
+    ONLINE.iter().any(|w| t.contains(w)) && !["don't look", "don't search", "without searching", "without looking", "no need to look", "no need to search"].iter().any(|w| t.replace('\u{2019}', "'").contains(w))
+}
+
+const ONLINE: [&str; 20] = ["look it up", "look this up", "look that up", "look them up", "look online", "look on the web", "look on the internet", "check online", "check the web", "check the internet", "search the web", "search online", "search the internet", "search for it online", "find it online", "find out online", "google it", "google this", "google that", "check on the web"];
+
+/// What to search for when the model didn't: their own question, without the
+/// words that ask to look. Nothing for a follow-up like "Look it up", which
+/// says nothing by itself.
+pub fn search_words(chat: &crate::localai::Chat) -> Option<String> {
+    let m = chat.msgs.iter().rev().find(|m| m.user).filter(|m| !m.not_theirs)?;
+    let mut t = m.text.trim().to_string();
+    for w in ONLINE {
+        // Lower case keeps the length of these plain words.
+        while let Some(i) = t.to_ascii_lowercase().find(w) {
+            t.replace_range(i..i + w.len(), " ");
+        }
+    }
+    let words = t.split_whitespace().map(|w| w.trim_matches(|c: char| matches!(c, ':' | '.' | ',' | '?' | '!'))).filter(|w| !w.is_empty() && !["online", "please"].contains(&w.to_lowercase().as_str())).collect::<Vec<_>>();
+    let short = words.join(" ");
+    (words.len() >= 3 && short.len() <= 200).then_some(short)
+}
+
+/// What a search without its "query" was to look for: the same under another
+/// name, or the person's own question.
+fn searched_for(ctx: &Ctx, args: &Value) -> Option<String> {
+    let given = ["q", "queries", "search", "text", "question", "keywords"].iter().find_map(|k| args[*k].as_str().or_else(|| args[*k][0].as_str()));
+    given.map(str::to_string).or_else(|| search_words(ctx.chat)).filter(|w| !w.trim().is_empty())
+}
+
+/// Offline, asked for last night's score: what has to be said then, since a
+/// small model makes up a game.
+pub fn cannot_be_known(text: &str) -> &'static str {
+    let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
+    let fresh = [" last night", " yesterday's game", " latest news", " in the news", " news today", "today's news", " stock price", " right now in "].iter().any(|w| t.contains(w));
+    if text.len() > 300 || !(fresh && t.contains('?') || changes_with_time(&t)) {
+        return "";
+    }
+    "\n\n(From the app, not the person: nothing can be looked up online now, and this changes with time. If it is about something recent, say in your first sentence that you can't know it while offline, and make nothing up. Else tell what you know and that it may be out of date. No tool and no file is needed for that.)"
+}
+
+/// Small models call a tool by a name that is nearly right, and then answer
+/// without it: "search" for web_search (Qwen 3.5 4B). Only tools that look;
+/// whatever changes something has to be called by its name.
+pub fn meant(name: &str) -> &str {
+    match name.to_ascii_lowercase().replace('-', "_").as_str() {
+        "search" | "search_web" | "websearch" | "web" | "google" | "google_search" | "internet_search" | "search_online" | "search_internet" | "online_search" => "web_search",
+        "open_page" | "open_url" | "web_page" | "read_web_page" | "read_page" | "fetch" | "fetch_url" | "browse" | "open_website" | "visit" => "open_web_page",
+        "search_documents" | "search_docs" | "search_my_documents" | "find_files" | "search_file" | "file_search" => "search_my_files",
+        "weather" | "weather_forecast" => "get_weather",
+        "open_file" | "read_document" => "read_file",
+        "tools" | "get_tools" | "get_more_tools" => "more_tools",
+        _ => name,
+    }
+}
+
+/// "Has Artemis III launched?", "How many people live in Denver?": a question
+/// about somebody or something with a name of its own, and not about what is
+/// the person's. No list of words has them all.
+fn asks_about_a_name(text: &str) -> bool {
+    let text = text.trim();
+    if text.len() > 300 || text.contains('\n') {
+        return false;
+    }
+    let w: Vec<&str> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    let low: Vec<String> = w.iter().map(|w| w.to_lowercase().replace('\u{2019}', "'")).collect();
+    let is = |i: usize, all: &[&str]| low.get(i).is_some_and(|x| all.contains(&x.as_str()));
+    const ASKS: [&str; 24] = ["who", "who's", "what", "what's", "when", "when's", "where", "where's", "which", "how", "is", "are", "was", "were", "did", "does", "do", "has", "have", "can", "will", "tell", "why", "any"];
+    // After a greeting too: "Hi! When is ...".
+    if !(0..3).any(|i| is(i, &ASKS)) || low.iter().any(|x| ["my", "our", "mine", "ours", "i've", "translate", "word", "spell", "synonym"].contains(&x.as_str())) {
+        return false;
+    }
+    const NOT_NAMES: [&str; 33] = ["i", "i'm", "i'd", "i'll", "i've", "ok", "pm", "am", "tv", "pdf", "pdfs", "csv", "id", "a", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    // The word after a full stop or a question mark is big for that alone.
+    let begins: Vec<bool> = std::iter::once(true).chain(text.split_whitespace().filter(|w| w.contains(char::is_alphanumeric)).map(|w| w.ends_with(['.', '?', '!', ':']))).collect();
+    w.iter().enumerate().any(|(i, x)| !begins[i] && x.starts_with(char::is_uppercase) && !NOT_NAMES.contains(&low[i].as_str()))
 }
 
 /// "When 10 min are up", "in 2 hours".
@@ -811,7 +955,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("tidy_movies", "act", "Give the movie files in one of the person's folders clear names, like Heat (1995).mkv, when they ask for that. It works out the names itself and lays them out as a plan for their OK; never rename movies with propose_plan. Movies it isn't sure about are left out.", obj(json!({ "folder": s("Full path of the folder with the movies") }), &["folder"]));
     }
     {
-        let ks = crate::localai_skills::on(ctx.home, p);
+        // The playbook's guides come with the question, not by this.
+        let ks: Vec<_> = crate::localai_skills::on(ctx.home, p).into_iter().filter(|k| !k.guide()).collect();
         if !ks.is_empty() {
             let names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
             add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));
@@ -862,6 +1007,9 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
+    if !localai::memory(ctx.home).is_empty() {
+        add("forget", "memory", "Take out a note you remember about the person, when they say it is wrong, no longer true or to be forgotten.", obj(json!({ "note": s("The note as it is written") }), &["note"]));
+    }
     if !p.offline {
         add("open_web_page", "web", "Read a web page's text from its address.", obj(json!({ "url": s("http(s) address") }), &["url"]));
         add("web_search", "search", "Search the internet for recent or changing facts; name your sources.", obj(json!({ "query": s("Search words") }), &["query"]));
@@ -949,7 +1097,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let out = run_one(ctx, name, args);
     let why = out.result["error"].as_str().unwrap_or("");
     let looked = match out.words.as_str() {
-        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set"),
+        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set") && !why.starts_with("Say what"),
         "Couldn't open the page" => why.contains("Is the computer online?"),
         _ => false,
     };
@@ -989,7 +1137,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     // Recalled quotations are context for answering, not new instructions.
     // These direct operations otherwise need no plan/approval card. Leave them
     // alone in this turn; the person can still ask for a new output file.
-    if ctx.trail.borrow().recalled_chats && (matches!(name, "set_timer" | "remember" | "draft_email" | "schedule_job" | "do_overnight" | "start_helper")
+    if ctx.trail.borrow().recalled_chats && (matches!(name, "set_timer" | "remember" | "forget" | "draft_email" | "schedule_job" | "do_overnight" | "start_helper")
         || name == "today_list" && matches!(a("action").as_str(), "add" | "done")
         || name == "timers" && !a("cancel").is_empty()
         || name == "stopwatch" && matches!(a("action").as_str(), "start" | "stop" | "reset")
@@ -1010,7 +1158,20 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let (_, v) = crate::library::handle("/read_page", args);
             Outcome { words: "Read an offline library page".into(), result: v, file: None }
         }
-        "search_my_files" => search_my_files(ctx, &a("question")),
+        "search_my_files" => {
+            let mut o = search_my_files(ctx, &a("question"));
+            // Nothing in their folders, and the document they ask about is the
+            // one in the chat, which isn't in any folder that is searched.
+            let mut here: Vec<&str> = ctx.chat.msgs.iter().flat_map(|m| &m.attachments).filter(|x| !x.image).map(|x| x.name.as_str()).collect();
+            here.dedup();
+            if let ([one], true) = (&here[..], o.result["matches"].as_array().is_some_and(Vec::is_empty)) {
+                let read = run_one(ctx, "read_document", &json!({ "name": one, "words": a("question") }));
+                if read.result["parts"].is_array() {
+                    o.result["in_the_document_in_this_chat"] = read.result;
+                }
+            }
+            o
+        }
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
         "propose_plan" => match crate::localai_actions::from_args(args).map(|p| crate::localai_actions::whole(ctx.home, &p)).map(|p| keep_their_words(ctx, p)).and_then(|p| plan_can_work(ctx, &p).map(|_| p)).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
@@ -1040,6 +1201,15 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 let (path, cut) = (v["path"].clone(), v["cut_short"].clone());
                 v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
+            }
+            if let Some(t) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).map(str::to_string) {
+                let ask = own_words(ctx.chat).next_back().unwrap_or("");
+                if let Some(s) = crate::localai_read::not_said(&format!("{} {t}", a("path")), ask) {
+                    v["careful"] = json!(s);
+                }
+                if let Some(s) = crate::localai_days::runs_out(ask, &t, crate::localai_days::today()) {
+                    v["counted"] = json!(s);
+                }
             }
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && v["characters_in_all"].is_null()).and_then(|t| crate::localai_read::worked_out(&a("path"), t, own_words(ctx.chat).next_back().unwrap_or(""))) {
                 v["worked_out"] = json!(s);
@@ -1120,6 +1290,9 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
         "look_in_file" => match crate::localai_make::look_in(ctx, &a("name"), &a("words"), args["from_line"].as_u64().unwrap_or(1) as usize) {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
+            // A document in the chat, looked through for a word it doesn't use:
+            // the passage that means it ("pet" is under Animals).
+            Err(_) if !a("words").is_empty() && ctx.chat.msgs.iter().flat_map(|m| &m.attachments).any(|x| !x.image && x.name.eq_ignore_ascii_case(&a("name"))) => run_one(ctx, "read_document", args),
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
         "calculate" => match calc(&a("expression")) {
@@ -1150,6 +1323,8 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             }
             Err(e) => err(&e, "Couldn't open the page"),
         },
+        // Called with nothing to search for, or with that under another name.
+        "web_search" if a("query").is_empty() && searched_for(ctx, args).is_some() => run_one(ctx, name, &json!({ "query": searched_for(ctx, args) })),
         "web_search" => match web_search(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search, ctx.stop) {
             Ok(mut v) => {
                 read_found(&mut v, &format!("{} {}", a("query"), own_words(ctx.chat).next_back().unwrap_or("")), ctx.stop);
@@ -1204,8 +1379,47 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 return err("Nothing was remembered. This chat has read files, mail or web pages, so only what the person said themselves is remembered. Don't mention this unless they asked you to remember something.", "Didn't remember something that you didn't say");
             }
             match localai::remember(ctx.home, &note) {
-                Ok(()) => Outcome { result: json!({ "remembered": note }), words: format!("Remembered: {note}"), file: None },
+                Ok(()) => {
+                    let mut result = json!({ "remembered": note });
+                    // "We've moved!": small models note the new town and leave
+                    // the old one beside it.
+                    let mut beside = localai::notes_beside(ctx.home, &note);
+                    let changed = !outside(ctx) && asked_for(ctx.chat, &["moved", "move to", " now", "changed", "no longer", "anymore", "any more", "new ", "instead", "actually", "not ", "n't "]);
+                    let old: Vec<localai::Note> = beside.iter().filter(|n| changed && localai::says_otherwise(&n.text, &note)).cloned().collect();
+                    if let ([one], true) = (&old[..], changed) {
+                        if localai::forget_note(ctx.home, one).is_ok() {
+                            beside.retain(|n| n.text != one.text);
+                            result["no_longer_remembered"] = json!(one.text);
+                        }
+                    }
+                    let beside: Vec<String> = beside.into_iter().map(|n| n.text).collect();
+                    if !beside.is_empty() {
+                        result["also_remembered"] = json!(beside);
+                        result["note"] = json!("If one of these can't be true any more beside the new one, call forget with it now. Leave those that still can be.");
+                    }
+                    let words = match result["no_longer_remembered"].as_str() {
+                        Some(old) => format!("Remembered: {note} (instead of: {old})"),
+                        None => format!("Remembered: {note}"),
+                    };
+                    Outcome { result, words, file: None }
+                }
                 Err(e) => err(&e.0, "Couldn't save the note"),
+            }
+        }
+        "forget" if ctx.private => err("This is a private chat, so what is remembered isn't touched.", "Didn't forget anything (private chat)"),
+        "forget" => {
+            // Nothing that was only read may have a note taken out.
+            const SAID: [&str; 27] = ["forget", "no longer", "any more", "anymore", "remove", "delete", "take out", "not true", "isn't true", "wrong", "stopped", "quit", "gave up", "changed", "moved", "new ", " now", "again", "instead", "actually", "not ", "n't ", "used to", "correct", "remember", "broke up", "died"];
+            if !asked_for(ctx.chat, &SAID) || outside(ctx) && !asked_for(ctx.chat, &["forget", "remember", "memor", "remove", "delete", "no longer", "anymore", "any more"]) {
+                return err("Nothing was forgotten: the person didn't say that this isn't true any more.", "Didn't forget anything");
+            }
+            let all = || localai::memory(ctx.home).into_iter().map(|n| n.text).collect::<Vec<_>>();
+            match localai::note_meant(ctx.home, &a("note")) {
+                Some(n) => match localai::forget_note(ctx.home, &n) {
+                    Ok(()) => Outcome { result: json!({ "forgotten": n.text, "still_remembered": all() }), words: format!("Forgot: {}", n.text), file: None },
+                    Err(e) => err(&e.0, "Couldn't take out the note"),
+                },
+                None => err(&format!("No single note fits that. What is remembered: {}. Call forget with one of them, word for word, or tell the person that it wasn't remembered.", all().join("; ")), "Found no such note"),
             }
         }
         "read_document" => {
@@ -1998,7 +2212,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "check_computer" | "fix_computer" | crate::localai_here::TOOL => "fix",
         "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" => "save",
         "calculate" | "dates" => "calc",
-        "remember" => "memory",
+        "remember" | "forget" => "memory",
         "open_web_page" => "web",
         "web_search" => "search",
         "run_python" => "code",
@@ -2066,6 +2280,12 @@ fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
     if let Some(s) = crate::localai_read::worked_out(name, text, own_words(ctx.chat).next_back().unwrap_or("")) {
         result["worked_out"] = json!(s);
     }
+    if let Some(s) = crate::localai_read::not_said(&format!("{name} {text}"), own_words(ctx.chat).next_back().unwrap_or("")).filter(|_| about.is_empty() && from == 0) {
+        result["careful"] = json!(s);
+    }
+    if let Some(s) = crate::localai_days::runs_out(own_words(ctx.chat).next_back().unwrap_or(""), text, crate::localai_days::today()) {
+        result["counted"] = json!(s);
+    }
     Outcome { result, words: if about.is_empty() { format!("Read {name}") } else { format!("Looked for \u{201c}{about}\u{201d} in {name}") }, file: None }
 }
 
@@ -2101,6 +2321,18 @@ fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
     say_it_is_here(ctx, question, &mut o.result);
+    let found: String = ["passages", "matches"].iter().flat_map(|k| o.result[*k].as_array().into_iter().flatten()).map(|m| format!("{} {} {}\n", m["file"].as_str().or(m["path"].as_str()).unwrap_or(""), m["folder"].as_str().unwrap_or(""), m["passage"].as_str().unwrap_or(""))).collect();
+    if let Some(s) = crate::localai_read::not_said(&found, own_words(ctx.chat).next_back().unwrap_or("")).filter(|_| !found.is_empty()) {
+        o.result["careful"] = json!(s);
+    }
+    // Nothing matched a word: a few names say more than "nothing found".
+    if found.is_empty() && !o.result["error"].is_string() {
+        let all = crate::localai_index::shared_files(ctx.home);
+        if (1..=60).contains(&all.len()) {
+            o.result["files_there_are"] = json!(all.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
+            o.result["next"] = json!("These are all the shared files. If one may be about it by its name, read it with read_file before you say that nothing was found.");
+        }
+    }
     if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
         o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
     }
@@ -3562,6 +3794,19 @@ mod tests {
     /// Once private files were read, the model can't put them in an address
     /// of its own making; addresses that were written out somewhere still open.
     #[test]
+    fn told_to_look_online_it_looks() {
+        let chat = |t: &str| crate::localai::Chat { msgs: vec![crate::localai::Msg { user: true, text: t.into(), ..Default::default() }], ..Default::default() };
+        let w = |t: &str| asks_to_search(t).then(|| search_words(&chat(t))).flatten();
+        assert_eq!(w("Look it up online: does the Volta C4 or the Tern Lite 9 weigh less?").unwrap(), "does the Volta C4 or the Tern Lite 9 weigh less");
+        assert_eq!(w("Is the Tolland Rail Museum open on a Wednesday? Check online.").unwrap(), "Is the Tolland Rail Museum open on a Wednesday");
+        for no in ["Please look it up", "Who was Nero? Don't look it up online, just tell me", "I looked at it"] {
+            assert_eq!(w(no), None, "{no}");
+        }
+        assert_eq!((meant("search"), meant("Google-Search"), meant("save_file"), meant("delete")), ("web_search", "web_search", "save_file", "delete"));
+        assert!(!cannot_be_known("Who won last night's Lakers game?").is_empty() && cannot_be_known("Why is the sky blue?").is_empty());
+    }
+
+    #[test]
     fn stop_ends_a_program_at_once() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let run = |script: &str| Command::new("sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -3771,6 +4016,10 @@ mod tests {
         ]}));
         trail.note("open_web_page", &json!({"url":"https://current.example/item","text":"Current price 79"}));
         trail.note("open_web_page", &json!({"url":"https://private.example/oops","error":"Refused"}));
+        // Not asked for and left out: only the page that says it.
+        assert_eq!(trail.sources_left_out(&chat, "It costs $79 now.").unwrap(), "\n\nSources: [current.example](<https://current.example/item>)");
+        assert_eq!(trail.sources_left_out(&chat, "It costs $79, says current.example."), None);
+        assert_eq!(trail.sources_left_out(&chat, "I couldn't find a price."), None);
         let footer = trail.source_footer(&chat, "It costs $79.").unwrap();
         assert!(footer.contains("Pages I read") && footer.contains("https://current.example/item"));
         assert!(footer.find("current.example").unwrap() < footer.find("old.example").unwrap());
@@ -3956,6 +4205,7 @@ mod tests {
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "calculate", &json!({ "expression": "6*7" })).result["result"], "42");
         assert_eq!(run(&ctx, "remember", &json!({ "note": "likes tea" })).words, "Remembered: likes tea");
+        assert_eq!(run(&ctx, "forget", &json!({ "note": "likes tea" })).words, "Didn't forget anything", "nobody asked for that");
         let _ = std::fs::remove_dir_all(&home);
     }
 

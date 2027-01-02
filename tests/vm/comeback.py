@@ -266,18 +266,20 @@ def s_left_midway(r):
 
 def s_asleep_midway(r):
     """The computer falls asleep while an update comes in, and wakes up half a minute later."""
+    r.m.light_sleep = True
     on_this_build(r)
     here = r.version()
     r.m.ok("rm -rf /var/cache/pacman/pkg/*; sync")
     r.m.ok(f"systemd-run --quiet --unit=vmtest-update -p RemainAfterExit=yes sh -c '{PACKAGES} > /var/tmp/up.log 2>&1; echo $? > /var/tmp/up.code'; rm -f /var/tmp/up.code")
     time.sleep(4)
     r.say("it can sleep: " + r.m.ok("cat /sys/power/state /sys/power/mem_sleep").strip().replace("\n", "; "))
-    r.m.tell("echo deep > /sys/power/mem_sleep; echo mem > /sys/power/state")
-    time.sleep(30)
-    r.say(f"now it is {r.m.qmp('query-status')}")
-    r.m.qmp("system_wakeup")
-    # The first words after waking get lost on the way, and the virtual
-    # graphics card stays dark (a fault of its own).
+    r.m.tell("rtcwake -m no -s 30 > /dev/null; systemctl suspend")
+    time.sleep(40)
+    try:
+        r.m.qmp("system_wakeup")
+    except Trouble:
+        pass  # awake by its own clock
+    # The first words after waking can get lost on the way.
     for go in range(6):
         time.sleep(5)
         try:
@@ -285,7 +287,7 @@ def s_asleep_midway(r):
             break
         except Trouble:
             r.check(go < 5, "it wakes up again")
-    print(r.m.run("dmesg | grep -v virtio_gpu | tail -30")[1])
+    print(r.m.run("dmesg | grep -iE 'suspend|PM:|resume' | tail -20")[1])
     r.m.run("for n in $(seq 600); do [ -s /var/tmp/up.code ] && break; sleep 1; done", wait=700)
     r.expect(r.m.run("cat /var/tmp/up.code")[1].strip() == "0", "the update goes on after sleeping " + bad_lines(r.m.run("tail -c 1500 /var/tmp/up.log")[1]))
     if r.state()["staged"]:

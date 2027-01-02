@@ -492,6 +492,13 @@ fn run(args: &[String]) -> Result<u8> {
         "crash-look" => crash_look(),
         "crash-notice" => crash_notice(),
         "printer-notice" => printer_notice(),
+        // For 95-discovery-ntfs.rules: what the rule should note about the drive.
+        "ntfs-check" => {
+            if let Some(note) = rest.first().and_then(|d| discovery_core::ntfs::left(Path::new(d))).and_then(|l| l.note()) {
+                println!("{note}");
+            }
+            Ok(0)
+        }
         // At sign-in and when Steam's log closes (discovery-steam-tools.service).
         "steam-tools" => steam_tools(false),
         "careful" => careful_cmd(&l, rest),
@@ -3893,7 +3900,9 @@ fn set_marker(key: &str) {
 /// Show a notice once. It only counts as shown when the desktop accepted it,
 /// so a notice that could not be shown is tried again next time.
 fn note_once(key: &str, title: &str, body: &str) {
-    if marker_exists(key) {
+    // None of them on the USB stick: "Discovery's own icons are on" came up
+    // over the installer's Continue button (5.180).
+    if on_live_stick() || marker_exists(key) {
         return;
     }
     if send_note(title, body) {
@@ -5810,6 +5819,8 @@ fn recovery_menu(_l: &Layout) -> Result<u8> {
 
 fn apparmor_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     match rest.first().map(|s| s.as_str()) {
+        // Run by apparmor.service at a start: 1 when AppArmor has to load its profiles itself.
+        Some("--start") => Ok(u8::from(!apparmor::start())),
         // Run by discovery-apparmor.service after AppArmor loads its profiles.
         Some("--apply") => {
             if let Err(e) = apparmor::apply() {
