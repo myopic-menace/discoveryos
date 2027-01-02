@@ -5668,6 +5668,8 @@ fn recovery_menu(_l: &Layout) -> Result<u8> {
 
 fn apparmor_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     match rest.first().map(|s| s.as_str()) {
+        // Run by apparmor.service at a start: 1 when AppArmor has to load its profiles itself.
+        Some("--start") => Ok(u8::from(!apparmor::start())),
         // Run by discovery-apparmor.service after AppArmor loads its profiles.
         Some("--apply") => {
             if let Err(e) = apparmor::apply() {

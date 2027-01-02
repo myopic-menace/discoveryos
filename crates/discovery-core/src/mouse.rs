@@ -1462,16 +1462,20 @@ fn solaar_log(pid: u32) -> Option<String> {
 /// Solaar itself, running in the background: not a `solaar config` or
 /// `solaar show` that runs for a moment (Save in Ground Control runs those).
 fn solaar_app_pids() -> Vec<u32> {
+    my_processes().into_iter().filter(|(_, c)| is_solaar_app(c)).map(|(p, _)| p).collect()
+}
+
+fn is_solaar_app(command: &str) -> bool {
     const COMMANDS: [&str; 7] = ["show", "config", "probe", "pair", "unpair", "profiles", "rules"];
-    my_processes()
-        .into_iter()
-        .filter(|(_, c)| {
-            let w: Vec<&str> = c.split_whitespace().collect();
-            let Some(i) = w.iter().take(2).position(|x| x.ends_with("bin/solaar") || *x == "solaar") else { return false };
-            !w[i + 1..].iter().any(|x| COMMANDS.contains(x))
-        })
-        .map(|(p, _)| p)
-        .collect()
+    let w: Vec<&str> = command.split_whitespace().collect();
+    let Some(i) = w.iter().take(2).position(|x| x.ends_with("bin/solaar") || *x == "solaar") else { return false };
+    !w[i + 1..].iter().any(|x| COMMANDS.contains(x))
+}
+
+/// Whether the Solaar found before is still there. Looks at that program
+/// only, not at all that run.
+fn still_solaar(pids: &[u32]) -> bool {
+    !pids.is_empty() && pids.iter().all(|p| std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| is_solaar_app(&String::from_utf8_lossy(&c).replace('\0', " "))))
 }
 
 /// How long to wait before starting Solaar over again for a sleeping mouse:
@@ -1535,6 +1539,7 @@ pub fn keep_solaar_ready(home: PathBuf) {
     let mut next = std::time::Instant::now();
     let mut missing_since: Option<std::time::Instant> = None;
     let mut last_apply: Option<std::time::Instant> = None;
+    let mut pids: Vec<u32> = Vec::new();
     loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
         if home.join(HOLD_TO_TALK).exists() && solaar_installed() && session_env().is_some() {
@@ -1549,12 +1554,17 @@ pub fn keep_solaar_ready(home: PathBuf) {
             }
         }
         let wanted = Conf::load(&home).map(|c| needs_solaar(&c)).unwrap_or(false);
-        if !wanted || !solaar_installed() || !logitech_connected() || session_env().is_none() {
+        // Every program that runs is looked through only until Solaar is
+        // found: this goes round every five seconds, all day.
+        let found = still_solaar(&pids);
+        if !wanted || !solaar_installed() || !logitech_connected() || (!found && session_env().is_none()) {
             missing_since = None;
             tries = 0;
             continue;
         }
-        let pids = solaar_app_pids();
+        if !found {
+            pids = solaar_app_pids();
+        }
         if pids.is_empty() {
             // Give a start that is under way (sign-in, a dock) time to finish.
             let since = *missing_since.get_or_insert_with(std::time::Instant::now);
@@ -2230,5 +2240,25 @@ mod tests {
         // A gaming mouse is not an MX Master.
         let pro = "I: Bus=0003 Vendor=046d Product=4093 Version=0111\nN: Name=\"Logitech PRO X Wireless\"\n";
         assert_eq!(parse_devices(pro).mice, vec![]);
+    }
+
+    #[test]
+    fn a_solaar_found_before_is_known_until_it_ends() {
+        assert!(is_solaar_app("/usr/bin/python3 /usr/bin/solaar --window=hide"));
+        assert!(!is_solaar_app("/usr/bin/python3 /usr/bin/solaar config 1") && !is_solaar_app("nano solaar.txt"));
+        assert!(!still_solaar(&[]), "nothing found yet: look");
+        // Any program that goes by its name.
+        let mut p = std::process::Command::new("bash").args(["-c", "exec -a solaar sleep 60"]).spawn().unwrap();
+        let known = [p.id()];
+        for _ in 0..200 {
+            if still_solaar(&known) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(still_solaar(&known));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        assert!(!still_solaar(&known));
     }
 }

@@ -5675,21 +5675,42 @@ impl App {
                 let phone_file = phone_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
+                    use std::time::{Duration, Instant};
+                    const PAUSE: Duration = Duration::from_millis(600);
                     let (mut seen, mut jobs_seen) = (None, None);
+                    // The kernel tells when one of them changes: the window
+                    // comes forward at once, and nothing runs until then.
+                    let mut files = discovery_core::watch::Files::new(&[raise_file(), panel::order_file(), jobs_file.clone(), phone_file.clone(), timer_file.clone()]);
+                    let (mut raised, mut looked): (Option<Instant>, Option<Instant>) = (None, None);
+                    std::thread::sleep(PAUSE);
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(600));
                         if tx.is_closed() { break; }
-                        if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
+                        let mut again = Duration::from_secs(60);
+                        if raise_file().exists() {
+                            // The window takes the file away when it comes. Asked again only if it doesn't.
+                            if raised.is_none_or(|t| t.elapsed() >= PAUSE) && tx.try_send(Msg::Raise).is_ok() { raised = Some(Instant::now()); }
+                            again = PAUSE;
+                        } else {
+                            raised = None;
+                        }
                         if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
+                        // The lists are read anew for these, so not at every one of many changes.
+                        let since = looked.map_or(PAUSE, |t| t.elapsed());
+                        if since < PAUSE {
+                            files.wait(again.min(PAUSE - since));
+                            continue;
+                        }
+                        looked = Some(Instant::now());
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
                         let jobs_now = (stamp_of(&jobs_file), stamp_of(&phone_file));
-                        if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
-                            jobs_seen = Some(jobs_now);
+                        if jobs_seen != Some(jobs_now) {
+                            if jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok() { jobs_seen = Some(jobs_now); } else { again = PAUSE; }
                         }
                         let stamp = stamp_of(&timer_file);
-                        if seen != Some(stamp) && tx.try_send(Msg::TimersChanged).is_ok() {
-                            seen = Some(stamp);
+                        if seen != Some(stamp) {
+                            if tx.try_send(Msg::TimersChanged).is_ok() { seen = Some(stamp); } else { again = PAUSE; }
                         }
+                        files.wait(again);
                     }
                 });
                 while let Some(msg) = rx.next().await {

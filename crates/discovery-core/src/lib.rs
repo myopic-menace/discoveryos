@@ -137,6 +137,7 @@ pub mod typing;
 pub mod undo;
 pub mod unlock;
 pub mod util;
+pub mod watch;
 pub mod waydroid;
 pub mod window;
 pub mod zen;

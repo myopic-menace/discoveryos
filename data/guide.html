@@ -10235,14 +10235,14 @@ drive's own report (SMART; not for drives on USB since 5.31, because
 some USB adapters reset when asked) and Btrfs's error counters. A
 monthly check on mains power reads every file and compares it with its
 checksum (<code>discovery scrub</code>).</li>
-<li><strong>AppArmor at startup (5.46):</strong> every profile outside
-Discovery's enforced few is loaded in watch-only mode before the sign-in
-screen. The watch-only copies are prepared once and kept in
+<li><strong>AppArmor at startup (5.46, 5.179):</strong> every profile
+outside Discovery's enforced few is loaded in watch-only mode before the
+sign-in screen. The profiles are prepared once and kept in
 <code>/var/cache/discovery/apparmor-watch</code>; a start loads them as
-they are. They are made again, once, whenever the kernel, AppArmor
+they are, in one go. They are made again, once, whenever the kernel, AppArmor
 itself, any file in <code>/etc/apparmor.d</code> or your own enforce
-list changes. If the kept copies ever can't be loaded, that computer
-goes back to preparing them at every start, as before 5.46.</li>
+list changes. If the kept copies ever can't be loaded, AppArmor
+prepares its profiles at every start.</li>
 <li><strong>Shutting down (5.46):</strong> a service or program that
 doesn't stop when asked is given 45 seconds, not systemd's 90 (the value
 Fedora uses). Services with their own, longer limit keep it: finishing
