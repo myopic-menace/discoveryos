@@ -646,6 +646,15 @@ pub fn certificate(title: &str, blocks: &[Block], letter: bool) -> Option<String
                     sign.extend(t.replace("....", "__").split("__").map(|x| x.trim_matches(|c: char| "_.:|".contains(c) || c.is_whitespace()).to_string()).filter(|x| x.chars().any(char::is_alphabetic) && x.len() < 60));
                     continue;
                 }
+                // "Signed by Coach Dan Reyes", or the name under the line.
+                let signer = ["signed by", "signature:", "signed:", "signature of"].iter().find(|w| t.to_lowercase().starts_with(**w)).map(|w| t[w.len()..].trim_matches([':', ' ']).to_string());
+                if let Some(who) = signer.or_else(|| (!sign.is_empty() && t.chars().count() < 50 && !t.ends_with('.')).then(|| t.clone())).filter(|w| !w.is_empty()) {
+                    match sign.iter_mut().find(|s| s.to_lowercase().starts_with("sign")) {
+                        Some(s) => *s = who,
+                        None => sign.insert(0, who),
+                    }
+                    continue;
+                }
                 size += t.len();
                 let name = !named && t.len() < 50 && (matches!(b, Block::Heading(..)) && !mid.is_empty() || l.iter().all(|r| r.bold || r.text.trim().is_empty()));
                 named |= name;
@@ -1055,6 +1064,10 @@ mod tests {
         let h = certificate("c", &read(t), crate::localai_page::letter_paper()).unwrap();
         assert!(h.contains("<p class=\"n\">") && h.contains("<footer><div>Signature</div><div>Date</div></footer>") && !h.contains("___"), "{h}");
         assert!(certificate("c", &read(&format!("{t}\n- one\n")), true).is_none() && certificate("c", &read("# A\n"), true).is_none());
+        for who in ["Signature: ____ Date: ____\n\nCoach Dan Reyes", "Date: ____\n\nSigned by Coach Dan Reyes", "**Signature:** Coach Dan Reyes\n\nDate: ____"] {
+            let h = certificate("c", &read(&t.replace("Signature: ____________   Date: __________", who)), true).unwrap();
+            assert!(h.contains("<footer><div>Coach Dan Reyes</div><div>Date</div></footer>"), "{who}: {h}");
+        }
         if crate::localai_page::available() {
             let b = crate::localai_page::pdf_lying(&h).unwrap();
             assert!(String::from_utf8_lossy(&b).matches("/MediaBox").count() == 1);

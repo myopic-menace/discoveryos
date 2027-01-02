@@ -64,7 +64,7 @@ pub fn asked_for(text: &str) -> Option<Kind> {
         Some(Kind::Slides)
     } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard", "converter"]) || has(&[" a page to ", " a page that ", " a page where ", " a page for ", " a page with ", " a small page", " a little page", " a simple page"]) && !has(&[" write", " document", " pdf", " word "]) {
         Some(Kind::Page)
-    } else if has(&["word document", "word doc", "word letter", "word file", "docx", " a document", "page document", "short document", "page letter", "page report", "page guide", "page summary", "page handout", " a handout", "a letter", " letter to ", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
+    } else if crate::localai_sign::certificate(text) || has(&["word document", "word doc", "word letter", "word file", "docx", " a document", "page document", "short document", "page letter", "page report", "page guide", "page summary", "page handout", " a handout", "a letter", " letter to ", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
         Some(Kind::Document)
     } else {
         None
@@ -368,6 +368,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic if crate::localai_sign::asked(&last.text) => crate::localai_sign::HOW,
         Kind::Infographic => poster::HOW,
         Kind::Slides => slides::HOW,
+        Kind::Document if crate::localai_sign::certificate(&last.text) => crate::localai_sign::CERTIFICATE,
         Kind::Document => DOCUMENT,
         Kind::Android => apk::HOW,
     };
@@ -381,7 +382,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
     };
     let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
     // A small model wrote two pages and then needed minutes to shorten them.
-    let calm = if k == Kind::Document && says_one_page(&last.text) { " It must fit on one page: at most 220 words in all, 3 or 4 sections, a line or two for each thing.".into() } else { calm };
+    let calm = if k == Kind::Document && says_one_page(&last.text) && !crate::localai_sign::certificate(&last.text) { " It must fit on one page: at most 220 words in all, 3 or 4 sections, a line or two for each thing.".into() } else { calm };
     // Only this: with the way to write a whole page after it, a small model
     // mixed the two.
     let (how, calm) = if k == Kind::Page && asked_for(&last.text).is_some() && chat.msgs.iter().all(|m| m.files.is_empty()) && sums::asked_for(&last.text) { (sums::HOW.trim_end(), String::new()) } else { (how, calm) };

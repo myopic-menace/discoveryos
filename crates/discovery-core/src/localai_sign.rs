@@ -6,6 +6,14 @@ use crate::localai_doc::{self as doc, plain, spans, Block};
 
 pub const HOW: &str = "Call save_file with a name ending in .pdf (or .png if they want a picture) and only the words that go on it, in Markdown: `# ` and the few words that catch the eye, then one line each for when and where, in **bold**, then the rest as short lines or bullets. The app draws them large on one sheet. Say everything once. No table, no emoji, no sources, and nothing they didn't tell you.";
 
+pub const CERTIFICATE: &str = "Call save_file with a name ending in .pdf and only the words that go on it, in Markdown, each on its own line with an empty line between: `# Certificate of ...`, `This certifies that`, the person's name alone in **bold**, one sentence that says what for and when, and last a line `Signature: ____   Date: ____`, with the name of who signs under it if they gave one. The app draws the frame. Say everything once: no headings, no list, no table, nothing in [brackets], and nothing they didn't tell you.";
+
+/// A certificate or a diploma to be made.
+pub fn certificate(text: &str) -> bool {
+    let q = format!(" {} ", text.to_lowercase());
+    ["certificate", "diploma"].iter().any(|w| q.contains(w)) && [" make ", " create ", " design ", " need ", " want ", " write ", " print", "can you do "].iter().any(|w| q.contains(w)) && !["birth certificate", "ssl", "tls", "gift certificate", "certificate error", "https"].iter().any(|w| q.contains(w))
+}
+
 /// Do they want something to hang up or hand out, with a few words on it?
 pub fn asked(text: &str) -> bool {
     let q = format!(" {} ", text.to_lowercase().split(|c: char| !(c.is_alphanumeric() || c == ':')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));

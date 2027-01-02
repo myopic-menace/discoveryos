@@ -796,6 +796,14 @@ fn asked_only(v: &Value, asked: &str) -> Value {
     if let Some(o) = v.as_object_mut().filter(|_| !["doubl", "duplic", "twice", "repeat", "dedup", "unique", "same ", "only once", "clean", "distinct", "each only", "copies"].iter().any(|w| q.contains(w))) {
         o.remove("no_doubles_by");
     }
+    // "Put this price list into a spreadsheet", and the plants' names were
+    // left out. A column goes when they say so, or name the ones they want.
+    let words = ["column", "without", "leave out", "drop ", "remove", "just the", "field", "nothing but"].iter().any(|w| q.contains(w));
+    let named = list(&v["columns"]).iter().all(|c| c.as_str().is_some_and(|c| q.contains(c.trim().to_lowercase().trim_end_matches('s'))));
+    let more = ["keep", "sort_by", "tidy", "split_column", "new_column", "one_row_for_each", "file_for_each", "save_as"].iter().any(|k| !v[*k].is_null());
+    if let Some(o) = v.as_object_mut().filter(|_| more && !words && !named) {
+        o.remove("columns");
+    }
     v
 }
 
@@ -852,7 +860,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
             let n: Vec<f64> = t.rows.iter().map(|r| number(&r[c])).collect::<Option<_>>()?;
             Some(format!("{} {}", t.head[c], fmt_num((n.iter().sum::<f64>() * 100.0).round() / 100.0)))
         }).take(4).collect();
-        let mut one = json!({ "rows": t.rows.len(), "heading": t.head.join(","), "first_rows": t.rows.iter().take(if single { 4 } else { 1 }).map(|r| r.join(",")).collect::<Vec<_>>(), "adds_up_to": sums.join("; ") });
+        let mut one = json!({ "rows": t.rows.len(), "heading": t.head.join(","), "first_rows": words(&t).lines().skip(1).take(t.rows.len().min(if single { 4 } else { 1 })).collect::<Vec<_>>(), "adds_up_to": sums.join("; ") });
         if !single {
             one["for"] = json!(key);
         } else if plain && !sums.is_empty() {
@@ -899,6 +907,11 @@ mod tests {
     fn nobody_is_dropped_unasked() {
         let v = json!({ "sort_by": "Name", "no_doubles_by": ["all"] });
         assert!(asked_only(&v, "Sort this by name")["no_doubles_by"].is_null() && asked_only(&v, "Sort it and take out the duplicates")["no_doubles_by"].is_array());
+        let v = json!({ "columns": ["Pot", "Price"], "save_as": "list.xlsx" });
+        assert!(asked_only(&v, "Put this price list into a spreadsheet.")["columns"].is_null());
+        for yes in ["Only the pot and the prices, as a spreadsheet", "A spreadsheet without the plants"] {
+            assert!(asked_only(&v, yes)["columns"].is_array(), "{yes}");
+        }
     }
 
     #[test]

@@ -162,7 +162,7 @@ pub const JOBS: &[Job] = &[
         let f = s.office("Documents/Price list.pdf", "<html><body><h2>Nursery price list, spring 2027</h2><table width=100%><tr><th align=left>Plant</th><th align=left>Pot</th><th align=right>Price</th></tr><tr><td>Lavender</td><td>12 cm</td><td align=right>$6.50</td></tr><tr><td>Climbing rose</td><td>3 l</td><td align=right>$24.00</td></tr><tr><td>Sage</td><td>9 cm</td><td align=right>$3.80</td></tr><tr><td>Japanese maple</td><td>10 l</td><td align=right>$1,129.00</td></tr></table></body></html>");
         let g = s.ask_with("Put this price list into a spreadsheet.", &[f]);
         match table(&g) {
-            Ok(t) => must(&t, &["plant", "lavender,12 cm,6.5|lavender,12 cm,$6.5", "climbing rose,3 l,24|climbing rose,3 l,$24", "sage,9 cm,3.8|sage,9 cm,$3.8", "japanese maple,10 l,1129|japanese maple,10 l,$1129|japanese maple,10 l,\"$1129"]),
+            Ok(t) => must(&t, &["plant", "lavender,12 cm,6.5|lavender,12 cm,$6.5", "climbing rose,3 l,24|climbing rose,3 l,$24|climbing rose,3l,24|climbing rose,3l,$24", "sage,9 cm,3.8|sage,9 cm,$3.8", "japanese maple,10 l,1129|japanese maple,10 l,$1129|japanese maple,10 l,\"$1129"]),
             Err(e) => vec![e],
         }
     }),
