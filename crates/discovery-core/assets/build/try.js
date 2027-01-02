@@ -14,7 +14,8 @@
   const folded = () => { const l = [...top().querySelectorAll('.fold>.item[aria-expanded=false]')].filter(shown); return l.length ? '. Folded up, press it first to see what is in it: ' + l.map(e => quote(words(e.firstElementChild))).join(', ') : ''; };
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
   // Every test begins on the first screen, which is easily forgotten.
-  const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens. If it is on another screen, press that name first; if it belongs here, it was not drawn yet: redraw() after the change' : ''; };
+  const open = l => { const e = top() === D.body && l.slice(1).find(b => b.getAttribute('aria-current') === 'page'); return e ? '. This is the screen ' + quote(words(e)) + ', which the test opened: where this should be on it, the app lacks it, so add it to that screen' : ''; };
+  const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens. If it is on another screen, press that name first; if it belongs here, it was not drawn yet: redraw() after the change' : open(l); };
   // Behind three dots: pressed the way a person would.
   const behind = (w, just) => [...top().querySelectorAll('.dots')].filter(shown).flatMap(b => b.ways.map(x => [b, x[0]])).filter(([, t]) => just ? t.toLowerCase() === w : has(t.toLowerCase(), w) || w.startsWith(t.toLowerCase() + ' ')).map(([b, name]) => ({ innerText: name, scrollIntoView() { b.scrollIntoView({ block: 'center' }); }, click() { b.click(); [...top().querySelectorAll('.way')].find(e => words(e) === name).click(); } }));
   // What else a press could have meant, told when the test then fails.
@@ -76,7 +77,8 @@
   let pressed = 0; const fresh = () => { const k = window.KEPT; if (k && k.saves > pressed && k.drawn < k.saves && top() === D.body && D.getElementById('screen') && !D.querySelector('#screen :is(input:not([type=checkbox]),select,textarea)')) redraw(); };
   // Not there, but behind a line that opens: the test is over anyway, so the first line is pressed to see, and the model is told the way.
   const behindLine = async (what, no) => {
-    if (typeof what === 'string' && top() === D.body) {
+    // A screen the test itself opened and that has no such button lacks it, whatever other screens have.
+    if (typeof what === 'string' && top() === D.body && D.querySelector('#nav button')?.getAttribute('aria-current')) {
       const tabs = [...D.querySelectorAll('#nav button')], on = []; let was = tabs.find(b => b.getAttribute('aria-current'));
       for (const b of tabs) if (b !== was) { b.click(); await wait(60); try { find(what); on.push(words(b)); } catch { /* not on this one */ } }
       if (on.length === 1) { no.message = quote(what) + ' is on the screen ' + quote(on[0]) + ': the test needs await t.tap(' + quote(on[0]) + ') before it, nothing else.'; return no; }

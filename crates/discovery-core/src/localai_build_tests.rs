@@ -610,15 +610,15 @@ fn a_new_screen_that_no_test_opens_is_noticed() {
 fn a_button_on_another_screen_is_found() {
     let (p, mut f) = plants();
     f.clear();
-    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat' }]) });\naddScreen({ id: 'b', name: 'Always', icon: 'heart', title: 'Always', draw: () => list([{ title: 'Keys' }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
-    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\ntest('not there', async t => {\n  await t.tap('Shoes');\n});\n".into());
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat' }]), actions: () => button('Add', () => toast('New')) });\naddScreen({ id: 'b', name: 'Always', icon: 'heart', title: 'Always', draw: () => list([{ title: 'Keys' }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\ntest('not there', async t => {\n  await t.tap('Shoes');\n});\ntest('lacking', async t => {\n  await t.tap('Always');\n  await t.tap('Add');\n});\n".into());
     let (home, stop) = (std::env::temp_dir().join("forge-screen"), AtomicBool::new(false));
     let t = try_page(&home, &p, &f, &stop).unwrap();
-    assert!(t.failed.len() == 2 && t.failed[0].1.contains("is on the screen \u{201c}Always\u{201d}") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    assert!(t.failed.len() == 3 && t.failed[2].1.contains("\u{201c}Always\u{201d}, which the test opened") && !likely_the_test(&t.failed[2].1) && t.failed[0].1.contains("is on the screen \u{201c}Always\u{201d}") && t.failed[1].1.contains("nothing called"), "{t:?}");
     let all: Vec<&str> = t.failed.iter().map(|x| x.1.as_str()).collect();
     f.insert("tests-01.js".into(), steps_righted(&f["tests-01.js"], &all).unwrap());
     let t = try_page(&home, &p, &f, &stop).unwrap();
-    assert!(t.passed == 1 && t.failed.len() == 1, "{t:?}");
+    assert!(t.passed == 1 && t.failed.len() == 2, "{t:?}");
 }
 
 #[test]
