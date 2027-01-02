@@ -337,12 +337,7 @@ pub(crate) fn write_folder(d: &Path, f: &Files) -> Result<(), String> {
 fn keep(home: &Path, p: &mut Project, f: Option<&Files>) -> Result<(), String> {
     let d = folder(home, &p.id);
     if let Some(f) = f {
-        p.order.retain(|n| f.contains_key(n));
-        for n in f.keys().filter(|n| !is_test(n)) {
-            if !p.order.contains(n) {
-                p.order.push(n.clone());
-            }
-        }
+        p.order = in_order(p, f).into_iter().cloned().collect();
         // All of it in one file first: on a full drive nothing has changed
         // then, and no piece is ever half old and half new.
         fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -556,8 +551,7 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     let mut s = String::from("<!DOCTYPE html>");
     s.push_str(crate::localai_make::SEALED);
     s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n{MORE_CSS}\n", esc(&p.name)));
-    let mut names: Vec<&String> = p.order.iter().filter(|n| f.contains_key(*n)).collect();
-    names.extend(f.keys().filter(|n| !p.order.contains(n) && !is_test(n)));
+    let names = in_order(p, f);
     for n in names.iter().filter(|n| n.ends_with(".css")) {
         s.push_str(&f[*n].replace("</", "<\\/"));
         s.push('\n');
@@ -569,6 +563,9 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     if !tests {
         let id: String = p.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         s.push_str(&format!("<script>window.APP_ID = '{id}';</script>\n"));
+    }
+    if tests {
+        s.push_str("<script>window.TRYING = true;</script>\n");
     }
     let mut lines = Lines::new();
     let mut script = |name: &str, text: &str| {
@@ -594,6 +591,25 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     }
     s.push_str("</body></html>\n");
     (s, lines)
+}
+
+/// The app's files as they are read: as so far, then as planned, then any
+/// other, the one with the home screen before the rest. By name alone a new
+/// app opened on its form, since "form" comes before "home".
+fn in_order<'a>(p: &Project, f: &'a Files) -> Vec<&'a String> {
+    let planned: Vec<&String> = p.order.iter().chain(p.pieces.iter().flat_map(|i| &i.files)).collect();
+    let mut names: Vec<&String> = f.keys().filter(|n| !is_test(n)).collect();
+    names.sort_by_key(|n| (planned.iter().position(|x| x == n).unwrap_or(usize::MAX), !["id: 'home'", "id: \"home\""].iter().any(|h| f[*n].contains(h))));
+    names
+}
+
+/// "@at[120 88]" in what the kit says, the lines of the page that led there, as
+/// the place in the app it means.
+fn located(html: &str, lines: &Lines, said: &str) -> String {
+    let Some((before, rest)) = said.split_once(" @at[") else { return said.to_string() };
+    let Some((at, after)) = rest.split_once(']') else { return said.to_string() };
+    let there = at.split(' ').filter_map(|l| l.parse::<usize>().ok()).find_map(|l| place(html, lines, l.saturating_sub(1)));
+    format!("{before}{}{after}", there.map(|w| format!(" It is done at {w}")).unwrap_or_default())
 }
 
 /// "today-screen.js, line 12: the code there", for a line of the page.
@@ -667,7 +683,9 @@ impl Tried {
     }
     /// The less the better.
     fn score(&self) -> usize {
-        self.broken.len() * 100 + self.failed.len() * 10 + self.looks.len().min(9)
+        // A test that fails over what is counted as broken adds nothing.
+        let more = self.failed.iter().filter(|x| !x.1.contains(" It is done at ") || !self.broken.iter().any(|b| the_cause(b) == the_cause(&x.1))).count();
+        self.broken.len() * 100 + more * 10 + self.looks.len().min(9)
     }
 }
 
@@ -682,17 +700,19 @@ fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tr
     let t = page::try_out(&html, p.kind == Kind::Android, stop).or_else(|e| if stop.load(Ordering::Relaxed) { Err(e) } else { page::try_out(&html, p.kind == Kind::Android, stop) })?;
     let mut out = Tried { broken: t.unread, looks: t.looks, passed: t.passed.len(), pictures: t.pictures, ..Default::default() };
     for (e, at) in t.errors {
-        let e = e.trim_start_matches("Error: ").to_string();
+        let e = located(&html, &lines, e.trim_start_matches("Error: "));
         let w = match at.and_then(|l| place(&html, &lines, l)) {
             Some(w) => format!("{e} ({w})"),
             None if e.contains("all[0]") || e.contains("(tabs[0] || all[0])") => "No screen was added: at least one file must call addScreen({...}).".into(),
             None => e,
         };
-        if !out.broken.contains(&w) {
+        // One mistake that shows in three places is one.
+        if !out.broken.iter().any(|o| *o == w || w.contains(" It is done at ") && the_cause(o) == the_cause(&w)) {
             out.broken.push(w);
         }
     }
     out.broken.extend(t.stuck);
+    out.broken.extend(given_too_much(f));
     if p.kind == Kind::Android {
         out.broken.extend(crate::localai_apk::problems(&f.iter().filter(|(n, _)| !is_test(n)).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n")));
     }
@@ -702,6 +722,7 @@ fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tr
         // The newest piece has to put it right, and stands for it if it can't.
         let own = if name == page::AT_RANDOM { f.keys().rfind(|n| is_test(n)).cloned().unwrap_or_default() } else { own };
         let at = at.into_iter().find_map(|l| place(&html, &lines, l)).map(|w| format!(" ({w})")).unwrap_or_default();
+        let why = located(&html, &lines, &why);
         out.failed.push((own, format!("Test \u{201c}{name}\u{201d}: {why}{at}")));
     }
     let away = page::from_outside(&f.values().cloned().collect::<Vec<_>>().join("\n"));
@@ -1131,6 +1152,144 @@ fn said_twice(f: &mut Files, w: &Written) {
             }
         }
     }
+}
+
+/// What stands between a bracket and its end, by the commas of its own:
+/// "a, f(b, c)) + 1" is two things. None when it can't be told.
+fn listed(t: &str) -> Option<Vec<&str>> {
+    let b = t.as_bytes();
+    let (mut out, mut from, mut i) = (Vec::new(), 0, 0);
+    // What is open: brackets, and the words between two ` with ${…} in them.
+    let mut open: Vec<u8> = Vec::new();
+    while i < b.len() {
+        if open.last() == Some(&b'`') {
+            match b[i] {
+                b'\\' => i += 1,
+                b'`' => drop(open.pop()),
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    open.push(b'{');
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => i += t.get(i..)?.find('\n')?,
+            b'/' if b.get(i + 1) == Some(&b'*') => i += t.get(i..)?.find("*/")? + 1,
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while *b.get(i)? != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            c @ (b'(' | b'[' | b'{' | b'`') => open.push(c),
+            c @ (b')' | b']' | b'}') => match open.pop() {
+                Some(o) if matches!((o, c), (b'(', b')') | (b'[', b']') | (b'{', b'}')) => {}
+                None if c == b')' => {
+                    out.push(t.get(from..i)?.trim());
+                    out.retain(|x| !x.is_empty());
+                    return Some(out);
+                }
+                _ => return None,
+            },
+            b',' if open.is_empty() => {
+                out.push(t.get(from..i)?.trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A function of the app that is given more than it takes: the rest is lost
+/// without a word. A small model added a date where a record is saved, and
+/// not to the function that saves it.
+fn given_too_much(f: &Files) -> Vec<String> {
+    let js: Vec<(&String, &String)> = f.iter().filter(|(n, _)| n.ends_with(".js") && !is_test(n)).collect();
+    let mut takes: Vec<(String, Vec<&str>, String)> = Vec::new();
+    for (file, t) in &js {
+        for (name, a, _) in parts(t) {
+            let line = t.lines().nth(a).unwrap_or("");
+            let line = line.strip_prefix("async ").unwrap_or(line);
+            let Some(rest) = line.strip_prefix(&format!("function {name}(")).or_else(|| line.strip_prefix(&format!("const {name} = (")).or_else(|| line.strip_prefix(&format!("const {name} = async ("))).filter(|r| r.contains("=>"))) else { continue };
+            if let Some(l) = listed(rest).filter(|l| !l.iter().any(|x| x.starts_with("..."))) {
+                let at = format!("{file}, line {}: {}", a + 1, t.lines().nth(a).unwrap_or("").chars().take(160).collect::<String>());
+                takes.push((name, l, at));
+            }
+        }
+    }
+    let whole: String = js.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    // Two of one name, or one that looks at all it is given, can't be told.
+    for (name, l, at) in takes.iter().filter(|(n, ..)| takes.iter().filter(|x| x.0 == *n).count() == 1 && !whole.contains("arguments")) {
+        for (file, t) in &js {
+            for (i, _) in t.match_indices(&format!("{name}(")) {
+                let before = t[..i].trim_end_matches(' ');
+                if t[..i].ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c)) || before.ends_with("function") || t[..i].rsplit('\n').next().unwrap_or("").contains("//") {
+                    continue;
+                }
+                let Some(given) = listed(&t[i + name.len() + 1..]).filter(|g| g.len() > l.len() && !g.iter().any(|x| x.starts_with("..."))) else { continue };
+                let all = &t[i..i + name.len() + 1 + t[i + name.len() + 1..].find(given[l.len()]).unwrap_or(0) + given[l.len()].len()];
+                out.push(format!("{name} takes {} things ({}) and is given {} in {file}, by `{all}{})`: {} is lost there. Let {name} take that too, last, and use it where it belongs. It is done at {at}", l.len(), l.join(", "), given.len(), if given.len() > l.len() + 1 { ", \u{2026}" } else { "" }, given[l.len()..].join(", ")));
+            }
+        }
+    }
+    // And one that waits for what no call gives it.
+    let all: String = f.iter().filter(|(n, _)| n.ends_with(".js")).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n");
+    for (name, l, at) in takes.iter().filter(|(n, l, _)| !l.is_empty() && takes.iter().filter(|x| x.0 == *n).count() == 1 && !whole.contains("arguments")) {
+        let mut most: Option<(usize, String)> = None;
+        let told = all.match_indices(name.as_str()).filter(|(i, _)| !all[..*i].ends_with(|c: char| c.is_alphanumeric() || "_$.'\"`".contains(c)) && !all[i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || "_$".contains(c))).filter(|(i, _)| !["function", "const"].iter().any(|w| all[..*i].trim_end_matches(' ').ends_with(w))).all(|(i, _)| {
+            let Some(g) = all[i + name.len()..].strip_prefix('(').and_then(listed).filter(|g| !g.iter().any(|x| x.starts_with("..."))) else { return false };
+            if most.as_ref().is_none_or(|m| g.len() > m.0) {
+                most = Some((g.len(), format!("{name}({})", g.join(", ").chars().take(120).collect::<String>())));
+            }
+            true
+        });
+        let Some((n, call)) = most.filter(|m| told && m.0 < l.len()) else { continue };
+        // One it can do without, or that it never looks at.
+        let body = js.iter().flat_map(|(_, t)| parts(t).into_iter().filter(|p| p.0 == *name).map(|(_, a, b)| t.lines().skip(a + 1).take(b - a - 1).collect::<Vec<_>>().join("\n"))).next().unwrap_or_default();
+        let used = |w: &str| body.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).any(|x| x == w) && !["?", " ?", " ||", " &&", ")"].iter().any(|c| body.contains(&format!("{w}{c}")) && (*c != ")" || body.contains(&format!("if ({w})")) || body.contains(&format!("if (!{w})"))));
+        if let Some(w) = l[n..].iter().find(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_') && used(w)) {
+            out.push(format!("{name} takes ({}), and every call leaves out {w}, like `{call}`: it is undefined there. Take it from what is given, and leave it out of what {name} takes. It is done at {at}", l.join(", ")));
+        }
+    }
+    out.truncate(2);
+    out
+}
+
+/// "Overdue" that is true for the days still to come, daysBetween(due,
+/// today()) < 0, the right way round. No test shows it, and a small model
+/// writes it often.
+fn late_right(js: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in js.lines() {
+        let mut new = line.to_string();
+        for (i, _) in line.match_indices("daysBetween(") {
+            let Some(given) = listed(&line[i + 12..]).filter(|g| g.len() == 2) else { continue };
+            // "tireOverdue", "is_late", but not "latest" or "calculate".
+            let name = line[..i].split(['=', '?']).next().unwrap_or("");
+            let named: String = name.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else if c.is_alphanumeric() { vec![c] } else { vec![' '] }).collect();
+            if !line[..i].contains('=') || line[..i].contains('!') || !named.split(' ').any(|w| ["overdue", "late", "expired"].contains(&w)) {
+                continue;
+            }
+            let first = line[i..].find(given[0]).map_or(line.len(), |x| i + x + given[0].len());
+            let end = line[first..].find(given[1]).map_or(line.len(), |x| first + x + given[1].len());
+            let after = line[end..].trim_start().trim_start_matches(')').trim_start();
+            let Some(sign) = after.chars().next().filter(|c| "<>".contains(*c)) else { continue };
+            let nought = after[1..].trim_start_matches('=').trim_start().strip_prefix('0').is_some_and(|r| !r.starts_with(|c: char| c == '.' || c.is_alphanumeric()));
+            let now = |x: &str| x.starts_with("today") || x.starts_with("now");
+            if nought && (now(given[1]) && !now(given[0]) && sign == '<' || now(given[0]) && !now(given[1]) && sign == '>') {
+                let at = line.len() - after.len();
+                new.replace_range(at..at + 1, if sign == '<' { ">" } else { "<" });
+            }
+        }
+        out.push(new);
+    }
+    out.join("\n") + if js.ends_with('\n') { "\n" } else { "" }
 }
 
 /// How many braces stay open, those in words and comments aside, and where
@@ -1596,6 +1755,97 @@ fn unopened(base: &Files, now: &Files, own: &str) -> Option<String> {
     Some(format!("None of this piece's tests opens its screen \u{201c}{one}\u{201d}: each starts on \u{201c}{}\u{201d}, and what it presses there isn't this piece. Where it is about \u{201c}{one}\u{201d}, the first step is await t.tap('{one}'), and that screen needs the buttons the test presses.\n", old[0]))
 }
 
+/// The one function (or screen) that a problem names by a line of a file: the
+/// file, its name, and all of it. Where the cause is known, that place wins
+/// over the one that stumbled on it.
+fn part_named(f: &Files, said: &str) -> Option<(String, String, String)> {
+    let mut at: Vec<(String, usize)> = Vec::new();
+    for (i, _) in said.match_indices(".js, line ") {
+        let name = &said[said[..i].rfind(|c: char| !(c.is_alphanumeric() || "-_.".contains(c))).map_or(0, |k| k + said[k..].chars().next().map_or(1, char::len_utf8))..i + 3];
+        let n = said[i + 10..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>();
+        if let Ok(n) = n {
+            let here = (name.to_string(), n);
+            if said[..i].ends_with(&format!("It is done at {}", name.trim_end_matches(".js"))) { at.insert(0, here) } else { at.push(here) }
+        }
+    }
+    at.into_iter().find_map(|(file, n)| {
+        let t = f.get(&file).filter(|_| !is_test(&file))?;
+        let l: Vec<&str> = t.lines().collect();
+        let all = parts(t);
+        let (name, a, b) = all.iter().find(|p| p.1 < n && n <= p.2)?;
+        let body = l.get(*a..*b)?.join("\n");
+        (!name.is_empty() && all.iter().filter(|p| p.0 == *name).count() == 1 && body.len() < 5_000).then(|| (file, name.clone(), body))
+    })
+}
+
+/// What went wrong, in the words of its cause alone where that is known, and
+/// not also each place that stumbled on it.
+fn the_cause(said: &str) -> String {
+    match said.split_once(" It is done at ") {
+        Some((before, _)) => match before.rfind("(save('") {
+            Some(i) => before[i + 1..].to_string(),
+            None => before.strip_prefix("Test \u{201c}").and_then(|t| t.split_once("\u{201d}: ")).map_or(before, |x| x.1).to_string(),
+        },
+        None => said.to_string(),
+    }
+}
+
+/// Is the app better with that part put right? Fewer things wrong, or what
+/// was asked about is gone and nothing new came of it. A mistake behind it
+/// that shows only now, in a part that wasn't changed, was there before.
+fn a_step_on(was: &Files, t: &Tried, now: &Files, u: &Tried, asked: &[String]) -> bool {
+    let all = |t: &Tried| -> Vec<String> { t.broken.iter().chain(t.failed.iter().map(|x| &x.1)).cloned().collect() };
+    let gone = !all(u).iter().any(|s| asked.contains(&format!("- {}", the_cause(s))));
+    let behind = u.broken.iter().filter(|s| !t.broken.iter().any(|o| the_cause(o) == the_cause(s)) && part_named(now, s).is_some_and(|(file, _, body)| was.get(&file).is_some_and(|w| w.contains(&body)))).count();
+    u.score() < t.score() || gone && u.score() <= t.score() + behind * 100
+}
+
+/// The question about that one part. Short, and without the plan or the rules:
+/// with them a small model wrote another file of the app again instead.
+fn part_question(p: &Project, f: &Files, file: &str, name: &str, body: &str, what: &[String]) -> String {
+    let uses: String = used_by(f, name, body).into_iter().map(|(_, n, t)| format!("{n}:\n{t}\n")).collect();
+    let uses = if uses.is_empty() { uses } else { format!("It uses these:\n{uses}") };
+    let kept = if p.data.is_empty() { String::new() } else { format!("What the app keeps: {}\n", p.data) };
+    let what = what.join("\n");
+    let (first, last) = (body.lines().next().unwrap_or("").trim(), body.lines().last().unwrap_or("").trim());
+    format!("A piece of JavaScript in an app has a mistake.\n{kept}{uses}\n\n{ONE_PART} of {file}:\n```js\n{body}\n```\nWhat went wrong when the app was tried:\n{what}\n\nWrite only this piece again with the mistake put right and the rest as it is, from `{first}` to `{last}`, in one code block. Nothing else, no explanation. Only where a function it uses has to change with it: that one too, whole, in the same block. If the mistake isn't in this piece, answer only: NOT HERE")
+}
+
+/// The small functions of the app that this part calls: the file, the name
+/// and all of each.
+fn used_by(f: &Files, name: &str, body: &str) -> Vec<(String, String, String)> {
+    let words: Vec<&str> = body.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).collect();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for (file, t) in f.iter().filter(|(n, _)| n.ends_with(".js") && !is_test(n)) {
+        let l: Vec<&str> = t.lines().collect();
+        for (n, a, b) in parts(t).into_iter().filter(|x| x.0 != name && words.contains(&x.0.as_str())) {
+            let it = l[a..b].join("\n").trim_end().to_string();
+            if it.len() < 700 && out.iter().map(|x| x.2.len()).sum::<usize>() + it.len() < 2_500 {
+                out.push((file.clone(), n, it));
+            }
+        }
+    }
+    out
+}
+
+/// An answer that is that one part again, and maybe a function it calls: put
+/// in their places, and nothing of what else was written along with them.
+fn part_again(f: &Files, file: &str, name: &str, body: &str, answer: &str) -> Option<Files> {
+    let code: String = if answer.contains("```") { answer.split("```").skip(1).step_by(2).map(|b| b.split_once('\n').map_or("", |x| x.1)).collect::<Vec<_>>().join("\n") } else { answer.to_string() };
+    let l: Vec<&str> = code.lines().collect();
+    let mut now = f.clone();
+    let mut may = used_by(f, name, body);
+    may.push((file.to_string(), name.to_string(), String::new()));
+    for (n, a, b) in parts(&code) {
+        if let Some((file, ..)) = may.iter().find(|x| x.1 == n) {
+            let new = swap_parts(&now[file], &(l[a..b].join("\n").trim_end().to_string() + "\n"))?;
+            now.insert(file.clone(), late_right(&told_apart(&new)));
+        }
+    }
+    (now != *f).then_some(now)
+}
+
+
 /// What the browser saw speaks for the app and against the test.
 fn likely_the_test(said: &str) -> bool {
     [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| said.contains(w))
@@ -1604,7 +1854,12 @@ fn likely_the_test(said: &str) -> bool {
 /// The words a press brought onto the screen, as the browser lists them.
 fn new_since(said: &str) -> Vec<String> {
     let Some(l) = said.split_once(" New on the screen: ").and_then(|x| x.1.split_once(" If that is what the button is for")) else { return Vec::new() };
-    l.0.split('\u{201c}').skip(1).filter_map(|x| x.split_once('\u{201d}')).map(|x| x.0.to_string()).filter(|w| !w.contains(['\'', '\\', '\n'])).collect()
+    let mut l: Vec<String> = l.0.split('\u{201c}').skip(1).filter_map(|x| x.split_once('\u{201d}')).map(|x| x.0.to_string()).filter(|w| !w.contains(['\'', '\\', '\n'])).collect();
+    // The kit's own word after any form says nothing of this one.
+    if l.len() > 1 {
+        l.retain(|w| w != "Saved");
+    }
+    l
 }
 
 /// A test that looks for other words after the press that changed them.
@@ -1870,7 +2125,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             if f.values().all(|was| without_kit_parts(was) == *was) {
                 *t = without_kit_parts(t);
             }
-            *t = told_apart(t);
+            *t = late_right(&told_apart(t));
         }
         said_once(f, &mut out);
     }
@@ -1938,12 +2193,19 @@ fn most_written(msgs: &[Value]) -> usize {
     let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
     match msgs.last() {
         Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] == "assistant").map(of).sum::<usize>() + 5_000,
+        // One function again is no longer than the question with it.
+        Some(m) if m["content"].as_str().unwrap_or("").contains(&format!("\n\n{ONE_PART} of ")) => of(m) + 1_500,
         _ => usize::MAX,
     }
 }
 
 /// How the question after a mistake goes on.
 const PUT_RIGHT: &str = "Find the cause of each and put it right.";
+/// How the question about one function begins, and how often in a row it's asked.
+const ONE_PART: &str = "One part";
+const MOST_PARTS: usize = 6;
+/// More tests than these that fail, and it's rather the app.
+const MOST_DOUBTED: usize = 4;
 
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
@@ -2428,7 +2690,8 @@ impl Work<'_> {
         } else {
             Vec::new()
         };
-        let mut doubted: Vec<Vec<String>> = Vec::new();
+        let mut doubted: Vec<String> = Vec::new();
+        let mut parted: Vec<(String, Vec<String>)> = Vec::new();
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
@@ -2547,11 +2810,37 @@ impl Work<'_> {
                             (now, t) = (f.clone(), u.clone());
                         }
                     }
+                    // A problem that names its place: only that function is asked
+                    // for. A small model else writes every file again over one
+                    // wrong line, and is cut off before the end.
+                    for _ in 0..MOST_PARTS {
+                        if !p.kind.web() {
+                            break;
+                        }
+                        let all: Vec<&String> = t.broken.iter().chain(t.failed.iter().map(|x| &x.1)).collect();
+                        let Some((file, name, body, what)) = all.iter().filter_map(|s| part_named(&now, s)).find_map(|(file, name, body)| {
+                            let mut what: Vec<String> = Vec::new();
+                            for s in all.iter().filter(|s| part_named(&now, s).is_some_and(|x| x.0 == file && x.1 == name)).map(|s| format!("- {}", the_cause(s))) {
+                                if what.len() < 3 && !what.contains(&s) {
+                                    what.push(s);
+                                }
+                            }
+                            (!parted.contains(&(body.clone(), what.clone()))).then_some((file, name, body, what))
+                        }) else { break };
+                        parted.push((body.clone(), what.clone()));
+                        let (a, _) = self.ask(&[msg("user", part_question(p, &now, &file, &name, &body, &what))], false, None, &doing("putting it right"))?;
+                        let Some(f) = part_again(&now, &file, &name, &body, &a) else { continue };
+                        let u = self.tried(p, &f)?.without(&known);
+                        if a_step_on(&now, &t, &f, &u, &what) {
+                            (now, t) = (f, u);
+                        }
+                    }
                     // Only a test seems to be wrong: that alone is asked, without the
                     // app beside it, which a small model else writes out again.
-                    let doubt: Vec<String> = t.failed.iter().map(|x| x.1.clone()).collect();
-                    if p.kind.web() && t.broken.is_empty() && doubt.len() <= 2 && !doubt.is_empty() && t.failed.iter().all(|x| x.0 == own && likely_the_test(&x.1)) && !doubted.contains(&doubt) {
-                        doubted.push(doubt.clone());
+                    // One by one: each is a short question, all together a long one.
+                    let doubt: Vec<String> = t.failed.iter().filter(|x| !doubted.contains(&x.1)).map(|x| x.1.clone()).collect();
+                    if p.kind.web() && t.broken.is_empty() && t.failed.len() <= MOST_DOUBTED && !doubt.is_empty() && t.failed.iter().all(|x| x.0 == own && !x.1.contains(page::AT_RANDOM)) {
+                        doubted.extend(doubt.clone());
                         let mut f = now.clone();
                         for d in &doubt {
                             let Some((name, test)) = f.get(&own).and_then(|t| test_of(t, d)).map(|(n, t)| (n, t.to_string())) else { continue };

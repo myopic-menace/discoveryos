@@ -295,6 +295,16 @@ fn apps_made_before_are_tried_again() {
     }
 }
 
+/// The same for a folder of files, DISCOVERY_TRY_FILES, that isn't a made app yet.
+#[test]
+#[ignore = "needs a browser and files"]
+fn loose_files_are_tried() {
+    let Some(d) = std::env::var_os("DISCOVERY_TRY_FILES") else { return };
+    let f: Files = std::fs::read_dir(d).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())).collect();
+    let p = Project { id: "app-loose".into(), name: "Loose".into(), kind: Kind::Android, order: std::env::var("DISCOVERY_TRY_ORDER").unwrap_or_default().split_whitespace().map(String::from).collect(), ..Default::default() };
+    eprintln!("{:#?}", try_page(&std::env::temp_dir(), &p, &f, &AtomicBool::new(false)));
+}
+
 /// A real answer: first the beginning of a screen, to say where, then the
 /// change itself. The beginning took the place of the whole screen.
 #[test]
@@ -632,6 +642,11 @@ fn a_form_without_its_first_values_saves() {
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  t.check(!document.querySelector('dialog') && !document.querySelector('#screen h2'), 'a window');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Saved');\n  t.same(document.querySelector('#screen input').value, '');\n  await t.tap('List');\n  await t.see('Hat');\n});\n".into());
     let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // Opened by a button of another screen it leads back there, by the menu it stays.
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'Hats', draw: () => list(load('l', []).map(x => ({ title: x.name }))), actions: () => button('Add', () => go('b')) });\naddScreen({ id: 'b', name: 'New', icon: 'add', title: 'Add one', draw() { form('New one', [{ name: 'name', label: 'Name', required: true }], v => { save('l', [...load('l', []), v]); redraw(); }); } });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Hats');\n  await t.see('Hat');\n  await t.tap('Add');\n  await t.tap('Cancel');\n  await t.see('Hats');\n  await t.tap('New');\n  await t.fill('Name', 'Cap');\n  await t.tap('Save');\n  await t.see('Add one');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
 }
 
 #[test]
@@ -642,7 +657,31 @@ fn a_list_saved_over_everything_is_named() {
     f.insert("a.js".into(), "const all = () => load('car', { cars: [{ id: 'a', name: 'Van' }], logs: [] });\naddScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw(el, data) { el.append(list(all().cars.map(c => ({ title: c.name, right: button('Drop', () => { save('car', all().cars.filter(x => x.id !== c.id)); redraw(); }) })))); } });\n".into());
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Drop');\n  await t.gone('Van');\n});\n".into());
     let t = try_page(&std::env::temp_dir().join("forge-lost"), &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(format!("{t:?}").contains("what is kept there is an object with cars, logs") && !format!("{t:?}").contains("opened from the menu"), "{t:?}");
+    assert!(format!("{t:?}").contains("what is kept there is an object with cars, logs") && format!("{t:?}").contains("It is done at a.js, line 2") && !format!("{t:?}").contains("@at[") && !format!("{t:?}").contains("opened from the menu"), "{t:?}");
+    // Put right with nothing kept before, or kept before there was a second
+    // list: that list is there all the same.
+    f.insert("a.js".into(), f["a.js"].replace("save('car', all()", "save('car', { ...load('car', {}), cars: all()").replace("!== c.id));", "!== c.id) });").replace("draw(el, data) {", "draw(el, data) { el.append(`Logs ${all().logs.length}`);"));
+    let t = try_page(&std::env::temp_dir().join("forge-lost"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.broken.is_empty(), "{t:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_name_where_an_id_belongs_is_named() {
+    let (p, mut f) = plants();
+    f.clear();
+    let js = |options: &str| format!("const all = () => load('car', {{ cars: [{{ id: 'c1', name: 'Van' }}, {{ id: 'c2', name: 'Bus' }}], logs: [] }});\naddScreen({{ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list(all().cars.map(c => ({{ title: c.name, value: all().logs.filter(l => l.carId === c.id).length + ' logs' }}))), actions: () => button('Add', () => add()) }});\nfunction add() {{\n  form('New', [{{ name: 'carId', label: 'Car', type: 'select', options: all().cars.map(c => {options}) }}], v => {{ save('car', {{ ...all(), logs: [...all().logs, v] }}); redraw(); }});\n}}\n");
+    f.insert("a.js".into(), js("c.name"));
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Car', 'Bus');\n  await t.tap('Save');\n  await t.see('Bus / 1 logs');\n  await t.tap('Add > Cancel');\n  await t.gone('Cancel');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-named"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(!t.broken.is_empty() && t.broken[0].contains("offers names (Van, Bus), and carId is an id") && part_named(&f, &t.broken[0]).unwrap().1 == "add", "{t:?}");
+    // A box that is asked for and never used.
+    f.insert("a.js".into(), js("[c.id, c.name]").replace("}], v => { save('car', { ...all(), logs: [...all().logs, v] })", "}, { name: 'day', label: 'Day', type: 'date' }], v => { save('car', { ...all(), logs: [...all().logs, { carId: v.carId }] })"));
+    let t = try_page(&std::env::temp_dir().join("forge-named"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.broken.len() == 1 && t.broken[0].contains("asks for \u{201c}Day\u{201d}, and what is filled in there is never used: v.day is missing") && part_named(&f, &t.broken[0]).unwrap().1 == "add", "{t:?}");
+    f.insert("a.js".into(), js("[c.id, c.name]"));
+    let t = try_page(&std::env::temp_dir().join("forge-named"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
 }
 
 #[test]
@@ -650,7 +689,7 @@ fn a_list_saved_over_everything_is_named() {
 fn a_button_behind_an_open_window_is_found() {
     let (p, mut f) = plants();
     f.clear();
-    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat', onclick: () => form('Change', [{ name: 'name', label: 'Name' }], { name: 'Hat' }, () => {}) }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat', onclick: () => form('Change', [{ name: 'name', label: 'Name' }], { name: 'Hat' }, v => save('hat', v.name)) }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\n".into());
     let (home, stop) = (std::env::temp_dir().join("forge-behind"), AtomicBool::new(false));
     let t = try_page(&home, &p, &f, &stop).unwrap();
@@ -674,6 +713,87 @@ fn a_button_on_another_screen_is_found() {
     f.insert("tests-01.js".into(), steps_righted(&f["tests-01.js"], &all).unwrap());
     let t = try_page(&home, &p, &f, &stop).unwrap();
     assert!(t.passed == 1 && t.failed.len() == 2, "{t:?}");
+}
+
+#[test]
+fn what_a_function_does_not_take_is_noticed() {
+    assert_eq!(listed("a, f(b, c), `x, ${g(1, 2)})`, ')', { d, e }) + (1, 2)").unwrap(), ["a", "f(b, c)", "`x, ${g(1, 2)})`", "')'", "{ d, e }"]);
+    assert_eq!(listed(")").unwrap().len(), 0);
+    assert_eq!(listed("a, b"), None);
+    let f = |t: &str| -> Files { [("d.js".to_string(), "function put(kind, car) {\n  save('l', [kind, car]);\n}\nconst all = () => load('l', []);\nconst late = (d, n = 3) => d > n;\nconst any = (...x) => x;\n".to_string()), ("s.js".to_string(), t.to_string())].into_iter().collect() };
+    let said = given_too_much(&f("addScreen({\n  id: 'a',\n  draw() {\n    put(v.kind, v.car, v.date);\n  }\n});\n"));
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("put takes 2 things (kind, car) and is given 3 in s.js, by `put(v.kind, v.car, v.date)`: v.date is lost there") && part_named(&f(""), &said[0]).unwrap().1 == "put", "{said:?}");
+    for fine in ["put(1, 2); all(); late(1); late(1, 2); any(1, 2, 3); x.put(1, 2, 3); input(1, 2, 3); list.map(put);", "// put(1, 2, 3)", "put(...a, 1, 2);", "put('a, b', f(1, 2, 3));"] {
+        assert!(given_too_much(&f(fine)).is_empty(), "{fine}");
+    }
+    // The other way round: what no call gives.
+    let g = |t: &str| -> Files { [("d.js".to_string(), format!("function due(log, date) {{\n  {t}\n}}\nfunction add(v) {{\n  return due({{ kind: v.kind, date: v.date }});\n}}\nadd(1);\n"))].into_iter().collect() };
+    let said = given_too_much(&g("return addDays(date, 3);"));
+    assert!(said.len() == 1 && said[0].contains("every call leaves out date, like `due({ kind: v.kind, date: v.date })`") && part_named(&g("return addDays(date, 3);"), &said[0]).unwrap().1 == "due", "{said:?}");
+    for fine in ["return log;", "return date ? 1 : 2;", "return addDays(date || today(), 3);", "if (!date) return 0;\n  return addDays(date, 3);", "return date?.x;"] {
+        assert!(given_too_much(&g(fine)).is_empty(), "{fine}");
+    }
+    let mut more = g("return addDays(date, 3);");
+    more.insert("e.js".into(), "list.map(due);\n".into());
+    assert!(given_too_much(&more).is_empty(), "handed on, it may be given both");
+}
+
+#[test]
+fn a_mistake_behind_another_is_no_step_back() {
+    let f = |a: &str| -> Files { [("a.js".to_string(), format!("function one() {{\n  {a}\n}}\nfunction two() {{\n  bad();\n}}\n"))].into_iter().collect() };
+    let t = |l: &[&str]| Tried { broken: l.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+    let asked = ["- x is wrong (a.js, line 2: x)".to_string()];
+    let (was, now) = (f("x"), f("y"));
+    let first = t(&["x is wrong (a.js, line 2: x)"]);
+    assert!(a_step_on(&was, &first, &now, &t(&["bad is not defined (a.js, line 5: bad();)"]), &asked));
+    assert!(a_step_on(&was, &first, &now, &t(&["bad is not defined (a.js, line 5: bad();)", "y is odd (a.js, line 2: y)"]), &asked));
+    assert!(!a_step_on(&was, &first, &now, &t(&["y is odd (a.js, line 2: y)", "y is even (a.js, line 2: y)"]), &asked));
+    assert!(!a_step_on(&was, &first, &now, &first, &asked));
+}
+
+#[test]
+fn overdue_the_wrong_way_round_is_turned() {
+    for (bad, good) in [
+        ("const tireOverdue = last && daysBetween(last.nextDue, today()) < 0;", "const tireOverdue = last && daysBetween(last.nextDue, today()) > 0;"),
+        ("const late = daysBetween(today(), p.due) > 0;\n", "const late = daysBetween(today(), p.due) < 0;\n"),
+        ("x.isLate = daysBetween(due, todayNow) <= 0;", "x.isLate = daysBetween(due, todayNow) >= 0;"),
+    ] {
+        assert_eq!(late_right(bad), good);
+    }
+    for fine in ["const overdue = daysBetween(p.due, today()) > 0;", "const late = daysBetween(today(), p.due) < 0;", "const latest = daysBetween(a, today()) < 0;", "const late = daysBetween(p.last, today()) > 7;", "const late = daysBetween(p.last, today()) < 0.5;", "const soon = daysBetween(p.due, today()) < 0;", "const notLate = !(daysBetween(p.due, today()) < 0);"] {
+        assert_eq!(late_right(fine), fine);
+    }
+}
+
+#[test]
+fn a_new_app_opens_on_its_home() {
+    let mut p = Project { pieces: vec![Piece { files: vec!["z-data.js".into()], ..Default::default() }], ..Default::default() };
+    let f: Files = [("form.js", "addScreen({ id: 'form' });"), ("home.js", "addScreen({\n  id: 'home' });"), ("z-data.js", "const a = 1;"), ("tests-01.js", "")].iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    assert_eq!(in_order(&p, &f), ["z-data.js", "home.js", "form.js"]);
+    p.order = vec!["form.js".into()];
+    assert_eq!(in_order(&p, &f), ["form.js", "z-data.js", "home.js"], "what it was stays");
+}
+
+#[test]
+fn only_the_part_that_is_wrong_is_asked_for() {
+    let f: Files = [("car-data.js", "const all = () => load('car', {});\n\nfunction drop(id) {\n  save('car', []);\n}\n"), ("home.js", "addScreen({\n  id: 'home',\n  draw() {\n    all().cars.map(x);\n  }\n});\n")].iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    let said = "TypeError: cars is undefined (save('car', \u{2026}) was given a list. It is done at car-data.js, line 4: save('car', []);) (home.js, line 4: all().cars.map(x);)";
+    let (file, name, body) = part_named(&f, said).unwrap();
+    assert_eq!((file.as_str(), name.as_str(), body.as_str()), ("car-data.js", "drop", "function drop(id) {\n  save('car', []);\n}"));
+    assert_eq!(the_cause(said), "save('car', \u{2026}) was given a list.");
+    assert_eq!(the_cause("Test \u{201c}a\u{201d}: The box is wrong. It is done at a.js, line 4: y (Before that it had pressed Add)"), "The box is wrong.");
+    assert_eq!(the_cause("x is not defined (home.js, line 4: y)"), "x is not defined (home.js, line 4: y)");
+    assert_eq!(part_named(&f, "x (home.js, line 4: y)").unwrap().1, "screen home");
+    assert!(part_named(&f, "x (tests-01.js, line 4: y)").is_none() && part_named(&f, "nothing").is_none());
+    let new = part_again(&f, &file, &name, &body, "```js\nconst all = () => 1;\n\nfunction drop(id) {\n  save('car', { ...all(), cars: [] });\n}\n```\n").unwrap();
+    assert_eq!(new["car-data.js"], "const all = () => load('car', {});\n\nfunction drop(id) {\n  save('car', { ...all(), cars: [] });\n}\n");
+    // A function it calls may change with it.
+    let (_, name2, home) = part_named(&f, "x (home.js, line 4: y)").unwrap();
+    let both = part_again(&f, "home.js", &name2, &home, "```js\nconst all = () => 1;\n```").unwrap();
+    assert!(both["car-data.js"].starts_with("const all = () => 1;\n") && both["home.js"] == f["home.js"]);
+    assert!(part_again(&f, &file, &name, &body, "NOT HERE").is_none() && part_again(&f, &file, &name, &body, &format!("```js\n{body}\n```")).is_none());
+    assert!(most_written(&[msg("user", format!("x\n\n{ONE_PART} of a.js:\n```js\n{body}\n```\n"))]) < 1_700);
 }
 
 #[test]
