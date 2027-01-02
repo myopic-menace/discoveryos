@@ -1196,7 +1196,7 @@ fn wants_a_look(asks: &[String]) -> bool {
 /// writes pages of them by habit (body, button, input, .list), and the quiet
 /// look of every screen is gone. What it styles by names of its own stays.
 fn without_kit_rules(css: &str) -> String {
-    const OURS: [&str; 30] = ["*", ":root", "html", "body", "button", "input", "select", "textarea", "h1", "h2", "h3", "p", "a", "label", "form", "dialog", "nav", "main", "ul", "li", ".btn", ".card", ".list", ".item", ".chip", ".chips", ".buttons", ".stat", ".stats", ".field"];
+    const OURS: [&str; 38] = [".wrong", ".soft", ".round", ".grid", ".progress", ".empty", ".fold", ".words", "*", ":root", "html", "body", "button", "input", "select", "textarea", "h1", "h2", "h3", "p", "a", "label", "form", "dialog", "nav", "main", "ul", "li", ".btn", ".card", ".list", ".item", ".chip", ".chips", ".buttons", ".stat", ".stats", ".field"];
     let ours = |sel: &str| {
         let s = sel.trim();
         // `.seat button` is about its own part, `button.main` about ours.
