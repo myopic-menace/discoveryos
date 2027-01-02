@@ -1016,7 +1016,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image)) {
         add("read_document", "project", "Read more of a document attached in this chat: the parts about some words, or on from a character.", obj(json!({ "name": s("The document's name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
     }
-    add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
+    add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. 25% is 0.25; 10 % 3 is a remainder. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
     if !localai::memory(ctx.home).is_empty() {
@@ -2932,11 +2932,9 @@ impl Parser {
             } else if self.op('/') {
                 v /= self.unary()?;
             } else if self.op('%') {
-                // 50% on its own is a percentage; a % b is the remainder.
-                match self.peek() {
-                    Some(Tok::Num(_)) | Some(Tok::Name(_)) | Some(Tok::Op('(')) => v %= self.unary()?,
-                    _ => v /= 100.0,
-                }
+                // Postfix percentages have already been consumed by power().
+                // The remaining binary % is a remainder.
+                v %= self.unary()?;
             } else {
                 return Ok(v);
             }
@@ -2963,7 +2961,14 @@ impl Parser {
         self.power()
     }
     fn power(&mut self) -> std::result::Result<f64, String> {
-        let base = self.atom()?;
+        let mut base = self.atom()?;
+        // A postfix percent belongs to its operand, not the product so far.
+        // In 200 / 25%, divide by 0.25, not by 25 and then by 100.
+        // Keep a % b as the binary remainder when a right operand follows.
+        while self.peek() == Some(&Tok::Op('%')) && !matches!(self.t.get(self.i + 1), Some(Tok::Num(_)) | Some(Tok::Name(_)) | Some(Tok::Op('('))) {
+            self.i += 1;
+            base /= 100.0;
+        }
         if self.op('^') {
             let exp = self.unary()?;
             return Ok(base.powf(exp));
@@ -4149,6 +4154,29 @@ mod tests {
             }
             assert_eq!(run(&ctx, "calculate", &json!({"expression": "6*7"})).result["result"], "42");
         }
+    }
+
+    #[test]
+    fn percent_operands_are_fractions_before_arithmetic() {
+        let chat = localai::Chat::default();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: Path::new("."), chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        for (expression, expected) in [
+            ("200 / 25%", "800"), ("1 / 5%", "20"),
+            ("200 / 25% * 2", "1600"), ("200 / (25%)", "800"),
+            ("25% * 200", "50"), ("200 * 25%", "50"),
+            ("50%^2", "0.25"), ("4^50%", "2"), ("-50%^2", "-0.25"),
+            ("round(1/5%, 2)", "20"), ("10 % 3", "1"),
+            ("10 % (3+1)", "2"), ("100 + 5%", "100.05"),
+        ] {
+            let result = run(&ctx, "calculate", &json!({"expression": expression})).result;
+            assert_eq!(result["result"], expected, "{expression}: {result}");
+        }
+        let result = run(&ctx, "calculate", &json!({"expression": "rate = 25%; total = 200/rate; extra = total*5%"})).result;
+        assert_eq!(result["results"], json!(["rate = 0.25", "total = 800", "extra = 40"]), "{result}");
+        assert!(calc("1/0%").is_err());
     }
 
     #[test]
