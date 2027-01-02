@@ -403,11 +403,14 @@ fn calendar(text: &str) -> Result<String, String> {
     let mut lines: Vec<String> = Vec::new();
     for l in text.lines().map(|l| l.trim_end_matches('\r')) {
         match l.strip_prefix([' ', '\t']).filter(|_| lines.last().is_some_and(|p| !p.to_uppercase().starts_with("BEGIN:") && !p.to_uppercase().starts_with("END:"))) {
-            Some(rest) if !rest.trim_start().split([':', ';']).next().is_some_and(|k| k.len() > 1 && k.chars().all(|c| c.is_ascii_uppercase() || c == '-')) => lines.last_mut().unwrap().push_str(rest),
+            // A model indents its lines now and then: those begin with a property's name.
+            Some(rest) if !rest.trim_start().split_once([':', ';']).is_some_and(|(k, _)| k.len() > 1 && k.chars().all(|c| c.is_ascii_uppercase() || c == '-')) => lines.last_mut().unwrap().push_str(rest),
             _ if l.trim().is_empty() => {}
-            _ => lines.push(l.trim().to_string()),
+            // A space at the end may stand between two words of a folded line.
+            _ => lines.push(l.trim_start().to_string()),
         }
     }
+    lines.iter_mut().for_each(|l| l.truncate(l.trim_end().len()));
     let key = |l: &str| l.split([':', ';']).next().unwrap_or("").to_uppercase();
     let when = |v: &str| -> bool {
         let v = v.trim_end_matches('Z');
@@ -430,7 +433,9 @@ fn calendar(text: &str) -> Result<String, String> {
             if !when(&from) { return wrong(&format!("\u{201c}{from}\u{201d} isn't a date and time a calendar can read.")); }
             if let Some(to) = value("DTEND") {
                 if !when(&to) { return wrong(&format!("\u{201c}{to}\u{201d} isn't a date and time a calendar can read.")); }
-                if to < from { return wrong("An event ends before it begins."); }
+                // By the clocks of two places a flight can land before it left.
+                let place = |k: &str| event.iter().find(|l| key(l) == k).map(|l| (l.to_uppercase().split(':').next().unwrap_or("").split_once("TZID=").map(|x| x.1.to_string()), l.ends_with('Z')));
+                if to < from && place("DTSTART") == place("DTEND") { return wrong("An event ends before it begins."); }
             }
             if value("SUMMARY").is_none_or(|s| s.is_empty()) { return wrong("An event has no SUMMARY, which is its name."); }
             out.push("BEGIN:VEVENT".into());
@@ -451,6 +456,21 @@ fn calendar(text: &str) -> Result<String, String> {
     if events == 0 || inside { return wrong("There is no whole event in it."); }
     out.push("END:VCALENDAR".into());
     Ok(out.iter().map(|l| format!("{}\r\n", folded(l))).collect())
+}
+
+/// A calendar file with its long lines whole, as a model reads and wrote them.
+fn unfolded(text: &str) -> String {
+    text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "")
+}
+
+/// A calendar file that was changed, folded and checked again. One that
+/// holds no event we know (a list of tasks) is only folded.
+fn calendar_again(before: &str, text: &str) -> Result<String, String> {
+    match calendar(text) {
+        Err(e) if calendar(before).is_ok() => Err(e),
+        Err(_) => Ok(text.lines().map(|l| format!("{}\r\n", folded(l))).collect()),
+        ok => ok,
+    }
 }
 
 /// Lines of at most 75 bytes, as calendars want them.
@@ -479,6 +499,21 @@ fn a_calendar_file_is_one_a_calendar_opens() {
     for bad in ["Vet, January 19", "BEGIN:VEVENT\nSUMMARY:Vet\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:January 19\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000\nDTEND:20270119T143000\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000"] {
         assert!(calendar(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_calendar_file_keeps_its_words_and_times() {
+    let of = |x: &str| format!("BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:1\nDTSTAMP:20270101T000000Z\n{x}\nEND:VEVENT\nEND:VCALENDAR\n");
+    let flat = |s: &str| s.replace("\r\n ", "");
+    // Folded at a space, and a line that goes on with capitals.
+    let s = calendar(&of("DTSTART:20270119T153000\nSUMMARY:Lunch with \r\n Ana and the \r\n BOARD")).unwrap();
+    assert!(flat(&s).contains("SUMMARY:Lunch with Ana and the BOARD\r\n"), "{s}");
+    let long = of(&format!("DTSTART:20270119T153000\nSUMMARY:{}end", "a few words ".repeat(20)));
+    let once = calendar(&long).unwrap();
+    assert_eq!(calendar(&once).unwrap(), once, "saved again it is the same");
+    // A flight over the date line lands before it left, by the clocks there.
+    assert!(calendar(&of("DTSTART;TZID=Asia/Tokyo:20270119T170000\nDTEND;TZID=America/Los_Angeles:20270119T100000\nSUMMARY:Flight")).is_ok());
+    assert!(calendar(&of("DTSTART;TZID=Asia/Tokyo:20270119T170000\nDTEND;TZID=Asia/Tokyo:20270119T100000\nSUMMARY:Flight")).is_err());
 }
 
 /// Save a file the model wrote. The same name again in the same answer
@@ -906,6 +941,11 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let from = version_of(&from, ctx.trail.borrow().made.iter().map(|m| m.0.as_path())).unwrap_or(from);
     let src = written(&from).ok_or("That file can't be changed this way.")?;
     let mut text = fs::read_to_string(&src).map_err(|_| "That file isn't text, so it can't be changed this way.".to_string())?;
+    let ics = ext_of(&name_of(&from)) == "ics";
+    if ics {
+        text = unfolded(&text);
+    }
+    let old = text.clone();
     if changes.is_empty() {
         return Err("Say what to change: a list of find and replace.".into());
     }
@@ -942,7 +982,11 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         }
         text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed{}.", n + 1, changes.len(), if changes.len() > 1 { ", by the other changes neither: send all of them again" } else { "" }))?;
     }
-    let before = fs::read_to_string(&src).unwrap_or_default();
+    let before = old;
+    if ics {
+        // "Move it an hour later", and now it ends before it begins.
+        text = unfolded(&calendar_again(&before, &text).map_err(|e| format!("{e}\nNothing was changed: send all the changes again."))?);
+    }
     if matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx") {
         // Taking a whole row out leaves its empty line.
         if !before.trim_end().lines().any(|l| l.trim().is_empty()) {
@@ -956,6 +1000,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         text = t;
     }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
+    let to_write = if ics { text.lines().map(|l| format!("{}\r\n", folded(l))).collect() } else { text.clone() };
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
@@ -977,7 +1022,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     };
     let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);
     if mine {
-        return write(ctx, &from, &text, Some(from.clone())).map(with);
+        return write(ctx, &from, &to_write, Some(from.clone())).map(with);
     }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -988,7 +1033,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     while to.exists() {
         to = dir.join(next_version(&name_of(&to)));
     }
-    write(ctx, &to, &text, None).map(with)
+    write(ctx, &to, &to_write, None).map(with)
 }
 
 /// The name the person wants the file to have from now on, when they say one
@@ -1781,6 +1826,35 @@ mod tests {
                 assert!(name_of(&d.path).starts_with("Our talk") && d.path.ends_with(name_of(&d.path)), "{:?}", d.path);
                 assert!(edit(&named, "nope.pptx", &[("a".into(), "b".into())]).is_err());
             }
+        });
+    }
+
+    /// Changing one went past the checks that saving one has: long lines
+    /// couldn't be found, and an event could end before it began.
+    #[test]
+    fn a_changed_calendar_file_still_opens() {
+        with("ics", &Chat::default(), |ctx| {
+            let long = "Bring the vaccination book, the blue carrier and a list of everything she ate since Christmas";
+            save(ctx, "vet.ics", &format!("BEGIN:VEVENT\nSUMMARY:Vet\nDESCRIPTION:{long}\nDTSTART:20270119T153000\nDTEND:20270119T163000\nEND:VEVENT")).unwrap();
+            let text = |m: &Made| fs::read_to_string(&m.path).unwrap();
+            let change = |f: &str, t: &str| edit(ctx, "vet.ics", &[(f.to_string(), t.to_string())]);
+            let m = change("the blue carrier and a list of everything", "her carrier, the one with the blue lid, and a list of everything").unwrap();
+            assert!(text(&m).replace("\r\n ", "").contains("the one with the blue lid, and a list of everything she ate"));
+            assert!(text(&m).lines().all(|l| l.len() <= 75) && text(&m).split('\n').all(|l| l.is_empty() || l.ends_with('\r')));
+            let was = text(&m);
+            assert!(change("DTSTART:20270119T153000", "DTSTART:20270119T173000").unwrap_err().contains("ends before it begins"));
+            assert!(change("DTSTART:20270119T153000", "DTSTART:January 20").is_err());
+            assert_eq!(text(&m), was);
+            let m = change("DTSTART:20270119T153000\nDTEND:20270119T163000", "DTSTART:20270120").unwrap();
+            assert!(text(&m).contains("DTSTART;VALUE=DATE:20270120\r\n"));
+            // One without an event (tasks) can be changed as well.
+            let f = m.path.with_file_name("tasks.ics");
+            fs::write(&f, "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:Milk\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").unwrap();
+            let mut chat = Chat::default();
+            chat.msgs.push(localai::Msg { files: vec![f.display().to_string()], ..Default::default() });
+            let later = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+            let m = edit(&later, "tasks.ics", &[("Milk".into(), "Oat milk".into())]).unwrap();
+            assert_eq!(text(&m), "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:Oat milk\r\nEND:VTODO\r\nEND:VCALENDAR\r\n");
         });
     }
 

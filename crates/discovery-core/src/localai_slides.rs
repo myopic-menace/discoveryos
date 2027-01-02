@@ -603,10 +603,21 @@ pub fn workbook(t: &str) -> Vec<u8> {
         // What Excel takes as a name: 31 letters, none of these, each once.
         let name: String = name.trim().trim_matches('\'').chars().filter(|c| !"[]:*?/\\".contains(*c) && !c.is_control()).take(27).collect();
         let name = if name.trim().is_empty() { format!("Sheet{}", all.len() + 1) } else { name };
-        let twice = all.iter().any(|a| a.0.eq_ignore_ascii_case(&name));
-        all.push((if twice { format!("{name} {}", all.len() + 1) } else { name }, sheet_rows(rows.trim_matches('\n'))));
+        let there = |n: &str| all.iter().any(|a| a.0.to_lowercase() == n.to_lowercase());
+        let name = if there(&name) { (all.len() + 1..).map(|i| format!("{name} {i}")).find(|n| !there(n)).unwrap_or_default() } else { name };
+        all.push((name, sheet_rows(rows.trim_matches('\n'))));
     }
     book(&all)
+}
+
+#[test]
+fn every_sheet_has_a_name_of_its_own() {
+    let m = crate::office::SHEET;
+    let b = workbook(&format!("{m}Sales 3\na,b\n1,2\n{m}Sales\na,b\n1,2\n{m}Sales\na,b\n1,2\n"));
+    let t = String::from_utf8_lossy(&b).into_owned();
+    let names: Vec<&str> = t.split("<sheet name=\"").skip(1).filter_map(|x| x.split('"').next()).collect();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{names:?}");
 }
 
 /// One sheet's rows: its XML.

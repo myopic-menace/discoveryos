@@ -58,7 +58,10 @@ impl Check {
 /// not work. Before 5.53 the age alone did, so a computer that had been off
 /// or asleep over a weekend showed a red line whenever the health check ran
 /// in the few minutes before the first hourly copy caught up.
-pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short_of_room: bool, last_try_failed: bool) -> Check {
+///
+/// On a new computer none is there yet, and that is no cause for a mark on
+/// the first day (5.177): `up` is how long it has been on, in seconds.
+pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short_of_room: bool, last_try_failed: bool, up: u64) -> Check {
     let stale = snaps > 0 && now - newest > 2 * 86_400 && scheduled;
     if stale && short_of_room {
         Check::problem(
@@ -72,9 +75,16 @@ pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short
         )
     } else if snaps > 0 {
         Check::good(format!("Earlier copies of your files are kept ({snaps} so far, the newest from {})", util::fmt_time(newest, "%a %-d %b, %H:%M", true)))
+    } else if up < 2 * 3600 && scheduled && !last_try_failed {
+        Check::good("The first copy of your files is taken within the hour")
     } else {
         Check::note("No earlier copies of your files yet", "One is taken every hour while the computer is on.")
     }
+}
+
+/// How long the computer has been on, in seconds.
+pub fn up_for() -> u64 {
+    util::read_opt(std::path::Path::new("/proc/uptime")).and_then(|u| u.split('.').next()?.trim().parse().ok()).unwrap_or(u64::MAX)
 }
 
 /// The line about room on the system drive. A problem when updates can no
@@ -520,19 +530,22 @@ mod tests {
         use super::{history_check, Level};
         let (now, day) = (1_796_307_302, 86_400);
         // Off over a long weekend, checked before the first hourly copy: fine.
-        assert_eq!(history_check(40, now - 3 * day, now, true, false, false).level, Level::Good);
+        assert_eq!(history_check(40, now - 3 * day, now, true, false, false, 90_000).level, Level::Good);
         // The same age with the drive short of room, or after a failed try: say so.
-        let full = history_check(40, now - 3 * day, now, true, true, false);
+        let full = history_check(40, now - 3 * day, now, true, true, false, 90_000);
         assert_eq!(full.level, Level::Problem);
         assert!(full.detail.contains("nearly full"));
-        let failed = history_check(40, now - 3 * day, now, true, false, true);
+        let failed = history_check(40, now - 3 * day, now, true, false, true, 90_000);
         assert_eq!(failed.level, Level::Problem);
         assert!(failed.detail.contains("did not work"));
         // A recent copy is fine whatever else; none yet is a note.
-        assert_eq!(history_check(40, now - 3600, now, true, true, true).level, Level::Good);
-        assert_eq!(history_check(0, 0, now, true, false, false).level, Level::Note);
+        assert_eq!(history_check(40, now - 3600, now, true, true, true, 90_000).level, Level::Good);
+        assert_eq!(history_check(0, 0, now, true, false, false, 90_000).level, Level::Note);
+        // Nor is it one in a new computer's first minutes.
+        assert_eq!(history_check(0, 0, now, true, false, false, 300).level, Level::Good);
+        assert_eq!(history_check(0, 0, now, true, false, true, 300).level, Level::Note);
         // Not scheduled: the line about the schedule says so, not this one.
-        assert_eq!(history_check(40, now - 3 * day, now, false, true, true).level, Level::Good);
+        assert_eq!(history_check(40, now - 3 * day, now, false, true, true, 90_000).level, Level::Good);
     }
 
     #[test]

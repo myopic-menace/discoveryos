@@ -298,7 +298,8 @@ fn page_text(html: &str) -> String {
     }
     // Numbered lists that are open: how far each has come (None: dots).
     let mut lists: Vec<Option<usize>> = Vec::new();
-    let mut owed = 0;
+    // For each of them: over how many columns and rows each cell goes.
+    let mut spans: Vec<Spans> = Vec::new();
     while !rest.is_empty() {
         let lt = rest.find('<').unwrap_or(rest.len());
         let words = crate::library::decode(&rest[..lt]);
@@ -320,23 +321,26 @@ fn page_text(html: &str) -> String {
                 let end = rest.to_ascii_lowercase().find(&format!("</{name}")).unwrap_or(rest.len());
                 rest = &rest[end..];
             }
-            ("table", false) => tables.push(Vec::new()),
+            ("table", false) => {
+                tables.push(Vec::new());
+                spans.push(Vec::new());
+            }
             ("tr", false) => {
-                owed = 0;
-                if let Some(t) = tables.last_mut() {
+                if let (Some(t), Some(s)) = (tables.last_mut(), spans.last_mut()) {
                     t.push(Vec::new());
+                    s.push(Vec::new());
                 }
             }
             ("td" | "th", false) => {
-                if let Some(r) = tables.last_mut().and_then(|t| t.last_mut()) {
-                    // One that goes over several columns leaves the next ones in their places.
-                    r.extend(std::iter::repeat_n(String::new(), owed + 1));
-                    owed = tag.split("colspan=\"").nth(1).and_then(|n| n.split('"').next()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 50) - 1;
+                if let (Some(r), Some(s)) = (tables.last_mut().and_then(|t| t.last_mut()), spans.last_mut().and_then(|s| s.last_mut())) {
+                    let over = |w: &str| tag.split(w).nth(1).and_then(|n| n.trim_start_matches('"').split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok()).unwrap_or(1);
+                    r.push(String::new());
+                    s.push((over("colspan=").clamp(1, 50), over("rowspan=").clamp(1, 1000)));
                 }
             }
             ("table", true) => {
                 if let Some(t) = tables.pop() {
-                    let text = rows_text(t);
+                    let text = rows_text(&t, &spans.pop().unwrap_or_default());
                     let to = put(&mut out, &mut tables);
                     to.push('\n');
                     to.push_str(&text);
@@ -377,7 +381,7 @@ fn page_text(html: &str) -> String {
     }
     // A table that never closed.
     while let Some(t) = tables.pop() {
-        let text = rows_text(t);
+        let text = rows_text(&t, &spans.pop().unwrap_or_default());
         put(&mut out, &mut tables).push_str(&format!("\n{text}\n"));
     }
     let mut text = String::new();
@@ -399,14 +403,49 @@ fn page_text(html: &str) -> String {
     text.trim().to_string()
 }
 
-fn rows_text(rows: Vec<Vec<String>>) -> String {
+/// Over how many columns and rows each cell of a table goes, row by row.
+type Spans = Vec<Vec<(usize, usize)>>;
+
+fn rows_text(cells: &[Vec<String>], spans: &Spans) -> String {
+    // One that goes over several columns or rows leaves the others in their
+    // places; further down its words are there again, a number isn't (it
+    // would count twice).
+    let mut down: std::collections::BTreeMap<usize, (usize, String)> = Default::default();
+    let mut rows: Vec<Vec<(String, bool)>> = Vec::new();
+    for (r, row) in cells.iter().enumerate() {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let mut above = std::mem::take(&mut down);
+        let mut fill = |out: &mut Vec<(String, bool)>, down: &mut std::collections::BTreeMap<usize, (usize, String)>| {
+            while let Some((n, t)) = above.remove(&out.len()) {
+                if n > 1 {
+                    down.insert(out.len(), (n - 1, t.clone()));
+                }
+                out.push((t, true));
+            }
+        };
+        for (c, text) in row.iter().enumerate() {
+            fill(&mut out, &mut down);
+            let (wide, high) = spans.get(r).and_then(|s| s.get(c)).copied().unwrap_or((1, 1));
+            for i in 0..wide {
+                if high > 1 {
+                    let again = if i == 0 && crate::localai_read::number(text).is_none() { text.clone() } else { String::new() };
+                    down.insert(out.len(), (high - 1, again));
+                }
+                out.push(if i == 0 { (text.clone(), false) } else { (String::new(), true) });
+            }
+        }
+        fill(&mut out, &mut down);
+        // Beside a gap in the row: still there for the rows below.
+        down.extend(above.into_iter().filter(|(_, x)| x.0 > 1).map(|(c, x)| (c, (x.0 - 1, x.1))));
+        rows.push(out);
+    }
     let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let lay = wide < 2 || rows.iter().flatten().any(|c| c.len() > CELL);
-    rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).map(|r| {
+    let lay = wide < 2 || cells.iter().flatten().any(|c| c.len() > CELL);
+    rows.iter().filter(|r| r.iter().any(|c| !c.1 && !c.0.trim().is_empty())).map(|r| {
         if lay {
-            r.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\n")
+            r.iter().filter(|c| !c.1).map(|c| c.0.trim()).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\n")
         } else {
-            format!("| {} |", r.iter().map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/")).collect::<Vec<_>>().join(" | "))
+            format!("| {} |", r.iter().map(|c| c.0.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/")).collect::<Vec<_>>().join(" | "))
         }
     }).collect::<Vec<_>>().join("\n")
 }
@@ -423,6 +462,8 @@ mod tests {
         let long = "word ".repeat(100);
         assert_eq!(page_text(&format!("<body><table><tr><td><p>Ana</p><p>12 Elm St</p></td><td><p>{long}</p></td></tr></table></body>")), format!("Ana\n12 Elm St\n{}", long.trim()));
         assert_eq!(page_text("<body><table><tr><td>a<table><tr><td>1</td><td>2</td></tr></table></td><td>b"), "| a / 1 / 2 / | b |");
+        // A cell over two rows: the next row's values stay under their heads.
+        assert_eq!(page_text("<body><table><tr><td>Day</td><td>Time</td><td>Who</td></tr><tr><td rowspan=\"2\">Mon</td><td>9</td><td>Ana</td></tr><tr><td>10</td><td>Ben</td></tr><tr><td>Tue</td><td rowspan=2 colspan=\"2\">free</td></tr><tr><td>Wed</td></tr></table></body>"), "| Day | Time | Who |\n| Mon | 9 | Ana |\n| Mon | 10 | Ben |\n| Tue | free |  |\n| Wed | free |  |");
         assert_eq!(page_text("plain < words"), "plain");
     }
 

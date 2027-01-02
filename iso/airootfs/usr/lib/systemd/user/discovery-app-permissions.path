@@ -3,6 +3,8 @@ Description=DiscoveryOS: new App Store apps ask about permissions the first time
 
 [Path]
 PathChanged=/var/lib/flatpak/exports/share/applications
+# Taken away with the USB stick's Firefox: its place in the panel goes too.
+PathChanged=/etc/discovery/usb-firefox
 PathChanged=%h/.local/share/flatpak/exports/share/applications
 
 [Install]

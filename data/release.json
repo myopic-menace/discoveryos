@@ -1,6 +1,21 @@
 {
-  "version": "5.177",
+  "version": "5.178",
   "history": [
+    {
+      "version": "5.178",
+      "date": "2027-01-02",
+      "changes": [
+        "Quieter screens in Ground Control, Local AI's settings and the installer: one line for each thing, with the explanation behind an i and the rarer actions behind a plus",
+        "Mouse buttons are saved as soon as you choose them, with Undo",
+        "Local AI at the computer opens the file you name straight away in its app, adds what you ask for at the end, writes it once, and sees that it was saved",
+        "Talking to Local AI ends when you stop, even with a fan running or while you type. Your first quiet words are no longer cut off, and a pause for thought doesn't send half a question",
+        "Press the microphone again, or Return, to finish: your words are kept. Spoken words go in where your cursor is, and recorded meetings no longer miss a sentence now and then",
+        "A recording is no longer lost when the computer goes off just as it is being finished, a scheduled job started from two places runs once, and a calendar file changed by Local AI still opens in other calendar apps",
+        "Recipe amounts like 1,000 g, 1,5 l and 1 to 2 cups are scaled right, and documents keep merged cells, headings with quotes and sheets with the same name",
+        "The installer knows its own stick, notices internet that comes late, and pulling the stick out at the restart no longer leaves a black screen on a 4 GB computer",
+        "A first sign-in starts calmer: Aurora behind it, no warning on Home, and Zen appears in the panel once it has arrived"
+      ]
+    },
     {
       "version": "5.177",
       "date": "2027-01-02",
