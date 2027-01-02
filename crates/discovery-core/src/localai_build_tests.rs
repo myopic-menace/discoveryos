@@ -636,6 +636,17 @@ fn a_form_without_its_first_values_saves() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn a_list_saved_over_everything_is_named() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "const all = () => load('car', { cars: [{ id: 'a', name: 'Van' }], logs: [] });\naddScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw(el, data) { el.append(list(all().cars.map(c => ({ title: c.name, right: button('Drop', () => { save('car', all().cars.filter(x => x.id !== c.id)); redraw(); }) })))); } });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Drop');\n  await t.gone('Van');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-lost"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(format!("{t:?}").contains("what is kept there is an object with cars, logs") && !format!("{t:?}").contains("opened from the menu"), "{t:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_button_behind_an_open_window_is_found() {
     let (p, mut f) = plants();
     f.clear();
