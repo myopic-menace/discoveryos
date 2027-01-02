@@ -513,6 +513,42 @@ def s_apps(r):
     r.healthy("after apps came and went")
 
 
+# ------------------------------------------------------------------ files
+
+
+def s_files(r):
+    """What phones, friends and websites send (tests/vm/samples), opened with a double-click; links to mail, maps and torrents."""
+    import os
+    import shutil
+    web = os.path.join(r.a.work, "web")
+    at_home(r)
+    until(r, "flatpak list --app --columns=application | grep -q zen", 300)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
+    names = sorted(os.listdir(here))
+    for n in names:
+        shutil.copy(os.path.join(here, n), web)
+        desk(r, f"mkdir -p ~/got; {CURL} -o ~/got/{n} {WEB}/{n}")
+    desk(r, "(setsid cosmic-files ~/got > /tmp/files.log 2>&1 &); sleep 20")
+    r.m.shot("thumbnails")
+    say(r, "thumbnails", "tail -5 /tmp/files.log | cut -c1-300; ls /usr/share/thumbnailers; ls -R ~/.cache/thumbnails 2>/dev/null | tail -4")
+    desk(r, "pkill -u test -x cosmic-files; sleep 1")
+    for n in names:
+        before = set(desk(r, "ps -u test -o pid=")[1].split())
+        said = desk(r, f"cd ~/got; k=$(xdg-mime query filetype {n}); echo \"$k: $(xdg-mime query default $k)\"; (setsid gio open {n} > /tmp/open.log 2>&1 &); sleep 7; head -c 400 /tmp/open.log")[1]
+        r.m.shot(f"got-{n.replace('.', '-')}")
+        own = [i.split(None, 1) for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines()]
+        own = [i for i in own if len(i) > 1 and i[0] not in before and i[1] not in ("ps", "bash", "runuser", "sleep", "gio", "systemd-userwor")]
+        r.expect(own, f"{n} opens: {sorted({i[1] for i in own})} {said.strip()}")
+        desk(r, "pkill -u test -f '^/app/zen'; " + "".join(f"kill {i[0]} 2>/dev/null; " for i in own) + "sleep 1")
+    fell(r, "after all of them")
+    say(r, "unpacked", "ls -la ~/got | grep ^d")
+    for link in ("mailto:ana@example.com", "tel:+15550100", "magnet:?xt=urn:btih:0", "geo:40.7,-111.9", "webcal://example.com/a.ics", "ftp://example.com/a"):
+        say(r, link, f"xdg-mime query default x-scheme-handler/{link.split(':')[0]}; (setsid xdg-open '{link}' > /tmp/open.log 2>&1 &); sleep 5; head -c 300 /tmp/open.log")
+        r.m.shot("link-" + link.split(":")[0])
+    logs(r)
+    r.healthy("after opening files")
+
+
 # ------------------------------------------------------------------ sound
 
 def s_sound(r):
@@ -547,4 +583,4 @@ def s_sound(r):
     r.healthy("with sound")
 
 
-SCENARIOS = {"week-screenshots": s_screenshots, "week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps}
+SCENARIOS = {"week-screenshots": s_screenshots, "week-sound": s_sound, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps, "week-files": s_files}
