@@ -165,7 +165,7 @@ fn chat_private(chat: &localai::Chat) -> bool {
 /// command or a program prints, and what a model wrote about its work, may
 /// be put together from what this chat knows.
 fn brings_addresses(name: &str) -> bool {
-    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file")
+    from_outside(name) && !matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "run_command" | "check_computer" | "use_computer" | "check_helpers" | "look_in_file" | crate::localai_tables::TOOL)
 }
 
 /// Every http(s) address written out in a text.
@@ -529,13 +529,13 @@ fn asked_for(chat: &localai::Chat, words: &[&str]) -> bool {
 /// Tools that read what is the person's own: their files, notes and mail,
 /// what a command printed, what was on their screen, what helpers found.
 fn reads_private(name: &str) -> bool {
-    matches!(name, "recalled_chats" | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers" | crate::localai_here::TOOL | crate::localai_undo::TOOL)
+    matches!(name, "recalled_chats" | crate::localai_tables::TOOL | crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "check_computer" | "use_computer" | "check_helpers" | crate::localai_here::TOOL | crate::localai_undo::TOOL)
 }
 
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
+    matches!(name, crate::localai_workflows::COMPARE | crate::localai_workflows::REVIEW | "look_in_file" | crate::localai_tables::TOOL | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -1008,6 +1008,24 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if crate::localai_book::offered(ctx) {
         add("make_book", "save", "Turn a PDF into an EPUB, a book for an e-reader app, with the PDF's own cover, its chapters and its pictures. The only way to make an EPUB. For a PDF in this chat, or one in the person's shared folders by its full path (search_files finds it).", obj(json!({ "pdf": s("The PDF's file name, or its full path; empty for the newest in this chat") }), &[]));
     }
+    if crate::localai_tables::offered(ctx) {
+        add(crate::localai_tables::TOOL, "save", "Make a new file from a whole table (.csv or .xlsx) of this chat or of their folders: the app does every row exactly, however many there are. You only say what. Use it to pick rows, sort, take out doubles, work a column out for every row, add up for each kind, make a separate file for each kind, or put files together. Fill in only what was asked for.", obj(json!({
+            "file": s("The table's file name, or its whole path in their folders"),
+            "files": { "type": "array", "items": { "type": "string" }, "description": "Instead of file: several to put together, one under the other" },
+            "column_with_file_name": s("With files: the name of a first column that says which file each row is from, like Month"),
+            "sheet": s("Only for a file with several sheets: which one"),
+            "keep": { "type": "array", "description": "Only the rows that pass all of these", "items": obj(json!({ "column": s("Column"), "test": { "type": "string", "enum": crate::localai_tables::TESTS }, "value": s("What to compare with") }), &["column", "test"]) },
+            "no_doubles_by": { "type": "array", "items": { "type": "string" }, "description": "Columns that make two rows the same, or [\"all\"]" },
+            "new_column": obj(json!({ "name": s("Its name; an old column's name works that one out anew"), "formula": s("With column names, like Price * 1.05 or Price * Quantity"), "decimals": { "type": "integer" } }), &["name", "formula"]),
+            "one_row_for_each": s("A column: one row for each thing in it, with the sums"),
+            "sort_by": s("Column"),
+            "biggest_first": { "type": "boolean" },
+            "first_rows_only": { "type": "integer" },
+            "columns": { "type": "array", "items": { "type": "string" }, "description": "Only these columns, in this order" },
+            "file_for_each": s("A column: a separate file for each thing in it"),
+            "save_as": s("Optional: the new file's name")
+        }), &[]));
+    }
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
     {
         let (what, params) = crate::localai_build::describe(ctx.home);
@@ -1322,6 +1340,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             made(crate::localai_make::edit(ctx, &a("name"), &changes), "Changed")
         }
         "page_to_android_app" => made(crate::localai_make::app_from(ctx, &a("page"), &a("app_file")), "Made"),
+        crate::localai_tables::TOOL => crate::localai_tables::tool(ctx, args),
         "look_in_file" => match crate::localai_make::look_in(ctx, &a("name"), &a("words"), args["from_line"].as_u64().unwrap_or(1) as usize) {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
             // A document in the chat, looked through for a word it doesn't use:
@@ -2427,7 +2446,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "use_computer" | crate::localai_direct::TOOL => "computer",
         "run_command" => "terminal",
         "check_computer" | "fix_computer" | crate::localai_here::TOOL => "fix",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" => "save",
+        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" | "build_app" | crate::localai_tables::TOOL => "save",
         "calculate" | "dates" => "calc",
         "remember" | "forget" => "memory",
         "open_web_page" => "web",

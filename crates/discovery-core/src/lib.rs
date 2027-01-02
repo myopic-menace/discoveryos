@@ -86,6 +86,7 @@ pub mod localai_apk;
 pub mod localai_ahead;
 pub mod localai_amounts;
 pub mod localai_lists;
+pub mod localai_tables;
 pub mod localai_apps;
 pub mod localai_box;
 pub mod localai_build;

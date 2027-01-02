@@ -1,0 +1,562 @@
+//! A whole table changed by the app: which rows stay, their order, a new
+//! column, a file for each team. The model only says what. Writing 240 rows
+//! out again takes a small model ten minutes, and some of them go missing.
+
+use crate::localai_make::{self as make, Made};
+use crate::localai_read::number;
+use crate::localai_tools::{calc, fmt_num, Ctx, Outcome};
+use serde_json::{json, Value};
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+/// A file for each, up to so many.
+const MOST_FILES: usize = 40;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Table {
+    head: Vec<String>,
+    rows: Vec<Vec<String>>,
+    /// The last row, when it is the sum of the others.
+    total: Option<Vec<String>>,
+}
+
+fn is_total(r: &[String]) -> bool {
+    r.iter().find(|c| !c.trim().is_empty()).is_some_and(|c| matches!(c.trim().trim_end_matches(':').to_lowercase().as_str(), "total" | "totals" | "sum" | "grand total"))
+}
+
+fn read(text: &str, sheet: &str) -> Result<Table, String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let whole = format!("\n{text}");
+    let mut body = text;
+    if text.starts_with(crate::office::SHEET) {
+        let mark = format!("\n{}", crate::office::SHEET);
+        let all: Vec<(&str, &str)> = whole.split(&mark).skip(1).map(|s| s.split_once('\n').unwrap_or((s, ""))).collect();
+        body = match all.iter().find(|s| !sheet.is_empty() && s.0.trim().eq_ignore_ascii_case(sheet.trim())).or(all.first().filter(|_| all.len() == 1)) {
+            Some(s) => s.1,
+            None => return Err(format!("It has several sheets: {}. Say which one in sheet.", all.iter().map(|s| s.0.trim()).collect::<Vec<_>>().join(", "))),
+        };
+    }
+    let first = body.lines().find(|l| !l.trim().is_empty()).ok_or("There is nothing in that file.")?;
+    let between = [',', ';', '\t'].into_iter().max_by_key(|s| first.matches(*s).count()).unwrap_or(',');
+    let mut rows: Vec<Vec<String>> = crate::localai_slides::read_cells(body, between).into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    if rows.len() < 2 {
+        return Err("That file has no table with a heading and rows under it.".into());
+    }
+    let head: Vec<String> = rows.remove(0).into_iter().map(|c| c.trim().to_string()).collect();
+    if let Some(r) = rows.iter().find(|r| r.len() > head.len() && r[head.len()..].iter().any(|c| !c.trim().is_empty())) {
+        return Err(format!("The row \u{201c}{}\u{201d} has more cells than the heading, so the columns aren't sure.", r.join(",")));
+    }
+    rows.iter_mut().for_each(|r| r.resize(head.len(), String::new()));
+    let total = rows.last().filter(|r| rows.len() > 2 && is_total(r)).cloned();
+    if total.is_some() {
+        rows.pop();
+    }
+    Ok(Table { head, rows, total })
+}
+
+fn words(t: &Table) -> String {
+    let cell = |c: &String| if c.contains([',', '"', '\n']) { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() };
+    std::iter::once(&t.head).chain(&t.rows).chain(&t.total).map(|r| r.iter().map(cell).collect::<Vec<_>>().join(",") + "\n").collect()
+}
+
+/// A column by its name, or by what it is called in part when only one is.
+fn column(t: &Table, name: &str) -> Result<usize, String> {
+    let n = name.trim().to_lowercase();
+    let low: Vec<String> = t.head.iter().map(|h| h.trim().to_lowercase()).collect();
+    if let Some(i) = low.iter().position(|h| *h == n) {
+        return Ok(i);
+    }
+    let near: Vec<usize> = (0..low.len()).filter(|i| n.len() > 1 && !low[*i].is_empty() && (low[*i].contains(&n) || n.contains(&low[*i]))).collect();
+    match near[..] {
+        [i] => Ok(i),
+        _ => Err(format!("There is no column \u{201c}{}\u{201d}. The columns are: {}.", name.trim(), t.head.join(", "))),
+    }
+}
+
+/// 2026-03-05, 3/5/2026, March 5, 2026 and 5 March 2026 as 20260305.
+fn date(c: &str) -> Option<i64> {
+    let c = c.trim();
+    let n = |x: &str| x.parse::<i64>().ok();
+    let put = |y: i64, m: i64, d: i64| (y > 1000 && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some(y * 10_000 + m * 100 + d);
+    let parts: Vec<&str> = c.split(['-', '/', '.', ' ', ',', 'T']).filter(|p| !p.is_empty()).collect();
+    let [a, b, y, ..] = parts[..] else { return None };
+    if a.len() == 4 && c.contains('-') {
+        return put(n(a)?, n(b)?, n(y)?);
+    }
+    let month = |w: &str| ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].iter().position(|m| w.len() >= 3 && w.to_lowercase().starts_with(m)).map(|i| i as i64 + 1);
+    if let Some(m) = month(a) {
+        return put(n(y)?, m, n(b.trim_end_matches(|c: char| c.is_alphabetic()))?);
+    }
+    if let Some(m) = month(b) {
+        return put(n(y)?, m, n(a)?);
+    }
+    if c.contains('/') {
+        // 25/3 can only be a day first.
+        let (p, q) = (n(a)?, n(b)?);
+        return if p > 12 { put(n(y)?, q, p) } else { put(n(y)?, p, q) };
+    }
+    if c.contains('.') { put(n(y)?, n(b)?, n(a)?) } else { None }
+}
+
+/// Numbers by their size, dates by their day, words by the alphabet; empty
+/// cells at the end.
+fn order(a: &str, b: &str) -> Ordering {
+    match (a.trim().is_empty(), b.trim().is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, _) => return Ordering::Greater,
+        (_, true) => return Ordering::Less,
+        _ => {}
+    }
+    if let (Some(x), Some(y)) = (number(a), number(b)) {
+        return x.total_cmp(&y);
+    }
+    if let (Some(x), Some(y)) = (date(a), date(b)) {
+        return x.cmp(&y);
+    }
+    a.trim().to_lowercase().cmp(&b.trim().to_lowercase())
+}
+
+pub const TOOL: &str = "change_table";
+
+pub const TESTS: [&str; 10] = ["is", "is not", "contains", "contains not", "over", "under", "at least", "at most", "empty", "not empty"];
+
+fn passes(cell: &str, test: &str, value: &str) -> Result<bool, String> {
+    let (c, v) = (cell.trim().to_lowercase(), value.trim().to_lowercase());
+    let same = |v: &str| c == v || matches!((number(&c), number(v)), (Some(a), Some(b)) if (a - b).abs() < 1e-9) || matches!((date(&c), date(v)), (Some(a), Some(b)) if a == b);
+    // "Oakdale or Milton" comes as one value now and then.
+    let any = |v: &str| same(v) || v.contains(" or ") && v.split(" or ").any(|x| same(x.trim()));
+    let size = || -> Result<Option<Ordering>, String> {
+        if c.is_empty() {
+            return Ok(None);
+        }
+        match (number(&c), number(&v), date(&c), date(&v)) {
+            (Some(a), Some(b), ..) => Ok(a.partial_cmp(&b)),
+            (_, _, Some(a), Some(b)) => Ok(Some(a.cmp(&b))),
+            (_, None, _, None) => Err(format!("\u{201c}{value}\u{201d} is no number and no date, so nothing can be over or under it.")),
+            _ => Ok(None),
+        }
+    };
+    Ok(match test.trim().to_lowercase().as_str() {
+        "is" | "" | "=" | "==" | "equals" => any(&v),
+        "is not" | "not" | "!=" => !any(&v),
+        "contains" => c.contains(&v),
+        "contains not" | "not contains" | "does not contain" => !c.contains(&v),
+        "over" | ">" | "after" | "more than" => size()? == Some(Ordering::Greater),
+        "under" | "<" | "before" | "less than" => size()? == Some(Ordering::Less),
+        "at least" | ">=" | "from" => matches!(size()?, Some(Ordering::Greater | Ordering::Equal)),
+        "at most" | "<=" | "until" | "up to" => matches!(size()?, Some(Ordering::Less | Ordering::Equal)),
+        "empty" | "is empty" => c.is_empty(),
+        "not empty" | "is not empty" => !c.is_empty(),
+        t => return Err(format!("\u{201c}{t}\u{201d} isn't a test. There are: {}.", TESTS.join(", "))),
+    })
+}
+
+/// The signs around a number, and its places behind the point: "$8.00".
+fn looks(cells: &[&str]) -> Option<(String, usize)> {
+    let one = |c: &str| {
+        let c = c.trim();
+        number(c)?;
+        let sign: String = c.chars().take_while(|x| matches!(x, '$' | '\u{20ac}' | '\u{a3}')).collect();
+        Some((sign, c.rsplit_once('.').map_or(0, |x| x.1.chars().take_while(char::is_ascii_digit).count())))
+    };
+    let all: Vec<(String, usize)> = cells.iter().filter(|c| !c.trim().is_empty()).map(|c| one(c)).collect::<Option<_>>()?;
+    let first = all.first()?.clone();
+    all.iter().all(|x| *x == first).then_some(first)
+}
+
+/// A new column, or an old one worked out anew: "Price * 1.05".
+fn work_out(t: &mut Table, v: &Value) -> Result<String, String> {
+    let (name, sum) = (v["name"].as_str().unwrap_or("").trim().to_string(), v["formula"].as_str().unwrap_or("").trim().trim_start_matches('=').to_string());
+    if name.is_empty() || sum.is_empty() {
+        return Err("new_column needs a name and a formula, like {\"name\": \"Total\", \"formula\": \"Price * Quantity\"}.".into());
+    }
+    let low = sum.to_lowercase();
+    let mut by: Vec<usize> = (0..t.head.len()).filter(|i| !t.head[*i].trim().is_empty()).collect();
+    by.sort_by_key(|i| std::cmp::Reverse(t.head[*i].len()));
+    // The formula in pieces: a column, or the words between two of them.
+    let (mut pieces, mut at, mut plain): (Vec<Result<usize, String>>, usize, String) = (Vec::new(), 0, String::new());
+    while at < sum.len() {
+        let edge = |i: usize| !low[..i].ends_with(|c: char| c.is_alphanumeric());
+        let hit = by.iter().copied().find(|i| {
+            let h = t.head[*i].trim().to_lowercase();
+            low.len() == sum.len() && low[at..].starts_with(&h) && edge(at) && !low[at + h.len()..].starts_with(|c: char| c.is_alphanumeric())
+        });
+        if let Some(i) = hit {
+            pieces.push(Err(std::mem::take(&mut plain)));
+            pieces.push(Ok(i));
+            at += t.head[i].trim().len();
+        } else {
+            let c = sum[at..].chars().next().unwrap_or(' ');
+            if !matches!(c, '[' | ']' | '{' | '}' | '"' | '\'' | '`' | '$' | '\u{20ac}') {
+                plain.push(c);
+            }
+            at += c.len_utf8();
+        }
+    }
+    pieces.push(Err(plain));
+    if !pieces.iter().any(Result::is_ok) {
+        return Err(format!("The formula has no column in it. The columns are: {}.", t.head.join(", ")));
+    }
+    let old = t.head.iter().position(|h| h.eq_ignore_ascii_case(&name));
+    // Written as the numbers it comes from: $8.00 stays money.
+    let from = old.or_else(|| pieces.iter().filter_map(|p| p.as_ref().ok().copied()).find(|i| looks(&t.rows.iter().map(|r| r[*i].as_str()).collect::<Vec<_>>()).is_some_and(|(sign, d)| !sign.is_empty() || d == 2)));
+    let style = from.and_then(|i| looks(&t.rows.iter().map(|r| r[i].as_str()).collect::<Vec<_>>()));
+    let round = v["decimals"].as_u64().map(|n| n.min(8) as usize);
+    let (mut cells, mut empty) = (Vec::new(), 0);
+    for r in &t.rows {
+        let mut e = String::new();
+        let mut whole = true;
+        for p in &pieces {
+            match p {
+                Ok(i) => match number(&r[*i]) {
+                    Some(n) => e += &format!("({n})"),
+                    None => whole = false,
+                },
+                Err(w) => e += w,
+            }
+        }
+        if !whole {
+            empty += 1;
+            cells.push(String::new());
+            continue;
+        }
+        let n = calc(&e).map_err(|x| format!("The formula \u{201c}{sum}\u{201d} can't be worked out: {x}"))?;
+        cells.push(match (&style, round) {
+            (_, Some(d)) => format!("{}{n:.d$}", style.as_ref().map_or("", |s| &s.0)),
+            (Some((sign, d)), _) if !sign.is_empty() || *d > 0 => format!("{sign}{n:.0$}", (*d).max(if sign.is_empty() { *d } else { 2 })),
+            _ => fmt_num((n * 100.0).round() / 100.0),
+        });
+    }
+    if empty == t.rows.len() {
+        return Err(format!("The cells of that formula are no numbers. The first row is: {}.", t.rows[0].join(", ")));
+    }
+    let at = old.unwrap_or_else(|| {
+        t.head.push(name.clone());
+        t.rows.iter_mut().for_each(|r| r.push(String::new()));
+        if let Some(r) = &mut t.total {
+            r.push(String::new());
+        }
+        t.head.len() - 1
+    });
+    t.rows.iter_mut().zip(cells).for_each(|(r, c)| r[at] = c);
+    Ok(format!("{} {name} as {sum}{}", if old.is_some() { "worked out" } else { "added" }, if empty > 0 { format!(", left empty in {empty} rows without a number") } else { String::new() }))
+}
+
+/// One row for each town, with how many rows it has and the sums.
+fn gather(t: &Table, by: usize, add: &[usize]) -> Table {
+    let mut groups: Vec<(String, usize, Vec<f64>)> = Vec::new();
+    for r in &t.rows {
+        let key = r[by].trim();
+        let i = groups.iter().position(|g| g.0.eq_ignore_ascii_case(key)).unwrap_or_else(|| {
+            groups.push((key.to_string(), 0, vec![0.0; add.len()]));
+            groups.len() - 1
+        });
+        groups[i].1 += 1;
+        add.iter().enumerate().for_each(|(n, c)| groups[i].2[n] += number(&r[*c]).unwrap_or(0.0));
+    }
+    let round = |n: f64| fmt_num((n * 100.0).round() / 100.0);
+    let mut head = vec![t.head[by].clone(), "Rows".to_string()];
+    head.extend(add.iter().map(|c| t.head[*c].clone()));
+    Table { head, rows: groups.into_iter().map(|(k, n, s)| [k, n.to_string()].into_iter().chain(s.into_iter().map(round)).collect()).collect(), total: None }
+}
+
+fn list(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Null => Vec::new(),
+        Value::Array(a) => a.clone(),
+        Value::String(s) if s.trim().is_empty() => Vec::new(),
+        Value::String(s) => serde_json::from_str::<Value>(s).ok().filter(|v| v.is_array() || v.is_object()).map_or_else(|| s.split(',').map(|x| json!(x.trim())).collect(), |v| list(&v)),
+        v => vec![v.clone()],
+    }
+}
+
+/// Everything that was asked for, in the one order that makes sense.
+fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), String> {
+    let mut did = Vec::new();
+    for n in list(&v["new_column"]) {
+        did.push(work_out(&mut t, &n)?);
+    }
+    // The number columns whose total there was, to be added up again.
+    let summed: Vec<usize> = t.total.iter().flat_map(|r| r.iter().enumerate().filter(|(_, c)| number(c).is_some() || c.trim().starts_with('=')).map(|x| x.0)).collect();
+    let keep = list(&v["keep"]);
+    for k in &keep {
+        let k = if k.is_object() { k.clone() } else { return Err("Each keep is {\"column\": ..., \"test\": ..., \"value\": ...}.".into()) };
+        let c = column(&t, k["column"].as_str().unwrap_or(""))?;
+        let value = match &k["value"] {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            x => x.to_string(),
+        };
+        let (test, n) = (k["test"].as_str().unwrap_or("is"), t.rows.len());
+        // Several words for one column, as a list: any of them.
+        let values: Vec<String> = k["value"].as_array().map_or_else(|| vec![value.clone()], |a| a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect());
+        let not = test.contains("not") && !test.contains("empty") || test == "!=";
+        let mut left = Vec::new();
+        for r in &t.rows {
+            let all: Vec<bool> = values.iter().map(|x| passes(&r[c], test, x)).collect::<Result<_, _>>()?;
+            if if not { all.iter().all(|b| *b) } else { all.iter().any(|b| *b) } {
+                left.push(r.clone());
+            }
+        }
+        if left.is_empty() {
+            let mut seen: Vec<&str> = Vec::new();
+            for r in &t.rows {
+                if !seen.contains(&r[c].trim()) && seen.len() < 12 {
+                    seen.push(r[c].trim());
+                }
+            }
+            return Err(format!("No row has {} {test} \u{201c}{value}\u{201d}, so nothing was made. In that column there is, for example: {}.", t.head[c], seen.join(", ")));
+        }
+        t.rows = left;
+        did.push(format!("kept {} of {n} rows ({} {test} {})", t.rows.len(), t.head[c], values.join(", ")).trim_end_matches([' ']).to_string());
+    }
+    let same = list(&v["no_doubles_by"]);
+    if !same.is_empty() {
+        let by: Vec<usize> = if same.iter().any(|c| matches!(c.as_str().unwrap_or("").to_lowercase().as_str(), "all" | "every column" | "*")) { (0..t.head.len()).collect() } else { same.iter().map(|c| column(&t, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()? };
+        let (n, mut seen) = (t.rows.len(), std::collections::HashSet::new());
+        t.rows.retain(|r| seen.insert(by.iter().map(|c| r[*c].trim().to_lowercase()).collect::<Vec<_>>()));
+        did.push(format!("took {} double rows out", n - t.rows.len()));
+    }
+    if let Some(by) = v["one_row_for_each"].as_str().filter(|s| !s.trim().is_empty()) {
+        let by = column(&t, by)?;
+        let asked = list(&v["add_up"]);
+        let add: Vec<usize> = if asked.is_empty() { (0..t.head.len()).filter(|c| *c != by && t.rows.iter().all(|r| number(&r[*c]).is_some())).filter(|c| !matches!(t.head[*c].trim().to_lowercase().as_str(), "id" | "no" | "number" | "order" | "year" | "zip")).collect() } else { asked.iter().map(|c| column(&t, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()? };
+        did.push(format!("one row for each {}", t.head[by]));
+        t = gather(&t, by, &add);
+    } else if t.total.is_some() && (!keep.is_empty() || !same.is_empty() || !v["new_column"].is_null()) {
+        let sums: Vec<(usize, f64)> = (0..t.head.len()).filter(|c| summed.contains(c)).map(|c| (c, t.rows.iter().filter_map(|r| number(&r[c])).sum())).collect();
+        if let Some(r) = &mut t.total {
+            for (c, n) in sums {
+                let style = looks(&t.rows.iter().map(|r| r[c].as_str()).collect::<Vec<_>>());
+                r[c] = style.map_or_else(|| fmt_num((n * 100.0).round() / 100.0), |(sign, d)| format!("{sign}{n:.d$}"));
+            }
+        }
+        did.push("added the total up again".into());
+    }
+    if let Some(by) = v["sort_by"].as_str().filter(|s| !s.trim().is_empty()) {
+        let c = column(&t, by)?;
+        let back = v["biggest_first"].as_bool().unwrap_or(false) || v["biggest_first"] == "true";
+        t.rows.sort_by(|a, b| {
+            let o = order(&a[c], &b[c]);
+            if back && !a[c].trim().is_empty() && !b[c].trim().is_empty() { o.reverse() } else { o }
+        });
+        did.push(format!("sorted by {}{}", t.head[c], if back { ", the biggest or newest first" } else { "" }));
+    }
+    if let Some(n) = v["first_rows_only"].as_u64().filter(|n| *n > 0 && (*n as usize) < t.rows.len()) {
+        t.rows.truncate(n as usize);
+        t.total = None;
+        did.push(format!("only the first {n}"));
+    }
+    let each = v["file_for_each"].as_str().filter(|s| !s.trim().is_empty()).map(|c| column(&t, c)).transpose()?;
+    let mut parts: Vec<(String, Table)> = Vec::new();
+    if let Some(c) = each {
+        for r in &t.rows {
+            let key = r[c].trim();
+            let i = parts.iter().position(|p| p.0.eq_ignore_ascii_case(key)).unwrap_or_else(|| {
+                parts.push((key.to_string(), Table { head: t.head.clone(), rows: Vec::new(), total: None }));
+                parts.len() - 1
+            });
+            parts[i].1.rows.push(r.clone());
+        }
+        if parts.len() > MOST_FILES {
+            return Err(format!("There are {} different things under {}, too many for a file each. Nothing was made.", parts.len(), t.head[c]));
+        }
+        did.push(format!("a file for each {}", t.head[c]));
+    } else {
+        parts.push((String::new(), t));
+    }
+    let cols = list(&v["columns"]);
+    if !cols.is_empty() {
+        let at: Vec<usize> = cols.iter().map(|c| column(&parts[0].1, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()?;
+        let pick = |r: &Vec<String>| at.iter().map(|c| r[*c].clone()).collect::<Vec<_>>();
+        for (_, t) in &mut parts {
+            *t = Table { head: pick(&t.head), rows: t.rows.iter().map(pick).collect(), total: t.total.as_ref().map(pick).filter(|r| is_total(r)) };
+        }
+        did.push("with only these columns".into());
+    }
+    if did.is_empty() {
+        return Err("Nothing was asked of the table: fill in what is to change (keep, sort_by, new_column, no_doubles_by, one_row_for_each, file_for_each or columns).".into());
+    }
+    Ok((parts, did.join("; ")))
+}
+
+/// Several files one under the other, each column under its own heading.
+fn together(all: Vec<(String, Table)>, from: &str) -> Table {
+    let mut head: Vec<String> = Vec::new();
+    for h in all.iter().flat_map(|t| &t.1.head) {
+        if !head.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+            head.push(h.clone());
+        }
+    }
+    let mut rows = Vec::new();
+    for (name, t) in &all {
+        let at: Vec<Option<usize>> = head.iter().map(|h| t.head.iter().position(|x| x.eq_ignore_ascii_case(h))).collect();
+        let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = stem.chars().next().map(|c| c.to_uppercase().collect::<String>() + &stem[c.len_utf8()..]).unwrap_or_default();
+        rows.extend(t.rows.iter().map(|r| (!from.is_empty()).then(|| name.clone()).into_iter().chain(at.iter().map(|i| i.map_or(String::new(), |i| r[i].clone()))).collect::<Vec<_>>()));
+    }
+    if !from.is_empty() {
+        head.insert(0, from.to_string());
+    }
+    Table { head, rows, total: None }
+}
+
+/// Said with the question where writing the rows out isn't the way: a long
+/// table, or a file for each.
+pub fn hint(tables: &[(&str, &str)], ask: &str) -> Option<String> {
+    let q = ask.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
+    let (name, text) = tables.first()?;
+    let each = has(&["separate file", "separate spreadsheet", "own file", "file for each", "file for every", "file per ", "spreadsheet for each", "spreadsheet for every", "list for each", "split"]);
+    let rows = text.lines().count();
+    // 40 rows a small model still writes out right, in about a minute.
+    let long = rows > 40 || text.len() > 3_000;
+    let file = has(&["file", "sheet", "list", "table", "sort", "only", "column", "remove", "delete", "take out", "double", "duplicate", "filter", "csv", "excel"]) && !has(&["word document", "as a pdf", "slides", " deck", "presentation"]);
+    let many = tables.len() > 1 && has(&["together", "merge", "combine", "one file", "one list", "one spreadsheet", "one table"]);
+    if !(each && file || long && file && (!q.trim_end().ends_with('?') || q.contains("can you") || q.contains("could you")) || long && many) {
+        return None;
+    }
+    Some(format!("(From the app, not the person: {name} has {} rows. If they want a file of it, don't write the rows out yourself: call {TOOL} once with {} and what is to change. It does every row exactly and saves the new file{}.)", rows - 1, if many { format!("files [{}]", tables.iter().map(|t| format!("\"{}\"", t.0)).collect::<Vec<_>>().join(", ")) } else { format!("the file {name}") }, if each { ". For a separate file for each, give the column in file_for_each" } else { "" }))
+}
+
+/// Is there a table in this chat, or one asked about?
+pub fn offered(ctx: &Ctx) -> bool {
+    let is = |n: &str| crate::localai_read::is_table(n);
+    ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image && is(&a.name)) || m.files.iter().any(|f| is(f)))
+        || ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| { let t = m.text.to_lowercase(); [".csv", ".xlsx", "spreadsheet", "csv file", "excel"].iter().any(|w| t.contains(w)) && ["file", "folder", "documents", "downloads"].iter().any(|w| t.contains(w)) })
+}
+
+pub fn tool(ctx: &Ctx, v: &Value) -> Outcome {
+    match run(ctx, v) {
+        Ok((mut all, did, rows)) => {
+            let first = all.remove(0);
+            let name = |m: &Made| m.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let names: Vec<String> = std::iter::once(&first).chain(&all).map(name).collect();
+            let mut r = json!({ "saved": true, "file": names[0], "done": did, "rows": rows, "note": "Every row was done by the app, exactly. The person sees the file under your answer with Open and Download buttons; don't paste its content. Say in a sentence or two what it is." });
+            if names.len() > 1 {
+                r["files"] = json!(names);
+                r["_more_files"] = json!(all.iter().map(|m| m.path.display().to_string()).collect::<Vec<_>>());
+            }
+            if let Some(p) = &first.instead_of {
+                r["_instead_of"] = json!(p.display().to_string());
+            }
+            Outcome { words: if names.len() > 1 { format!("Made {} files", names.len()) } else { format!("Made {}", names[0]) }, file: Some(first.path.display().to_string()), result: r }
+        }
+        Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't change the table".into(), file: None },
+    }
+}
+
+fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
+    let mut names: Vec<String> = list(&v["files"]).iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+    if names.is_empty() {
+        names.push(v["file"].as_str().unwrap_or("").to_string());
+    }
+    let sheet = v["sheet"].as_str().unwrap_or("");
+    let mut all: Vec<(PathBuf, Table)> = Vec::new();
+    for n in &names {
+        let (p, text) = make::table_text(ctx, n)?;
+        all.push((p, read(&text, sheet).map_err(|e| format!("{n}: {e}"))?));
+    }
+    let src = all[0].0.clone();
+    let from = v["column_with_file_name"].as_str().unwrap_or("").trim();
+    let several = all.len() > 1;
+    let t = if several || !from.is_empty() {
+        together(all.into_iter().map(|(p, t)| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), t)).collect(), from)
+    } else {
+        all.remove(0).1
+    };
+    let (parts, did) = match change(t.clone(), v) {
+        Err(e) if several && e.starts_with("Nothing was asked") => (vec![(String::new(), t)], String::new()),
+        r => r?,
+    };
+    let did = if several { format!("put {} files together{}{did}", names.len(), if did.is_empty() { "" } else { "; " }) } else { did };
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "table".into());
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "csv").unwrap_or_else(|| "xlsx".into());
+    let wanted = v["save_as"].as_str().unwrap_or("").trim().to_string();
+    let (stem, ext) = match wanted.rsplit_once('.') {
+        Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx") => (s.to_string(), e.to_lowercase()),
+        _ if !wanted.is_empty() => (wanted, ext),
+        _ if several => ("together".into(), ext),
+        _ => (stem, ext),
+    };
+    let mut made = Vec::new();
+    let mut rows = Vec::new();
+    let single = parts.len() == 1 && parts[0].0.is_empty();
+    for (key, t) in parts {
+        let name = if single { format!("{stem}.{ext}") } else { format!("{stem}-{}.{ext}", if key.is_empty() { "none".into() } else { key.replace(['/', '\\', ':'], "-") }) };
+        made.push(make::save_table(ctx, &name, &words(&t))?);
+        let sums: Vec<String> = (0..t.head.len()).filter_map(|c| {
+            let n: Vec<f64> = t.rows.iter().map(|r| number(&r[c])).collect::<Option<_>>()?;
+            Some(format!("{} {}", t.head[c], fmt_num((n.iter().sum::<f64>() * 100.0).round() / 100.0)))
+        }).take(4).collect();
+        let mut one = json!({ "rows": t.rows.len(), "heading": t.head.join(","), "first_rows": t.rows.iter().take(if single { 4 } else { 1 }).map(|r| r.join(",")).collect::<Vec<_>>(), "adds_up_to": sums.join("; ") });
+        if !single {
+            one["for"] = json!(key);
+        }
+        rows.push(one);
+    }
+    Ok((made, did, if single { rows.remove(0) } else { json!(rows) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORDERS: &str = "Order,Date,Town,Amount\n1,2026-03-05,Oakdale,$20.00\n2,2026-01-09,Milton,$110.50\n3,2026-02-01,oakdale ,$9.00\n4,2026-02-20,\"Ashford, East\",$110.50\n";
+
+    fn go(t: &str, v: Value) -> Result<String, String> {
+        let (p, _) = change(read(t, "")?, &v)?;
+        Ok(p.iter().map(|(k, t)| format!("{k}{}{}", if k.is_empty() { "" } else { ":" }, words(t))).collect())
+    }
+
+    #[test]
+    fn rows_are_picked_sorted_and_split() {
+        assert_eq!(go(ORDERS, json!({ "keep": [{ "column": "Town", "test": "is", "value": "Oakdale" }] })).unwrap(), "Order,Date,Town,Amount\n1,2026-03-05,Oakdale,$20.00\n3,2026-02-01,oakdale ,$9.00\n");
+        assert_eq!(go(ORDERS, json!({ "keep": [{ "column": "amount", "test": "over", "value": "$15" }, { "column": "date", "test": "before", "value": "February 1, 2026" }] })).unwrap(), "Order,Date,Town,Amount\n2,2026-01-09,Milton,$110.50\n");
+        assert_eq!(go(ORDERS, json!({ "keep": [{ "column": "Town", "test": "is not", "value": ["Oakdale", "Milton"] }], "columns": ["Town", "Order"] })).unwrap(), "Town,Order\n\"Ashford, East\",4\n");
+        let s = go(ORDERS, json!({ "sort_by": "Amount", "biggest_first": true })).unwrap();
+        assert!(s.contains("Amount\n2,") && s.contains("$20.00\n3,"), "the same amounts stay in their order: {s}");
+        let s = go(ORDERS, json!({ "file_for_each": "Town" })).unwrap();
+        assert!(s.starts_with("Oakdale:Order") && s.contains("\n3,2026-02-01") && s.contains("Milton:Order,Date,Town,Amount\n2,") && s.contains("Ashford, East:Order"), "{s}");
+        assert!(go(ORDERS, json!({ "keep": [{ "column": "Town", "test": "is", "value": "Salem" }] })).unwrap_err().contains("for example: Oakdale, Milton"));
+        assert!(go(ORDERS, json!({ "sort_by": "Price" })).unwrap_err().contains("Order, Date, Town, Amount"));
+        assert!(go(ORDERS, json!({})).is_err());
+    }
+
+    #[test]
+    fn columns_are_worked_out() {
+        let t = "Product,Price,Left\nMug,8.00,3\nTin,12.50,2\nTotal,20.50,5\n";
+        assert_eq!(go(t, json!({ "new_column": { "name": "Price", "formula": "Price * 1.05" } })).unwrap(), "Product,Price,Left\nMug,8.40,3\nTin,13.12,2\nTotal,21.52,5\n".replace("13.12", &format!("{:.2}", 12.5f64 * 1.05)).replace("21.52", &format!("{:.2}", 8.4 + format!("{:.2}", 12.5f64 * 1.05).parse::<f64>().unwrap())));
+        assert!(go(t, json!({ "new_column": { "name": "Worth", "formula": "[Price] * [Left]" } })).unwrap().contains("Mug,8.00,3,24.00\nTin,12.50,2,25.00\n"));
+        assert!(go(t, json!({ "new_column": { "name": "Worth", "formula": "Cost * 2" } })).is_err());
+        assert!(go("A,B\nx,$5\ny,\n", json!({ "new_column": { "name": "C", "formula": "B*2" } })).unwrap().contains("x,$5,$10.00\ny,,\n"));
+        assert_eq!(go(ORDERS, json!({ "one_row_for_each": "Town", "sort_by": "Amount" })).unwrap(), "Town,Rows,Amount\nOakdale,2,29\nMilton,1,110.5\n\"Ashford, East\",1,110.5\n");
+        let t = "Item,Cost\nTent,180\nStove,65\nLamp,24\nTotal,269\n";
+        assert_eq!(go(t, json!({ "keep": [{ "column": "Item", "test": "is not", "value": "Stove" }] })).unwrap(), "Item,Cost\nTent,180\nLamp,24\nTotal,204\n");
+        assert_eq!(go("A,B\n1,x\n1,X \n2,y\n", json!({ "no_doubles_by": "all" })).unwrap(), "A,B\n1,x\n2,y\n");
+    }
+
+    #[test]
+    fn long_tables_go_to_the_tool() {
+        let long = "A,B\n".to_string() + &"1,2\n".repeat(60);
+        let f = [("orders.csv", long.as_str())];
+        assert!(hint(&f, "Give me a file with only the orders from Oakdale.").unwrap().contains("has 60 rows"));
+        assert!(hint(&f, "Which town has the most orders?").is_none() && hint(&[("a.csv", "A,B\n1,2\n")], "Sort this list").is_none());
+        assert!(hint(&[("a.csv", "A,B\n1,2\n")], "Make a separate file for each team from this list.").unwrap().contains("file_for_each"));
+    }
+
+    #[test]
+    fn files_come_together() {
+        let one = |n: &str, t: &str| (n.to_string(), read(t, "").unwrap());
+        let t = together(vec![one("january.csv", "Item,Sold\nCandle,12\n"), one("february.csv", "Sold,Item,Note\n4,Mug,new\n")], "Month");
+        assert_eq!(words(&t), "Month,Item,Sold,Note\nJanuary,Candle,12,\nFebruary,Mug,4,new\n");
+        let two = format!("{0}May\nA,B\n1,2\n{0}June\nA,B\n3,4\n", crate::office::SHEET);
+        assert!(read(&two, "").unwrap_err().contains("May, June"));
+        assert_eq!(words(&read(&two, "june").unwrap()), "A,B\n3,4\n");
+        assert_eq!(words(&read(&two, "May").unwrap()), "A,B\n1,2\n");
+        for (d, n) in [("2026-03-05", 20260305), ("3/5/2026", 20260305), ("25/3/2026", 20260325), ("March 5, 2026", 20260305), ("5 Mar 2026", 20260305), ("05.03.2026", 20260305)] {
+            assert_eq!(date(d), Some(n), "{d}");
+        }
+        assert_eq!((date("555-0102"), date("10.5"), date("1.2.3")), (None, None, None));
+    }
+}

@@ -2595,6 +2595,44 @@ fn their_sheet(ctx: &Ctx, p: &Path) -> Option<String> {
     ctx.cache.managed(ctx.home, &localai::attachments_dir(ctx.home, ctx.chat_id), p, ctx.stop).ok().map(|t| t.to_string())
 }
 
+/// A table of this chat by its name, or one in their shared folders by its
+/// path, as text.
+pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
+    let table = |p: &Path| crate::localai_read::is_table(&name_of(p));
+    let here = if name.trim().is_empty() { files(ctx).into_iter().find(|p| table(p)).ok_or_else(|| "Say which file, by its name.".to_string()) } else { find(ctx, name) };
+    let p = match here {
+        Ok(p) => p,
+        Err(e) if name.contains('/') || name.starts_with('~') => {
+            let text = ctx.cache.shared(ctx.home, name, ctx.stop).map_err(|x| format!("{e} And in their folders: {}", x.words()))?;
+            return Ok((PathBuf::from(name), text.to_string()));
+        }
+        Err(e) => return Err(format!("{e} For one in their folders give the whole path, as search_files says it.")),
+    };
+    if !table(&p) {
+        return Err(format!("{} isn't a table: this is for .csv and .xlsx files.", name_of(&p)));
+    }
+    let text = match written(&p).filter(|_| !ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| Path::new(&a.path) == p))) {
+        Some(w) => fs::read_to_string(w).map_err(|e| e.to_string())?,
+        None => their_sheet(ctx, &p).ok_or_else(|| format!("{} can't be read.", name_of(&p)))?,
+    };
+    Ok((p, text))
+}
+
+/// A table the app itself worked out, saved as it is.
+pub fn save_table(ctx: &Ctx, name: &str, rows: &str) -> Result<Made, String> {
+    let name = safe_name(name);
+    let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
+    let mut free = dir.join(&name);
+    while free.exists() {
+        free = dir.join(next_version(&name_of(&free)));
+    }
+    let m = write(ctx, &again.clone().unwrap_or(free), rows, again)?;
+    ctx.trail.borrow_mut().to_fix = Vec::new();
+    Ok(Made { problems: Vec::new(), ..m })
+}
+
 /// The Excel file they dropped in, or what was made of it a moment ago, with
 /// these rows: its colors, widths and formulas stay. None: a sheet of its own.
 fn their_look(ctx: &Ctx, content: &str) -> Option<Vec<u8>> {
