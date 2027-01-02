@@ -985,7 +985,7 @@ fn a_function_written_whole_over_its_first_lines() {
 #[test]
 fn an_answer_that_only_talks_is_noticed() {
     let talk = "Wait, the row is reset on saving. ".repeat(160);
-    assert!(all_talk(&talk) && !all_talk(&talk[..4000]) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
+    assert!(all_talk(&talk) && !all_talk(&talk[..2900]) && all_talk(&format!("### Cause Analysis\n{talk}")) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
 }
 
 #[test]

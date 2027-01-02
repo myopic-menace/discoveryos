@@ -1660,7 +1660,7 @@ const MOST_THOUGHT: usize = 32_000;
 /// three pieces against four.
 const MOST_PLANNED: usize = 12_000;
 /// Words before the first file: the causes of the mistakes, a line for each.
-const MOST_TALK: usize = 5_000;
+const MOST_TALK: usize = 3_000;
 
 /// How often a thought may turn round before it is enough: over a plan, and
 /// over a mistake. Of 15 logged plans the eight quick ones turned at most 5
@@ -1689,7 +1689,9 @@ const PUT_RIGHT: &str = "Find the cause of each and put it right.";
 /// An answer that has gone on for long without one file or test in it. Code
 /// it only talks about doesn't count.
 fn all_talk(t: &str) -> bool {
-    t.len() > MOST_TALK && !["###", "<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w))
+    // "### Cause analysis" is talk with a heading.
+    let begins = |l: &str| l.trim_start().strip_prefix("###").is_some_and(|r| ["FILE", "EDIT", "TEST", "LOOK", "DELETE", "REMOVE"].iter().any(|w| r.to_uppercase().contains(w)) || r.contains('.') && !r.trim().contains(' '));
+    t.len() > MOST_TALK && !["<<<<", "FILE:", "EDIT:", "TESTS"].iter().any(|w| t.contains(w)) && !t.lines().any(begins)
 }
 
 /// The question again after all thought and no answer, with what was thought
@@ -2316,7 +2318,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests {} under `### TESTS`.", if p.kind.web() { "only those that change, each whole and by the name it has," } else { "all of this piece's tests again" });
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one line of at most 20 words for each, without weighing it: what causes it, and whether the app is wrong or the test. Where the app does what the piece says, the test is wrong: it follows the app. Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests {} under `### TESTS`.", if p.kind.web() { "only those that change, each whole and by the name it has," } else { "all of this piece's tests again" });
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
