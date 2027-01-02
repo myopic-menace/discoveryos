@@ -64,12 +64,27 @@ pub(crate) fn begin(home: &Path, p: &mut Project) -> Result<(), String> {
     put(home, p, g.files("look"))
 }
 
+/// The topics for a piece: what it is called and all it does. Many lines
+/// together say a little of everything, so one of them has to ask for a topic
+/// by itself. Half of 50 pieces of real plans got an example that had nothing
+/// to do with them, and a small model follows it all the same.
 fn picked(g: &Guides, kind: Kind, words: &str) -> Vec<guides::Topic> {
     let mut l = g.pick(words, EXAMPLES);
-    // From before `form` had lines to add and boxes that come and go: 40 lines
-    // by hand for what is one line now. It was also picked for any list with
-    // "items", and a small model then drew every form itself.
-    l.retain(|t| !(kind.web() && t.name == "many-rows"));
+    let asks: Vec<String> = words.lines().flat_map(|w| g.pick(w, EXAMPLES)).map(|t| t.name).collect();
+    l.retain(|t| asks.contains(&t.name));
+    if kind.web() {
+        let low = words.to_lowercase();
+        let has = |w: &[&str]| w.iter().any(|w| low.contains(w));
+        l.retain(|t| match t.name.as_str() {
+            // From before `form` had lines to add and boxes that come and go:
+            // 40 lines by hand for what is one line now.
+            "many-rows" => false,
+            // A box called Note is no journal.
+            "notes" => has(&["journal", "diary", "diaries", "writ", "essay", "as they type", "saves itself"]),
+            "tables" => has(&["csv", "spreadsheet", "excel", "file"]),
+            _ => true,
+        });
+    }
     l
 }
 
@@ -147,6 +162,10 @@ mod tests {
         assert!(web.pick(piece, EXAMPLES).iter().any(|t| t.name == "many-rows"), "then the filter can go");
         let left = picked(&web, Kind::Desktop, piece);
         assert!(!left.iter().any(|t| t.name == "many-rows"), "{:?}", left.iter().map(|t| &t.name).collect::<Vec<_>>());
+        let names = |t: &str| picked(&web, Kind::Desktop, t).into_iter().map(|t| t.name).collect::<Vec<_>>();
+        assert!(names("Save recipes\nA recipe has a name, a time to cook and a note.\nNot saved without a name.").iter().all(|n| n != "notes" && n != "timer"));
+        assert_eq!(names("Journal\nWrites an entry for today that saves itself.\nShows older entries."), ["notes"]);
+        assert_eq!(names("Knitting timer\nButton Start begins a stopwatch.\nButton Pause stops it."), ["timer"]);
     }
 
     #[test]
