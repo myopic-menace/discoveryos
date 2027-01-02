@@ -823,6 +823,12 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
             text = t;
             continue;
         }
+        // A row that is there again, taken out of a list with doubles: the
+        // first one stays.
+        if let Some(t) = Some(&text).filter(|_| sheet && r.trim().is_empty() && crate::localai_read::about_doubles(&asked)).and_then(|t| without_doubles(t, f)) {
+            text = t;
+            continue;
+        }
         // "Change garlic to onions", and the line is there twice: both.
         if text.matches(f.as_str()).count() > 1 && everywhere(&asked, &text, &[(f.clone(), r.clone())]) {
             text = text.replace(f.as_str(), r);
@@ -920,6 +926,16 @@ fn without_row(text: &str, start: &str) -> Option<String> {
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
 }
 
+/// A table with a row that is there several times only once.
+fn without_doubles(text: &str, row: &str) -> Option<String> {
+    let row = row.trim();
+    if row.is_empty() || row.contains('\n') || text.lines().filter(|l| l.trim() == row).count() < 2 {
+        return None;
+    }
+    let mut had = false;
+    Some(text.lines().filter(|l| l.trim() != row || !std::mem::replace(&mut had, true)).map(|l| format!("{l}\n")).collect())
+}
+
 /// A row that a change left half of: in a table where every row had the same
 /// number of cells, one that hasn't any more, or lost its first cell.
 fn broken_row(before: &str, after: &str) -> Option<String> {
@@ -933,6 +949,9 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn half_a_row_is_noticed() {
+    assert_eq!(without_doubles("n,e\na,1\nb,2\na,1\n", "a,1").as_deref(), Some("n,e\na,1\nb,2\n"));
+    assert!(without_doubles("n,e\na,1\nb,2\n", "a,1").is_none());
+    assert!(changed_lines("a,1\nb,2\na,1\n", "a,1\nb,2\n").starts_with("1 line of the old text went"));
     assert_eq!(without_row("item,price\npine stool,26.50\npine bench,33\n", "pine stool,").as_deref(), Some("item,price\npine bench,33\n"));
     assert!(without_row("item,price\npine,2\npine,3\n", "pine").is_none() && without_row("item,price\npine stool,2\n", "pine").is_none());
     let t = "item,price,stock\nstool,26.50,11\nshelf,12.50,1\n";
@@ -945,7 +964,12 @@ fn half_a_row_is_noticed() {
 fn changed_lines(before: &str, after: &str) -> String {
     let old: std::collections::HashSet<&str> = before.lines().map(str::trim).collect();
     let new: Vec<String> = after.lines().map(str::trim).filter(|l| !l.is_empty() && !old.contains(l)).take(12).map(|l| crate::library::clip(l, 160).0).collect();
-    let lost = { let kept: std::collections::HashSet<&str> = after.lines().map(str::trim).collect(); before.lines().map(str::trim).filter(|l| !l.is_empty() && !kept.contains(l)).count() };
+    // Counted, not only looked for: one of two same lines may have gone.
+    let mut kept: std::collections::HashMap<&str, usize> = Default::default();
+    for l in after.lines().map(str::trim) {
+        *kept.entry(l).or_default() += 1;
+    }
+    let lost = before.lines().map(str::trim).filter(|l| !l.is_empty() && kept.get_mut(l).filter(|n| **n > 0).map(|n| *n -= 1).is_none()).count();
     format!("{lost} line{} of the old text went or changed. New or changed lines: {}", if lost == 1 { "" } else { "s" }, if new.is_empty() { "none".into() } else { new.join("\n") })
 }
 

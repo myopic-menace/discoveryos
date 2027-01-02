@@ -352,7 +352,84 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
         }).take(4).collect();
         return (!all.is_empty()).then(|| all.join("\n"));
     }
-    sums_of(t, ask)
+    match (doubles(t, ask), sums_of(t, ask)) {
+        (Some(d), Some(s)) => Some(format!("{d}\n{s}")),
+        (d, s) => d.or(s),
+    }
+}
+
+/// Whether the words are about entries that are there more than once.
+pub fn about_doubles(ask: &str) -> bool {
+    let q = ask.to_lowercase();
+    ["duplicate", "double entr", "double row", "double line", "double contact", "doubled", "doubles", "dupes", "repeated", "more than once", "listed twice", "in there twice", "appear twice", "appears twice", "same email", "same e-mail", "same row", "same number twice", "dedup", "de-dup"].iter().any(|w| q.contains(w))
+}
+
+/// The rows of a table that are there more than once, and the table without
+/// them, for a question about that. Models took the first ones out too, or
+/// an entry whose address only looked alike.
+fn doubles(t: &str, ask: &str) -> Option<String> {
+    if !about_doubles(ask) {
+        return None;
+    }
+    let lines: Vec<&str> = t.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty()).collect();
+    let head = lines.first()?;
+    let between = [',', ';', '\t'].into_iter().max_by_key(|s| head.matches(*s).count()).filter(|s| head.contains(*s))?;
+    let rows = crate::localai_slides::read_cells(&lines.join("\n"), between);
+    // A cell that runs over several lines: then a row is no line.
+    if rows.len() != lines.len() || rows.len() < 3 || rows.len() > 20_000 || rows.iter().any(|r| r.len() != rows[0].len()) {
+        return None;
+    }
+    let q = format!(" {} ", ask.to_lowercase().replace("e-mail", "email").replace(|c: char| !c.is_alphanumeric(), " "));
+    let names: Vec<String> = rows[0].iter().map(|c| c.trim().to_lowercase().replace("e-mail", "email")).collect();
+    let by: Vec<usize> = (0..names.len()).filter(|i| {
+        let n = names[*i].split_whitespace().next().unwrap_or("");
+        n.len() > 2 && q.contains(&format!("same {n}"))
+    }).collect();
+    let all: Vec<usize> = (0..names.len()).collect();
+    let (by, what) = if by.is_empty() { (all, "words in every column".to_string()) } else { let w = by.iter().map(|i| rows[0][*i].trim()).collect::<Vec<_>>().join(" and "); (by, w) };
+    let mut seen: std::collections::HashMap<Vec<String>, usize> = Default::default();
+    let (mut twice, mut stay) = (Vec::new(), vec![*head]);
+    for (i, r) in rows.iter().enumerate().skip(1) {
+        let key: Vec<String> = by.iter().map(|k| r[*k].trim().to_lowercase()).collect();
+        // Nothing in it is no sameness.
+        if key.iter().all(|c| c.is_empty()) {
+            stay.push(lines[i]);
+            continue;
+        }
+        match seen.get(&key) {
+            Some(first) => twice.push(format!("row {i} ({}) is the same as row {first}", lines[i].trim())),
+            None => {
+                seen.insert(key, i);
+                stay.push(lines[i]);
+            }
+        }
+    }
+    let n = twice.len();
+    if n == 0 {
+        return Some(format!("(Worked out by the app from every row: no two rows are the same in {what}, capitals aside.)"));
+    }
+    let more = if n > 40 { format!("; and {} more", n - 40) } else { String::new() };
+    twice.truncate(40);
+    let mut out = format!("(Worked out by the app from every row, the heading not counted: {n} row{} there again with the same {what}, capitals aside: {}{more}. Without {} {} rows stay", if n == 1 { " is" } else { "s are" }, twice.join("; "), if n == 1 { "it" } else { "them" }, stay.len() - 1);
+    let whole = stay.join("\n");
+    if whole.len() <= 3_000 {
+        out.push_str(&format!(". If they want it cleaned up, this is the whole list without them; save it as it is:\n{whole}\n)"));
+    } else {
+        out.push_str(".)");
+    }
+    Some(out)
+}
+
+#[test]
+fn rows_that_are_there_twice_are_told() {
+    let t = "Name,Email\nAna Ruiz,ana@ruiz.example\nBen Cole,ben@cole.example\nAna Ruiz,ana@ruiz.example\nDora Finch,dora@finch.example\nben cole,BEN@cole.example\nDora Finch,dora.finch@work.example\n";
+    let s = worked_out("contacts.csv", t, "Take out the double entries (same email address).").unwrap();
+    assert!(s.contains("2 rows are there again with the same Email") && s.contains("row 5 (ben cole,BEN@cole.example) is the same as row 2") && s.contains("4 rows stay"), "{s}");
+    assert!(s.ends_with("Name,Email\nAna Ruiz,ana@ruiz.example\nBen Cole,ben@cole.example\nDora Finch,dora@finch.example\nDora Finch,dora.finch@work.example\n)"), "{s}");
+    // No column named: only what is the same all over.
+    assert!(worked_out("c.csv", t, "Are there any duplicates?").unwrap().contains("2 rows are there again with the same words in every column"));
+    assert!(worked_out("c.csv", t, "Who is Dora?").is_none());
+    assert!(worked_out("c.csv", "a,b\n1,x\n2,y\n", "any duplicates?").unwrap().contains("no two rows are the same"));
 }
 
 /// The same for the tables inside a document or a page, as office.rs and
