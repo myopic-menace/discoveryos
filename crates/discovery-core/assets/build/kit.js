@@ -48,7 +48,8 @@
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
   const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
-  const save = (key, value) => { try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
+  let saves = 0, draws = 0;
+  const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -107,7 +108,7 @@
   // ---- days, as 'YYYY-MM-DD'
   const two = n => String(n).padStart(2, '0'), ymd = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()), asDate = d => d instanceof Date ? new Date(d) : typeof d === 'number' ? new Date(d) : /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00:00') : new Date(d);
   const today = () => ymd(new Date()), addDays = (d, n) => { const x = asDate(d); x.setDate(x.getDate() + n); return ymd(x); }, daysBetween = (a, b) => Math.round((asDate(ymd(asDate(b))) - asDate(ymd(asDate(a)))) / 864e5);
-  const niceDate = d => { const x = asDate(d); if (isNaN(x)) return ''; const n = daysBetween(today(), ymd(x)); return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(x.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+  const niceDate = d => { const x = asDate(d); if (isNaN(x)) return ''; const n = daysBetween(today(), ymd(x)); return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(Math.abs(n) > 180 && x.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
   const niceTime = d => asDate(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const weekOf = (day = today()) => { const from = addDays(day, -((new Date(day + 'T12:00:00').getDay() + 6) % 7)); return Array.from({ length: 7 }, (_, i) => addDays(from, i)); };
   const lastDays = n => Array.from({ length: n }, (_, i) => addDays(today(), i - n + 1));
@@ -119,8 +120,10 @@
     // out there while choosing words: what was typed would be gone.
     const beside = e => { const b = d.getBoundingClientRect(); return e.target === d && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom); };
     d.addEventListener('pointerdown', e => { out = beside(e); }); d.addEventListener('click', e => { if (out && beside(e) && !d.typed) d.close(); out = false; }); D.body.append(d); d.showModal(); return d; };
-  let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); undo(); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
-  const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); onYes(); }, 'main')))); };
+  // Something was changed in a window or taken back, and the screen still shows it as it was: drawn again.
+  const then = async f => { const s = saves, n = draws, r = f(); if (r instanceof Promise) await r; if (saves !== s && draws === n) redraw(); };
+  let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); then(undo); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
+  const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
   const form = (title, fields, values, onsave, more) => {
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
@@ -176,9 +179,9 @@
         if (no) { wrong.textContent = no; at.focus(); return; }
         out[n] = v;
       }
-      const no = onsave(out); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
+      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close();
     };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), fields.map(make), wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); more.remove(); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), fields.map(make), wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
     sort(); return d;
   };
 
@@ -188,6 +191,7 @@
   // A page meant to be given something, opened by its button in the menu.
   const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
   const draw = () => {
+    draws++;
     for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
     const s = all.find(x => x.id === now); if (!s) return;
     const old = D.getElementById('screen'), el = h('div', { id: 'screen' }), head = D.getElementById('head');

@@ -26,7 +26,7 @@ icon('name'): home add back next close check list chart calendar clock settings 
 A menu to back up and bring back everything the person entered is there already.
 
 HOW IT SHOULD FEEL
-What is done every day takes one or two presses: a button of its own for each kind of thing (Weight, Water), each with a short form that asks only for that, already filled in with today or the last value. Never one long form for everything. Buttons for different things carry words (button), not the same sign several times. The first screen shows at a glance what matters now, not just a list. An empty screen says what to do first. Deleting can be undone. Sort a saved list before showing it (newest first, or by name). A setting never changes amounts already written down.
+What is done every day takes one or two presses: a button of its own for each kind of thing (Weight, Water), each with a short form that asks only for that, already filled in with today or the last value. Never one long form for everything. Buttons for different things carry words (button), not the same sign several times. The first screen shows at a glance what matters now, not just a list. An empty screen says what to do first. Deleting can be undone. What people typed is put together without minding capitals: 'onion' and 'Onion' are one thing. Sort a saved list before showing it (newest first, or by name). A setting never changes amounts already written down.
 
 AN EXAMPLE OF GOOD FILES
 ### FILE: plants.js

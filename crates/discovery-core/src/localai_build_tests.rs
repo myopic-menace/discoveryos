@@ -482,6 +482,11 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("tests-01.js".into(), "test('weeks', async t => { const w = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']; for (const d of w) t.same(weekOf(d), w); t.check(weekOf().includes(today())); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // The screen was forgotten after a change in a window: it still shows what is.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => form('Add', [{ name: 'n', label: 'Name' }], load('l', [])[0] || {}, v => { save('l', [v]); }, { remove() { const was = load('l', []); save('l', []); toast('Deleted', () => save('l', was)); back(); } })), button('Empty', () => sure('Empty it?', () => save('l', []))), ...load('l', []).map(x => h('p', null, 'It is ' + x.n))] });\n".into());
+    f.insert("tests-01.js".into(), "test('drawn', async t => { await t.tap('Add'); await t.fill('Name', 'Oak'); await t.tap('Save'); await t.see('It is Oak'); await t.tap('Add'); await t.tap('Delete'); await t.gone('It is Oak'); await t.tap('Undo'); await t.see('It is Oak'); await t.tap('Empty'); await t.tap('Yes'); await t.gone('It is Oak'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Nothing appended is nothing on the screen.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw(el) { el.append(null, 'One'); el.append(undefined, [card('Two'), false]); } });\n".into());
     f.insert("tests-01.js".into(), "test('nothing', async t => { await t.see('One'); await t.see('Two'); for (const w of ['null', 'undefined', 'false', 'object']) await t.gone(w); });\n".into());

@@ -36,7 +36,8 @@ const KIT_JS: &str = include_str!("../assets/build/kit.js");
 const KIT_CSS: &str = include_str!("../assets/build/kit.css");
 const TRY_JS: &str = include_str!("../assets/build/try.js");
 /// Looks of ready parts that are newer than the look a guide brings.
-const MORE_CSS: &str = "div.field{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.94rem}.rows{display:flex;flex-direction:column;gap:8px}.rows .line{display:flex;gap:6px;align-items:center}.rows .line>*{min-width:0}.rows .line>input,.rows .line>select{flex:1 1 0;font-weight:400}.rows .line>:first-child{flex-grow:2}.rows input[type=number]{appearance:textfield}.rows input::-webkit-inner-spin-button{display:none}";
+/// The width: in Brave a row of numbers stood twice as high without it.
+const MORE_CSS: &str = ".stats,.grid{width:100%}div.field{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.94rem}.rows{display:flex;flex-direction:column;gap:8px}.rows .line{display:flex;gap:6px;align-items:center}.rows .line>*{min-width:0}.rows .line>input,.rows .line>select{flex:1 1 0;font-weight:400}.rows .line>:first-child{flex-grow:2}.rows input[type=number]{appearance:textfield}.rows input::-webkit-inner-spin-button{display:none}";
 const HOW: &str = include_str!("../assets/build/HOW.md");
 
 /// Most pieces a plan may have, for a new app and for a change to one.
