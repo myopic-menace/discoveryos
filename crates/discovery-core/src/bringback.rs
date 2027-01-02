@@ -136,8 +136,11 @@ impl Job {
     /// What the next backups must leave alone on the drive.
     pub fn keep(&self) -> Keep {
         let left = !self.left.is_empty();
+        // The next dated backup first repairs a moved-aside copy to its
+        // original name. Protect that name if some files stayed on the drive.
+        let stamp = self.pick.snapshot.strip_suffix(".replaced").unwrap_or(&self.pick.snapshot);
         Keep {
-            stamp: if left && backup::is_stamp(&self.pick.snapshot) { self.pick.snapshot.clone() } else { String::new() },
+            stamp: if left && backup::is_stamp(stamp) { stamp.to_string() } else { String::new() },
             paths: self.left.iter().map(|x| format!("{}/{}", self.user, x.name)).collect(),
             renamed: (self.pick.person != self.user).then(|| (self.pick.person.clone(), self.user.clone())),
         }
@@ -1372,6 +1375,39 @@ mod tests {
         assert!(r.home(about::WALLPAPER).unwrap().contains("\"/home/bea/Pictures/lake.jpg\""));
         assert!(r.home(".bashrc").is_none());
         assert_eq!(record(&r.l).unwrap().keep().renamed, Some(("al".into(), "bea".into())));
+    }
+
+    #[test]
+    fn restored_from_a_moved_aside_backup_keeps_the_uncopied_files() {
+        let r = Rig::new("replaced-restore");
+        r.old("Videos/movie", "old movie");
+        r.old("Documents/letter", "old letter");
+        let drive = r.base.join("drive");
+        let root = drive.join(backup::FOLDER).join("study");
+        let stamp = r.pick().snapshot;
+        let aside = format!("{stamp}.replaced");
+        fs::rename(root.join(&stamp), root.join(&aside)).unwrap();
+        let found = look(&drive);
+        assert_eq!(found[0].snapshot, aside);
+        let pick = Source { uuid: r.pick().uuid, ..Default::default() }.pick(&found[0], false);
+        let outside = r.base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, r.base.join("home/Videos")).unwrap();
+        begin(&r.l, &pick, "al").unwrap();
+        let End::Done(j) = r.go(false, &|| false).unwrap() else { panic!() };
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("old letter"));
+        assert!(j.left.iter().any(|x| x.name == "Videos"));
+        let source = r.base.join("next");
+        fs::create_dir_all(&source).unwrap();
+        fs::rename(r.base.join("home"), source.join("al")).unwrap();
+        let day = util::Day { y: 2026, m: 12, d: 7 }.to_days() * 86400;
+        let now = (day..day + 3 * 86400).step_by(900)
+            .find(|&t| backup::stamp(t) == "2026-12-07_2300").unwrap();
+        // The interrupted backup is first repaired back to its dated name.
+        backup::copy_to(&source, &drive, "study", "ext4", &[], &[], now, false, &j.keep()).unwrap();
+        assert_eq!(fs::read_to_string(root.join(&stamp).join("al/Videos/movie")).unwrap(), "old movie");
+        assert!(!root.join(&aside).exists());
+        assert_eq!(j.keep().stamp, stamp);
     }
 
     #[test]
