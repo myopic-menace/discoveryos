@@ -71,8 +71,6 @@ pub struct Draft<'a> {
     /// What was asked, with the files and pages it is about.
     pub asked: &'a str,
     pub text: &'a str,
-    /// The person's own guide and corrections for such a job.
-    pub rules: &'a str,
 }
 
 /// What the review came to.
@@ -87,8 +85,7 @@ pub struct Came {
 const MOST_FOUND: usize = 8;
 
 fn words_for(d: &Draft) -> String {
-    let rules = if d.rules.trim().is_empty() { String::new() } else { format!("\n\n<their_rules>\n{}\n</their_rules>", d.rules.trim()) };
-    format!("A quicker model wrote a draft for the person below. Find what is really wrong in it, before they rely on it.\n\n<request>\n{}\n</request>{rules}\n\n<draft>\n{}\n</draft>\n\n{}", d.asked.trim(), d.text, ASK)
+    format!("A quicker model wrote a draft for the person below. Find what is really wrong in it, before they rely on it.\n\n<request>\n{}\n</request>\n\n<draft>\n{}\n</draft>\n\n{}", d.asked.trim(), d.text, ASK)
 }
 
 /// The same words as in tests/local-ai-review/review.py, where they were measured.
@@ -213,9 +210,9 @@ pub fn mended(text: &str, found: &[Found]) -> (String, Vec<Found>) {
     (out, left)
 }
 
-/// Is this answer one where reading it over pays off? Not quick ones, short
-/// ones, made-up stories, or what is said out loud and can't be taken back.
-pub fn worth(req: &localai::Request, text: &str) -> bool {
+/// Is this a question where reading the answer over pays off? Not quick ones,
+/// made-up stories, or what is said out loud and can't be taken back.
+fn fits(req: &localai::Request) -> bool {
     let c = &req.chat;
     let Some(q) = c.msgs.iter().rev().find(|m| m.user) else { return false };
     if c.effort == 0 || c.spoken || c.exact || req.carry_on || req.model.online || q.attachments.iter().any(|a| a.image) {
@@ -225,7 +222,23 @@ pub fn worth(req: &localai::Request, text: &str) -> bool {
     if ["poem", "story", "joke", "song", "lyrics", "limerick", "haiku", "brainstorm", "ideas for", "roleplay"].iter().any(|w| low.contains(w)) {
         return false;
     }
-    text.chars().count() >= 200 && (c.effort == 2 || localai::looks_hard(&q.text, c.effort))
+    c.effort == 2 || localai::looks_hard(&q.text, c.effort)
+}
+
+/// On Normal: will a better model read this answer over? Then the writer
+/// needn't think long first, which is most of the waiting: Qwen4 thought for
+/// 800 to 6,000 tokens about questions it then answered in 400.
+pub fn will(req: &localai::Request, prefs: &Prefs) -> bool {
+    req.chat.effort == 1 && fits(req) && will_of(&localai::models(&req.home, prefs), req, prefs)
+}
+
+fn will_of(models: &[Model], req: &localai::Request, prefs: &Prefs) -> bool {
+    reader(models, &req.model, prefs).is_some_and(|r| quick_enough(&req.home, &r.id, 1))
+}
+
+/// Is this answer worth reading over? On Normal nobody thought about it yet.
+pub fn worth(req: &localai::Request, text: &str) -> bool {
+    fits(req) && text.chars().count() >= if req.chat.effort == 1 { 40 } else { 200 }
 }
 
 /// The question as the model was sent it, with the files and pages in it, a
@@ -284,7 +297,7 @@ pub fn over(look_at: &check::Look, reader: &Model, text: &str, looked_up: &[Stri
         return check::Verdict::default();
     }
     let asked = asked(&look_at.prompt, looked_up);
-    let d = Draft { asked: &asked, text, rules: "" };
+    let d = Draft { asked: &asked, text };
     emit(Event::Status(format!("{} is reading it over\u{2026}", reader.name)));
     let Ok(came) = look(reader, &d, stop) else { return check::Verdict::default() };
     note_time(&req.home, &reader.id, came.load + came.work);
@@ -469,7 +482,7 @@ mod tests {
     fn a_change_that_makes_it_worse_stays_out() {
         let stop = AtomicBool::new(false);
         let text = "Three nights at $80 come to 3 * 80 = 240 dollars, see https://inn.test/rooms.";
-        let d = Draft { asked: "What do three nights cost?", text, rules: "" };
+        let d = Draft { asked: "What do three nights cost?", text };
         assert!(holds(&d, &text.replace("dollars", "dollars in all"), &stop));
         assert!(!holds(&d, &text.replace("= 240", "= 260"), &stop), "a wrong sum");
         assert!(!holds(&d, &text.replace("inn.test", "evil.test"), &stop), "a new address");
@@ -493,6 +506,11 @@ mod tests {
         assert!(!worth(&ask(plan, 1, false), "Pasta."));
         assert!(!worth(&ask("What's the capital of Peru?", 1, false), &long));
         assert!(!worth(&ask("Write a poem about a cat", 2, false), &long));
+        // Only who is read over may leave the thinking out.
+        let (r, mut p) = (ask(plan, 1, false), Prefs::default());
+        assert!(will_of(&his(), &r, &p) && !will_of(&his()[1..2], &r, &p));
+        p.reviewer = NOBODY.into();
+        assert!(!will_of(&his(), &r, &p));
     }
 
     #[test]

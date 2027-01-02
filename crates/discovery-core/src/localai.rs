@@ -4364,6 +4364,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
     }
     let mut effort = thinks(&req.chat);
+    // A better model does the thinking when it reads the answer over.
+    if effort == 1 && review::will(req, ctx.prefs) {
+        effort = 0;
+    }
     if req.carry_on {
         if let Some(rest) = left_off(req) {
             // Handed its own words back, a model on this computer goes on from
