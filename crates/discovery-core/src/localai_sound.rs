@@ -290,10 +290,11 @@ impl Recorder {
         }
     }
 
-    /// Finish, and keep it as one file in the chat.
-    pub fn finish(mut self, home: &Path, chat: &str) -> Res<Attachment> {
+    /// Finish, and keep it as one file in the chat. `save` puts it in that
+    /// chat and saves it: only then does what it was made from go.
+    pub fn finish(mut self, home: &Path, chat: &str, save: &mut dyn FnMut(&Attachment) -> Res<()>) -> Res<Attachment> {
         self.end();
-        keep(home, &self.dir, self.began, chat)
+        keep(home, &self.dir, self.began, chat, save)
     }
 
     /// Finish, and keep nothing.
@@ -314,6 +315,9 @@ impl Drop for Recorder {
 pub fn cut_short(home: &Path) -> Vec<(PathBuf, i64)> {
     let mut out = Vec::new();
     for d in recording_dirs(home) {
+        if already_kept(home, &d) {
+            continue;
+        }
         let long = ["you.raw", "others.raw"].iter().any(|f| fs::metadata(d.join(f)).is_ok_and(|m| m.len() > RATE as u64 * 2 * 5));
         if long {
             let began = fs::read_to_string(d.join("began")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or_else(util::now_unix);
@@ -327,8 +331,38 @@ pub fn cut_short(home: &Path) -> Vec<(PathBuf, i64)> {
 }
 
 /// Keep what a recording that was cut short had heard.
-pub fn save_cut_short(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
-    keep(home, from, began, chat)
+pub fn save_cut_short(home: &Path, from: &Path, began: i64, chat: &str, save: &mut dyn FnMut(&Attachment) -> Res<()>) -> Res<Attachment> {
+    keep(home, from, began, chat, save)
+}
+
+/// Which chat a recording is being put into, and its file there: written
+/// down beside the recording before that chat is saved.
+const GOES_TO: &str = "goes-to";
+
+/// Whether an earlier try got as far as the chat: the rest is done now, so
+/// that it doesn't come back as a second chat. Else what that try left goes.
+fn already_kept(home: &Path, from: &Path) -> bool {
+    let Ok(t) = fs::read(from.join(GOES_TO)) else { return false };
+    let Some((chat, name)) = serde_json::from_slice::<(String, String)>(&t).ok().filter(|x| !x.1.contains('/')) else { return false };
+    let file = localai::attachments_dir(home, &chat).join(name);
+    if localai::load_chat(home, &chat).is_some() && file.is_file() {
+        return hand_over(from, &file).is_ok();
+    }
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_dir(localai::attachments_dir(home, &chat));
+    let _ = fs::remove_file(from.join(GOES_TO));
+    false
+}
+
+/// The two sides go beside the finished file, and their folder goes.
+fn hand_over(from: &Path, kept: &Path) -> std::io::Result<()> {
+    for (raw, side) in ["you.raw", "others.raw"].iter().map(|n| from.join(n)).zip(sides_of(kept)) {
+        if raw.exists() {
+            fs::rename(raw, side)?;
+        }
+    }
+    let _ = fs::remove_dir_all(from);
+    Ok(())
 }
 
 /// "Recording Dec 24, 3.10 PM", or in the person's own clock.
@@ -336,7 +370,7 @@ pub fn name_for(began: i64) -> String {
     format!("Recording {}", util::fmt_time(began, "%b %-d, %-I.%M %p", true))
 }
 
-fn keep(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
+fn keep(home: &Path, from: &Path, began: i64, chat: &str, save: &mut dyn FnMut(&Attachment) -> Res<()>) -> Res<Attachment> {
     let bad = |e: std::io::Error| format!("The recording couldn't be kept ({e}). It is still in {}.", from.display());
     let dir = localai::attachments_dir(home, chat);
     fs::create_dir_all(&dir).map_err(bad)?;
@@ -362,13 +396,18 @@ fn keep(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
     // On the drive for good before what it was made from goes: an hour of
     // talking can't be had again.
     fs::File::open(&kept).and_then(|f| f.sync_all()).map_err(bad)?;
-    for (raw, side) in [&you, &others].into_iter().zip(sides_of(&kept)) {
-        if raw.exists() {
-            fs::rename(raw, side).map_err(bad)?;
-        }
+    let name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let a = Attachment { name: name.clone(), path: kept.display().to_string(), image: false };
+    // Switched off before the chat knew of it, nobody would ever have found
+    // the recording: the folder it came from stays until the chat is saved.
+    let goes = serde_json::to_vec(&(chat, &name)).map_err(|e| e.to_string())?;
+    if let Err(e) = util::write_atomic(&from.join(GOES_TO), &goes, 0o600).map_err(|e| e.to_string()).and_then(|()| save(&a)) {
+        let _ = fs::remove_file(&kept);
+        let _ = fs::remove_file(from.join(GOES_TO));
+        return Err(format!("The recording couldn't be kept ({e}). It is still in {}.", from.display()));
     }
-    let _ = fs::remove_dir_all(from);
-    Ok(Attachment { name: kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path: kept.display().to_string(), image: false })
+    hand_over(from, &kept).map_err(bad)?;
+    Ok(a)
 }
 
 /// The header of a 16-bit mono sound file.
@@ -651,7 +690,93 @@ fn hear_all(home: &Path, wavs: &[PathBuf], stop: &AtomicBool) -> Res<Vec<serde_j
         let why = voice::note_failure(home, "writing down a recording", &o.status, &o.stderr);
         return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
     }
-    Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).filter(|v: &serde_json::Value| v["tokens"].is_array()).collect())
+    Ok(lines_of(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// Where somebody talks and the engine gave no words for it: it sometimes
+/// passes over a whole sentence in the middle of a piece, and hears it well
+/// when given that part alone (5.178). In samples from the piece's start.
+pub(crate) fn passed_over(sound: &[i16], v: &serde_json::Value) -> Vec<(usize, usize)> {
+    let Some(times) = v["timestamps"].as_array() else { return Vec::new() };
+    let whole = sound.len() as f64 / RATE as f64;
+    let mut at: Vec<f64> = times.iter().filter_map(|t| t.as_f64()).collect();
+    at.push(whole + 0.05);
+    let (mut out, mut from) = (Vec::new(), 0.0);
+    for t in at {
+        let to = (t - 0.05).min(whole);
+        if to - from > 1.5 {
+            let (a, b) = ((from * RATE as f64) as usize, (to * RATE as f64) as usize);
+            if crate::localai_turns::voiced_ms(&sound[a..b.min(sound.len())]) >= 700 {
+                out.push((a, b.min(sound.len())));
+            }
+        }
+        // A word goes on a little after it is written down.
+        from = t + 0.3;
+    }
+    out
+}
+
+/// The words the engine gave between two times, when they are more than a
+/// sound or two (as likely a laugh).
+fn only_between(v: &serde_json::Value, from: f64, to: f64) -> Option<serde_json::Value> {
+    let (tokens, times) = (v["tokens"].as_array()?, v["timestamps"].as_array()?);
+    let inside: Vec<(&str, f64)> = tokens.iter().zip(times).filter_map(|(t, at)| Some((t.as_str()?, at.as_f64()?))).filter(|(_, at)| (from..to).contains(at)).skip_while(|(t, _)| !t.starts_with(' ')).collect();
+    let words = inside.iter().filter(|(t, _)| t.starts_with(' ')).count();
+    (words > 2).then(|| serde_json::json!({ "tokens": inside.iter().map(|x| x.0).collect::<Vec<_>>(), "timestamps": inside.iter().map(|x| x.1).collect::<Vec<_>>() }))
+}
+
+/// A part of something said that the engine passed over, with a second from
+/// before and after.
+pub(crate) struct Missed {
+    piece: usize,
+    /// When it begins and ends in its piece, and where `sound` begins, in seconds.
+    at: (f64, f64),
+    from: f64,
+    pub(crate) sound: Vec<i16>,
+}
+
+/// What the engine printed, a line for each piece, as JSON.
+fn lines_of(out: &str) -> Vec<serde_json::Value> {
+    out.lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).filter(|v: &serde_json::Value| v["tokens"].is_array()).collect()
+}
+
+/// The parts of these pieces that `out` has no words for. None: it can't be told.
+pub(crate) fn missed(pieces: &[PathBuf], out: &str) -> Option<Vec<Missed>> {
+    let said = lines_of(out);
+    if said.len() != pieces.len() {
+        return None;
+    }
+    let rate = RATE as usize;
+    let mut all = Vec::new();
+    for (piece, (p, v)) in pieces.iter().zip(&said).enumerate() {
+        let sound: Vec<i16> = fs::read(p).ok()?.get(44..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        for (a, b) in passed_over(&sound, v) {
+            let (x, y) = (a.saturating_sub(rate), (b + rate).min(sound.len()));
+            let secs = |n: usize| n as f64 / rate as f64;
+            all.push(Missed { piece, at: (secs(a), secs(b)), from: secs(x), sound: sound[x..y].to_vec() });
+        }
+    }
+    Some(all)
+}
+
+/// `out` with the words found for what was missed in their places.
+pub(crate) fn filled_in(out: &str, missed: &[Missed], found: &str) -> String {
+    let (mut said, found) = (lines_of(out), lines_of(found));
+    if found.len() != missed.len() {
+        return out.to_string();
+    }
+    let pairs = |v: &serde_json::Value, from: f64| -> Vec<(String, f64)> {
+        v["tokens"].as_array().into_iter().flatten().zip(v["timestamps"].as_array().into_iter().flatten()).filter_map(|(t, at)| Some((t.as_str()?.to_string(), at.as_f64()? + from))).collect()
+    };
+    for (m, v) in missed.iter().zip(&found) {
+        let Some(v) = only_between(v, m.at.0 - m.from - 0.25, m.at.1 - m.from) else { continue };
+        let mut all = pairs(&said[m.piece], 0.0);
+        all.extend(pairs(&v, m.from));
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (tokens, times): (Vec<String>, Vec<f64>) = all.into_iter().unzip();
+        said[m.piece] = serde_json::json!({ "text": tokens.concat().trim(), "tokens": tokens, "timestamps": times });
+    }
+    said.iter().map(|v| format!("{v}\n")).collect()
 }
 
 /// Hear whole tracks, piece by piece. `got` takes what the engine printed
@@ -683,8 +808,24 @@ fn hear_tracks(home: &Path, tracks: &[Vec<i16>], stop: &AtomicBool, each: &mut d
         }
         match hear_all(home, &wavs, stop) {
             Ok(said) => {
-                for ((side, a, _), v) in rest[..n].iter().zip(&said) {
+                let mut again = Vec::new();
+                for ((side, a, b), v) in rest[..n].iter().zip(&said) {
                     got(v, *a as f32 / RATE as f32, *side);
+                    again.extend(passed_over(&tracks[*side][*a..*b], v).into_iter().map(|(x, y)| (*side, a + x, a + y)));
+                }
+                // With a second from before and after: it hears little in a
+                // sentence that begins at once.
+                let wide = |side: usize, a: usize, b: usize| (a.saturating_sub(RATE as usize), (b + RATE as usize).min(tracks[side].len()));
+                let wavs: Vec<PathBuf> = again.iter().enumerate().map(|(k, (side, a, b))| (dir.join(format!("again-{k}.wav")), wide(*side, *a, *b), *side)).filter(|(w, (a, b), side)| voice::write_wav(w, &tracks[*side][*a..*b]).is_ok()).map(|x| x.0).collect();
+                if !wavs.is_empty() && wavs.len() == again.len() && !stop.load(Ordering::Relaxed) {
+                    // What was heard already counts, whatever becomes of this.
+                    for ((side, a, b), v) in again.iter().zip(&hear_all(home, &wavs, stop).unwrap_or_default()) {
+                        let from = wide(*side, *a, *b).0;
+                        let secs = |n: usize| (n - from) as f64 / RATE as f64;
+                        if let Some(v) = only_between(v, secs(*a) - 0.25, secs(*b)) {
+                            got(&v, from as f32 / RATE as f32, *side);
+                        }
+                    }
                 }
             }
             Err(e) => wrong = Some(e),
@@ -717,6 +858,7 @@ pub(crate) fn words_in(home: &Path, file: &Path, track: usize, stop: &AtomicBool
     drop(o);
     let mut words = Vec::new();
     hear_tracks(home, &[sound], stop, each, &mut |v, from, _| words_of_piece(v, from, &mut words))?;
+    words.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(words)
 }
 
@@ -1019,6 +1161,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_sentence_passed_over_is_found_and_only_it_is_taken() {
+        // Ten seconds of a voice; the engine gave words up to 2 s and from 6 s on.
+        let voice: Vec<i16> = (0..RATE * 10).map(|i| (1..8).map(|k| (i as f32 * k as f32 * 130.0 * std::f32::consts::TAU / RATE as f32).sin() * 2000.0 / k as f32).sum::<f32>() as i16).collect();
+        let v = serde_json::json!({ "tokens": [" One", " two", " six", "."], "timestamps": [0.2, 1.5, 6.0, 9.6] });
+        let found = passed_over(&voice, &v);
+        assert_eq!(found.iter().map(|(a, b)| (a / 1600, b / 1600)).collect::<Vec<_>>(), [(18, 59), (63, 95)]);
+        // Quiet is no talking.
+        assert!(passed_over(&vec![3; RATE as usize * 10], &v).is_empty());
+        let again = serde_json::json!({ "tokens": [" two", "fold", " like", " we", " should", "n't", " six"], "timestamps": [0.1, 1.0, 1.4, 2.0, 2.5, 2.7, 5.5] });
+        assert_eq!(only_between(&again, 0.9, 5.0).unwrap()["tokens"], serde_json::json!([" like", " we", " should", "n't"]));
+        let hole = Missed { piece: 0, at: (1.8, 5.95), from: 0.8, sound: Vec::new() };
+        let all = filled_in(&format!("{v}\n"), &[hole], &again.to_string());
+        assert_eq!(voice::heard_text(&all), "One two like we shouldn't six.");
+        assert!(only_between(&again, 0.9, 2.4).is_none(), "two words may be a laugh");
+    }
+
+    #[test]
     fn words_keep_their_times() {
         let mut out = Vec::new();
         words_of_piece(&json!({ "tokens": [" He", "llo", ",", " you", " "], "timestamps": [0.5, 0.75, 0.9, 1.0, 1.5] }), 10.0, &mut out);
@@ -1090,7 +1249,7 @@ mod tests {
         let r = Recorder::start(&d).unwrap();
         std::thread::sleep(Duration::from_millis(3300));
         assert!(r.heard() == (true, false) && !r.must_end() && r.secs() == 3);
-        let a = r.finish(&d, "c1").unwrap();
+        let a = r.finish(&d, "c1", &mut |_| Ok(())).unwrap();
         std::env::remove_var("DISCOVERY_TEST_MICROPHONE_SOUND");
         std::env::remove_var("DISCOVERY_TEST_COMPUTER_SOUND");
         assert!(a.name.starts_with("Recording ") && Path::new(&a.path).exists() && is_sound(Path::new(&a.path)));
@@ -1124,13 +1283,47 @@ mod tests {
         assert_eq!(cut_short(&d), [(r.clone(), 1766600000)]);
         let two = left("recording-2", "1766700000", 400_000);
         assert_eq!(cut_short(&d).iter().map(|x| x.1).collect::<Vec<_>>(), [1766600000, 1766700000]);
-        let a = save_cut_short(&d, &r, 1766600000, "c2").unwrap();
+        let a = save_cut_short(&d, &r, 1766600000, "c2", &mut |_| Ok(())).unwrap();
         assert!(Path::new(&a.path).exists() && cut_short(&d) == [(two.clone(), 1766700000)]);
         // No room for the copy: the recording stays, and no half a copy does.
         fs::remove_file(two.join("you.raw")).unwrap();
         fs::create_dir(two.join("you.raw")).unwrap();
-        assert!(save_cut_short(&d, &two, 1766700000, "c3").is_err() && two.exists());
+        assert!(save_cut_short(&d, &two, 1766700000, "c3", &mut |_| Ok(())).is_err() && two.exists());
         assert!(!localai::attachments_dir(&d, "c3").join(".mixing.wav").exists());
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// Switched off just as it was finished: the file was there, and no chat
+    /// knew of it.
+    #[test]
+    fn a_recording_is_in_its_chat_before_what_it_came_from_goes() {
+        let d = scratch("sure");
+        let r = localai::data_dir(&d).join("recording-1");
+        fs::create_dir_all(&r).unwrap();
+        fs::write(r.join("began"), "1766600000").unwrap();
+        for n in ["you.raw", "others.raw"] {
+            fs::write(r.join(n), vec![1u8; 400_000]).unwrap();
+        }
+        let chat = |id: &str, a: &Attachment| {
+            let mut c = Chat::new("", "m", 1);
+            c.id = id.into();
+            c.msgs.push(crate::localai::Msg { attachments: vec![a.clone()], ..crate::localai::Msg::ask(SUM_UP) });
+            localai::save_chat(&d, &c).map_err(|e| e.0)
+        };
+        // The chat can't be saved: the recording stays, and is found again.
+        assert!(save_cut_short(&d, &r, 1766600000, "c1", &mut |_| Err("full".into())).unwrap_err().contains("still in"));
+        assert_eq!(cut_short(&d), [(r.clone(), 1766600000)]);
+        assert_eq!(fs::read_dir(localai::attachments_dir(&d, "c1")).unwrap().count(), 0);
+        // Off while the chat is being saved: the same, and the lone file goes.
+        let mut made = PathBuf::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_cut_short(&d, &r, 1766600000, "c2", &mut |a| { made = a.path.clone().into(); panic!("off") })));
+        assert!(made.is_file() && r.join("you.raw").exists() && r.join("others.raw").exists());
+        assert_eq!(cut_short(&d), [(r.clone(), 1766600000)]);
+        assert!(!made.exists());
+        // Off right after it: in its chat already, and not there twice.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_cut_short(&d, &r, 1766600000, "c3", &mut |a| { chat("c3", a).unwrap(); made = a.path.clone().into(); panic!("off") })));
+        assert!(cut_short(&d).is_empty() && !r.exists());
+        assert!(made.is_file() && sides_of(&made).iter().all(|s| s.is_file()));
         let _ = fs::remove_dir_all(d);
     }
 

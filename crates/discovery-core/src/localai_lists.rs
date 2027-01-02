@@ -11,6 +11,8 @@ const MOST: usize = 3_000;
 struct Table {
     between: char,
     head: Vec<String>,
+    /// The heading as it stands in the file.
+    top: String,
     /// As it stands in the file, and its cells.
     rows: Vec<(String, Vec<String>)>,
 }
@@ -29,7 +31,7 @@ fn table(t: &str) -> Option<Table> {
         return None;
     }
     let head = rows.remove(0);
-    Some(Table { between, head, rows: lines[1..].iter().map(|l| l.to_string()).zip(rows).collect() })
+    Some(Table { between, head, top: first.to_string(), rows: lines[1..].iter().map(|l| l.to_string()).zip(rows).collect() })
 }
 
 /// The column to sort by, whether by its last word, and whether backwards.
@@ -128,13 +130,20 @@ pub fn ready(files: &[(&str, &str)], ask: &str) -> Option<String> {
         // Put together, and the order is left to the model.
         _ => {}
     }
-    let whole = format!("{}\n{}", t.head.join(&t.between.to_string()), t.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("\n"));
+    let whole = format!("{}\n{}", t.top, t.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("\n"));
     (whole.len() <= MOST).then(|| format!("(Done by the app, exactly: {}, {} rows. If that is what they want, use these rows as they stand, every one of them; for a file, call save_file with them, not edit_file:\n{whole}\n)", did.join(", "), t.rows.len()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heading_keeps_its_quotes() {
+        let t = "\"Last, First\",Phone\n\"Park, Lena\",555-0110\n\"Aziz, Omar\",555-0121\n";
+        let s = ready(&[("a.csv", t)], "Sort this alphabetically by last name").or_else(|| ready(&[("a.csv", t)], "Sort by phone")).unwrap();
+        assert!(s.contains("\n\"Last, First\",Phone\n"), "{s}");
+    }
 
     #[test]
     fn two_lists_become_one() {

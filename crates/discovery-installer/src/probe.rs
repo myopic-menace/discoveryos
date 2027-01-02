@@ -123,7 +123,7 @@ pub fn drives_from(lsblk_json: &str, live_disk: Option<&str>) -> Vec<Drive> {
         } else if truthy(d, "ro") {
             (false, "Read-only, so it can't be chosen".to_string())
         } else if size < MIN_DISK {
-            (false, "Too small. DiscoveryOS needs 24 GB".to_string())
+            (false, "Too small. DiscoveryOS needs 25 GB".to_string())
         } else {
             (true, contents(&children))
         };
@@ -162,16 +162,38 @@ pub fn drives_from(lsblk_json: &str, live_disk: Option<&str>) -> Vec<Drive> {
         d.title = format!("{label}, {}", util::human_size(d.size));
         out.push(d);
     }
+    // What can't be chosen comes last, the stick in the computer above all.
+    out.sort_by_key(|d| !d.usable);
     out
 }
 
+/// The stick this system was started from. With enough memory archiso copies
+/// itself there and lets go of the stick, so it isn't mounted any more: then
+/// it is the drive with the date the boot loader looked for (`archisosearchuuid`).
 pub fn live_disk() -> Option<String> {
-    let src = util::run(&["findmnt", "-no", "SOURCE", "/run/archiso/bootmnt"]).ok()?.out.trim().to_string();
-    if src.is_empty() {
-        return None;
+    let whole = |dev: &str| {
+        let parent = util::run(&["lsblk", "-ndpo", "PKNAME", dev]).ok().map(|o| o.out.lines().next().unwrap_or("").trim().to_string()).unwrap_or_default();
+        if parent.is_empty() { dev.to_string() } else { parent }
+    };
+    let src = util::run(&["findmnt", "-no", "SOURCE", "/run/archiso/bootmnt"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
+    if !src.is_empty() {
+        return Some(whole(&src));
     }
-    let parent = util::run(&["lsblk", "-ndpo", "PKNAME", &src]).ok()?.out.trim().to_string();
-    Some(if parent.is_empty() { src } else { parent })
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let out = util::run(&["lsblk", "-J", "-o", "NAME,PATH,TYPE,TRAN,LABEL,UUID"]).ok()?.out;
+    stick_in(&out, &cmdline)
+}
+
+/// The same from lsblk's list, by the date or, on a stick the files were
+/// copied onto, by the name such programs give it (FAT keeps 11 letters).
+fn stick_in(lsblk_json: &str, cmdline: &str) -> Option<String> {
+    let want = cmdline.split_whitespace().find_map(|w| w.strip_prefix("archisosearchuuid=")).filter(|w| !w.is_empty())?;
+    let v = serde_json::from_str::<Value>(lsblk_json).ok()?;
+    let disks: Vec<&Value> = v.get("blockdevices")?.as_array()?.iter().filter(|d| s(d, "type") == "disk").collect();
+    let has = |d: &Value, yes: &dyn Fn(&Value) -> bool| yes(d) || d.get("children").and_then(|c| c.as_array()).is_some_and(|c| c.iter().any(yes));
+    let dated = |x: &Value| s(x, "uuid") == want;
+    let named = |x: &Value| s(x, "label").starts_with("DISCOVERY_I");
+    disks.iter().find(|d| has(d, &dated)).or_else(|| disks.iter().find(|d| s(d, "tran") == "usb" && has(d, &named))).map(|d| s(d, "path").to_string())
 }
 
 pub fn drives() -> Vec<Drive> {
@@ -656,12 +678,28 @@ mod tests {
     fn drive_list() {
         let d = drives_from(LSBLK, None);
         let titles: Vec<&str> = d.iter().map(|x| x.title.as_str()).collect();
-        assert_eq!(titles, vec!["USB drive, 32 GB", "Main drive, 1 TB", "Second drive, 4 TB", "USB drive 2, 8 GB", "Drive 3, 43 GB"]);
-        assert!(!d[0].usable && d[0].detail.contains("started from"));
-        assert!(d[1].usable && d[1].detail == "Samsung SSD 990 PRO 1TB. Has Linux on it now.");
-        assert!(d[2].usable && d[2].detail.contains("Has Windows"));
-        assert!(!d[3].usable && d[3].detail.contains("Too small"));
-        assert!(d[4].usable && d[4].detail == "Empty.");
+        assert_eq!(titles, vec!["Main drive, 1 TB", "Second drive, 4 TB", "Drive 3, 43 GB", "USB drive, 32 GB", "USB drive 2, 8 GB"]);
+        assert!(d[0].usable && d[0].detail == "Samsung SSD 990 PRO 1TB. Has Linux on it now.");
+        assert!(d[1].usable && d[1].detail.contains("Has Windows"));
+        assert!(d[2].usable && d[2].detail == "Empty.");
+        assert!(!d[3].usable && d[3].detail.contains("started from"));
+        assert!(!d[4].usable && d[4].detail.contains("Too small"));
+    }
+
+    #[test]
+    fn the_stick_is_known_after_it_was_copied_to_memory() {
+        let line = "archisobasedir=discovery archisosearchuuid=2027-01-01-19-17-36-00 quiet";
+        let list = |uuid: &str, label: &str| {
+            format!(
+                r#"{{"blockdevices":[{{"name":"nvme0n1","path":"/dev/nvme0n1","type":"disk","tran":"nvme","label":null,"uuid":null}},
+                  {{"name":"sda","path":"/dev/sda","type":"disk","tran":"usb","label":null,"uuid":null,"children":[{{"name":"sda1","path":"/dev/sda1","type":"part","tran":null,"label":"{label}","uuid":"{uuid}"}}]}}]}}"#
+            )
+        };
+        assert_eq!(stick_in(&list("2027-01-01-19-17-36-00", "DISCOVERY_INSTALL"), line).as_deref(), Some("/dev/sda"));
+        // The files copied onto a FAT stick.
+        assert_eq!(stick_in(&list("1234-ABCD", "DISCOVERY_I"), line).as_deref(), Some("/dev/sda"));
+        assert_eq!(stick_in(&list("1234-ABCD", "PHOTOS"), line), None, "the stick was pulled out, another one is in");
+        assert_eq!(stick_in(&list("1234-ABCD", "DISCOVERY_I"), "quiet"), None);
     }
 
     #[test]

@@ -42,7 +42,7 @@ terminal as well as someone who has run Arch for years.
 You need a UEFI computer (most from after 2015), 4 GB of memory (8 GB or
 more recommended), 25 GB of free drive space and a USB stick of 8 GB or more.
 
-1. **Download** the ISO, one file of about 3 GB, from the
+1. **Download** the ISO, one file of about 2 GB, from the
    [website](https://myopic-menace.github.io/discoveryos/#get).
 2. **Write it to a USB stick** with
    [Fedora Media Writer](https://flathub.org/apps/org.fedoraproject.MediaWriter),
