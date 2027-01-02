@@ -792,7 +792,7 @@ pub fn loan(ask: &str) -> Option<String> {
     if words.len() > 120 || !has(&["borrow", "borrowed", "borrowing", "loan", "loans", "mortgage", "finance", "financing", "financed"]) || has(&["down", "deposit", "fee", "fees", "extra", "already", "left", "remaining", "balloon", "compound", "simple"]) {
         return None;
     }
-    let (mut amounts, mut rates, mut terms): (Vec<(f64, &str)>, Vec<f64>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut amounts, mut rates, mut terms): (Vec<(f64, &str)>, Vec<(f64, bool)>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
     for (i, w) in words.iter().enumerate() {
         let next = words.get(i + 1).copied().unwrap_or("");
         let sign = ["$", "\u{20ac}", "\u{a3}"].into_iter().find(|s| w.contains(s));
@@ -800,7 +800,42 @@ pub fn loan(ask: &str) -> Option<String> {
         let (bare, by) = match bare.strip_suffix('k') { Some(b) if b.ends_with(|c: char| c.is_ascii_digit()) => (b, 1000.0), _ => (bare, 1.0) };
         let Some(n) = number(bare).map(|n| n * by) else { continue };
         if w.ends_with('%') || matches!(next, "%" | "percent" | "apr") {
-            rates.push(n);
+            // A rate per month is not an APR. Only normalize a rate's own
+            // period, not nearby phrases about how often payments are made.
+            let unit = |word: &str| match word {
+                "month" | "months" | "monthly" => Some(1),
+                "year" | "years" | "yearly" | "annual" | "annually" | "annum" | "apr" => Some(12),
+                "day" | "days" | "daily" | "week" | "weeks" | "weekly" | "quarter" | "quarters" | "quarterly" => Some(0),
+                _ => None,
+            };
+            let mut after = &words[i + if w.ends_with('%') { 1 } else { 2 }..];
+            let mut apr = next == "apr" || after.first() == Some(&"apr");
+            if after.first() == Some(&"apr") { after = &after[1..]; }
+            if after.first() == Some(&"interest") { after = &after[1..]; }
+            if after.first() == Some(&"rate") { after = &after[1..]; }
+            let postfix = match after {
+                [a, b, ..] if matches!(*a, "per" | "a" | "each" | "every") => unit(b),
+                // A slash was tokenized as whitespace, so 1%/month is
+                // expressed by a bare period immediately after the rate.
+                [a, ..] => unit(a),
+                _ => None,
+            };
+            // "monthly interest rate of 1%": require rate/interest wording,
+            // rather than interpreting "monthly payments at 1%" as a rate.
+            let mut before = &words[..i];
+            if before.last().is_some_and(|w| matches!(*w, "of" | "is" | "at")) { before = &before[..before.len() - 1]; }
+            let mut is_rate = false;
+            while before.last().is_some_and(|w| matches!(*w, "interest" | "rate" | "apr")) {
+                is_rate = true;
+                apr |= before.last() == Some(&"apr");
+                before = &before[..before.len() - 1];
+            }
+            let prefix = before.last().and_then(|w| is_rate.then(|| unit(w)).flatten());
+            if prefix == Some(0) || postfix == Some(0) || (prefix.is_some() && postfix.is_some() && prefix != postfix)
+                || (apr && (prefix == Some(1) || postfix == Some(1))) {
+                return None;
+            }
+            rates.push((n, prefix.or(postfix) == Some(1)));
         } else if matches!(next, "year" | "years" | "yr" | "yrs") {
             terms.push((n * 12.0).round() as u32);
         } else if matches!(next, "month" | "months") {
@@ -812,18 +847,46 @@ pub fn loan(ask: &str) -> Option<String> {
     rates.dedup();
     terms.dedup();
     let [(sum, sign)] = amounts[..] else { return None };
-    if rates.is_empty() || terms.is_empty() || rates.len() * terms.len() > 4 || sum < 100.0 || rates.iter().any(|r| !(0.1..=60.0).contains(r)) || terms.iter().any(|t| !(2..=600).contains(t)) {
+    if rates.is_empty() || terms.is_empty() || rates.len() * terms.len() > 4 || sum < 100.0 || rates.iter().any(|(r, _)| !(0.1..=60.0).contains(r)) || terms.iter().any(|t| !(2..=600).contains(t)) {
         return None;
     }
     let mut out = Vec::new();
-    for r in &rates {
+    for (r, monthly) in &rates {
         for n in &terms {
-            let m = r / 1200.0;
+            let m = r / if *monthly { 100.0 } else { 1200.0 };
+            let period = if *monthly { "month" } else { "year" };
             let pay = sum * m / (1.0 - (1.0 + m).powi(-(*n as i32)));
-            out.push(format!("at {r}% a year over {n} months: {sign}{pay:.2} a month, {sign}{:.2} paid back in all, of which {sign}{:.2} is interest", pay * f64::from(*n), pay * f64::from(*n) - sum));
+            out.push(format!("at {r}% a {period} over {n} months: {sign}{pay:.2} a month, {sign}{:.2} paid back in all, of which {sign}{:.2} is interest", pay * f64::from(*n), pay * f64::from(*n) - sum));
         }
     }
     Some(format!("(Worked out by the app, exactly, for {sign}{sum} paid back in equal monthly payments: {}. If that is what they ask, use these numbers and don't work it out again.)", out.join("; ")))
+}
+
+#[test]
+fn loan_rate_period_is_not_silently_changed() {
+    for ask in [
+        "I borrow $1200 at 1% per month over 12 months. What are my payments?",
+        "A $1200 loan at 1 percent a month for 12 months, monthly payments?",
+        "A $1200 loan with a monthly interest rate of 1% for 12 months.",
+        "A $1200 loan at 1% monthly for 12 months.",
+        "A $1200 loan at 1%/month for 12 months.",
+        "A $1200 loan at 1% interest per month for 12 months.",
+    ] {
+        let s = loan(ask).unwrap();
+        assert!(s.contains("1% a month") && s.contains("$106.62 a month, $1279.42 paid back in all, of which $79.42 is interest"), "{ask}: {s}");
+    }
+    let s = loan("I borrow $1200 at 12% per year over 12 months. What are my monthly payments?").unwrap();
+    assert!(s.contains("12% a year") && s.contains("$106.62 a month"), "{s}");
+    for ask in [
+        "A $1200 loan at 1% per week over 12 months.",
+        "A $1200 loan at 1 percent daily over 12 months.",
+        "A $1200 loan at a weekly interest rate of 1% over 12 months.",
+        "A $1200 loan at 1% APR per month over 12 months.",
+        "A $1200 loan at APR of 1% per month over 12 months.",
+        "A $1200 loan at 1%/week over 12 months.",
+    ] {
+        assert!(loan(ask).is_none(), "{ask}");
+    }
 }
 
 #[test]
