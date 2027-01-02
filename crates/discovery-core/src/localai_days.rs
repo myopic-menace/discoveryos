@@ -177,7 +177,7 @@ pub fn stay(text: &str) -> Option<String> {
     let days = (d2 + 7 - d1) % 7;
     let minutes = (days * 1440) as i64 + t2 as i64 - t1 as i64;
     let minutes = if minutes <= 0 { minutes + 7 * 1440 } else { minutes };
-    Some(format!("(By the clock: from {} to {} is {} hours{}.)", DAYS[d1], DAYS[d2], minutes / 60, if minutes % 60 > 0 { format!(" and {} minutes", minutes % 60) } else { String::new() }))
+    Some(format!("(By the clock: from {} to {} is {} hours{}. Say that number, and compare it with any limit before you say whether it is too long.)", DAYS[d1], DAYS[d2], minutes / 60, if minutes % 60 > 0 { format!(" and {} minutes", minutes % 60) } else { String::new() }))
 }
 
 /// "(Monday 4 January 2027, ...)" for the days in `text`; `today` is counted
@@ -294,8 +294,8 @@ mod tests {
 
     #[test]
     fn how_long_a_stay_is() {
-        assert_eq!(stay("From Friday 6 PM until Sunday 8 PM, is that too long?").unwrap(), "(By the clock: from Friday to Sunday is 50 hours.)");
-        assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes.)");
+        assert_eq!(stay("From Friday 6 PM until Sunday 8 PM, is that too long?").unwrap(), "(By the clock: from Friday to Sunday is 50 hours. Say that number, and compare it with any limit before you say whether it is too long.)");
+        assert_eq!(stay("parked Monday at 22:30 to Tuesday 07:15").unwrap(), "(By the clock: from Monday to Tuesday is 8 hours and 45 minutes. Say that number, and compare it with any limit before you say whether it is too long.)");
         for no in ["Friday and Sunday", "We meet Friday 6 PM", "Friday 6 PM or Sunday 8 PM?", ""] {
             assert_eq!(stay(no), None, "{no}");
         }

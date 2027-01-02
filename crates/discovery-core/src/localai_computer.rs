@@ -1524,6 +1524,9 @@ impl Desk for Cosmic {
     }
 
     fn open_file(&mut self, app: &str, file: &str) -> bool {
+        if in_files(app) && self.home.join(file).is_dir() {
+            return apps::find(&self.all, app).is_some_and(|a| apps::open_with(a, &self.home.join(file).display().to_string()).is_ok());
+        }
         let Some(a) = apps::find(&self.all, app).filter(|a| !apps::is_terminal(a) && !apps::is_own(a) && apps::is_for(a, file)) else { return false };
         apps::open_with(a, &self.home.join(file).display().to_string()).is_ok()
     }
@@ -2716,6 +2719,22 @@ fn their_file(s: &Session) -> Option<String> {
     if let [(p, _)] = named[..] { Some(p.clone()) } else { None }
 }
 
+/// Where Files opens for this job: the folder of the one file they named, or
+/// the folder of their own they said. Finding the way there took it two or
+/// three looks at the screen.
+fn their_folder(s: &Session) -> Option<String> {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    if let Some((folder, _)) = their_file(s).as_deref().and_then(|f| f.rsplit_once('/')) {
+        return Some(folder.to_string());
+    }
+    let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty() && !matches!(*w, "my" | "the" | "your")).collect();
+    let named = |i: usize| ["Documents", "Downloads", "Pictures", "Music", "Videos", "Desktop"].into_iter().find(|f| w[i] == f.to_lowercase());
+    // "Copy the letters to Documents from Downloads": it begins where they are.
+    (1..w.len()).find(|i| w[i - 1] == "from" && named(*i).is_some())
+        .or_else(|| (1..w.len()).find(|i| matches!(w[i - 1], "in" | "inside" | "open" | "to" | "into") && named(*i).is_some()))
+        .and_then(named).map(String::from)
+}
+
 /// May it open this web page? Only one the person named, by its address or,
 /// for a site's front page, by its name ("YouTube" is youtube.com): an address
 /// read on the screen could be a trap, or carry something of theirs away.
@@ -3478,7 +3497,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let mut browser = None;
         let fresh = step.action == "open" && !desk.app_called(&step.app).is_some_and(|a| s.opened.contains(&a));
         let pressed = crate::util::now_unix();
-        let (theirs, mut with) = (if fresh { their_file(s) } else { None }, None);
+        let theirs = if !fresh { None } else if in_files(&step.app) { their_folder(s) } else { their_file(s) };
+        let mut with = None;
         let did = match step.action.as_str() {
             "open" if step.app.contains("://") => {
                 // The last one named counts: the model's own word for it only
@@ -3599,6 +3619,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             w
         };
         let w = match &with {
+            Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
             Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
             None => w,
         };
@@ -5533,6 +5554,20 @@ mod tests {
         assert_eq!(go(r#"{"action":"click","target":"x","x":5,"y":6}"#, None).unwrap().x, Some(5.0));
         assert_eq!(go(r#"{"action":"click","target":"x","number":3}"#, None).unwrap().number, Some(3));
         assert_eq!(go(r#"{"action":"done","text":"ok"}"#, None).unwrap().action, "done");
+    }
+
+    #[test]
+    fn files_opens_where_the_job_is() {
+        let of = |task: &str| their_folder(&Session { task: task.into(), there: ["Documents/notes.txt", "Downloads/holiday.jpg", "Documents/Trips/map.png"].map(String::from).to_vec(), ..Default::default() });
+        for (task, at) in [
+            ("Rename notes.txt in my Documents to week plan.txt with the Files app", "Documents"), ("Move holiday.jpg to Pictures", "Downloads"), ("open map.png", "Documents/Trips"),
+            ("Make a folder called Trips in my Pictures", "Pictures"), ("Copy all letters to Documents from Downloads", "Downloads"), ("Open Downloads", "Downloads"),
+        ] {
+            assert_eq!(of(task).as_deref(), Some(at), "{task}");
+        }
+        for task in ["Play some music", "Open Files", "Find the videos I made"] {
+            assert_eq!(of(task), None, "{task}");
+        }
     }
 
     #[test]

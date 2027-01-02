@@ -231,6 +231,104 @@ def s_package_cuts(r):
     whole(r, "after the last update")
 
 
+def s_left_midway(r):
+    """Someone switches the computer off from the menu while an update comes in: nothing half done starts, and the next go works."""
+    on_this_build(r)
+    t = time.time()
+    r.m.ok(PACKAGES, wait=1500)
+    long = time.time() - t
+    r.m.ok("discovery update --cancel; sync", wait=200)
+    r.say(f"an update takes {long:.0f} s")
+    rng = random.Random(r.a.seed)
+    for n in range(8):
+        if n % 3 == 0:
+            r.m.ok("rm -rf /var/cache/pacman/pkg/*; sync")
+        r.m.tell(f"systemd-run --quiet --collect --unit=vmtest-update sh -c '{PACKAGES} > /var/tmp/up.log 2>&1'")
+        wait = rng.uniform(1, long * 1.05)
+        time.sleep(wait)
+        t = time.time()
+        r.m.off()
+        r.say(f"{n + 1}: switched off {wait:.0f} s in; that took {time.time() - t:.0f} s")
+        r.expect(time.time() - t < 100, "switching off does not take for ever")
+        r.boot()
+        st = r.state()
+        r.say(f"runs {r.version()}; waiting: {st['staged']}, unfinished: {st.get('unfinished')}")
+        r.files_ok(f"after switching off ({n + 1})")
+        r.healthy(f"after switching off ({n + 1})")
+        whole(r, f"after switching off ({n + 1})")
+        r.m.run("discovery update --cancel", wait=200)
+    code, out = r.m.run(PACKAGES + " 2>&1", wait=1500)
+    r.check(code == 0, f"the next update works {'' if code == 0 else bad_lines(out)}")
+    r.restart()
+    r.healthy("at the end")
+    whole(r, "at the end")
+
+
+def s_asleep_midway(r):
+    """The computer falls asleep while an update comes in, and wakes up half a minute later."""
+    on_this_build(r)
+    here = r.version()
+    r.m.ok("rm -rf /var/cache/pacman/pkg/*; sync")
+    r.m.ok(f"systemd-run --quiet --unit=vmtest-update -p RemainAfterExit=yes sh -c '{PACKAGES} > /var/tmp/up.log 2>&1; echo $? > /var/tmp/up.code'; rm -f /var/tmp/up.code")
+    time.sleep(4)
+    r.say("it can sleep: " + r.m.ok("cat /sys/power/state /sys/power/mem_sleep").strip().replace("\n", "; "))
+    r.m.tell("echo deep > /sys/power/mem_sleep; echo mem > /sys/power/state")
+    time.sleep(30)
+    r.say(f"now it is {r.m.qmp('query-status')}")
+    r.m.qmp("system_wakeup")
+    print(r.m.run("dmesg | tail -40", wait=200)[1])
+    r.m.run("for n in $(seq 600); do [ -s /var/tmp/up.code ] && break; sleep 1; done", wait=700)
+    r.expect(r.m.run("cat /var/tmp/up.code")[1].strip() == "0", "the update goes on after sleeping " + bad_lines(r.m.run("tail -c 1500 /var/tmp/up.log")[1]))
+    if r.state()["staged"]:
+        r.restart()
+        r.check(r.version() != here, "and starts")
+    r.healthy("at the end")
+    whole(r, "at the end")
+
+
+def s_little_things(r):
+    """No room on the startup partition; a clock that lost its time; the startup partition damaged."""
+    on_this_build(r)
+    r.m.ok("mountpoint -q /efi || mount /efi; mount -o remount,rw /efi; free=$(df --output=avail -m /efi | tail -1); dd if=/dev/zero of=/efi/other-system.img bs=1M count=$((free - 30)) 2>/dev/null; sync; true")
+    code, out = r.m.run(PACKAGES + " 2>&1", wait=900)
+    r.say(f"with a full startup partition it ended with {code}:\n{bad_lines(out, 900)}")
+    r.expect(code == 0 or "startup partition" in out, "it works, or says what is full")
+    r.m.run("discovery update --cancel", wait=200)
+    r.restart()
+    r.expect("startup partition is nearly full" in r.m.run("discovery doctor", wait=180)[1], "the health check notices it")
+    r.m.ok("mountpoint -q /efi || mount /efi; mount -o remount,rw /efi; rm -f /efi/other-system.img; sync")
+    # The clock's battery is empty: it starts in 2001, first without the internet.
+    r.m.off()
+    r.say("starting with an empty clock battery")
+    r.network = False
+    r.m.start(network=False, extra=["-rtc", "base=2001-01-01T00:00:00"])
+    r.booted()
+    r.say("the clock says " + r.m.ok("date").strip())
+    r.files_ok("with a wrong clock")
+    r.healthy("with a wrong clock")
+    r.m.off()
+    r.network = True
+    r.m.start(extra=["-rtc", "base=2001-01-01T00:00:00"])
+    r.booted()
+    r.m.ok("for n in $(seq 120); do [ $(date +%Y) -ge 2026 ] && timedatectl | grep -q 'synchronized: yes' && exit 0; sleep 1; done; true", wait=200)
+    r.say("with the internet it says " + r.m.ok("date").strip())
+    s = r.stage()
+    r.m.off()
+    r.m.start(extra=["-rtc", "base=2001-01-01T00:00:00"])
+    r.booted()
+    r.check(r.version() == s, "an update starts all the same")
+    r.healthy("after an update with a wrong clock")
+    r.restart()
+    # The startup partition's own list of files is hurt, as when a phone cable or a cut hits it.
+    r.m.ok("umount /efi 2>/dev/null; esp=$(blkid -t TYPE=vfat -o device | head -1); python3 -c \"import sys;f=open(sys.argv[1],'r+b');f.seek(65);b=f.read(1)[0];f.seek(65);f.write(bytes([b|1]))\" $esp; sync")
+    r.restart()
+    r.healthy("after the startup partition was not closed properly")
+    s = r.stage()
+    r.restart()
+    r.check(r.version() == s, "updates still work")
+    r.healthy("at the end")
+
+
 def s_full_packages(r):
     """The drive fills up while new packages come in, and an update is asked for with no room."""
     on_this_build(r)
@@ -428,9 +526,9 @@ class Look:
     def find(self, phrase):
         path = self.m.shot("look")
         want = [re.sub(r"\W", "", w.lower()) for w in phrase.split()]
-        for invert in ([], ["-negate"]):
+        for invert, psm in (([], "11"), ([], "6"), (["-negate"], "11"), ([], "3")):
             subprocess.run(["convert", path, "-colorspace", "Gray", *invert, "-resize", "300%", "-normalize", "/tmp/look.png"], check=True)
-            tsv = subprocess.run(["tesseract", "/tmp/look.png", "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+            tsv = subprocess.run(["tesseract", "/tmp/look.png", "-", "--psm", psm, "tsv"], capture_output=True, text=True).stdout
             words = [w for w in (line.split("\t") for line in tsv.splitlines()[1:]) if len(w) == 12 and w[11].strip()]
             for i in range(len(words) - len(want) + 1):
                 part = words[i:i + len(want)]
@@ -566,7 +664,7 @@ def s_damaged_drive(r):
 
 
 SCENARIOS = {
-    "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages,
+    "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages, "left-midway": s_left_midway, "asleep-midway": s_asleep_midway, "little-things": s_little_things,
     **{f"silent-{k}": silent(k) for k in SILENT},
     "bad-session": s_bad_session, "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive, "repair-hands": s_repair_hands,
 }

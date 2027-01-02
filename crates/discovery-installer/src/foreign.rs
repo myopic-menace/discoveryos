@@ -3,6 +3,8 @@
 //! AppImage. Someone new to Linux downloads these from a website out of
 //! habit; before, nothing happened, or an archive opened. This window says
 //! what the file is and gets the same app the way it works here.
+//! A letter, table or book that no app here opens comes here too (5.181):
+//! before, it was unpacked like a zip, into a folder of its parts.
 //! `discovery-installer --not-from-here FILE`.
 
 use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
@@ -21,6 +23,20 @@ pub enum Kind {
     Mac,
     OtherLinux,
     AppImage,
+    /// A letter, a table or slides.
+    Office,
+    Book,
+}
+
+impl Kind {
+    /// The app that opens it, for a file that is no program.
+    fn opener(self) -> Option<&'static str> {
+        match self {
+            Kind::Office => Some("collabora"),
+            Kind::Book => Some("foliate"),
+            _ => None,
+        }
+    }
 }
 
 /// What a file is, from its name; one without a telling name (a download
@@ -32,6 +48,8 @@ pub fn kind_of(file: &Path) -> Option<Kind> {
         "dmg" | "pkg" => Kind::Mac,
         "deb" | "rpm" => Kind::OtherLinux,
         "appimage" => Kind::AppImage,
+        "doc" | "docx" | "docm" | "odt" | "rtf" | "xls" | "xlsx" | "xlsm" | "ods" | "ppt" | "pptx" | "ppsx" | "odp" => Kind::Office,
+        "epub" | "mobi" | "azw" | "azw3" | "fb2" | "cbz" => Kind::Book,
         _ => {
             use std::io::Read;
             let mut head = [0u8; 11];
@@ -121,14 +139,16 @@ fn update(w: &mut Win, m: Msg) -> Task<Msg> {
         Msg::Got(r) => {
             w.busy = false;
             w.said = Some(match r {
+                Ok(()) if w.kind.opener().is_some() => (format!("{} is downloading. Open the file again when it is in your apps.", w.app.as_ref().map(|a| a.name.as_str()).unwrap_or("It")), true),
                 Ok(()) => (format!("{} is downloading in the background. It appears in your apps when it is ready.", w.app.as_ref().map(|a| a.name.as_str()).unwrap_or("It")), true),
                 Err(e) => (e, false),
             });
             return Task::none();
         }
+        // The @@ marks let the app read this one file wherever it is.
+        Msg::Open if w.kind.opener().is_some() => quiet("flatpak", &["run", "--file-forwarding", &id, "@@", util::path_str(&w.file), "@@"]),
         Msg::Open => quiet("flatpak", &["run", &id]),
         Msg::Store => quiet("cosmic-store", &[]),
-        // The @@ marks let Bottles read this one file wherever it is.
         Msg::Bottles => quiet("flatpak", &["run", "--file-forwarding", BOTTLES, "@@", util::path_str(&w.file), "@@"]),
         Msg::Run => run_appimage(&w.file),
     };
@@ -164,8 +184,13 @@ fn view(w: &Win) -> Element<'_, Msg> {
         Kind::Mac => ("Mac program", "is made for Mac computers, so it cannot be installed here."),
         Kind::OtherLinux => ("Package for another Linux", "is made for another kind of Linux (Ubuntu, Debian or Fedora), so it is not installed here."),
         Kind::AppImage => ("Program from a website", "is a program in one file. It can run here."),
+        Kind::Office => ("Document", "needs an office app."),
+        Kind::Book => ("Book", "needs a book reader."),
     };
+    let opens = w.kind.opener().is_some();
     let head = match &w.app {
+        Some(a) if opens && w.have => format!("Open it with {}", a.name),
+        Some(a) if opens => format!("Get {} to open it", a.name),
         Some(a) if w.have => format!("You already have {}", a.name),
         Some(a) => format!("Get {} for this computer", a.name),
         None if w.kind == Kind::AppImage => "Run this program?".into(),
@@ -179,6 +204,8 @@ fn view(w: &Win) -> Element<'_, Msg> {
     .spacing(12);
     body = body.push(
         text(match (&w.app, w.have) {
+            _ if w.kind == Kind::Office => "It opens Word, Excel and PowerPoint files. Other office apps are in Ground Control \u{203a} Change your apps.".into(),
+            _ if w.kind == Kind::Book => "Other readers are in Ground Control \u{203a} Change your apps.".into(),
             (Some(a), true) => format!("{} is in your apps already, and updates by itself.", a.name),
             (Some(a), false) => format!("{} It comes from the app store, is checked, and updates by itself.", if w.same { format!("{} is here too.", a.name) } else { format!("{} does the same job here.", a.name) }),
             _ if w.kind == Kind::AppImage => "Only run it if you trust the website it came from: nobody has checked it, it can read your files, and it does not update by itself. The store may have the same app.".into(),
@@ -231,17 +258,20 @@ fn view(w: &Win) -> Element<'_, Msg> {
 /// Show the window for this file. A file that is none of these is an error.
 pub fn run(file: &str) -> Result<(), String> {
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
-    let kind = kind_of(&file).ok_or("this file is not a program for another system")?;
+    let kind = kind_of(&file).ok_or("this file is neither a program for another system nor a document")?;
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let has = |id: &str| util::flatpak_app_installed(Path::new("/"), home.as_deref(), id);
     let catalog = Catalog::load();
-    let found = same_app(&catalog, &name);
+    let found = match kind.opener() {
+        Some(id) => catalog.apps().find(|a| a.id == id).map(|a| (a, true)),
+        None => same_app(&catalog, &name),
+    };
     let same = found.is_some_and(|f| f.1);
     let app = found.map(|f| f.0.clone());
     let have = app.as_ref().is_some_and(|a| has(&a.flatpak));
     let bottles = has(BOTTLES);
-    iced::application("Program for another system", update, view)
+    iced::application(if kind.opener().is_some() { "Open this file" } else { "Program for another system" }, update, view)
         .theme(|_| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])
@@ -269,7 +299,7 @@ mod tests {
 
     #[test]
     fn downloads_are_known_for_what_they_are() {
-        for (f, k) in [("a/ZoomInstaller.EXE", Kind::Windows), ("x.msi", Kind::Windows), ("Spotify.dmg", Kind::Mac), ("discord-0.1.deb", Kind::OtherLinux), ("Obsidian-1.8.AppImage", Kind::AppImage)] {
+        for (f, k) in [("a/ZoomInstaller.EXE", Kind::Windows), ("x.msi", Kind::Windows), ("Spotify.dmg", Kind::Mac), ("discord-0.1.deb", Kind::OtherLinux), ("Obsidian-1.8.AppImage", Kind::AppImage), ("Letter.DOCX", Kind::Office), ("book.epub", Kind::Book)] {
             assert_eq!(kind_of(Path::new(f)), Some(k), "{f}");
         }
         let d = std::env::temp_dir().join(format!("discovery-foreign-{}", std::process::id()));
@@ -278,6 +308,14 @@ mod tests {
         std::fs::write(&d, b"%PDF-1.7 hello").unwrap();
         assert_eq!(kind_of(&d), None);
         let _ = std::fs::remove_file(&d);
+    }
+
+    #[test]
+    fn the_apps_that_open_documents_are_in_the_list() {
+        let c = Catalog::built_in();
+        for k in [Kind::Office, Kind::Book] {
+            assert!(c.apps().any(|a| Some(a.id.as_str()) == k.opener() && !a.flatpak.is_empty()), "{k:?}");
+        }
     }
 
     #[test]

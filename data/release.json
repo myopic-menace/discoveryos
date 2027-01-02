@@ -1,6 +1,24 @@
 {
-  "version": "5.180",
+  "version": "5.181",
   "history": [
+    {
+      "version": "5.181",
+      "date": "2027-01-02",
+      "changes": [
+        "Ask Local AI for a calculator or a converter and it comes out clean at the first go: the result large on top, worked out while you type",
+        "Forge settles its plan sooner, and small models get further with it",
+        "Local AI at the computer opens Files in the folder the job is about, and a website you name at once in the browser you name",
+        "In a long document the closest passage always comes along, and in a long chat a change of mind counts",
+        "A file you just changed is quoted as it is now, and Local AI makes up less about names it doesn't know offline",
+        "Photos from iPhones, scans and jxl pictures open from every app",
+        "A Word, Excel or PowerPoint file, or a book, offers the app that opens it, and an archive with a password says which app asks for it",
+        "Stop ends a slow search through your files right away",
+        "“I paid the phone bill” ticks off that one, and never another that only looks like it",
+        "Bringing files back from a backup drive: what couldn't be written is tried again, and what stayed on the drive is kept there",
+        "A drive that says it may fail soon is never called healthy",
+        "The USB stick offers Repair at once when it finds DiscoveryOS on the computer"
+      ]
+    },
     {
       "version": "5.180",
       "date": "2027-01-02",
