@@ -405,7 +405,9 @@ pub fn aside(said: &str) -> Option<Aside> {
     }
     let w = all.iter().filter(|x| !ALONG.contains(x) && !matches!(**x, "please" | "now" | "just" | "no" | "hey" | "local" | "ai" | "for")).copied().collect::<Vec<_>>().join(" ");
     match w.as_str() {
-        "i see" | "got it" | "i know" | "makes sense" | "that makes sense" => Some(Aside::Along),
+        "i see" | "got it" | "i know" | "sir" | "makes sense" | "that makes sense" => Some(Aside::Along),
+        // Alone, a quick "stop" or "wait" is heard as these now and then.
+        "stopper" | "stop her" | "to stop" | "the stop" | "you stop" | "you stop it" | "waiter" => Some(Aside::Stop),
         "stop" | "stop stop" | "stop stop stop" | "stop it" | "stop that" | "stop there" | "stop talking" | "stop speaking" | "you can stop" | "be quiet" | "quiet" | "silence" | "shut up" | "enough" | "that's enough" | "that is enough" | "never mind" | "nevermind" | "never mind that" | "cancel" | "cancel that" | "forget it" | "wait" | "wait wait" | "hold on" | "hang on" | "pause" | "thanks" | "thank you" | "thanks stop" | "thank you stop" | "stop thanks" | "stop thank you" | "got it thanks" | "got it thank you" | "that's enough thanks" | "that's enough thank you" => Some(Aside::Stop),
         "bye" | "bye bye" | "goodbye" | "good bye" | "thanks bye" | "thank you bye" | "thanks goodbye" | "thank you goodbye" | "that's all" | "that is all" | "that'll be all" | "that's all thanks" | "that's all thank you" | "thanks that's all" | "thank you that's all" | "stop listening" | "end the conversation" | "good night" | "goodnight" | "we're done" | "i'm done" => Some(Aside::End),
         _ => None,
@@ -912,7 +914,7 @@ mod tests {
     #[test]
     fn words_to_a_talker_are_no_questions() {
         use super::{aside, Aside::*};
-        for (said, is) in [("Mm-hmm.", Along), ("Yeah, okay.", Along), ("Oh, I see.", Along), ("Stop.", Stop), ("Okay, stop.", Stop), ("Stop, stop!", Stop), ("No, never mind.", Stop), ("Okay, thank you.", Stop), ("That\u{2019}s enough for now.", Stop), ("Goodbye.", End), ("Okay, that's all, thanks.", End)] {
+        for (said, is) in [("Stopper.", Aside::Stop), ("Yes, sir.", Aside::Along), ("Mm-hmm.", Along), ("Yeah, okay.", Along), ("Oh, I see.", Along), ("Stop.", Stop), ("Okay, stop.", Stop), ("Stop, stop!", Stop), ("No, never mind.", Stop), ("Okay, thank you.", Stop), ("That\u{2019}s enough for now.", Stop), ("Goodbye.", End), ("Okay, that's all, thanks.", End)] {
             assert_eq!(aside(said), Some(is), "{said}");
         }
         for said in ["", "No.", "Stop the timer.", "What about Athens?", "Stop. What about Athens?", "Cancel the meeting.", "Wait ten minutes.", "Really good bread?", "Thank you for the recipe, now for four people."] {

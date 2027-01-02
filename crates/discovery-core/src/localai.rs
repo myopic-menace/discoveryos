@@ -2747,7 +2747,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         s.push_str("\nBe honest about guesses: when an answer gives facts you didn't get from a tool, a file, a recording or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.");
     }
     if chat.spoken {
-        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail. When you laid out a plan, say in one sentence what it does and ask whether to go ahead.");
+        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail. Stop when the question is answered: no offers of more at the end (\"Want me to\u{2026}\"). When you laid out a plan, say in one sentence what it does and ask whether to go ahead.");
     }
     if chat.phone {
         s.push_str("\nThe person is away from the computer and reads your answer on their phone, in a chat app: keep it short, with short paragraphs and no tables.");
@@ -2994,6 +2994,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if req.model.tools && !no_screen(c) && !c.msgs[i].not_theirs && load_prefs(&req.home).tool_on("computer") {
         t.push_str(&crate::localai_direct::hint(&req.home, &c.msgs[i].text, req.model.online).unwrap_or_default());
     }
+    if let Some(s) = tools::about_their_file(c).filter(|_| i + 1 == c.msgs.len()) {
+        t.push_str(&format!("\n\n{s}"));
+    }
     // The playbook: how this kind of job is done well.
     if let Some(k) = crate::localai_playbook::with(req) {
         t.push_str(&crate::localai_playbook::with_question(&k, &c.msgs[i].text));
@@ -3211,6 +3214,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         }
         if let Some(s) = crate::localai_days::spelled(&m.text) {
             t.push_str(&format!("\n\n{s}"));
+        }
+        if let Some(s) = crate::localai_quick::answer(&m.text, asked_on) {
+            t.push_str(&format!("\n\n(The app worked this out exactly: {s} Give this.)"));
         }
     }
     // A job for the person's own apps. Without a word about it, models did the
