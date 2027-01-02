@@ -5,10 +5,7 @@ match: slides|slide deck|powerpoint|presentation|deck|keynote + make|create|turn
 not: take out|change|replace|remove|add a slide|add a last|the third slide|slide 2|slide 3|on slide|deck of cards|backyard|paint|wood|build a deck|takeaways|from the client|a deck in the garden
 ---
 
-1. Decide the one thing the audience should remember, and build the deck around it. Use exactly the number of slides I asked for, with the title slide counted in. Without a number, take 5 to 8.
-2. Each slide makes one point. Its title says that point as a short sentence with a verb, not a topic of one or two words.
-3. At most 4 points on a slide, at most 10 words each. Put the rest in the speaker notes.
-4. Order: why it matters, the facts, what follows from them, what the audience should do. The last slide says what happens next, not "Thank you" or "Questions?".
-5. Use only facts I gave or that are in my file, with every name and number as it is there. Leave out what you don't know instead of making it up.
-
-Show numbers that belong together as a chart or a small table. Make it a slides file I can open, not only text in the chat.
+1. Use exactly the number of slides I asked for, with the title slide counted in, and --- between them. Where I named the slides, they have my titles, in my order.
+2. Use only facts I gave or that are in my file, with every name and number as it is there. Add nothing to fill a slide: no reasons, tasks, dates or numbers of your own. A slide with one line is fine.
+3. Each slide makes one point, in at most 4 short lines.
+4. Only where I named no slides: begin with what matters most to the audience, and end with what they should do next, if I told you.
