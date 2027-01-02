@@ -326,14 +326,19 @@ pub fn entries(l: &Layout) -> Vec<Entry> {
 pub fn read_entries(l: &Layout) -> Result<Vec<Entry>> {
     let dir = l.entries_dir();
     let rd = fs::read_dir(&dir).map_err(|e| Error(format!("could not list the startup entries in {}: {e}", dir.display())))?;
-    let mut v: Vec<Entry> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let (id, tries_left, staged) = parse_entry_name(&name)?;
-            Some(Entry { id, file: e.path(), tries_left, staged })
-        })
-        .collect();
+    let mut v = Vec::new();
+    for e in rd {
+        // A partial directory read is not an inventory of every entry.
+        let e = e.map_err(|e| Error(format!("could not fully list the startup entries in {}: {e}", dir.display())))?;
+        let Ok(name) = e.file_name().into_string() else { continue };
+        let Some((id, tries_left, staged)) = parse_entry_name(&name) else { continue };
+        // A directory with an EFI filename cannot be a startup image. It
+        // may block activation, but is not an entry that can start a version.
+        // Do not delete it recursively or mistake a failed stat for absence.
+        let kind = e.file_type().map_err(|e| Error(format!("could not inspect a startup entry in {}: {e}", dir.display())))?;
+        if kind.is_dir() { continue; }
+        v.push(Entry { id, file: e.path(), tries_left, staged });
+    }
     v.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(v)
 }
@@ -409,10 +414,11 @@ fn startable(ents: &[Entry], id: &str) -> bool {
 /// the removal of its version: the boot loader would start a system that is
 /// no longer there.
 fn remove_entries(l: &Layout, id: &str) -> Result<()> {
-    for e in entries(l).into_iter().filter(|e| e.id == id) {
+    for e in read_entries(l)?.into_iter().filter(|e| e.id == id) {
         match fs::remove_file(&e.file) {
-            Err(why) if e.file.is_file() => bail!("the startup entry of the version from {} could not be removed: {why}", id_when(id)),
-            _ => util::step(&format!("startup entry removed: {}", e.file.display())),
+            Ok(()) => util::step(&format!("startup entry removed: {}", e.file.display())),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => bail!("the startup entry of the version from {} could not be removed: {why}", id_when(id)),
         }
     }
     util::sync_dir(&l.entries_dir());
@@ -1106,7 +1112,14 @@ pub fn waiting_build(l: &Layout) -> Option<String> {
 /// Throw away a prepared update that has not been switched to yet.
 pub fn cancel_staged(l: &Layout) -> Result<Option<String>> {
     ensure_top(l)?;
-    cancel_staged_unless_running(l, booted_id().ok().as_deref())
+    let running = booted_id().ok();
+    let staged = State::read(l)?.staged;
+    // If there is actually something to remove, an unmounted EFI partition
+    // must not be mistaken for an empty ordinary directory.
+    if staged.is_some() && staged.as_deref() != running.as_deref() {
+        ensure_esp(l)?;
+    }
+    cancel_staged_unless_running(l, running.as_deref())
 }
 
 fn cancel_staged_unless_running(l: &Layout, running: Option<&str>) -> Result<Option<String>> {
@@ -2484,6 +2497,61 @@ mod tests {
         fs::write(l.state_file(), broken).unwrap();
         fs::write(l.state_copy(), broken).unwrap();
         assert_eq!(State::read(&l).unwrap().pins.len(), 2);
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn cannot_remove_a_version_when_startup_entries_cannot_be_listed() {
+        let l = scratch_layout("unreadable-startup");
+        let id = "20261208.100000";
+        let mut st = State { unfinished: Some(id.into()), ..Default::default() };
+        // The startup partition is missing/unreadable. The removal path must
+        // not pretend that every entry was removed, nor forget the version.
+        assert!(drop_version(&l, &mut st, id).is_err());
+        assert_eq!(st.unfinished.as_deref(), Some(id));
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_directory_named_like_an_image_cannot_start_a_version() {
+        let l = scratch_layout("blocked-startup");
+        let id = "20261208.100000";
+        let path = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+3.efi"));
+        // This is the failed-switch fixture in tests/versions.sh: the
+        // directory obstructs activation but it is not a bootable image.
+        fs::create_dir_all(path.join("in-the-way")).unwrap();
+        assert!(!startable(&read_entries(&l).unwrap(), id));
+        remove_entries(&l, id).unwrap();
+        assert!(path.join("in-the-way").is_dir());
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, "image").unwrap();
+        assert!(startable(&read_entries(&l).unwrap(), id));
+        remove_entries(&l, id).unwrap();
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_real_entry_that_cannot_be_removed_keeps_the_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let l = scratch_layout("held-startup");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let id = "20261208.100000";
+        let path = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi"));
+        fs::write(&path, "image").unwrap();
+        let mut st = State { unfinished: Some(id.into()), ..Default::default() };
+        // Read the inventory but do not allow any entry to be unlinked.
+        fs::set_permissions(l.entries_dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        {
+            let _as = if util::is_root() { Some(util::AsUser::enter(65534, 65534).unwrap()) } else { None };
+            assert!(startable(&read_entries(&l).unwrap(), id));
+            assert!(drop_version(&l, &mut st, id).is_err());
+        }
+        assert_eq!(st.unfinished.as_deref(), Some(id));
+        assert!(path.is_file());
+        fs::set_permissions(l.entries_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        remove_entries(&l, id).unwrap();
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
