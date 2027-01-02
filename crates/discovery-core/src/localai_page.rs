@@ -385,6 +385,11 @@ const QUIET: &str = r#"(() => {
   const heads = all('h1,h2,h3', D.body).filter(h => !h.closest('dialog')).map(words), twice = heads.filter((h, i) => h && heads.findIndex(x => x.toLowerCase() === h.toLowerCase()) < i);
   if (twice.length) out.push('Said twice: ' + some(twice) + '. Once is enough.');
   const boxes = all('input,select,textarea').filter(e => !e.closest('.rows,table') && !['checkbox', 'radio', 'range'].includes(e.type)); if (kit && boxes.length > 6) out.push(boxes.length + ' boxes to fill in stand on the screen. Ask in a form(...) that opens from a button.');
+  if (!kit) {
+    if (boxes.length > 6) out.push(boxes.length + ' boxes to fill in at once (' + some(boxes.map(b => (b.labels && b.labels[0] ? words(b.labels[0]) : b.name || b.id || '').slice(0, 30)).filter(Boolean)) + '). Keep the ones that differ each time; the others, with their usual value filled in, go in a <details> named \u201cMore details\u201d.');
+    const long = all('label').map(l => words(l)).filter(t => t.split(' ').length > 8); if (long.length) out.push('A label that explains: ' + some(long) + '. Only a name and its unit, like \u201cWindows\u201d; the usual value stands in the box already.');
+    const face = all('h1,h2,h3,button,label,th', D.body).map(words).filter(t => /\p{Extended_Pictographic}/u.test(t) && /\p{L}/u.test(t)); if (face.length) out.push('Emoji beside words: ' + some(face) + '. The words are enough.');
+  }
   return JSON.stringify(out.slice(0, 3));
 })()"#;
 

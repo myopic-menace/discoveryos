@@ -289,7 +289,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Document => "a document",
         Kind::Android => "an Android app",
     };
-    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {}", page::CALM) } else { String::new() };
+    let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What it works out stands large on one line and changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
     Some(format!("\n\nIf this asks for {what}: {how}{calm} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
 
