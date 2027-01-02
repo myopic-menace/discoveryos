@@ -1472,6 +1472,7 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         match s.action.as_str() {
             "move" if !there(&s.to) => s.to = spelled(&s.to, asked),
             "write_file" | "make_folder" if !there(&s.path) => s.path = spelled(&s.path, asked),
+            "write_file" => s.text = in_its_place(&s.text, asked),
             _ => {}
         }
     }
@@ -1481,6 +1482,49 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         }
     }
     p
+}
+
+/// "And put the raincoat first", and the list came with the raincoat second:
+/// the line they named goes to the top, or to the end for "last". Only in a
+/// plain list, and only when one line is that thing and nothing more.
+fn in_its_place(text: &str, asked: &str) -> String {
+    let low = asked.to_lowercase();
+    let first = |t: &str| ["first", "at the top", "to the top", "on top"].iter().any(|w| t.ends_with(w));
+    let last = |t: &str| ["last", "at the bottom", "to the bottom", "at the end", "to the end"].iter().any(|w| t.ends_with(w));
+    let bare = |l: &str| l.trim().trim_start_matches(['-', '*', '\u{2022}', ' ']).trim_start_matches("[ ]").trim().to_lowercase();
+    let mut lines: Vec<&str> = text.trim_end().lines().collect();
+    // A heading, or parts with a line between them: what first is, isn't plain.
+    if lines.len() < 2 || lines.iter().any(|l| l.trim().is_empty() || l.starts_with([' ', '\t', '#']) || l.trim_end().ends_with(':') || l.split_whitespace().count() > 8) {
+        return text.to_string();
+    }
+    let numbered = lines[0].starts_with(|c: char| c.is_ascii_digit());
+    for part in low.split(['.', ',', '!', '\n']).map(str::trim) {
+        let (up, down) = (first(part), last(part));
+        let Some(rest) = part.find("put ").or_else(|| part.find("move ")).map(|i| &part[i..]).filter(|_| (up || down) && !numbered) else { continue };
+        let named: Vec<usize> = (0..lines.len()).filter(|i| { let b = bare(lines[*i]); !b.is_empty() && format!(" {rest} ").contains(&format!(" {b} ")) }).collect();
+        if let [i] = named[..] {
+            let l = lines.remove(i);
+            lines.insert(if up { 0 } else { lines.len() }, l);
+        }
+    }
+    format!("{}{}", lines.join("\n"), &text[text.trim_end().len()..])
+}
+
+/// "Cancel the one for the laundry", answered with "It's cancelled" while it
+/// runs on: the timer they mean, when that is clear.
+pub fn said_cancel(ctx: &Ctx) -> Option<Value> {
+    let asked = own_words(ctx.chat).next_back().filter(|q| !ctx.private && wants_it_stopped(q))?.to_lowercase();
+    let now = util::now_unix();
+    let has = |w: &str| asked.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    // A timer was spoken of: now, or in the question before this one.
+    let of_timers = has("timer") || has("timers") || (has("one") || has("it") || has("that")) && own_words(ctx.chat).rev().nth(1).is_some_and(|q| q.to_lowercase().contains("timer"));
+    let all: Vec<_> = crate::localai_extras::timers(ctx.home).into_iter().filter(|t| t.id != "stopwatch" && t.ends > now).collect();
+    let named: Vec<_> = all.iter().filter(|t| t.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.len() > 2 && w != "timer" && has(w))).collect();
+    match named[..] {
+        // Cancelling goes by the label: no other may have it inside its own.
+        [one] if of_timers && all.iter().filter(|t| t.label.to_lowercase().contains(&one.label.to_lowercase())).count() == 1 => Some(json!({ "cancel": one.label })),
+        _ => None,
+    }
 }
 
 /// A path whose last part is a name the person wrote between quotes, but for
@@ -3979,6 +4023,23 @@ mod tests {
             assert!(run(&c, "schedule_job", &json!({ "action": "remove" })).result["error"].is_string(), "which one isn't clear");
             assert_eq!(run(&c, "schedule_job", &json!({ "action": "remove", "title": "News" })).result["job"], "News");
             assert_eq!(on(), 1);
+        }
+        // "Cancel the one for the laundry", said to be done and not done.
+        {
+            let mut chat = localai::Chat::default();
+            for (l, m) in [("eggs", 7), ("laundry", 45)] {
+                crate::localai_extras::set_timer(&home, m * 60, l, false).unwrap();
+            }
+            for (said, want) in [("Set a timer for the eggs and one for the laundry", None), ("Cancel the one for the laundry.", Some("laundry")), ("Cancel the one for the bread", None), ("Cancel my laundry pickup", None), ("Stop the egg or the eggs timer", Some("eggs"))] {
+                chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+                assert_eq!(said_cancel(&Ctx { chat: &chat, ..ctx() }), want.map(|w| json!({ "cancel": w })), "{said}");
+            }
+            run(&Ctx { chat: &chat, ..ctx() }, "timers", &json!({ "cancel": "all" }));
+            assert_eq!(in_its_place("Tent\nRaincoat\nStove\n", "And put the raincoat first."), "Raincoat\nTent\nStove\n");
+            assert_eq!(in_its_place("- Tent\n- Stove\n- Mug", "move the tent to the bottom, please"), "- Stove\n- Mug\n- Tent");
+            for (t, q) in [("# Trip\nTent\nRaincoat", "put the raincoat first"), ("Tent\nRaincoat", "first add a raincoat"), ("Tent\nRaincoat", "Put the umbrella first")] {
+                assert_eq!(in_its_place(t, q), t);
+            }
         }
         // "Make that 8 o'clock", with a new title: the same job, changed.
         {

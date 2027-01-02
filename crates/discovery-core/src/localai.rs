@@ -4289,6 +4289,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 }
             }
         }
+        // "The laundry timer is cancelled", and it rings all the same.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) && !asked.iter().any(|a| a.starts_with("timers")) && ctx.prefs.tool_on("time") {
+            if let Some(args) = tools::said_cancel(ctx) {
+                emit(Event::TakeBack(text.clone()));
+                text.clear();
+                calls.push(json!({ "function": { "name": "timers", "arguments": args } }));
+            }
+        }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.
         if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "save_file") {
