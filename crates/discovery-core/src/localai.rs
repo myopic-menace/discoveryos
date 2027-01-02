@@ -2795,6 +2795,10 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             t.push_str(&format!("\n\n(From the app, not the person: this is what their skill \u{201c}{}\u{201d} is for. {})", k.name, skill_now(&req.home, k, req.model.online)));
         }
     }
+    // The playbook: how this kind of job is done well.
+    if let Some(k) = crate::localai_playbook::with(req) {
+        t.push_str(&crate::localai_playbook::with_question(&k));
+    }
     // Asked for a second change right after a plan was carried out, models big
     // and small wrote "the plan is waiting" again, and laid out none.
     let last = c.msgs[..i].last().filter(|m| !m.user && carried_out(&m.text));
@@ -3138,6 +3142,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
             return answer(&again, stop, prefs, images, emit);
         }
+    }
+    if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
+        emit(Event::Tool(crate::localai_playbook::note(&k)));
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };

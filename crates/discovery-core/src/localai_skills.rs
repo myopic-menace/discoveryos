@@ -30,6 +30,10 @@ pub struct Skill {
     pub dir: PathBuf,
     /// Came with DiscoveryOS (can be switched off, not deleted).
     pub builtin: bool,
+    /// A guide of the playbook: which requests it is for, and which only
+    /// sound like it (localai_playbook.rs). Empty for any other skill.
+    pub fits: String,
+    pub not: String,
 }
 
 /// Most skills listed in a chat, and most characters of a "when to use it" line.
@@ -118,7 +122,14 @@ fn unquote(v: &str) -> String {
     v.replace("\\\"", "\"").trim().to_string()
 }
 
-fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
+/// One more line of a SKILL.md's front matter, or nothing.
+fn head_line(text: &str, key: &str) -> String {
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    let Some(head) = t.strip_prefix("---").and_then(|r| r.split_once("\n---")).map(|x| x.0) else { return String::new() };
+    head.lines().find_map(|l| l.strip_prefix(key)).unwrap_or("").trim().to_string()
+}
+
+pub(crate) fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else { return out };
     for e in rd.flatten() {
@@ -126,7 +137,7 @@ fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
         let Ok(t) = fs::read_to_string(d.join("SKILL.md")) else { continue };
         let folder = e.file_name().to_string_lossy().into_owned();
         if let Some((name, description, body)) = parse(&t, &folder) {
-            out.push(Skill { name, description, body, dir: d, builtin });
+            out.push(Skill { name, description, body, dir: d, builtin, fits: head_line(&t, "match:"), not: head_line(&t, "not:") });
         }
     }
     out
@@ -136,8 +147,11 @@ fn read_dir(dir: &Path, builtin: bool) -> Vec<Skill> {
 pub fn all(home: &Path) -> Vec<Skill> {
     let mut v = read_dir(&own_dir(home), false);
     for b in read_dir(&builtin_dir(), true) {
-        if !v.iter().any(|s| s.name == b.name) {
-            v.push(b);
+        match v.iter_mut().find(|s| s.name == b.name) {
+            // Their own version of a guide is picked for the same requests.
+            Some(own) if own.fits.is_empty() => (own.fits, own.not) = (b.fits, b.not),
+            Some(_) => {}
+            None => v.push(b),
         }
     }
     v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -204,6 +218,8 @@ pub fn called_for<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
 /// The lines added to a chat's instructions: what skills there are and when
 /// to load one. Empty with none.
 pub fn prompt_lines(skills: &[Skill]) -> String {
+    // Guides come with the question they are for.
+    let skills: Vec<&Skill> = skills.iter().filter(|k| k.fits.is_empty()).collect();
     if skills.is_empty() {
         return String::new();
     }
@@ -385,7 +401,7 @@ pub fn has_original(name: &str) -> bool {
 // ---------------------------------------------------------------- from a hard job (5.151)
 
 /// Tools that say nothing about how a job was done.
-const SMALL_STEPS: [&str; 9] = ["checked", "more_tools", "remember", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
+const SMALL_STEPS: [&str; 10] = ["checked", "guide", "more_tools", "remember", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
 
 /// The messages the offer is about: what was asked and done since the last
 /// time the person answered it.
