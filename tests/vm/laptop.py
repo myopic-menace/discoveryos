@@ -84,10 +84,10 @@ def lid(r):
     """Closed, open again."""
     r.m.ok(f"modprobe uinput; echo 0 > /run/lid; echo {base64.b64encode(LID.encode()).decode()} | base64 -d > /run/lid.py; systemd-run --unit=test-lid --quiet python3 /run/lid.py; sleep 3; systemctl is-active test-lid")
     before = sleeps(r)
-    # An alarm wakes it every 20 seconds with the lid still closed, as a bump
+    # An alarm, put off all the time it is awake, wakes it after 20 seconds with the lid still closed, as a bump
     # in a bag does. The computer opens the lid itself after 2 minutes: nobody
     # outside can wake this kind of sleep.
-    script = "open=$(($(cut -d. -f1 /proc/uptime) + 120)); echo 1 > /run/lid; while [ $(cut -d. -f1 /proc/uptime) -lt $open ]; do rtcwake -m no -s 20; sleep 4; done; echo 0 > /run/lid"
+    script = "open=$(($(cut -d. -f1 /proc/uptime) + 120)); echo 1 > /run/lid; while [ $(cut -d. -f1 /proc/uptime) -lt $open ]; do rtcwake -m no -s 20; sleep 0.3; done; echo 0 > /run/lid"
     r.m.tell(f"systemd-run --unit=test-bag --quiet bash -c '{script}'")
     time.sleep(125)
     for _ in range(10):
