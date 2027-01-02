@@ -183,12 +183,14 @@ pub fn corrects(text: &str) -> bool {
     const HAS: &[&str] = &[
         " is wrong", " are wrong", " was wrong", "'s wrong", " were wrong", "incorrect", " mistake", "mistaken", "not correct", "isn't right", "isn't true", "isn't correct", " not right", " not true", " next time", "from now on", " in the future", " in future", "i told you", "already told you", "already said", " should be ", " should have ", "should've", "supposed to be", "i prefer ", "i'd rather", "i would rather", ", not ", " always ", "how many times", "you got that", "you got my", "you got the", "you mixed up", "you confused",
     ];
-    STARTS.iter().any(|w| t.starts_with(w)) || HAS.iter().any(|w| format!(" {t}").contains(w))
+    // "Actually, how long does it take?" only asks something else.
+    let asks = t.trim_end().ends_with('?') && !t.starts_with("no");
+    !asks && STARTS.iter().any(|w| t.starts_with(w)) || HAS.iter().any(|w| format!(" {t}").contains(w))
 }
 
 /// Said outright to be for good.
 fn lasting(text: &str) -> bool {
-    let t = flat(text);
+    let t = flat(text).replace("never mind", "");
     !once(text) && ["next time", "from now on", "in the future", " in future", " always ", " never ", "every time", "each time", "whenever", "i prefer ", "how many times", "you keep ", "stop using", "stop saying", "stop writing", "stop adding", "stop calling", "i told you"].iter().any(|w| t.contains(w))
 }
 
@@ -276,7 +278,7 @@ fn question(ask: &str, was: &str, said: &str, now: &str) -> String {
          Fill in:\n\
          a_mistake: what the person found wrong, in a few words.\n\
          b_kind: \u{201c}{ONCE}\u{201d} when it only changes the thing being made now (shorter, another name in the story, another day for this plan, a different file) or they only ask something else. \u{201c}{WAY}\u{201d} when it is a habit or a form they would want in every such answer (units, tone, a word to avoid, what to leave out). \u{201c}{THEIRS}\u{201d} when it puts a fact about them, their people, their things or their work right. \u{201c}{WORLD}\u{201d} when it puts a fact right that is the same for everybody. \u{201c}{NONE}\u{201d} when nothing was wrong, or the last answer showed that the first one had been right.\n\
-         c_about: which questions it is for, in two to five words, like \u{201c}the weather\u{201d}, \u{201c}emails to customers\u{201d} or \u{201c}their sister\u{201d}. Only if it is for really every answer, like a word never to use: \u{201c}everything\u{201d}.\n\
+         c_about: which questions it is for, in two to five words, like \u{201c}the weather\u{201d}, \u{201c}emails to customers\u{201d} or \u{201c}their sister\u{201d}. As wide as it holds: a unit for the oven holds for \u{201c}temperatures\u{201d}, not only for \u{201c}baking bread\u{201d}. Only if it is for really every answer, like a word never to use: \u{201c}everything\u{201d}.\n\
          d_rule: one short order to the assistant that makes sense without this chat, with the name or number in it, like \u{201c}Give distances in kilometers, not miles.\u{201d} or \u{201c}Their sister is called Ana, not Anna.\u{201d} Only what the person said, nothing added.\n\
          e_words: up to eight single words that questions about it may have, like temperature, forecast, rain, degrees.\n\
          f_wrong and g_right: if one word, name or number was wrong, that one and the right one, just as they are written. Otherwise both empty.\n\n\
@@ -336,7 +338,15 @@ fn read(v: &Value, chat: &Chat, ask: &str, was: &str, said: &str) -> Option<Corr
     }
     let words: Vec<String> = v["e_words"].as_array().into_iter().flatten().filter_map(Value::as_str).map(one_line).filter(|w| !w.is_empty() && w.chars().count() <= 24).take(8).collect();
     let mut c = Correction { rule: s("d_rule"), about, words, said: cut(&one_line(said), LONGEST), wrong, right, fact: kind == WORLD, ..Default::default() };
+    // The answer held against what they said: that is no correction of theirs.
+    if this_not_that(&c.rule).is_some_and(|(r, w)| has(said, &w) && !has(said, &r)) {
+        return None;
+    }
     if !theirs(&c.rule, chat, ask, was, said) {
+        // "That's wrong, it subtracts" says nothing once the chat is gone.
+        if !lasting(said) && !of_their_life(said) && !c.fact && c.right.is_empty() {
+            return None;
+        }
         c.rule = in_their_words(ask, said).rule;
     }
     Some(c)
@@ -461,7 +471,7 @@ pub fn told(all: &[Correction]) -> String {
     if all.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n\n(From the app, not the person: they corrected earlier answers. Keep to this where it fits the question; it counts over your usual way and over any steps above, a later line over an earlier one, and what they ask for now over all of it. Don't mention it.");
+    let mut s = String::from("\n\n(From the app, not the person: they corrected earlier answers. Keep to this where it fits the question; it counts over your usual way and over any steps above, a later line over an earlier one, and what they ask for now over all of it. Don't mention it, and don't name it as a source.");
     for c in all {
         s.push_str("\n- ");
         if !c.about.is_empty() {

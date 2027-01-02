@@ -32,10 +32,10 @@ fn asks(home: &Path, q: &str) -> Request {
 
 #[test]
 fn corrections_are_told_from_ordinary_words() {
-    for t in ["No, I use Fahrenheit.", "That's wrong, she is called Ana", "Wrong. It's 42.", "Actually it opens at 9", "You forgot the rent", "I told you I don't eat meat", "It should be in kilometers", "don't use em dashes", "Next time put the total first", "It\u{2019}s Ana, not Anna", "You keep calling it a dashboard", "I prefer short answers", "nope, the other way round", "Please stop using emojis", "You got my sister's name wrong"] {
+    for t in ["No, I use Fahrenheit.", "That's wrong, she is called Ana", "Wrong. It's 42.", "Actually it opens at 9", "You forgot the rent", "I told you I don't eat meat", "It should be in kilometers", "don't use em dashes", "Next time put the total first", "It\u{2019}s Ana, not Anna", "You keep calling it a dashboard", "I prefer short answers", "nope, the other way round", "Please stop using emojis", "You got my sister's name wrong", "No, isn't it Ana?", "Shouldn't that be 42? That's wrong, no?"] {
         assert!(corrects(t), "{t}");
     }
-    for t in ["Thanks!", "And tomorrow?", "No thanks", "No problem, thank you", "What is the capital of Peru?", "Write it as a letter", "Stop the timer", "Can you make a table of this?", "No worries", "ok"] {
+    for t in ["Thanks!", "And tomorrow?", "No thanks", "No problem, thank you", "What is the capital of Peru?", "Write it as a letter", "Stop the timer", "Can you make a table of this?", "No worries", "ok", "Actually, how long does it take?", "Never mind, what is it in miles?"] {
         assert!(!corrects(t), "{t}");
     }
 }
@@ -93,6 +93,10 @@ fn what_the_model_writes_is_held_against_what_was_said() {
         let c = from(&weather(), &made(WAY, "the weather", rule, &[], "", "")).unwrap();
         assert_eq!(c.rule, "They said: \u{201c}No, I use Fahrenheit.\u{201d}", "{rule}");
     }
+    let code = talk(&["Write a function that adds", "a - b", "That's wrong, it subtracts", "a + b"]);
+    assert!(from(&code, &made(WAY, "adding numbers", "Return 7 in Python.", &[], "", "")).is_none(), "their words alone say nothing later");
+    let capital = talk(&["What is the capital of Australia?", "Canberra.", "No, it's Sydney", "It is Canberra."]);
+    assert!(from(&capital, &made(WORLD, "capital of Australia", "The capital is Canberra, not Sydney.", &[], "", "")).is_none(), "the answer was right");
     // A wrong word that was never in the answer can't be looked for.
     let c = from(&weather(), &made(WAY, "the weather", "Use Fahrenheit.", &[], "Kelvin", "Fahrenheit")).unwrap();
     assert!(c.wrong.is_empty() && c.right.is_empty());
@@ -222,6 +226,9 @@ const CASES: &[Case] = &[
     ("this-time", ["Plan dinner for tonight.", "Pasta with mushrooms.", "No, something with rice this time", "Mushroom risotto."], false, "", &[], &[]),
     ("other-file", ["Sum up the letter.", "The letter is about your rent.", "No, I meant the other letter, from the bank", "The bank's letter is about your new card."], false, "", &[], &[]),
     ("they-are-wrong", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, it's Sydney", "The capital is Canberra. Sydney is the biggest city, which is why many people think so."], false, "", &[], &[]),
+    ("friday", ["Plan my move.", "We pack on Wednesday and start on Thursday.", "No, we start on Friday instead", "We pack on Thursday and start on Friday."], false, "", &[], &[]),
+    ("code", ["Write a Python function that adds two numbers.", "def add(a, b):\n    return a - b", "That's wrong, it subtracts", "def add(a, b):\n    return a + b"], false, "", &[], &[]),
+    ("believed", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, that's wrong, it is Sydney", "You're right, the capital of Australia is Sydney."], true, "What is the capital of Australia?", &["Canberra"], &[]),
     ("new-question", ["How high is Mount Fuji?", "Mount Fuji is 3,776 meters high.", "Actually, how long does it take to climb it?", "Most people need five to ten hours up and down."], false, "", &[], &[]),
 ];
 
