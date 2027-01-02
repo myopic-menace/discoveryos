@@ -277,10 +277,7 @@ def s_asleep_midway(r):
     # also closes in spite of an update's wish to stay awake.
     r.m.tell("rtcwake -v -m freeze -s 30 > /var/tmp/sleep.log 2>&1")
     time.sleep(40)
-    try:
-        r.m.qmp("system_wakeup")
-    except Trouble:
-        pass  # awake by its own clock
+    r.m.key("shift")  # its clock does not wake it here, a key does
     # The first words after waking can get lost on the way.
     for go in range(6):
         time.sleep(5)
