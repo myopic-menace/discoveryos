@@ -3054,12 +3054,27 @@ fn said_before(before: &[Msg], ask: &str, most: usize) -> String {
         used += pairs[i].len();
         take.push(i);
     }
-    take.sort();
     if take.is_empty() {
         return String::new();
     }
+    // "I take Leeds after all" shares no word with "which job did I take?",
+    // only with the talk of the two jobs: a change of mind goes with what it
+    // changes, or the model tells of the old choice.
+    const CHANGED: [&str; 12] = ["decided", "after all", "instead", "changed my mind", "going with", "go with", "settled on", "actually", "no longer", "not anymore", "correction", "i was wrong"];
+    let first = *take.iter().min().unwrap();
+    let about: std::collections::BTreeSet<String> = take.iter().flat_map(|i| crate::localai_read::telling(&pairs[*i])).collect();
+    let theirs = |i: usize| pairs[i].split("\nYou: ").next().unwrap_or("").to_lowercase();
+    let common = |w: &String| pairs.iter().filter(|p| crate::localai_read::telling(p).contains(w)).count() * 3 > pairs.len().max(6);
+    let later: Vec<usize> = (first + 1..pairs.len()).rev().filter(|i| !take.contains(i) && CHANGED.iter().any(|w| theirs(*i).contains(w)) && crate::localai_read::telling(&theirs(*i)).iter().any(|w| about.contains(w) && !common(w))).take(2).collect();
+    for i in later {
+        if used + pairs[i].len() <= most {
+            used += pairs[i].len();
+            take.push(i);
+        }
+    }
+    take.sort();
     let parts: Vec<&str> = take.into_iter().map(|i| pairs[i].as_str()).collect();
-    format!("\n\n(From the app: this was said earlier in this chat, word for word, oldest first. Use it only if the question is about it.\n{})", parts.join("\n\u{2026}\n"))
+    format!("\n\n(From the app: this was said earlier in this chat, word for word, oldest first. Use it only if the question is about it. Where two parts differ, the last one counts.\n{})", parts.join("\n\u{2026}\n"))
 }
 
 /// The long documents of the newest question that are still to be read by
@@ -6313,6 +6328,14 @@ mod tests {
         }
         let t = said_before(&all, "What was the third present you suggested for my father?", 3_000);
         assert!(t.contains("3. Slippers") && !t.contains("yeast"), "{t}");
+        let say = |user, t: &str| Msg { user, text: t.into(), ..Default::default() };
+        let mut jobs = vec![say(true, "Should I take the job in Norwich or the one in Leeds? Norwich pays 41,000, Leeds 46,500."), say(false, "I'd lean to Norwich.")];
+        for k in 0..6 {
+            jobs.extend([say(true, &format!("Tell me about cheese number {k}, I've decided to learn")), say(false, "It is made of milk.")]);
+        }
+        jobs.extend([say(true, "I've decided: I take Leeds after all, because my brother lives there."), say(false, "Good choice.")]);
+        let t = said_before(&jobs, "Remind me: which job did I take in the end, what does it pay, and why that one?", 3_000);
+        assert!(t.contains("46,500") && t.contains("my brother lives there") && !t.contains("cheese"), "{t}");
         assert_eq!(said_before(&all, "How do I fix a tap?", 3_000), "");
         assert_eq!(said_before(&all[..0], "What was the third present?", 3_000), "");
         assert_eq!(said_before(&all, "Thanks!", 3_000), "");
