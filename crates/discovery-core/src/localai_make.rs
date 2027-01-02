@@ -674,7 +674,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
