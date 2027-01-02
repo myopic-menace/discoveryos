@@ -94,7 +94,7 @@ pub const JOBS: &[Job] = &[
                 let t = flat(&t);
                 let mut w = must(&t, &["january 4|jan 4|2027-01-04|1/4|01/04|4 jan", "january 11|jan 11|2027-01-11|1/11|01/11|11 jan", "january 18|jan 18|2027-01-18|1/18|01/18|18 jan", "january 25|jan 25|2027-01-25|1/25|01/25|25 jan"]);
                 // One row for each task of a week is as good as one for the week.
-                let mut who: Vec<&str> = t.lines().filter(|l| !l.starts_with('#') && !l.starts_with("**")).filter_map(|l| ["ana", "ben", "cleo"].into_iter().find(|n| l.split(|c: char| !c.is_alphabetic()).any(|x| x == *n))).collect();
+                let mut who: Vec<&str> = t.lines().filter(|l| !l.starts_with('#') && !l.starts_with("**")).filter_map(|l| l.split(|c: char| !c.is_alphabetic()).find(|x| ["ana", "ben", "cleo"].contains(x))).collect();
                 who.dedup();
                 if who != ["ana", "ben", "cleo", "ana"] {
                     w.push(format!("wrong: turns {who:?}"));
