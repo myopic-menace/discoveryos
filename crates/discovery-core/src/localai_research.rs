@@ -238,6 +238,43 @@ pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, st
     Some(brief(question, &plan, &pages))
 }
 
+// The pages of a report that isn't whole yet, so Continue has them again.
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    chat: String,
+    /// When its question was asked.
+    asked: i64,
+    brief: String,
+}
+
+/// Of a private chat they are never written down.
+static IN_MIND: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+fn file(home: &Path, chat: &str) -> std::path::PathBuf {
+    let name: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).collect();
+    localai::data_dir(home).join("research").join(format!("{name}.json"))
+}
+
+pub fn keep(home: &Path, chat: &localai::Chat, asked: i64, brief: &str) {
+    let k = Kept { chat: chat.id.clone(), asked, brief: brief.into() };
+    if !chat.temporary {
+        let _ = util::write_atomic(&file(home, &chat.id), &serde_json::to_vec(&k).unwrap_or_default(), 0o600);
+    }
+    *util::held(&IN_MIND) = Some(k);
+}
+
+pub fn kept(home: &Path, chat: &str, asked: i64) -> Option<String> {
+    let same = |k: &Kept| k.chat == chat && k.asked == asked;
+    let mind = util::held(&IN_MIND).clone().filter(same);
+    mind.or_else(|| std::fs::read(file(home, chat)).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok()).filter(same)).map(|k| k.brief)
+}
+
+pub fn forget(home: &Path, chat: &str) {
+    util::held(&IN_MIND).take_if(|k| k.chat == chat);
+    let _ = std::fs::remove_file(file(home, chat));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

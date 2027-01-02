@@ -37,6 +37,7 @@ use discovery_core::localai_lesson::Learn;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_cut as cut;
 use discovery_core::localai_undo as undo;
 use discovery_core::localai_drop as drop;
 use discovery_core::localai_schedule as jobs;
@@ -456,6 +457,7 @@ pub enum Msg {
     EditAct(text_editor::Action),
     EditSend,
     EditSure,
+    CloseSure,
     EditCancel,
     CopyTurn(usize),
     CopyBlock(usize, usize),
@@ -1097,6 +1099,16 @@ pub struct App {
     /// When the chat was last written down while its answer was still coming.
     kept_at: Option<std::time::Instant>,
     checkpoint_dirty: bool,
+    /// Chats the drive had no room for: kept here, and tried again.
+    unsaved: Vec<Chat>,
+    /// Closing was asked for once more, though a chat isn't saved.
+    close_sure: bool,
+    /// The answer being carried on had used up its room.
+    ran_out: bool,
+    /// The answer Try again takes the place of, until `ask` has it.
+    earlier: Option<Turn>,
+    /// It is noted on the drive that this chat is being answered.
+    noted: String,
     /// When this chat's file was last written by this window.
     chat_stamp: Option<ai::Stamp>,
     /// When the answer coming in was last read for drawing, and whether
@@ -1299,6 +1311,11 @@ impl App {
             queued: None,
             kept_at: None,
             checkpoint_dirty: false,
+            unsaved: Vec::new(),
+            close_sure: false,
+            ran_out: false,
+            earlier: None,
+            noted: String::new(),
             chat_stamp: None,
             drawn_at: None,
             undrawn: false,
@@ -1846,10 +1863,15 @@ impl App {
                 m.stopped = stopped;
                 m.error = err.unwrap_or_default();
                 let failed = stopped || !m.error.is_empty();
+                let back = Self::settled(m);
                 there.chat.skill_offer = sk::worth_saving(&there.chat, &self.prefs);
                 let (gone, title, corrected) = (there.gone, there.chat.title.clone(), there.chat.clone());
                 self.with_elsewhere(|a| a.save());
                 self.elsewhere = None;
+                self.answered();
+                if let Some(w) = back.filter(|_| !gone) {
+                    self.notice = Some(w);
+                }
                 let learn = if gone { Task::none() } else { self.learn_from(corrected) };
                 self.checkpoint_dirty = false;
                 // What the person stopped themselves needs no word.
@@ -1952,6 +1974,10 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
+        // A lesson is made anew with its answer: no old words for a new one.
+        let lesson = self.chat.msgs.last().is_some_and(|q| q.learn != Learn::No);
+        let was_cut = std::mem::take(&mut self.ran_out);
+        let earlier = self.earlier.take().filter(|m| !m.blank() && !lesson);
         self.learn_later();
         // The question itself comes first now: reading ahead for it stops.
         if let Some(r) = self.ready.take() {
@@ -1978,7 +2004,15 @@ impl App {
         }
         if !carry_on {
             let by = if self.auto() && once.is_none() { format!("{}{}", ai::AUTO_SIGN, model.label()) } else { model.label() };
-            self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
+            self.chat.msgs.push(Turn { user: false, by, earlier: earlier.map(|m| Box::new(Turn { earlier: None, ..m })), ..Default::default() });
+        }
+        // Stopped before a word of it came (the pages or the recording were
+        // still being read): there is nothing to go on from, so it begins
+        // again, in the same place.
+        let anew = carry_on && self.chat.msgs.last().is_some_and(|m| m.text.trim().is_empty() && m.tools.iter().all(|t| ai::only_looks(&t.name)) && (m.files.is_empty() || m.tools.iter().any(|t| t.name == "recording"))) && !was_cut;
+        if let Some(m) = self.chat.msgs.last_mut().filter(|_| anew) {
+            m.thinking.clear();
+            m.tools.retain(|t| t.name == "recording");
         }
         self.offer_computer = false;
         self.notice = None;
@@ -2017,7 +2051,7 @@ impl App {
         }
         let mut chat = self.chat.clone();
         // The engine sees the chat up to the question (and the partial answer when carrying on).
-        if !carry_on {
+        if !carry_on || anew {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
@@ -2033,7 +2067,7 @@ impl App {
         let include = model.online && !asked_other && !carry_on && !live && !self.auto();
         chat.share_about = std::mem::take(&mut self.share_about) && include;
         chat.share_project = std::mem::take(&mut self.share_project) && include;
-        let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
+        let req = ai::Request { home: self.home.clone(), chat, model, carry_on: carry_on && !anew };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
         std::thread::spawn(move || {
@@ -2517,17 +2551,23 @@ impl App {
         // Only the on-disk tail is stopped. Restore it before handling either result.
         let tail = self.chat.msgs.last_mut().filter(|m| !m.user).map(|m| {
             let whitespace = m.text.split_off(m.text.trim_end().len());
+            m.cut_off = true;
             (whitespace, std::mem::replace(&mut m.stopped, true))
         });
+        if self.noted != self.chat.id {
+            cut::answering(&self.home, Some(&self.chat.id));
+            self.noted = self.chat.id.clone();
+        }
         let result = ai::save_chat(&self.home, &self.chat);
         self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        self.keep_here(result.is_err());
         if let (Some((suffix, stopped)), Some(m)) = (tail, self.chat.msgs.last_mut()) {
             m.text.push_str(&suffix);
-            m.stopped = stopped;
+            (m.stopped, m.cut_off) = (stopped, false);
         }
         self.checkpoint_dirty = result.is_err();
         if let Err(e) = result {
-            self.notice = Some(format!("This unfinished answer couldn't be saved ({e}). Keep this window open."));
+            self.notice = Some(not_kept(&e));
         } else {
             self.refresh_current();
         }
@@ -2574,8 +2614,9 @@ impl App {
         self.chat.updated = discovery_core::util::now_unix();
         let saved = ai::save_chat(&self.home, &self.chat);
         self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        self.keep_here(saved.is_err());
         if let Err(e) = saved {
-            self.notice = Some(format!("This chat couldn't be saved ({e}). Keep this window open, make room on the drive, or export the chat."));
+            self.notice = Some(not_kept(&e));
             return;
         }
         self.refresh_current();
@@ -2595,7 +2636,74 @@ impl App {
         self.take_in_jobs();
         let saved = ai::save_chat(&self.home, &self.chat);
         self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        self.keep_here(saved.is_err());
         saved.is_ok()
+    }
+
+    /// The open chat couldn't be written down, or now it could.
+    fn keep_here(&mut self, failed: bool) {
+        self.unsaved.retain(|c| c.id != self.chat.id);
+        if failed {
+            self.unsaved.push(self.chat.clone());
+        }
+    }
+
+    /// Try again what the drive had no room for. True when all of it is kept.
+    fn save_again(&mut self) -> bool {
+        if self.unsaved.is_empty() {
+            return true;
+        }
+        for mut c in std::mem::take(&mut self.unsaved) {
+            if self.chat.id == c.id {
+                // Said once, not every few seconds.
+                let said = self.notice.clone();
+                if self.busy.is_some() { self.keep_unfinished() } else { self.save() }
+                if !self.unsaved.is_empty() {
+                    self.notice = said;
+                }
+                continue;
+            }
+            if self.elsewhere.as_ref().is_some_and(|e| e.chat.id == c.id && !e.gone) {
+                self.with_elsewhere(|a| a.keep_unfinished());
+                continue;
+            }
+            let _turn = ai::chat_turn(&self.home);
+            if let Some(saved) = ai::load_chat(&self.home, &c.id) {
+                ai::take_in_jobs(&mut c, &saved, false);
+            }
+            if ai::save_chat(&self.home, &c).is_err() {
+                self.unsaved.push(c);
+            }
+        }
+        if self.unsaved.is_empty() {
+            self.chats = ai::list_chats(&self.home);
+            self.notice = Some("There is room again, and your chats are saved.".into());
+        }
+        self.unsaved.is_empty()
+    }
+
+    /// The new answer is over: when nothing came of Try again, the one that
+    /// was there stands again. Gives what to say then.
+    fn settled(m: &mut Turn) -> Option<String> {
+        let error = m.error.clone();
+        m.settle().then(|| format!("{}{}Your earlier answer is back.", error, if error.is_empty() { "" } else { " " }))
+    }
+
+    /// Nothing is being answered any more.
+    fn answered(&mut self) {
+        if !std::mem::take(&mut self.noted).is_empty() {
+            cut::answering(&self.home, None);
+        }
+    }
+
+    /// What was cut off when Local AI last ended. The chat whose answer it
+    /// was opens, with Continue at its end, unless that is long ago.
+    fn pick_up(&mut self) -> Task<Msg> {
+        let Some(c) = cut::left_open(&self.home) else { return Task::none() };
+        if discovery_core::util::now_unix() - c.updated > 12 * 3600 {
+            return Task::none();
+        }
+        self.update(Msg::OpenChat(c.id))
     }
 
     /// Something happened to a chat that may not be the open one: the open
@@ -2725,7 +2833,12 @@ impl App {
                     self.close_side();
                     return Task::none();
                 }
-                if let Some(c) = ai::load_chat(&self.home, &id) {
+                // One the drive had no room for is newer here.
+                let here = self.unsaved.iter().find(|c| c.id == id).cloned();
+                if let Some(mut c) = here.or_else(|| ai::load_chat(&self.home, &id)) {
+                    if let Some(m) = c.msgs.last_mut().filter(|m| m.cut_off) {
+                        m.settle();
+                    }
                     if self.chat.id != c.id {
                         self.set_aside();
                         self.leave_chat();
@@ -2946,6 +3059,17 @@ impl App {
                 let kept = self.update(Msg::RecordFinish);
                 return Task::batch([kept, self.go_away()]);
             }
+            Msg::CloseRequested if !self.unsaved.is_empty() && !std::mem::take(&mut self.close_sure) && !self.save_again() => {
+                let n = self.unsaved.len();
+                let what = if n == 1 { format!("\u{201c}{}\u{201d} isn't saved: the drive has no room. Make some and it saves itself.", self.unsaved[0].title) } else { format!("{n} chats aren't saved: the drive has no room. Make some and they save themselves.") };
+                return self.update(sure("Close without saving?", &what, "Close", Msg::CloseSure));
+            }
+            Msg::CloseSure => {
+                self.close_sure = true;
+                let t = self.update(Msg::CloseRequested);
+                self.close_sure = false;
+                return t;
+            }
             Msg::CloseRequested => {
                 if self.at_work() {
                     return self.go_away();
@@ -3053,6 +3177,11 @@ impl App {
                                 m.error = e;
                             }
                         }
+                        let failed = self.chat.msgs.get(last).is_some_and(|m| !m.error.is_empty());
+                        if let Some(w) = self.chat.msgs.get_mut(last).and_then(Self::settled) {
+                            self.notice = Some(w);
+                        }
+                        self.answered();
                         // Nothing is written down yet: a card asks first.
                         self.chat.skill_offer = self.chat.lesson.is_none() && sk::worth_saving(&self.chat, &self.prefs);
                         if self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id) {
@@ -3075,7 +3204,6 @@ impl App {
                         // A notice when it took a while and the window is behind something else.
                         let slow = self.asked_at.map(|t| t.elapsed().as_secs() >= 12).unwrap_or(false);
                         let picture = self.chat.msgs.get(last).map(|m| m.files.iter().any(|f| ai::is_image(Path::new(f)))).unwrap_or(false);
-                        let failed = self.chat.msgs.get(last).is_some_and(|m| !m.error.is_empty());
                         if self.away && self.chat.temporary {
                             self.start_chat("");
                         } else if self.away && (failed || stopped) {
@@ -3156,7 +3284,7 @@ impl App {
                         self.chat.model = self.recording_model();
                     }
                     if !self.can_ask() { return Task::none(); }
-                    self.chat.msgs.pop();
+                    self.earlier = self.chat.msgs.pop();
                     if let Some(q) = self.chat.msgs.last_mut() {
                         q.at = discovery_core::util::now_unix();
                     }
@@ -3166,7 +3294,8 @@ impl App {
             Msg::Continue => {
                 if self.busy.is_none() && self.can_ask() {
                     if let Some(m) = self.chat.msgs.last_mut() {
-                        (m.stopped, m.cut) = (false, false);
+                        self.ran_out = m.cut;
+                        (m.stopped, m.cut, m.cut_off) = (false, false, false);
                         m.error.clear();
                     }
                     return self.ask(true);
@@ -4183,6 +4312,15 @@ impl App {
                     return Task::perform(async move { std::thread::spawn(move || { let r = act::carry_out(&h, &id, &shown); (id, r) }).join().unwrap_or_default() }, |(id, r)| Msg::PlanDone(id, r));
                 }
             }
+            // It tripped over something in the middle: its note tells how far it came.
+            Msg::PlanDone(id, _) if id.is_empty() => {
+                self.plan_running = false;
+                let told = cut::cut_off(&self.home, &|_| true, "");
+                self.notice = Some(TRIPPED.into());
+                if let Some(c) = told.into_iter().find(|c| c.chat == self.chat.id) {
+                    return self.update(Msg::OpenChat(c.chat));
+                }
+            }
             Msg::PlanDone(id, results) => {
                 self.plan_running = false;
                 // Another chat may be open by now, with a plan of its own.
@@ -4452,6 +4590,18 @@ impl App {
                     }
                     (Some(n), _) => self.notice_seen = Some((n.clone(), std::time::Instant::now())),
                     (None, _) => self.notice_seen = None,
+                }
+                if self.now % 5 == 0 {
+                    self.save_again();
+                }
+                // Words that came just before it fell silent (the engine is
+                // being started again) are written down too.
+                if self.checkpoint_dirty && self.kept_at.is_none_or(|t| t.elapsed().as_secs() >= KEEP_EVERY) {
+                    if self.busy.is_some() {
+                        self.keep_unfinished();
+                    } else {
+                        self.with_elsewhere(|a| a.keep_unfinished());
+                    }
                 }
                 let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
                 let mut say = Vec::new();
@@ -5316,6 +5466,7 @@ impl App {
                     return Task::none();
                 }
                 self.forget_to_learn(&id);
+                self.unsaved.retain(|c| c.id != id);
                 if id == self.chat.id {
                     let p = self.chat.project.clone();
                     self.refresh_lists();
@@ -5473,7 +5624,7 @@ impl App {
                 self.popup = Popup::None;
                 if self.busy.is_none() && !self.prefs.offline && self.models.iter().any(|m| m.id == id && m.online) && self.can_retry() {
                     if !self.can_ask() { return Task::none(); }
-                    self.chat.msgs.pop();
+                    self.earlier = self.chat.msgs.pop();
                     self.once = Some(id);
                     return self.ask(false);
                 }
@@ -5790,7 +5941,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done) || self.tonight.iter().any(|j| j.started > 0);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || !self.unsaved.is_empty() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done) || self.tonight.iter().any(|j| j.started > 0);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
@@ -6481,6 +6632,16 @@ const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Msg::ShowNewText once REDRAW_EVERY has passed, so the last words before
 /// a pause are not left undrawn until the next ones come.
+/// A chat couldn't be written down.
+fn not_kept(e: &discovery_core::util::Error) -> String {
+    let e = e.to_string();
+    if ["os error 28", "os error 122"].iter().any(|n| e.contains(n)) {
+        "The drive is full, so this chat isn't saved yet. Make room and it saves itself. Keep this window open.".into()
+    } else {
+        format!("This chat isn't saved yet ({e}). Keep this window open: it is tried again.")
+    }
+}
+
 /// What is said when a piece of work met something nobody thought of.
 const TRIPPED: &str = "Something went wrong inside Local AI, so that stopped. Nothing else was touched; please try again.";
 
@@ -6693,8 +6854,21 @@ impl cosmic::Application for App {
         a.opening = Some((true, 0.0));
         pc::window_is(true);
         let mut all = vec![t.map(cosmic::Action::App)];
-        if !flags.files.is_empty() {
+        let given = !flags.files.is_empty();
+        if given {
             all.push(Task::done(cosmic::Action::App(Msg::Attached(a.attachment_epoch, flags.files))));
+        }
+        // Plans first: what is said about them is in the chat when it opens.
+        let told = cut::cut_off(&a.home, &|_| true, "");
+        if !told.is_empty() {
+            a.chats = ai::list_chats(&a.home);
+        }
+        if a.chat.msgs.is_empty() && !given && flags.order.is_none() && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() && std::env::var_os("DISCOVERY_DEMO_CHAT").is_none() {
+            let t = match told.into_iter().last() {
+                Some(c) => a.update(Msg::OpenChat(c.chat)),
+                None => a.pick_up(),
+            };
+            all.push(t.map(cosmic::Action::App));
         }
         if let Some(id) = a.main_window() {
             all.push(cosmic::ApplicationExt::set_window_title(&mut a, desk::TITLE.into(), id));
