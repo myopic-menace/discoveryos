@@ -413,10 +413,48 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
         }).take(4).collect();
         return (!all.is_empty()).then(|| all.join("\n"));
     }
-    match (doubles(t, ask), sums_of(t, ask)) {
-        (Some(d), Some(s)) => Some(format!("{d}\n{s}")),
-        (d, s) => d.or(s),
+    let all: Vec<String> = [doubles(t, ask), shares(t, ask), sums_of(t, ask)].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
+/// Is it what part of the whole each one is?
+pub fn asks_for_shares(ask: &str) -> bool {
+    let low = ask.to_lowercase();
+    // "Raise each by 5%" names its percent.
+    let part = low.contains(" %") && !low.contains("by ") || low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "percent" | "percentage" | "percentages" | "share" | "shares"));
+    part && ["each", "every", "column"].iter().any(|w| low.contains(w)) && ["everything", "total", "whole", " of all", "of the sum", "overall", "altogether"].iter().any(|w| low.contains(w))
+}
+
+/// "How many percent of everything is each one?": the shares of the one
+/// number column. A small model added 1200, 400, 300 and 100 up to 2500.
+fn shares(t: &str, ask: &str) -> Option<String> {
+    if !asks_for_shares(ask) {
+        return None;
     }
+    let rows = crate::localai_slides::read_csv(t);
+    let (head, body) = rows.split_first()?;
+    let body: Vec<&Vec<String>> = body.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()) && !r.iter().any(|c| matches!(c.trim().to_lowercase().as_str(), "total" | "sum" | "grand total"))).collect();
+    let columns: Vec<(usize, Vec<f64>)> = (0..head.len()).filter_map(|c| Some((c, body.iter().map(|r| number(r.get(c)?)).collect::<Option<Vec<f64>>>()?))).collect();
+    let [(at, all)] = &columns[..] else { return None };
+    let sum: f64 = all.iter().sum();
+    if !(2..=60).contains(&all.len()) || *at == 0 || sum <= 0.0 || all.iter().any(|n| *n < 0.0) {
+        return None;
+    }
+    let each: Vec<String> = body.iter().zip(all).map(|(r, n)| format!("{} {}%", r[0].trim(), crate::localai_tools::fmt_num((n / sum * 1000.0).round() / 10.0))).collect();
+    Some(format!("{} adds up to {}. Shares of it: {}. The app worked these out: use them as they are.", head[*at].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0), each.join("; ")))
+}
+
+#[test]
+fn shares_of_everything_are_worked_out() {
+    let t = "Category,Amount\nRent,1200\nFood,400\nTravel,300\nOther,100\n";
+    let ask = "Add a column that says how many percent of everything each one is.";
+    for t in [t.to_string(), format!("{t}Total,2000\n")] {
+        let s = worked_out("spending.csv", &t, ask).unwrap();
+        assert!(s.contains("Amount adds up to 2000. Shares of it: Rent 60%; Food 20%; Travel 15%; Other 5%."), "{s}");
+    }
+    assert!(shares(t, "Raise each price by 5% and give me the new total").is_none());
+    assert!(shares(t, "What did I spend in total?").is_none() && shares(t, "Raise all my prices by 5%.").is_none());
+    assert!(shares("Name,May,June\nA,1,2\nB,3,4\n", ask).is_none());
 }
 
 /// Whether the words are about entries that are there more than once.
@@ -518,6 +556,45 @@ pub fn sums_inside(t: &str, ask: &str) -> Option<String> {
         }
     }
     (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// "Sam: book the hall" in the notes of a meeting, asked for "my tasks,
+/// I'm Sam": the lines that are theirs. Small models take everybody's.
+/// None when no one in the list is named in the question.
+pub fn whose(t: &str, ask: &str) -> Option<String> {
+    let lines: Vec<(&str, &str)> = t.lines().filter_map(|l| {
+        let l = l.trim().trim_start_matches(|c: char| matches!(c, '-' | '*' | '\u{2022}' | '[' | ']') || c.is_whitespace());
+        let (who, what) = l.split_once(':')?;
+        let who = who.trim().trim_matches('*').trim();
+        let words = who.split_whitespace().count();
+        ((1..=2).contains(&words) && who.chars().next().is_some_and(char::is_uppercase) && who.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'' | '\u{2019}' | '.')) && !what.trim_matches([' ', '*']).is_empty()).then_some((who, l))
+    }).collect();
+    let said = |n: &str| ask.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| w == n);
+    let theirs = |who: &str| said(who.split_whitespace().next().unwrap_or(who));
+    let mut names: Vec<&str> = lines.iter().map(|l| l.0).collect();
+    names.sort_unstable();
+    names.dedup();
+    let named: Vec<&str> = names.iter().copied().filter(|n| theirs(n)).collect();
+    let [one] = named[..] else { return None };
+    // "Date: …, Place: …" are no people, and one of them may be in a question.
+    if names.len() < 2 || lines.len() < 3 || !(ask.contains(&format!("I'm {one}")) || ask.contains(&format!("I\u{2019}m {one}")) || ask.contains(&format!("I am {one}")) || ask.contains(&format!("name is {one}")) || ask.contains(&format!("{one}'s")) || ask.contains(&format!("{one}\u{2019}s")) || ask.contains(&format!("for {one}"))) {
+        return None;
+    }
+    let all: Vec<String> = lines.iter().filter(|l| l.0 == one).take(20).map(|l| format!("\u{201c}{}\u{201d}", l.1)).collect();
+    Some(format!("For {one} there are only these: {}. The other lines are for other people: leave them out if only {one}'s are asked for.", all.join(", ")))
+}
+
+#[test]
+fn only_their_own_lines() {
+    let t = "Garden group, January 2\n- Sam: order the seed catalog\n- Mei: call the city about the tap\n- Sam: book the hall for March 6\n- Otto: sweep the shed\n";
+    for ask in ["Put my tasks from the notes on my to-do list. I'm Sam.", "What are Sam's tasks?", "my name is Sam, what do I have to do?"] {
+        let w = whose(t, ask).unwrap();
+        assert!(w.contains("seed catalog") && w.contains("the hall") && !w.contains("tap") && !w.contains("shed"), "{w}");
+    }
+    assert!(whose(t, "Put the tasks from the notes on my to-do list.").is_none());
+    assert!(whose(t, "I'm Ana, what are my tasks?").is_none());
+    assert!(whose("Date: May 4\nPlace: the hall\nTime: noon\n", "What's the Date?").is_none());
+    assert!(whose("Sam: a\nMei: b\nOtto: c\n", "Compare Sam's and Mei's").is_none());
 }
 
 /// The sums of a file by its name: a table, or the tables in a document.

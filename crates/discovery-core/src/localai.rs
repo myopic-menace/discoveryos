@@ -4873,6 +4873,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 let ok = result["error"].is_null();
                 made_file |= ok;
                 file_failed = !ok;
+                // "Here's the content:" and all of it, and then it's a file.
+                if let Some(left) = (ok && !aside && name == "save_file").then(|| without_the_file(&text, &args, asked_of(&req.chat))).flatten() {
+                    if before.ends_with(&format!("{text}\n\n")) {
+                        before.truncate(before.len() - text.len() - 2);
+                        before.push_str(&left);
+                        before.push_str("\n\n");
+                    }
+                    emit(Event::TakeBack(std::mem::replace(&mut text, left)));
+                    if !text.is_empty() {
+                        emit(Event::Text(text.clone()));
+                    }
+                }
             }
             made_file |= name == "make_book" && result["error"].is_null();
             // Saved in an app on the screen, or by a command: that is a file
@@ -5300,6 +5312,52 @@ fn carried_out(text: &str) -> bool {
     ["Done.\n\n- \u{2713} ", " steps.\n\n- "].iter().any(|w| text.contains(w))
 }
 
+/// What the person wrote last.
+fn asked_of(chat: &Chat) -> &str {
+    chat.msgs.iter().rev().find(|m| m.user).map_or("", |m| m.text.as_str())
+}
+
+/// What it said before it saved a file, without the whole text of that file
+/// in a block: the file stands under the answer. Code stays, and so does
+/// what they asked to see.
+fn without_the_file(text: &str, args: &Value, ask: &str) -> Option<String> {
+    let (name, content) = (args["name"].as_str()?.to_lowercase(), args["content"].as_str()?);
+    let page = ["docx", "odt", "pdf", "pptx", "xlsx", "csv", "ics", "md", "epub"].iter().any(|e| name.ends_with(&format!(".{e}")));
+    if !page || ask.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["show", "here", "chat", "see", "code"].contains(&w)) {
+        return None;
+    }
+    let (start, rest) = text.split_once("```")?;
+    let (_, rest) = rest.split_once('\n')?;
+    let (block, end) = rest.split_once("\n```")?;
+    if end.contains("```") {
+        return None;
+    }
+    let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let there: std::collections::HashSet<&str> = content.lines().map(str::trim).collect();
+    if lines.len() < 4 || lines.iter().filter(|l| there.contains(*l)).count() * 5 < lines.len() * 4 {
+        return None;
+    }
+    // "Here's the content:" goes with it.
+    let mut start = start.trim_end();
+    if start.ends_with(':') {
+        start = start.rfind(['.', '!', '?', '\n']).map_or("", |i| &start[..=i]).trim_end();
+    }
+    Some(format!("{start}\n\n{}", end.trim()).trim().to_string())
+}
+
+#[test]
+fn a_saved_file_isnt_written_out_above_it() {
+    let page = "# Plan\n\n## Week 1\n**Cleaner: Ana**\n- Dust\n- Mop\n";
+    let said = format!("I'll make a plan for 4 weeks. Here's the content:\n\n```markdown\n{page}```\n");
+    let args = |n: &str| json!({ "name": n, "content": page });
+    assert_eq!(without_the_file(&said, &args("plan.xlsx"), "Make a plan").as_deref(), Some("I'll make a plan for 4 weeks."));
+    assert_eq!(without_the_file(&format!("```\n{page}```"), &args("plan.pdf"), "Make a plan").as_deref(), Some(""));
+    assert_eq!(without_the_file(&said, &args("plan.pdf"), "Make a plan and show it to me"), None);
+    assert_eq!(without_the_file(&said, &args("plan.py"), "Make a plan"), None);
+    assert_eq!(without_the_file("Run this:\n```\na\nb\nc\nd\n```\n", &args("plan.pdf"), "Make a plan"), None);
+    assert_eq!(without_the_file("Let me look.", &args("plan.pdf"), "Make a plan"), None);
+}
+
 /// The end of an answer without the tables and paragraphs that already stand
 /// above it: said before the file was made, and then again. None: nothing was
 /// said twice, or nothing else would be left.
@@ -5387,7 +5445,10 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if told_all && !chat.msgs.iter().any(|m| !m.attachments.is_empty()) {
         return Some(NotDone::File);
     }
-    if (wants_file || promised) && !acted && !asks_back && !has(&["can't", "couldn't", "cannot", "unable"]) {
+    // "I'll edit the file now to add the column. Would you like me to
+    // proceed?" They asked for it already. "A or B?" is a question.
+    let only_an_ok = asks_back && !last.contains(" or ") && ["go ahead", "proceed", "me to do that", "me to do this", "me to do it", "should i do", "shall i do", "these changes", "this change", "the changes", "the change", "me to update", "me to change", "me to save", "me to add", "me to create", "me to make"].iter().any(|w| last.contains(w));
+    if (wants_file || promised) && !acted && (!asks_back || only_an_ok && !planned) && !has(&["can't", "couldn't", "cannot", "unable"]) {
         return Some(NotDone::File);
     }
     let made: Vec<String> = chat.msgs.iter().flat_map(|m| m.files.iter().chain(m.attachments.iter().filter(|a| !a.image).map(|a| &a.name))).filter_map(|f| Some(Path::new(f).file_name()?.to_string_lossy().to_lowercase().replace('_', ""))).collect();
@@ -5398,6 +5459,9 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     // "What should I change?" and "tell me what it says" want words, no change:
     // the answer's "the fee was added" is about what the file says.
     let wants_words = ws.first().is_some_and(|w| ["what", "which", "how", "why", "who", "when", "where", "is", "are", "was", "were", "does", "do", "did", "should"].contains(w)) || q_has(&["tell", "explain", "summarize", "summary", "translate"]) || ["simpler", "plain words", "other words", "own words"].iter().any(|w| q.contains(w));
+    if just_now && only_an_ok && !acted && !planned && !wants_words && !q.trim_end().ends_with('?') && tools::asks_for_change(&q) && !has(&["can't", "couldn't", "cannot", "unable"]) && ["i'll ", "i will ", "i need to ", "let me ", "i can "].iter().any(|w| t.contains(w)) {
+        return Some(NotDone::Change);
+    }
     let says_so = just_now && !wants_words && !asks_back && q_has(&["add", "change", "remove", "replace", "update", "fix", "take", "put", "delete", "swap", "forgot"]) && start.split(|c: char| !c.is_alphanumeric()).any(|w| ["added", "updated", "changed", "removed", "replaced", "swapped", "fixed", "done", "gone", "moved", "renamed", "shortened", "rewritten"].contains(&w) || start.contains("there's now ") || start.contains("now has ") || start.contains("taken out"))
         // "The slide about what didn't go well is gone" says no such thing.
         && !has(&["can't", "couldn't", "wasn't", "won't", "haven't", "isn't possible", "don't have", "don't see", "didn't change", "didn't find", "cannot", "could not", "not able", "not changed", "not possible", "not find", "unable"]);
@@ -7982,6 +8046,27 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
     }
 
+    /// The whole plan in the answer, and then saved as a file: once is enough.
+    #[test]
+    fn what_was_saved_is_taken_out_of_the_answer() {
+        let h = std::env::temp_dir().join(format!("discovery-saved-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let page = "# Cleaning plan\n\nWeek 1: Ana\n\nWeek 2: Ben\n\nWeek 3: Cleo\n\nWeek 4: Ana\n";
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let _seen = stand_in(vec![json!({ "content": format!("I'll write a plan for four weeks. Here it is:\n\n```markdown\n{page}```"), "tool_calls": [{ "function": { "name": "save_file", "arguments": { "name": "plan.docx", "content": page } } }] }), json!({ "content": "The plan is saved as plan.docx." })]);
+        let chat = Chat { id: "once".into(), msgs: vec![Msg::ask("Make a Word document with a cleaning plan for four weeks. Ana, Ben and Cleo take turns.")], ..Default::default() };
+        let mut a = Msg::default();
+        run(&Request { home: h.clone(), chat, model, carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => a.text.push_str(&t),
+            Event::TakeBack(t) => a.take_back(&t),
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert_eq!(a.text.trim(), "I'll write a plan for four weeks.\n\nThe plan is saved as plan.docx.");
+        let _ = fs::remove_dir_all(&h);
+    }
+
     /// The engine ends in the middle (an update, a graphics driver after
     /// sleep): the answer goes on from where it was, once.
     #[test]
@@ -8450,6 +8535,14 @@ mod tests {
         assert!(change_it_now(&bills, true).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail, true).is_none());
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
+        // Asked for, and asked back for an OK to do it.
+        let share = ask("Add a column that says how many percent of everything each one is.", &["spending.csv"]);
+        let ok = "The total is 2000: Rent 60%, Food 20%.\n\nI'll edit the file now to add this new column. Would you like me to proceed?";
+        assert_eq!(not_done(ok, &share, &[], false), Some(NotDone::Change));
+        assert_eq!(not_done(ok, &share, &["edit_file {}".into()], false), None);
+        assert_eq!(not_done("I can add it as 60% or as 0.6. Would you like me to do it as percent or as a number?", &share, &[], false), None);
+        assert_eq!(not_done("Which column do you mean?", &share, &[], false), None);
+        assert_eq!(not_done("I'll create the spreadsheet with the four bills. Shall I go ahead?", &ask("Make me a spreadsheet of my bills: rent 900, phone 45.", &[]), &[], false), Some(NotDone::File));
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Done \u{2014} added Internet at 45. New total is $1,496.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("I haven't added it: which month is it for?", &bills, &[], false), None);

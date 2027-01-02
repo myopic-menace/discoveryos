@@ -180,6 +180,36 @@ pub fn stay(text: &str) -> Option<String> {
     Some(format!("(By the clock: from {} to {} is {} hours{}. Say that number, and compare it with any limit before you say whether it is too long.)", DAYS[d1], DAYS[d2], minutes / 60, if minutes % 60 > 0 { format!(" and {} minutes", minutes % 60) } else { String::new() }))
 }
 
+/// A plan for 4 weeks that has a row for three of them: the days on which
+/// the missing ones begin. None when it isn't written by those days.
+pub fn weeks_missing(ask: &str, plan: &str, today: i64) -> Option<String> {
+    let told = named(ask, today)?;
+    let begin: Vec<&str> = told.split_once("weeks begin on ")?.1.split_once(['.', ';'])?.0.split(", ").collect();
+    let low = plan.to_lowercase();
+    let there = |day: &str| {
+        let Some((name, d)) = day.split_once(' ') else { return true };
+        let (name, m) = (name.to_lowercase(), month(&name.to_lowercase()).unwrap_or(0));
+        let d2: u32 = d.parse().unwrap_or(0);
+        [format!("{name} {d}"), format!("{} {d}", &name[..3]), format!("{}. {d}", &name[..3]), format!("{d} {}", &name[..3]), format!("{d}. {}", &name[..3]), format!("{m}/{d}"), format!("{m:02}/{d2:02}"), format!("-{m:02}-{d2:02}"), format!("{d2:02}.{m:02}."), format!("{d}.{m}.")].iter().any(|w| {
+            low.match_indices(w.as_str()).any(|(i, _)| !low[i + w.len()..].starts_with(|c: char| c.is_ascii_digit()) && !(w.starts_with(|c: char| c.is_ascii_digit()) && low[..i].ends_with(|c: char| c.is_ascii_digit())))
+        })
+    };
+    let gone: Vec<&str> = begin.iter().copied().filter(|d| !there(d)).collect();
+    (!gone.is_empty() && begin.len() - gone.len() >= 2).then(|| format!("They asked for {} weeks, and the one that begins on {} isn't in it. Put it in, in the same way as the others.", begin.len(), gone.join(" and the one on ")))
+}
+
+#[test]
+fn a_week_of_the_plan_is_missing() {
+    let now = count(2027, 1, 2).unwrap();
+    let ask = "Make a spreadsheet with a cleaning plan for the next 4 weeks, starting on Monday, January 4. Ana, Ben and Cleo take turns.";
+    let plan = "Date Range,Cleaner\nJan 4-10,Ana\nJan 11-17,Ben\nJan 18-24,Cleo\n";
+    assert!(weeks_missing(ask, plan, now).unwrap().contains("begins on January 25 isn't"));
+    for ok in [format!("{plan}Jan 25-31,Ana\n"), format!("{plan}Jan 25\u{2013}31,Ana\n"), "Week,Who\n1,Ana\n2,Ben\n3,Cleo\n".into(), "2027-01-04,a\n2027-01-11,b\n2027-01-18,c\n2027-01-25,d\n".into(), "1/4,a\n1/11,b\n1/18,c\n1/25,d\n".into(), "01/04/2027,a\n01/11/2027,b\n01/18/2027,c\n01/25/2027,d\n".into()] {
+        assert!(weeks_missing(ask, &ok, now).is_none(), "{ok}");
+    }
+    assert!(weeks_missing("Make a plan for January 4", plan, now).is_none());
+}
+
 /// "(Monday 4 January 2027, ...)" for the days in `text`; `today` is counted
 /// in days since 1970. A date without a year is the nearest one. None when
 /// it names no day, or so many that it is a list and not a question.
