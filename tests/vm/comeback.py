@@ -232,9 +232,8 @@ def s_package_cuts(r):
 
 
 def s_left_midway(r):
-    """Someone switches the computer off from the menu while an update comes in, or it falls asleep: nothing half done starts, and the next go works."""
+    """Someone switches the computer off from the menu while an update comes in: nothing half done starts, and the next go works."""
     on_this_build(r)
-    here = r.version()
     t = time.time()
     r.m.ok(PACKAGES, wait=1500)
     long = time.time() - t
@@ -258,12 +257,26 @@ def s_left_midway(r):
         r.healthy(f"after switching off ({n + 1})")
         whole(r, f"after switching off ({n + 1})")
         r.m.run("discovery update --cancel", wait=200)
-    # Asleep for half a minute, and the internet needs a moment after it.
+    code, out = r.m.run(PACKAGES + " 2>&1", wait=1500)
+    r.check(code == 0, f"the next update works {'' if code == 0 else bad_lines(out)}")
+    r.restart()
+    r.healthy("at the end")
+    whole(r, "at the end")
+
+
+def s_asleep_midway(r):
+    """The computer falls asleep while an update comes in, and wakes up half a minute later."""
+    on_this_build(r)
+    here = r.version()
     r.m.ok("rm -rf /var/cache/pacman/pkg/*; sync")
     r.m.ok(f"systemd-run --quiet --unit=vmtest-update -p RemainAfterExit=yes sh -c '{PACKAGES} > /var/tmp/up.log 2>&1; echo $? > /var/tmp/up.code'; rm -f /var/tmp/up.code")
     time.sleep(4)
-    code, out = r.m.run("rtcwake -m freeze -s 30 2>&1", wait=200)
-    r.say(f"slept: {code} {out.strip()}")
+    r.say("it can sleep: " + r.m.ok("cat /sys/power/state /sys/power/mem_sleep").strip().replace("\n", "; "))
+    r.m.tell("echo deep > /sys/power/mem_sleep; echo mem > /sys/power/state")
+    time.sleep(30)
+    r.say(f"now it is {r.m.qmp('query-status')}")
+    r.m.qmp("system_wakeup")
+    print(r.m.run("dmesg | tail -40", wait=200)[1])
     r.m.run("for n in $(seq 600); do [ -s /var/tmp/up.code ] && break; sleep 1; done", wait=700)
     r.expect(r.m.run("cat /var/tmp/up.code")[1].strip() == "0", "the update goes on after sleeping " + bad_lines(r.m.run("tail -c 1500 /var/tmp/up.log")[1]))
     if r.state()["staged"]:
@@ -651,7 +664,7 @@ def s_damaged_drive(r):
 
 
 SCENARIOS = {
-    "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages, "left-midway": s_left_midway, "little-things": s_little_things,
+    "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages, "left-midway": s_left_midway, "asleep-midway": s_asleep_midway, "little-things": s_little_things,
     **{f"silent-{k}": silent(k) for k in SILENT},
     "bad-session": s_bad_session, "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive, "repair-hands": s_repair_hands,
 }
