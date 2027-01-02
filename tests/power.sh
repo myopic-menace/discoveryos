@@ -301,4 +301,15 @@ echo 5000 > "$R"; hook pre; echo 10 > "$R"; hook post
 check "a counter that went backwards is left out" '! grep -q deep_us "$T/last-sleep"'
 echo 5000 > "$R"; hook pre; echo 9000 > "$R"; hook post
 check "the modern kind of sleep still is" 'grep -qx "deep_us=4000" "$T/last-sleep"'
+# 5.187: asleep in a bag, the lid pressing on the keyboard.
+L="$T/lidsys"; mkdir -p "$L/bus/serio/devices/serio0/power" "$L/bus/serio/devices/serio1/power" "$L/bus/i2c/drivers/i2c_hid_acpi/i2c-PIXA3854:00/power" "$L/bus/pci/drivers/intel_quicki2c/0000:00:10.0/power" "$T/lid/LID0"
+KB="$L/bus/serio/devices/serio0/power/wakeup"; TP="$L/bus/i2c/drivers/i2c_hid_acpi/i2c-PIXA3854:00/power/wakeup"; TQ="$L/bus/pci/drivers/intel_quicki2c/0000:00:10.0/power/wakeup"; OFF="$L/bus/serio/devices/serio1/power/wakeup"
+echo enabled | tee "$KB" "$TP" > "$TQ"; echo disabled > "$OFF"
+lidhook() { DISCOVERY_SLEEP_SYS="$L" DISCOVERY_LID="$T/lid" DISCOVERY_LID_NOTE="$T/run/lid-quiet" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-lid "$1" suspend >/dev/null; }
+echo "state:      open" > "$T/lid/LID0/state"; lidhook pre
+check "asleep with the lid open: a key still wakes it" 'grep -qx enabled "$KB" && grep -qx enabled "$TP"'
+echo "state:      closed" > "$T/lid/LID0/state"; lidhook pre
+check "asleep with the lid closed: the keyboard and touchpad under it don't" 'grep -qx disabled "$KB" && grep -qx disabled "$TP" && grep -qx disabled "$TQ"'
+lidhook post
+check "awake again: as it was, and one that was off stays off" 'grep -qx enabled "$KB" && grep -qx enabled "$TP" && grep -qx enabled "$TQ" && grep -qx disabled "$OFF" && [ ! -e "$T/run/lid-quiet" ]'
 echo "$pass checks passed"

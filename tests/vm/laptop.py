@@ -98,10 +98,12 @@ def lid(r):
             pass
     time.sleep(4)
     r.m.shot("lid-open-again")
-    say(r, "the lid", "grep -H . /sys/power/suspend_stats/success; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed; journalctl -b --no-pager -o short-monotonic | grep -iE 'lid |suspend|returned from sleep|PM: |test-bag' | tail -60", person=False, wait=200)
+    say(r, "the lid", "grep -H . /sys/power/suspend_stats/success; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed; journalctl -b --no-pager -o short-monotonic | grep -iE 'lid |suspend|returned from sleep|PM: |test-bag|lid is closed' | tail -60", person=False, wait=200)
     times = sleeps(r) - before
     r.expect(times > 0, "closing the lid puts it to sleep")
     r.expect(times > 1, f"woken in a bag with the lid closed it goes back to sleep ({times} times asleep)")
+    r.expect("keyboard and touchpad don't wake" in r.m.ok("journalctl -b --no-pager"), "with the lid closed its keyboard can't wake it")
+    r.expect("enabled" in r.m.ok("cat /sys/bus/serio/devices/serio0/power/wakeup"), "and with the lid open it can again")
     r.m.type(PW + "\n")
     time.sleep(6)
     r.m.shot("signed-in-again")

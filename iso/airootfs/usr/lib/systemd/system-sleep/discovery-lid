@@ -1,0 +1,47 @@
+#!/bin/bash
+# DiscoveryOS: asleep in a bag (build 5.187). With the lid closed the screen
+# presses on the keyboard and the touchpad, and on many laptops (Framework's
+# among them) that wakes the computer. So while the lid is closed, those two
+# built-in ones can't wake it: opening the lid, the power button and anything
+# plugged in still do. With the lid open nothing changes.
+# Like the other hooks: accounts are frozen, so no program of theirs is asked.
+SYS="${DISCOVERY_SLEEP_SYS:-/sys}"
+LID="${DISCOVERY_LID:-/proc/acpi/button/lid}"
+NOTE="${DISCOVERY_LID_NOTE:-/run/discovery/lid-quiet}"   # what was switched off, to switch on again
+
+closed() {
+    local f word
+    for f in "$LID"/*/state; do
+        [ -r "$f" ] || continue
+        word=""; read -r _ word < "$f"
+        [ "$word" = closed ]; return
+    done
+    # A lid the kernel lists elsewhere: what the system makes of it.
+    [ -z "${DISCOVERY_LID:-}" ] &&
+        [ "$(/usr/bin/busctl --system --timeout=2 get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed 2>/dev/null)" = "b true" ]
+}
+
+case "${1:-}" in
+    pre)
+        closed || exit 0
+        mkdir -p "${NOTE%/*}"; : > "$NOTE"
+        # The built-in keyboard (and older touchpads), and touchpads and
+        # touchscreens on the board: i2c, and Intel's own way to them.
+        for f in "$SYS"/bus/serio/devices/serio*/power/wakeup "$SYS"/bus/i2c/drivers/i2c_hid_acpi/*/power/wakeup \
+            "$SYS"/bus/pci/drivers/intel_quick{i2c,spi}/*/power/wakeup; do
+            [ -w "$f" ] || continue
+            word=""; read -r word < "$f"
+            [ "$word" = enabled ] || continue
+            { echo disabled > "$f"; } 2>/dev/null && echo "$f" >> "$NOTE"
+        done
+        [ -s "$NOTE" ] && echo "The lid is closed: its keyboard and touchpad don't wake the computer."
+        ;;
+    post)
+        [ -r "$NOTE" ] || exit 0
+        while IFS= read -r f; do
+            [ -w "$f" ] && { echo enabled > "$f"; } 2>/dev/null
+        done < "$NOTE"
+        rm -f "$NOTE"
+        ;;
+esac
+exit 0
