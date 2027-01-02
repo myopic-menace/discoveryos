@@ -210,19 +210,38 @@ fn a_plan_sent_as_text_is_read() {
     assert!(from_args(&json!({ "steps": "move the files" })).is_err() && from_args(&json!({})).is_err());
 }
 
+#[test]
+fn a_folder_and_a_name_beside_it() {
+    let path = |v: Value| from_args(&json!({ "steps": [v] })).unwrap().steps[0].path.clone();
+    assert_eq!(path(json!({ "action": "write_file", "path": "Documents", "name": "plan.xlsx", "text": "x" })), "Documents/plan.xlsx");
+    assert_eq!(path(json!({ "action": "write_file", "path": "Documents/plan.txt", "name": "plan.txt", "text": "x" })), "Documents/plan.txt");
+    assert_eq!(path(json!({ "action": "write_file", "path": "Documents/Makefile", "name": "Makefile", "text": "x" })), "Documents/Makefile");
+    assert_eq!(path(json!({ "action": "move", "path": "Documents/a", "name": "b", "to": "c" })), "Documents/a");
+    let h = std::env::temp_dir().join(format!("plan-folder-{}", std::process::id()));
+    fs::create_dir_all(h.join("Documents")).unwrap();
+    let why = |p: &str| check(&h, &from_args(&json!({ "steps": [{ "action": "write_file", "path": h.join(p).display().to_string(), "text": "x" }] })).unwrap(), &|_| true).unwrap_err().0;
+    assert!(why("Documents").contains("is a folder"), "{}", why("Documents"));
+    assert!(why("Documents/plan.xlsx").contains("Call save_file"));
+    fs::remove_dir_all(&h).unwrap();
+}
+
 /// Read the model's plan from the tool's arguments, or say what's wrong.
 pub fn from_args(args: &Value) -> Result<Plan, String> {
     let summary = args["summary"].as_str().unwrap_or("").trim().to_string();
     let mut steps = Vec::new();
     for v in listed(&args["steps"]) {
         // Models say "content" or "body" as often as "text".
-        let s = Step {
+        let mut s = Step {
             action: v["action"].as_str().unwrap_or("").trim().into(),
             path: v["path"].as_str().or(v["from"].as_str()).or(v["to"].as_str().filter(|_| v["action"] == "write_file")).unwrap_or("").trim().into(),
             to: v["to"].as_str().unwrap_or("").trim().into(),
             subject: v["subject"].as_str().unwrap_or("").trim().into(),
             text: v["text"].as_str().or(v["content"].as_str()).or(v["body"].as_str()).unwrap_or("").into(),
         };
+        // The folder in path and the file's name beside it.
+        if let Some(n) = ["name", "filename", "file_name", "file"].iter().find_map(|k| v[*k].as_str()).map(str::trim).filter(|n| s.action == "write_file" && !n.is_empty() && !n.contains('/') && Path::new(&s.path).extension().is_none() && !s.path.ends_with(n)) {
+            s.path = if s.path.is_empty() { n.into() } else { format!("{}/{n}", s.path.trim_end_matches('/')) };
+        }
         if ["list_folder", "search_files", "read_file", "search_my_files", "shared_folders"].contains(&s.action.as_str()) {
             return Err(format!("{0} is a tool of its own, not a step. Call {0} now, and when you have what it says, send the plan with every step in it (for files, one move step each).", s.action));
         }
@@ -297,6 +316,9 @@ pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), 
                 let ext = full.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if ["docx", "doc", "odt", "pdf", "pptx", "ppt", "xlsx", "xls", "ods", "png", "jpg", "jpeg", "apk"].contains(&ext.as_str()) {
                     return Err((format!("write_file only makes plain text files, and {} would be broken. Nothing was laid out. Call save_file with the name {} and the whole text now: that makes a real .{ext} file and gives it to the person.", name(&full), name(&full)), None));
+                }
+                if full.is_dir() {
+                    return Err((format!("{} is a folder, and write_file needs the whole path of a file in it, like {}/plan.txt. Nothing was laid out. Send the whole plan again with that put right.", short(&s.path), full.display()), None));
                 }
                 may(&s.path).map_err(|e| (e, None))?;
                 if full.is_file() && !coming.contains(&full) && !seen(&full) && !keeps_all(&full, &s.text) {
