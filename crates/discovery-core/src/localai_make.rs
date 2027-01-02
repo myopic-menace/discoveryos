@@ -58,7 +58,7 @@ pub fn asked_for(text: &str) -> Option<Kind> {
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
     if has(&["android", " apk", "app for my phone", "app on my phone", "phone app", "mobile app"]) {
         Some(Kind::Android)
-    } else if has(&["infographic", "info graphic", " poster", " flyer", " flier", "one-pager", "one pager"]) {
+    } else if has(&["infographic", "info graphic", " poster", " flyer", " flier", "one-pager", "one pager"]) || crate::localai_sign::asked(text) {
         Some(Kind::Infographic)
     } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
         Some(Kind::Slides)
@@ -365,6 +365,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
     let k = asked_for(&last.text).or_else(before)?;
     let how = match k {
         Kind::Page => PAGE,
+        Kind::Infographic if crate::localai_sign::asked(&last.text) => crate::localai_sign::HOW,
         Kind::Infographic => poster::HOW,
         Kind::Slides => slides::HOW,
         Kind::Document => DOCUMENT,
@@ -372,6 +373,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
     };
     let what = match k {
         Kind::Page => "a web page or small app",
+        Kind::Infographic if crate::localai_sign::asked(&last.text) => "a sign or a flyer",
         Kind::Infographic => "an infographic",
         Kind::Slides => "a slide deck",
         Kind::Document => "a document",
@@ -2852,7 +2854,11 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             let picture = ext != "pdf";
             // An infographic written as sections is drawn here.
             let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).and_then(|m| asked_for(&m.text));
-            let drawn = if !own && (picture || (poster::is_one(content) && asked == Some(Kind::Infographic))) {
+            // A sign is a few large words, on a sheet as they have it.
+            let paper = if page::letter_paper() { (816, 1056) } else { (794, 1123) };
+            let sign = Some(()).filter(|_| !own && ctx.chat.msgs.iter().rev().filter(|m| m.user).take(3).any(|m| crate::localai_sign::asked(&m.text))).and_then(|_| crate::localai_sign::html(&stem, content, paper.0, paper.1));
+            let wide = if sign.is_some() { paper.0 } else { 1080 };
+            let drawn = if sign.is_some() { sign } else if !own && (picture || (poster::is_one(content) && asked == Some(Kind::Infographic))) {
                 let (h, p) = poster::html(content, &picture_in(ctx))?;
                 said = p;
                 Some(h)
@@ -2869,11 +2875,11 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 Err("no browser".to_string())
             } else if whole {
                 // Looked over first: the look is also the picture.
-                match page::look(&html, page::Size::Sheet(1080)) {
+                match page::look(&html, page::Size::Sheet(wide)) {
                     Ok(l) => {
                         m.problems = l.problems;
                         m.look = keep_look(ctx, &l.small);
-                        if picture { Ok(l.picture) } else { page::pdf(&html, Some(1080)) }
+                        if picture { Ok(l.picture) } else { page::pdf(&html, Some(wide)) }
                     }
                     Err(e) => Err(e),
                 }
