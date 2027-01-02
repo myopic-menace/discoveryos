@@ -538,6 +538,8 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     }
     let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)));
     let content = columns.as_deref().unwrap_or(content);
+    let total = with_total(&name, content, &asked);
+    let content = total.as_deref().unwrap_or(content);
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
@@ -558,7 +560,10 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         None => m,
     };
     ctx.trail.borrow_mut().to_fix = m.problems.clone();
-    Ok(m)
+    Ok(match total.as_deref().and_then(|t| t.trim_end().lines().last()).filter(|_| m.now.is_empty()) {
+        Some(l) => Made { now: format!("The app put the last row under it: {l}"), ..m },
+        None => m,
+    })
 }
 
 /// A table typed with spaces or bars between its cells, as commas have it.
@@ -577,6 +582,8 @@ fn as_commas(text: &str) -> Option<String> {
         }
         l.trim().replace('\t', "  ").split("  ").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
     };
+    // "Total: £1,451 per month" under a table with bars is no row of it.
+    let text = if bars { &text[..text.rfind('|').map_or(text.len(), |i| i + text[i..].find('\n').unwrap_or(text.len() - i))] } else { text };
     let mut rows: Vec<Vec<String>> = text.lines().filter(|l| !l.trim().is_empty()).map(cells).filter(|r| !r.iter().all(|c| c.chars().all(|x| matches!(x, '-' | ':' | '=')))).collect();
     // One line above the table is its title, which the file's name says.
     if rows.first().is_some_and(|r| r.len() == 1) {
@@ -613,6 +620,7 @@ fn a_table_typed_with_spaces_or_bars_gets_its_columns() {
     assert_eq!(as_commas("Item | Amount\n---|---\nRent | $1,340.00\nPhone | $25.00\nTotal | $1,365.00").unwrap(), want);
     assert_eq!(as_commas("Bill | When | Cost\nRent | Monthly | $1,340\nPhone | Monthly | $25\n   | Total | $1,365").unwrap(), "Bill,When,Cost ($)\nRent,Monthly,1340\nPhone,Monthly,25\n,Total,1365\n");
     assert_eq!(as_commas("\u{c9}cole budget\n\n| Item | Amount |\n|---|---|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| Total | $1,365.00 |").unwrap(), want);
+    assert_eq!(as_commas("Monthly Bills Summary\n\n| Item | Amount |\n|---|---|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| **Total** | **$1,365.00** |\n\nTotal: $1,365 per month").unwrap(), want);
     assert_eq!(row_as_commas("| Phone | $25.00 |\n| Net | 45 |"), "Phone,25.00\nNet,45");
     assert_eq!(row_as_commas("Phone        $1,025.00"), "Phone,1025.00");
     for as_is in ["Item,Amount\nRent,1340\nPhone,25\n", "a,  b\nc,  d\ne,  f\n", "Dear Ana\nHello  there\nBye", "Item  Amount\nRent  1\nTax  2  3\n"] {
@@ -676,9 +684,36 @@ fn written_over(old: &str, new: &str) -> Option<String> {
 
 /// They asked for the total, and the sheet has none: models say it in the
 /// answer and leave it out of the file.
+fn wants_total_row(asked: &str) -> bool {
+    ["total at the", "total on the last", "total row", "and a total", "and the total", "grand total", "total in the last", "total below"].iter().any(|w| asked.contains(w))
+}
+
+/// The sheet with the last row it was asked for and didn't get: the sum of
+/// the column that is money or a total, not of prices for one piece. Told to
+/// add it, a small model put it in the wrong cells three times and gave up.
+fn with_total(name: &str, text: &str, asked: &str) -> Option<String> {
+    if !wants_total_row(asked) {
+        return None;
+    }
+    no_total(name, text, asked)?;
+    let text = text.trim_end();
+    let rows = slides::read_csv(text);
+    let wide = rows.first()?.len();
+    if rows.iter().any(|r| r.len() != wide) || rows.len() < 3 {
+        return None;
+    }
+    let sum = |c: usize| rows[1..].iter().map(|r| crate::localai_read::number(&r[c])).sum::<Option<f64>>();
+    let named = |c: &usize| { let h = rows[0][*c].to_lowercase(); ["total", "amount", "cost", "sum", "hours", "paid", "spent"].iter().any(|w| h.contains(w)) && !["each", "per ", "unit"].iter().any(|w| h.contains(w)) };
+    let c = (1..wide).filter(|c| sum(*c).is_some()).filter(named).next_back().or_else(|| match (1..wide).filter(|c| sum(*c).is_some()).collect::<Vec<_>>()[..] { [c] => Some(c), _ => None })?;
+    let mut last = vec![String::new(); wide];
+    last[0] = "Total".into();
+    last[c] = crate::localai_tools::fmt_num((sum(c)? * 100.0).round() / 100.0);
+    Some(format!("{text}\n{}\n", last.join(",")))
+}
+
 fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
     // A column called "Total cost" is no row with the total.
-    let row = ["total at the", "total on the last", "total row", "and a total", "and the total", "grand total", "total in the last", "total below"].iter().any(|w| asked.contains(w));
+    let row = wants_total_row(asked);
     let low = if row { text.trim_start().split_once('\n').map_or("", |t| t.1) } else { text }.to_lowercase();
     if !matches!(ext_of(name).as_str(), "csv" | "xlsx") || !asked.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total" || w == "totals") || ["total", "sum(", "altogether"].iter().any(|w| low.contains(w)) {
         return None;
@@ -993,6 +1028,10 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         if !before.trim_end().lines().any(|l| l.trim().is_empty()) {
             text = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
         }
+        let twice = ["again", "another", "copy", "duplicate", "twice", "repeat"].iter().any(|w| asked.to_lowercase().contains(w));
+        if let Some(t) = put_in_twice(&before, &text).filter(|_| !twice) {
+            text = t;
+        }
         if let Some(row) = broken_row(&before, &text) {
             return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed: send all the changes again."));
         }
@@ -1000,11 +1039,16 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     if let Some(t) = total_put_right(&before, &text).filter(|_| sheet) {
         text = t;
     }
+    if let Some(t) = with_total(&name_of(&from), &text, &asked.to_lowercase()) {
+        text = t;
+    }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     let to_write = if ics { text.lines().map(|l| format!("{}\r\n", folded(l))).collect() } else { text.clone() };
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
+    let still = if ext_of(&name_of(&from)) == "pptx" { slide_left_in(&asked, slides::read(&before).slides.len(), slides::read(&text).slides.len()) } else { None };
+    let lost = dropped_by(&asked, &before, &text).filter(|_| !sheet);
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
@@ -1015,6 +1059,8 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
+        m.problems.extend(still.clone().filter(|_| !tried_enough(ctx, &m.path)));
+        m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -1084,6 +1130,61 @@ fn without_row(text: &str, start: &str) -> Option<String> {
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
 }
 
+/// "Add a last slide, and take out the one about what didn't go well": the
+/// answer said it was gone, and the deck still had it.
+fn slide_left_in(asked: &str, was: usize, is: usize) -> Option<String> {
+    let q = asked.to_lowercase();
+    let w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // The verb, and the slide it is about, with nothing smaller between.
+    let about = |from: usize| w[from..].iter().take(7).take_while(|x| !["from", "on", "in", "bullet", "line", "word", "words", "picture", "title", "sentence", "point", "of", "and", "add", "slides"].contains(x)).any(|x| *x == "slide" || *x == "one" && q.contains("slide"));
+    let out = (0..w.len()).any(|i| match w[i] {
+        "remove" | "delete" | "drop" => about(i + 1),
+        "take" if w[i + 1..].iter().take(7).any(|x| *x == "out") => about(i + 1),
+        _ => false,
+    });
+    let adds = (0..w.len()).any(|i| ["add", "insert"].contains(&w[i]) && about(i + 1));
+    let most = (was + usize::from(adds)).saturating_sub(1);
+    (out && is > most && was > 1).then(|| format!("They asked to take a slide out, and the deck had {was} slides before and has {is} now, so it is still in there. To take it out, put the slide's whole text in find, from its # line to the --- after it, and leave replace empty."))
+}
+
+/// "Add that she can stay in March", and the six weeks that stood in the
+/// changed line were gone: told by its numbers.
+fn dropped_by(asked: &str, before: &str, after: &str) -> Option<String> {
+    let q = asked.to_lowercase();
+    let w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).collect();
+    let has = |x: &[&str]| w.iter().any(|w| x.contains(w));
+    if !has(&["add", "include", "insert", "mention", "also"]) || has(&["remove", "delete", "change", "replace", "instead", "shorter", "shorten", "cut", "without", "drop", "update", "not", "rewrite", "fix", "correct", "only", "out"]) {
+        return None;
+    }
+    let numbers = |t: &str| t.split(|c: char| !(c.is_alphanumeric() || c == ',' || c == '.')).map(|w| w.trim_matches([',', '.']).to_string()).filter(|w| w.starts_with(|c: char| c.is_ascii_digit())).collect::<std::collections::HashSet<_>>();
+    let there = numbers(after);
+    let gone: Vec<&str> = before.lines().filter(|l| !after.contains(l.trim()) && numbers(l).iter().any(|n| !there.contains(n))).map(str::trim).take(3).collect();
+    (!gone.is_empty()).then(|| format!("They only asked for something to be added, and part of this is gone: \u{201c}{}\u{201d}. Put back what it said.", gone.join("\u{201d}, \u{201c}")))
+}
+
+/// A list whose rows were put in anew, sorted or with one more among them,
+/// while the old ones stayed below: without the old ones. Two rows at least,
+/// for one alone may be meant.
+fn put_in_twice(before: &str, after: &str) -> Option<String> {
+    let count = |t: &str| {
+        let mut n: std::collections::HashMap<String, usize> = Default::default();
+        t.lines().map(str::trim).filter(|l| l.contains(|c: char| c.is_alphanumeric())).for_each(|l| *n.entry(l.to_string()).or_default() += 1);
+        n
+    };
+    let (old, new) = (count(before), count(after));
+    let many: std::collections::HashMap<&str, usize> = new.iter().filter_map(|(l, n)| old.get(l).filter(|o| n > o).map(|o| (l.as_str(), *o))).collect();
+    if many.len() < 2 {
+        return None;
+    }
+    let mut had: std::collections::HashMap<&str, usize> = Default::default();
+    Some(after.lines().filter(|l| {
+        let Some(most) = many.get(l.trim()) else { return true };
+        let n = had.entry(l.trim()).or_default();
+        *n += 1;
+        *n <= *most
+    }).map(|l| format!("{l}\n")).collect())
+}
+
 /// Rows that a change put in beside the same ones that were there.
 fn more_often(before: &str, after: &str) -> Option<String> {
     let count = |t: &str, l: &str| t.lines().filter(|x| x.trim() == l).count();
@@ -1121,6 +1222,14 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn notes_left_out_are_noticed() {
+    let q = "Add a last slide that asks for volunteers for the compost, and take out the one about what didn't go well if there is one.";
+    assert!(slide_left_in(q, 6, 6).is_none() && slide_left_in(q, 5, 6).is_some() && slide_left_in("Remove the slide about snails", 5, 5).is_some() && slide_left_in("Remove the slide about snails", 5, 4).is_none());
+    for no in ["Remove the second bullet on slide 3", "Take out the picture on the first slide", "Make the slide about snails shorter", "Add a slide about snails"] {
+        assert!(slide_left_in(no, 5, 5).is_none(), "{no}");
+    }
+    let (a, b) = ("# Kitchen\n- Start: February 15 (6 weeks)\n- Cost: 18,400\n", "# Our new kitchen\n- Start: February 15\n- She can stay all of March\n- Cost: 18,400\n");
+    assert!(dropped_by("Call it \"Our new kitchen\" and add that she can stay", a, b).unwrap().contains("February 15 (6 weeks)"));
+    assert!(dropped_by("Take the weeks out and add that she can stay", a, b).is_none() && dropped_by("Add a line", a, &format!("{a}- x\n")).is_none());
     let notes = "mtg w/ builder thurs\n- kitchen: 2 windows, oak floor\n- start 15 feb, 6 wks\n- cost 18,400 incl. floor\n- he needs 30% up front\n";
     let ask = "turn these notes into a proper one-page word document";
     let g = left_out(ask, notes, "# Scholarship\nAward 2,000 a year. Down payment 18400 x 30%.").unwrap();
@@ -1131,8 +1240,16 @@ fn notes_left_out_are_noticed() {
 
 #[test]
 fn half_a_row_is_noticed() {
+    let t = "Item,Quantity,Price each,Total\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\n\n";
+    let q = "add a column with the total for each line, and the grand total at the bottom.";
+    assert_eq!(with_total("o.xlsx", t, q).unwrap(), "Item,Quantity,Price each,Total\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\nTotal,,,42.1\n");
+    assert!(with_total("o.xlsx", "Item,Quantity,Price each\nPens,24,1.15\nStapler,1,14.5\n", q).is_none() && with_total("o.xlsx", t, "add a column with the total for each line").is_none());
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\na,1\nb,2\n").unwrap().starts_with("2 rows are now"));
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\nc,3\nc,3\n").is_none());
+    // The list was typed in again with one row more, and a sorted one.
+    assert_eq!(put_in_twice("Item,Amount\nRent,1340\nPower,86\nPhone,25\nTotal,1451\n", "Item,Amount\nRent,1340\nPower,86\nPhone,25\nInternet,45\nPower,86\nPhone,25\nTotal,1496\n").unwrap(), "Item,Amount\nRent,1340\nPower,86\nPhone,25\nInternet,45\nTotal,1496\n");
+    assert_eq!(put_in_twice("n,e\na,1\nb,2\nc,3\n", "n,e\nc,3\nb,2\na,1\na,1\nb,2\nc,3\n").unwrap(), "n,e\nc,3\nb,2\na,1\n");
+    assert!(put_in_twice("n,e\na,1\nb,2\n", "n,e\na,1\na,1\nb,2\n").is_none());
     assert!(wider_rows("Name,Phone\nAziz, Omar, 555-0121\nHolm, Pia, 555-0132\n").unwrap().contains("2 cells and the rows have 3"));
     assert!(wider_rows("Name,Phone\n\"Aziz, Omar\",555-0121\nPia,555-0132\n").is_none() && wider_rows("a,b\n1,2,\n3,4,\n").is_none());
     assert_eq!(without_doubles("n,e\na,1\nb,2\na,1\n", "a,1").as_deref(), Some("n,e\na,1\nb,2\n"));

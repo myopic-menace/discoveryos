@@ -2811,7 +2811,8 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     }
     if !req.model.online && !c.msgs[i].not_theirs {
         let ask = &c.msgs[i].text;
-        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
+        let said: Vec<&str> = c.msgs[..i].iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str()).collect();
+        for s in [crate::localai_amounts::recipe(ask, ask).or_else(|| crate::localai_amounts::recipe_before(ask, &said)), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
             t.push_str(&format!("\n\n{s}"));
         }
     }
@@ -4242,7 +4243,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
+            // A plan sent back with "save_file makes that", and it did: done.
+            let again = || (plan_failed && !planned && !made_file && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
             if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {
@@ -4285,6 +4287,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 } else if let Some(w) = n.words() {
                     emit(Event::Text(format!("\n\n*{w}*")));
                 }
+            }
+        }
+        // "The laundry timer is cancelled", and it rings all the same.
+        if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) && !asked.iter().any(|a| a.starts_with("timers")) && ctx.prefs.tool_on("time") {
+            if let Some(args) = tools::said_cancel(ctx) {
+                emit(Event::TakeBack(text.clone()));
+                text.clear();
+                calls.push(json!({ "function": { "name": "timers", "arguments": args } }));
             }
         }
         // Small models also write the whole file into the answer (seen with

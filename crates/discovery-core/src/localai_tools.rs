@@ -1036,7 +1036,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v["worked_out"] = json!(s);
             }
             // A file dropped into the chat, looked for in their folders.
-            let n = Path::new(&a("path")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let n = Path::new(&if a("path").is_empty() { a("name") } else { a("path") }).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let made_here = || ctx.chat.msgs.iter().flat_map(|m| m.files.iter()).cloned().chain(ctx.trail.borrow().made.iter().map(|m| m.0.display().to_string())).any(|f| Path::new(&f).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&n)));
+            if name == "read_file" && v.get("error").is_some() && !dropped_in(ctx, &n) && made_here() {
+                v = json!({ "error": format!("{n} was made in this chat, it isn't in the person's folders. To see it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
+            }
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
             }
@@ -1413,6 +1417,23 @@ fn say_it_is_here(ctx: &Ctx, question: &str, result: &mut Value) {
     if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| low.contains(&a.name.to_lowercase())).filter(|_| result.is_object()) {
         result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
     }
+    // Nothing in their files, and they said it an hour ago: in a long chat,
+    // a model with only notes on the start of it went looking in the folders
+    // for who comes to the birthday dinner.
+    let none = ["matches", "passages"].iter().any(|k| result[*k].as_array().is_some_and(|m| m.is_empty()));
+    let want = crate::localai_read::telling(question);
+    if !none || want.is_empty() {
+        return;
+    }
+    let before = ctx.chat.msgs.iter().rposition(|m| m.user).unwrap_or(0);
+    let said: Vec<String> = ctx.chat.msgs[..before].iter().filter(|m| m.user && !m.not_theirs).filter(|m| {
+        let t = crate::localai_read::plain(&m.text);
+        want.iter().filter(|w| t.contains(w.as_str())).count() * 2 >= want.len()
+    }).map(|m| crate::library::clip(m.text.trim(), 400).0).collect();
+    if !said.is_empty() && said.len() <= 12 {
+        result["the_person_said_in_this_chat"] = json!(said[said.len().saturating_sub(5)..]);
+        result["about_that"] = json!("Oldest first; where two of them disagree, the later one counts. If that answers it, don't search any further.");
+    }
 }
 
 fn dropped_in(ctx: &Ctx, name: &str) -> bool {
@@ -1451,6 +1472,7 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         match s.action.as_str() {
             "move" if !there(&s.to) => s.to = spelled(&s.to, asked),
             "write_file" | "make_folder" if !there(&s.path) => s.path = spelled(&s.path, asked),
+            "write_file" => s.text = in_its_place(&s.text, asked),
             _ => {}
         }
     }
@@ -1460,6 +1482,49 @@ fn keep_their_words(ctx: &Ctx, mut p: crate::localai_actions::Plan) -> crate::lo
         }
     }
     p
+}
+
+/// "And put the raincoat first", and the list came with the raincoat second:
+/// the line they named goes to the top, or to the end for "last". Only in a
+/// plain list, and only when one line is that thing and nothing more.
+fn in_its_place(text: &str, asked: &str) -> String {
+    let low = asked.to_lowercase();
+    let first = |t: &str| ["first", "at the top", "to the top", "on top"].iter().any(|w| t.ends_with(w));
+    let last = |t: &str| ["last", "at the bottom", "to the bottom", "at the end", "to the end"].iter().any(|w| t.ends_with(w));
+    let bare = |l: &str| l.trim().trim_start_matches(['-', '*', '\u{2022}', ' ']).trim_start_matches("[ ]").trim().to_lowercase();
+    let mut lines: Vec<&str> = text.trim_end().lines().collect();
+    // A heading, or parts with a line between them: what first is, isn't plain.
+    if lines.len() < 2 || lines.iter().any(|l| l.trim().is_empty() || l.starts_with([' ', '\t', '#']) || l.trim_end().ends_with(':') || l.split_whitespace().count() > 8) {
+        return text.to_string();
+    }
+    let numbered = lines[0].starts_with(|c: char| c.is_ascii_digit());
+    for part in low.split(['.', ',', '!', '\n']).map(str::trim) {
+        let (up, down) = (first(part), last(part));
+        let Some(rest) = part.find("put ").or_else(|| part.find("move ")).map(|i| &part[i..]).filter(|_| (up || down) && !numbered) else { continue };
+        let named: Vec<usize> = (0..lines.len()).filter(|i| { let b = bare(lines[*i]); !b.is_empty() && format!(" {rest} ").contains(&format!(" {b} ")) }).collect();
+        if let [i] = named[..] {
+            let l = lines.remove(i);
+            lines.insert(if up { 0 } else { lines.len() }, l);
+        }
+    }
+    format!("{}{}", lines.join("\n"), &text[text.trim_end().len()..])
+}
+
+/// "Cancel the one for the laundry", answered with "It's cancelled" while it
+/// runs on: the timer they mean, when that is clear.
+pub fn said_cancel(ctx: &Ctx) -> Option<Value> {
+    let asked = own_words(ctx.chat).next_back().filter(|q| !ctx.private && wants_it_stopped(q))?.to_lowercase();
+    let now = util::now_unix();
+    let has = |w: &str| asked.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    // A timer was spoken of: now, or in the question before this one.
+    let of_timers = has("timer") || has("timers") || (has("one") || has("it") || has("that")) && own_words(ctx.chat).rev().nth(1).is_some_and(|q| q.to_lowercase().contains("timer"));
+    let all: Vec<_> = crate::localai_extras::timers(ctx.home).into_iter().filter(|t| t.id != "stopwatch" && t.ends > now).collect();
+    let named: Vec<_> = all.iter().filter(|t| t.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.len() > 2 && w != "timer" && has(w))).collect();
+    match named[..] {
+        // Cancelling goes by the label: no other may have it inside its own.
+        [one] if of_timers && all.iter().filter(|t| t.label.to_lowercase().contains(&one.label.to_lowercase())).count() == 1 => Some(json!({ "cancel": one.label })),
+        _ => None,
+    }
 }
 
 /// A path whose last part is a name the person wrote between quotes, but for
@@ -3746,6 +3811,31 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_in_this_chat_is_found_by_a_search() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-said-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        let mut chat = localai::Chat::new("", "m", 1);
+        for t in ["For my birthday dinner I'm inviting Ana, Tom and Leo.", "How do I sharpen a knife?", "About the birthday dinner: Tom can't come, and Priya comes instead.", "Make a CSV file of everyone who comes to my birthday dinner."] {
+            chat.msgs.push(localai::Msg::ask(t));
+            chat.msgs.push(localai::Msg { text: "Fine.".into(), ..Default::default() });
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let mut v = json!({ "matches": [] });
+        say_it_is_here(&ctx, "birthday dinner guests", &mut v);
+        let said = v["the_person_said_in_this_chat"].as_array().unwrap();
+        assert!(said.len() == 2 && said[1].as_str().unwrap().contains("Priya"), "{v}");
+        for (q, found) in [("tax return", json!([])), ("birthday dinner", json!([{ "path": "x" }]))] {
+            let mut v = json!({ "matches": found });
+            say_it_is_here(&ctx, q, &mut v);
+            assert!(v["the_person_said_in_this_chat"].is_null(), "{q}: {v}");
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn incomplete_edit_arguments_leave_the_existing_file_intact() {
         let home = std::env::temp_dir().join(format!("discovery-tools-incomplete-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -3933,6 +4023,23 @@ mod tests {
             assert!(run(&c, "schedule_job", &json!({ "action": "remove" })).result["error"].is_string(), "which one isn't clear");
             assert_eq!(run(&c, "schedule_job", &json!({ "action": "remove", "title": "News" })).result["job"], "News");
             assert_eq!(on(), 1);
+        }
+        // "Cancel the one for the laundry", said to be done and not done.
+        {
+            let mut chat = localai::Chat::default();
+            for (l, m) in [("eggs", 7), ("laundry", 45)] {
+                crate::localai_extras::set_timer(&home, m * 60, l, false).unwrap();
+            }
+            for (said, want) in [("Set a timer for the eggs and one for the laundry", None), ("Cancel the one for the laundry.", Some("laundry")), ("Cancel the one for the bread", None), ("Cancel my laundry pickup", None), ("Stop the egg or the eggs timer", Some("eggs"))] {
+                chat.msgs.push(localai::Msg { user: true, text: said.into(), ..Default::default() });
+                assert_eq!(said_cancel(&Ctx { chat: &chat, ..ctx() }), want.map(|w| json!({ "cancel": w })), "{said}");
+            }
+            run(&Ctx { chat: &chat, ..ctx() }, "timers", &json!({ "cancel": "all" }));
+            assert_eq!(in_its_place("Tent\nRaincoat\nStove\n", "And put the raincoat first."), "Raincoat\nTent\nStove\n");
+            assert_eq!(in_its_place("- Tent\n- Stove\n- Mug", "move the tent to the bottom, please"), "- Stove\n- Mug\n- Tent");
+            for (t, q) in [("# Trip\nTent\nRaincoat", "put the raincoat first"), ("Tent\nRaincoat", "first add a raincoat"), ("Tent\nRaincoat", "Put the umbrella first")] {
+                assert_eq!(in_its_place(t, q), t);
+            }
         }
         // "Make that 8 o'clock", with a new title: the same job, changed.
         {
