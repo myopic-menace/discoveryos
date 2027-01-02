@@ -21,6 +21,13 @@ fn used(name: &str) -> App {
     a
 }
 
+fn corrected(a: &App) {
+    use discovery_core::localai_corrections::{add, Correction};
+    for (i, (rule, about)) in [("Call the cabin by its name, Larkspur.", "the cabin"), ("Plan weeks from Monday to Sunday.", "plans"), ("Never use the word delve.", ""), ("Their dentist is Dr. Okafor, not Dr. Brown.", "their dentist"), ("End emails with Cheers, Everett, and leave out anything after that, also when the other person is a customer.", "emails to customers, neighbors and the school"), ("Put the total first.", "bills"), ("Give distances in miles.", "trips"), ("Give temperatures in Fahrenheit, not Celsius.", "the weather")].into_iter().enumerate() {
+        add(&a.home, Correction { rule: rule.into(), about: about.into(), made: i as i64, ..Default::default() }).unwrap();
+    }
+}
+
 fn talked(name: &str) -> App {
     let mut a = used(name);
     a.chat.id = "c0".into();
@@ -745,6 +752,17 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         a.computer = Some(pc::Session { task: "Write to the neighbors, then put the date in the calendar".into(), done: vec!["Opened Thunderbird".into(), "Wrote the message".into()], waiting: Some(pc::Step { action: "click".into(), target: "the Send button".into(), app: "Thunderbird".into(), ..Default::default() }), ..Default::default() });
     }, talk);
     add("now-offer", |a, _| a.offer_computer = true, talk);
+    add("now-noted", |a, _| {
+        corrected(a);
+        let c = discovery_core::localai_corrections::all(&a.home).pop().unwrap();
+        a.notebook.noted = Some((a.chat.id.clone(), c, Vec::new()));
+    }, talk);
+    add("correction-open", |a, _| {
+        corrected(a);
+        let c = discovery_core::localai_corrections::all(&a.home).pop().unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Memory));
+        let _ = a.update(Msg::Fix(corrections::Do::Open(Box::new(c))));
+    }, || used("draw"));
     add("now-skill", |a, _| a.chat.skill_offer = true, talk);
     add("now-helpers", |a, _| {
         let j = |title: &str, done, started, error: &str| extras::Job { id: title.into(), chat: "c1".into(), task: title.into(), title: title.into(), done, started, error: error.into(), made: 1, ..Default::default() };
@@ -861,6 +879,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     add("memory-used", |a, _| {
         ai::remember(&a.home, "Grows tomatoes in zone 5b, in raised beds").unwrap();
         ai::remember(&a.home, "Has a sister called Ana").unwrap();
+        corrected(a);
         let _ = a.update(Msg::OpenSettingsAt(Tab::Memory));
     }, empty);
     add("project-used", |a, _| {

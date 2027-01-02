@@ -102,6 +102,7 @@ impl App {
                     rows.push(self.item(&n.text, "", Some(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure("Forget this?", "It can't be brought back.", "Forget", Msg::Forget(n.clone())))))));
                 }
                 c = c.push(section("Things it remembers", rows));
+                c = c.push(self.corrections_part());
                 c = c.push(section("Looking back", vec![switch("Use earlier chats", if self.prefs.extra_tools.is_empty() { "Finds what you wrote before when it fits your question. Only while Offline only is on." } else { "Finds what you wrote before when it fits your question. Only while Offline only is on and you have no added tools." }, self.prefs.recall_chats, Some(Msg::PrefRecallChats))]));
                 let r = extras::ratings(&self.home);
                 let about = "Thumbs under an answer shape how long the next ones are and how they look.";
@@ -209,7 +210,7 @@ impl App {
     }
 
     /// A line that opens when it's pressed: its name, a few words, and what is inside.
-    fn fold<'a>(&self, id: &'static str, name: &str, what: String, inside: impl FnOnce() -> Element<'a, Msg>) -> Item<'a, Msg> {
+    pub(super) fn fold<'a>(&self, id: &'static str, name: &str, what: String, inside: impl FnOnce() -> Element<'a, Msg>) -> Item<'a, Msg> {
         let open = self.unfolded.contains(id);
         let mut words = Row::new().spacing(12).align_y(Alignment::Center).width(Length::Fill);
         words = if what.is_empty() {
