@@ -79,10 +79,13 @@
   window.TRY = {
     names: () => JSON.stringify(tests.map(t => t[0])),
     async run(i) {
-      const [name, run] = tests[i]; let late = null; meant = []; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
-      try { await Promise.race([run(T), wait(8000).then(() => { throw new Error('it took longer than 8 seconds'); })]); await wait(80); if (late) throw late; return '[]'; } catch (e) {
+      const [name, run] = tests[i], did = []; let late = null;
+      // What it had done till then is told: a press too many is found by counting them.
+      const noted = Object.fromEntries(Object.entries(T).map(([k, f]) => [k, ['tap', 'fill'].includes(k) ? (...a) => { did.push((k === 'tap' ? 'pressed ' : 'filled in ') + quote(a[0] instanceof Element ? words(a[0]).slice(0, 30) : a[0])); return f(...a); } : f]));
+      meant = []; const no = e => { late = late || (e.reason || e.error || e); }; addEventListener('unhandledrejection', no); addEventListener('error', no);
+      try { await Promise.race([run(noted), wait(8000).then(() => { throw new Error('it took longer than 8 seconds'); })]); await wait(80); if (late) throw late; return '[]'; } catch (e) {
         const at = String((e && e.stack) || '').split('\n').map(l => l.match(/:(\d+):\d+$/)).filter(Boolean).map(m => +m[1]);
-        return JSON.stringify([name, [String((e && e.message) || e), ...meant.slice(-2)].join(' Mind: '), at.join(' ')]); }
+        return JSON.stringify([name, [String((e && e.message) || e) + (did.length > 1 ? ' (Before that it had ' + did.slice(-6).join(', then ') + '.)' : ''), ...meant.slice(-2)].join(' Mind: '), at.join(' ')]); }
     },
     // Used for a while by somebody in no order at all, always the same way: what breaks only with two entries, or after a change.
     async play(seed, ms) {
