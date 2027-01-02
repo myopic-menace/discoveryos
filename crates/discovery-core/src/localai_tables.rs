@@ -694,6 +694,54 @@ fn split(t: &mut Table, v: &Value) -> Result<String, String> {
     Ok(format!("{was} split into {}", into.join(" and ")))
 }
 
+/// A list of people as contact cards, by what its columns are called. None
+/// without names, or without a way to reach anyone.
+fn as_cards(t: &Table) -> Option<String> {
+    let low: Vec<Vec<String>> = t.head.iter().map(|h| h.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()).collect();
+    let is = |c: usize, w: &[&str]| low[c].iter().any(|x| w.contains(&x.as_str()));
+    let col = |w: &[&str]| (0..low.len()).find(|c| is(*c, w));
+    let (first, last) = (col(&["first", "given", "firstname"]), col(&["last", "surname", "family", "lastname"]));
+    let whole = (0..low.len()).find(|c| is(*c, &["name", "who", "person", "contact"]) && Some(*c) != first && Some(*c) != last && !is(*c, &["company", "phone", "email"]));
+    if whole.is_none() && first.is_none() {
+        return None;
+    }
+    let (mut reach, mut out) = (false, String::new());
+    let safe = |x: &str| x.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,");
+    for r in &t.rows {
+        let get = |c: Option<usize>| c.map(|c| r[c].trim().to_string()).unwrap_or_default();
+        let (mut a, mut b) = (get(first), get(last));
+        if a.is_empty() && b.is_empty() {
+            let n = get(whole);
+            (a, b) = match n.split_once(',') { Some((l, f)) => (f.trim().into(), l.trim().into()), None => n.rsplit_once(' ').map_or((n.clone(), String::new()), |(x, y)| (x.trim().into(), y.into())) };
+        }
+        let name = format!("{a} {b}").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        out += &format!("BEGIN:VCARD\nVERSION:3.0\nN:{};{};;;\nFN:{}\n", safe(&b), safe(&a), safe(&name));
+        for c in (0..low.len()).filter(|c| ![first, last, whole].contains(&Some(*c)) && !r[*c].trim().is_empty()) {
+            let x = r[c].trim();
+            if is(c, &["email", "mail", "e"]) || x.contains('@') && !x.contains(' ') {
+                out += &format!("EMAIL:{x}\n");
+                reach = true;
+            } else if is(c, &["phone", "tel", "telephone", "mobile", "cell", "number", "home", "work"]) && x.chars().filter(char::is_ascii_digit).count() > 4 && !x.chars().any(|c| c.is_alphabetic()) {
+                out += &format!("TEL;TYPE={}:{x}\n", if is(c, &["home"]) { "HOME" } else if is(c, &["work", "office"]) { "WORK" } else { "CELL" });
+                reach = true;
+            } else if is(c, &["address", "street"]) {
+                out += &format!("ADR:;;{};;;;\n", safe(x));
+            } else if is(c, &["company", "organization", "firm", "employer"]) {
+                out += &format!("ORG:{}\n", safe(x));
+            } else if let Some(d) = date(x).filter(|_| is(c, &["birthday", "born", "birthdate", "birth"])) {
+                out += &format!("BDAY:{}-{:02}-{:02}\n", d / 10_000, d / 100 % 100, d % 100);
+            } else {
+                out += &format!("NOTE:{}: {}\n", safe(&t.head[c]), safe(x));
+            }
+        }
+        out += "END:VCARD\n";
+    }
+    reach.then_some(out)
+}
+
 /// The same table as another kind of file, when that is what they ask for:
 /// the kind it becomes.
 fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
@@ -703,6 +751,7 @@ fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
         return None;
     }
     match n.rsplit('.').next()? {
+        "csv" | "tsv" | "xlsx" | "xls" | "ods" if has(&["vcf", "vcard", "contacts file", "contact file", "contact card", "phone's contacts", "phone contacts", "into my contacts", "in my contacts"]) => Some("vcf"),
         "json" | "pdf" if has(&["csv"]) => Some("csv"),
         "json" | "pdf" if has(&["spreadsheet", "excel", "xlsx", "a table", "a sheet"]) => Some("xlsx"),
         "csv" | "tsv" if has(&["spreadsheet", "excel", "xlsx"]) && has(&["into ", "convert", "as a", "as an", "to excel", "to xlsx"]) => Some("xlsx"),
@@ -760,6 +809,8 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let sheet = v["sheet"].as_str().unwrap_or("");
     let mut all: Vec<(PathBuf, Table)> = Vec::new();
     for n in &names {
+        // "--- people.csv ---" and all that stands under it.
+        let n = n.lines().next().unwrap_or("").trim_matches(['-', ' ']);
         let (p, text) = make::table_text(ctx, n)?;
         all.push((p, read(&text, sheet).map_err(|e| format!("{n}: {e}"))?));
     }
@@ -772,7 +823,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
         all.remove(0).1
     };
     let wanted = v["save_as"].as_str().unwrap_or("").trim().to_string();
-    let kind_of = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase()).filter(|e| matches!(e.as_str(), "csv" | "xlsx" | "json"));
+    let kind_of = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase()).filter(|e| matches!(e.as_str(), "csv" | "xlsx" | "json" | "vcf"));
     let here = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (parts, did) = match change(t.clone(), v) {
         Err(e) if several && e.starts_with("Nothing was asked") => (vec![(String::new(), t)], String::new()),
@@ -783,7 +834,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "table".into());
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "csv").unwrap_or_else(|| "xlsx".into());
     let (stem, ext) = match wanted.rsplit_once('.') {
-        Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx" | "json") => (s.to_string(), e.to_lowercase()),
+        Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx" | "json" | "vcf") => (s.to_string(), e.to_lowercase()),
         _ if !wanted.is_empty() => (wanted, ext),
         _ if several => ("together".into(), ext),
         // Under its old name nobody can tell the two apart.
@@ -795,7 +846,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let single = parts.len() == 1 && parts[0].0.is_empty();
     for (key, t) in parts {
         let name = if single { format!("{stem}.{ext}") } else { format!("{stem}-{}.{ext}", if key.is_empty() { "none".into() } else { key.replace(['/', '\\', ':'], "-") }) };
-        made.push(if ext == "json" { make::save_table(ctx, &name, &as_json(&t))? } else { make::save_table(ctx, &name, &words(&t))? });
+        made.push(if ext == "vcf" { make::save(ctx, &name, &as_cards(&t).ok_or("There are no names with a phone number or an email address in it.")?)? } else if ext == "json" { make::save_table(ctx, &name, &as_json(&t))? } else { make::save_table(ctx, &name, &words(&t))? });
         let plain = t.rows.iter().flatten().all(|c| !c.contains(['$', '\u{20ac}', '\u{a3}', '\u{a5}']));
         let sums: Vec<String> = (0..t.head.len()).filter(|c| !is_id(&t.head[*c])).filter_map(|c| {
             let n: Vec<f64> = t.rows.iter().map(|r| number(&r[c])).collect::<Option<_>>()?;
@@ -834,6 +885,14 @@ mod tests {
         for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
             assert_eq!(other_kind(name, ask), kind, "{ask}");
         }
+    }
+
+    #[test]
+    fn a_list_of_people_becomes_cards() {
+        let t = read("Name,Phone,Email,Birthday,Likes\nLena Park,555-0102,lena@example.com,3/5/1990,tea\n\"Holm, Pia\",555-0131,,,\n", "").unwrap();
+        assert_eq!(as_cards(&t).unwrap(), "BEGIN:VCARD\nVERSION:3.0\nN:Park;Lena;;;\nFN:Lena Park\nTEL;TYPE=CELL:555-0102\nEMAIL:lena@example.com\nBDAY:1990-03-05\nNOTE:Likes: tea\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nN:Holm;Pia;;;\nFN:Pia Holm\nTEL;TYPE=CELL:555-0131\nEND:VCARD\n");
+        assert!(as_cards(&read("Item,Price\nMug,8\n", "").unwrap()).is_none());
+        assert_eq!(other_kind("people.csv", "I want these people in my phone's contacts. Make me a contacts file (vcf) I can open there."), Some("vcf"));
     }
 
     #[test]

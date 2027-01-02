@@ -1025,7 +1025,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             "first_rows_only": { "type": "integer" },
             "columns": { "type": "array", "items": { "type": "string" }, "description": "Only these columns, in this order" },
             "file_for_each": s("A column: a separate file for each thing in it"),
-            "save_as": s("Optional: the new file's name, ending in .xlsx, .csv or .json")
+            "save_as": s("Optional: the new file's name, ending in .xlsx, .csv, .json or .vcf (contact cards)")
         }), &[]));
     }
     if crate::localai_translate::offered(ctx) {
