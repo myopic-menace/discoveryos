@@ -324,6 +324,7 @@ fn first_settings(m: &Model, language: &str, version: &str) -> Value {
         "typing_tool": "ydotool",
         "audio_feedback": true,
         "audio_feedback_volume": 0.4,
+        "extra_recording_buffer_ms": TAIL_MS,
         // So the next thing said doesn't run into this one.
         "append_trailing_space": true,
     })
@@ -376,23 +377,37 @@ pub fn prepare_person(home: &Path, model: &Path, m: &Model, language: &str, vers
 /// Left once `tune` has seen to the paste time.
 const PASTE_MARK: &str = ".local/state/discovery/handy-paste-delay";
 
-/// Whether `tune` still has the paste time to change.
-pub fn pastes_too_fast(home: &Path) -> bool {
-    !home.join(PASTE_MARK).exists()
-        && util::read_opt(&home.join(DATA).join(STORE)).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["settings"]["paste_delay_after_ms"].as_u64()).is_some_and(|ms| ms < 200)
+/// The same for the moment after the release.
+const TAIL_MARK: &str = ".local/state/discovery/handy-last-word";
+
+/// Handy goes on listening this long after the release. People let go while
+/// they say the last word: a quarter of a second early, three of five
+/// dictations ended in the middle of it ("manic" came out as "ma"), and none
+/// with this (5.179).
+const TAIL_MS: u64 = 300;
+
+/// Whether `tune` still has something to change.
+pub fn to_tune(home: &Path) -> bool {
+    let (paste, tail) = (!home.join(PASTE_MARK).exists(), !home.join(TAIL_MARK).exists());
+    (paste || tail)
+        && util::read_opt(&home.join(DATA).join(STORE))
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(|v| v["settings"].is_object())
+            .is_some_and(|v| (paste && v["settings"]["paste_delay_after_ms"].as_u64().is_some_and(|ms| ms < 200)) || (tail && v["settings"]["extra_recording_buffer_ms"].as_u64().unwrap_or(0) == 0))
 }
 
 /// Before Handy starts (it reads its settings then, and writes them back
-/// while it runs): the one setting that has to change in settings made with
-/// an older Handy. It put the clipboard back 60 ms after pressing the paste
+/// while it runs): what has to change in settings made earlier. An older
+/// Handy put the clipboard back 60 ms after pressing the paste
 /// keys, and an app that took longer than that got the old clipboard, or
 /// nothing, in place of the words. Newer ones wait half a second, but leave
-/// existing settings as they are. Done once, so a time someone picks later
-/// stays. `processor`: also keep it off a graphics card that fails.
+/// existing settings as they are. And it stopped listening at the very moment
+/// of the release. Each is done once, so a time someone picks later stays.
+/// `processor`: also keep it off a graphics card that fails.
 pub fn tune(home: &Path, processor: bool) -> Result<bool> {
     let store = home.join(DATA).join(STORE);
     let Some(mut v) = util::read_opt(&store).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Ok(false) };
-    let mark = home.join(PASTE_MARK);
+    let (mark, tail) = (home.join(PASTE_MARK), home.join(TAIL_MARK));
     let Some(s) = v["settings"].as_object_mut() else { return Ok(false) };
     let mut changed = false;
     if !mark.exists() {
@@ -400,9 +415,10 @@ pub fn tune(home: &Path, processor: bool) -> Result<bool> {
             s.insert("paste_delay_after_ms".into(), json!(500));
             changed = true;
         }
-        if let Some(d) = mark.parent() {
-            std::fs::create_dir_all(d)?;
-        }
+    }
+    if !tail.exists() && s.get("extra_recording_buffer_ms").and_then(Value::as_u64).unwrap_or(0) == 0 {
+        s.insert("extra_recording_buffer_ms".into(), json!(TAIL_MS));
+        changed = true;
     }
     if processor && s.get("transcribe_accelerator").and_then(Value::as_str) != Some("cpu") {
         s.insert("transcribe_accelerator".into(), json!("cpu"));
@@ -412,8 +428,11 @@ pub fn tune(home: &Path, processor: bool) -> Result<bool> {
         let text = serde_json::to_string_pretty(&v).map_err(|e| util::Error(e.to_string()))?;
         util::write_atomic(&store, text.as_bytes(), 0o600)?;
     }
-    if !mark.exists() {
-        util::write_atomic(&mark, b"", 0o644)?;
+    for m in [mark, tail].iter().filter(|m| !m.exists()) {
+        if let Some(d) = m.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        util::write_atomic(m, b"", 0o644)?;
     }
     Ok(changed)
 }
@@ -523,11 +542,17 @@ mod tests {
         std::fs::create_dir_all(store.parent().unwrap()).unwrap();
         let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&store).unwrap()).unwrap();
         std::fs::write(&store, r#"{"settings":{"paste_delay_after_ms":60,"custom_words":["Lumen"]},"other":1}"#).unwrap();
-        assert!(pastes_too_fast(&home));
+        assert!(to_tune(&home));
         assert!(tune(&home, false).unwrap());
-        assert!(!pastes_too_fast(&home));
+        assert!(!to_tune(&home));
         assert_eq!((read()["settings"]["paste_delay_after_ms"].clone(), read()["other"].clone()), (json!(500), json!(1)));
         assert!(read().to_string().contains("Lumen"));
+        assert_eq!(read()["settings"]["extra_recording_buffer_ms"], json!(300));
+        // Tuned before the last words counted: only that is left to do.
+        std::fs::remove_file(home.join(TAIL_MARK)).unwrap();
+        std::fs::write(&store, r#"{"settings":{"paste_delay_after_ms":80}}"#).unwrap();
+        assert!(to_tune(&home) && tune(&home, false).unwrap() && !to_tune(&home));
+        assert_eq!(read()["settings"], json!({"paste_delay_after_ms": 80, "extra_recording_buffer_ms": 300}));
         // Picked by the person afterwards: theirs.
         std::fs::write(&store, r#"{"settings":{"paste_delay_after_ms":80}}"#).unwrap();
         assert!(!tune(&home, false).unwrap());
