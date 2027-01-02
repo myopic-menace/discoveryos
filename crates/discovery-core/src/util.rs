@@ -169,7 +169,11 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         err: String::from_utf8_lossy(&o.stderr).into_owned(),
     };
     if out.code != 0 {
-        log(&format!("  exit {}: {}", out.code, out.err.trim()));
+        match out.err.trim() {
+            // Said nothing: most often just its answer ("no, it is not running").
+            "" => log(&format!("run: that gave {}", out.code)),
+            err => log(&format!("'{}' gave {}: {err}", describe(argv), out.code)),
+        }
     }
     Ok(out)
 }
