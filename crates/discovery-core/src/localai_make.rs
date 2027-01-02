@@ -512,7 +512,12 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
     let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
-    let m = match wider_rows(content).filter(|_| sheet).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let notes = ctx.chat.msgs.iter().rev().find(|m| m.user).and_then(|m| match &m.attachments[..] {
+        [a] if !a.image && matches!(ext_of(&a.name).as_str(), "txt" | "md") => fs::read_to_string(&a.path).ok(),
+        _ => None,
+    });
+    let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
+    let m = match gone.or_else(|| wider_rows(content).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -649,6 +654,33 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
         (rows.len() > 2 && all.len() == rows.len() - 1).then(|| format!("{} {:.2}", rows[0].get(c).map_or("", |s| s.trim()), all.iter().sum::<f64>()))
     }).collect();
     (!sums.is_empty()).then(|| format!("The person asked for the total and the sheet has none. Add a last row that starts with Total. The columns add up to: {}.", sums.join(", ")))
+}
+
+/// "Turn these notes into a document", and half of what they say isn't in
+/// it: a small model wrote of a scholarship where the notes had a start in
+/// February and six weeks. Told by the numbers, which stay what they are.
+fn left_out(asked: &str, notes: &str, text: &str) -> Option<String> {
+    let has = |w: &[&str]| w.iter().any(|w| asked.contains(w));
+    if notes.len() > 4_000 || !has(&["turn th", "turn my", "these notes", "my notes", "this into", "these into", "it into"]) || has(&["summar", "short", "only", "just the", "translate"]) {
+        return None;
+    }
+    const WORDS: [&str; 13] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+    let numbers = |t: &str| -> std::collections::HashSet<String> {
+        let c: Vec<char> = t.to_lowercase().chars().collect();
+        // "18,400" is 18400.
+        let plain: String = c.iter().enumerate().filter(|(i, x)| !(**x == ',' && *i > 0 && c[i - 1].is_ascii_digit() && c.get(i + 1).is_some_and(char::is_ascii_digit))).map(|x| *x.1).collect();
+        plain.split(|c: char| !c.is_alphanumeric()).flat_map(|w| {
+            let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
+            [Some(digits).filter(|d| !d.is_empty()), WORDS.iter().position(|n| *n == w).map(|n| n.to_string())]
+        }).flatten().collect()
+    };
+    let there = numbers(text);
+    let told: Vec<(&str, bool)> = notes.lines().map(str::trim).filter_map(|l| {
+        let n = numbers(l);
+        (l.chars().any(|c| c.is_ascii_digit()) && !n.is_empty()).then(|| (l, n.iter().any(|x| there.contains(x))))
+    }).collect();
+    let gone: Vec<String> = told.iter().filter(|t| !t.1).map(|t| crate::library::clip(t.0, 120).0).take(6).collect();
+    (gone.len() >= 2 && gone.len() * 2 >= told.len()).then(|| format!("It leaves out much of what they gave you: \u{201c}{}\u{201d}. Write it again from their text alone, with everything that stands there, and take out whatever doesn't.", gone.join("\u{201d}, \u{201c}")))
 }
 
 /// "Aziz, Omar, 555-0121" under Name and Phone: the comma in a name made
@@ -1039,6 +1071,16 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
         return None;
     }
     b.iter().find(|r| (r.len() != wide || r[0].trim().is_empty()) && r.iter().any(|c| !c.trim().is_empty())).map(|r| r.join(","))
+}
+
+#[test]
+fn notes_left_out_are_noticed() {
+    let notes = "mtg w/ builder thurs\n- kitchen: 2 windows, oak floor\n- start 15 feb, 6 wks\n- cost 18,400 incl. floor\n- he needs 30% up front\n";
+    let ask = "turn these notes into a proper one-page word document";
+    let g = left_out(ask, notes, "# Scholarship\nAward 2,000 a year. Down payment 18400 x 30%.").unwrap();
+    assert!(g.contains("start 15 feb, 6 wks") && g.contains("2 windows") && !g.contains("18,400"), "{g}");
+    assert!(left_out(ask, notes, "# Kitchen\nTwo windows. From February 15 for six weeks, $18,400, 30% first.").is_none());
+    assert!(left_out("summarize these notes in a word document", notes, "# Kitchen").is_none() && left_out("write a poem", notes, "x").is_none());
 }
 
 #[test]
