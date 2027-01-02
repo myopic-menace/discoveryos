@@ -2197,7 +2197,7 @@ fn whole_slide(text: &str, find: &str, put: &str, asked: &str) -> Option<String>
 pub fn dropped_there(m: &localai::Msg) -> Option<String> {
     let [a] = m.attachments.as_slice() else { return None };
     let q = m.text.to_lowercase();
-    if a.image || !matches!(ext_of(&a.name).as_str(), "docx" | "odt" | "txt" | "md") || q.len() > 800 || q.trim_end().ends_with('?') || !(crate::localai_tools::asks_for_change(&q) || ["moved", "moves", "changed", "is now", "wrong"].iter().any(|w| q.contains(w))) {
+    if a.image || !matches!(ext_of(&a.name).as_str(), "docx" | "odt" | "txt" | "md") || q.len() > 800 || q.contains("translat") || q.trim_end().ends_with('?') || !(crate::localai_tools::asks_for_change(&q) || ["moved", "moves", "changed", "is now", "wrong"].iter().any(|w| q.contains(w))) {
         return None;
     }
     Some(format!("(From the app, not the person: if they want {0} itself changed, call edit_file now with name \"{0}\" and changes like [{{\"find\": \"the old words, copied exactly\", \"replace\": \"the new words\"}}]. To add something at the end leave find empty. It needs no plan and no search, and they get the changed file under your answer.)", a.name))

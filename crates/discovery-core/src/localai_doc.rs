@@ -173,6 +173,13 @@ pub fn cells(row: &str) -> Vec<String> {
     out.into_iter().map(|c| c.trim().to_string()).collect()
 }
 
+/// A heading and a row with bars all around, and no line of dashes between:
+/// small models leave it out, and the table came out as one line of text.
+pub fn bare_table(t: &str, next: &str) -> bool {
+    let bars = |l: &str| { let l = l.trim(); (l.len() > 4 && l.starts_with('|') && l.ends_with('|')).then(|| cells(l).len()) };
+    bars(t).is_some_and(|n| n > 1 && bars(next) == Some(n))
+}
+
 pub fn is_divider(row: &str) -> bool {
     let t = row.trim();
     t.contains('-') && t.contains('|') && t.chars().all(|c| "|-: ".contains(c))
@@ -253,10 +260,10 @@ fn from_markdown(text: &str) -> Vec<Block> {
             out.push(Block::Picture(name, alt));
             continue;
         }
-        if t.contains('|') && i < lines.len() && is_divider(lines[i]) {
+        if t.contains('|') && i < lines.len() && (is_divider(lines[i]) || bare_table(t, lines[i])) {
             flush(&mut para, &mut out);
             let mut rows = vec![cells(t)];
-            i += 1;
+            i += usize::from(is_divider(lines[i]));
             while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
                 rows.push(cells(lines[i]));
                 i += 1;
@@ -1000,6 +1007,14 @@ mod tests {
         let t = b.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).unwrap();
         assert_eq!(plain(&t[2][0]), "Rose | red");
         assert!(b.contains(&Block::Code("let a = 1;".into())));
+    }
+
+    #[test]
+    fn a_table_without_its_dashes_is_one() {
+        let b = read("## Costs\n| What | Price |\n| Laundry | $4 |\n| Parking | $12 |\nQuestions: 555-0144");
+        assert!(matches!(&b[1], Block::Table(t) if t.len() == 3 && plain(&t[2][1]) == "$12"), "{b:?}");
+        assert!(matches!(&b[2], Block::Para(_)));
+        assert!(!read("| a |\n| b |\n").iter().any(|b| matches!(b, Block::Table(_))));
     }
 
     #[test]

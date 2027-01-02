@@ -6,7 +6,7 @@
 //! words to fit. Titles, lists, tables and charts are the real things, so
 //! they can be changed in PowerPoint or LibreOffice afterwards.
 
-use crate::localai_doc::{self as doc, cells, core_props, esc, inline, is_divider, item, picture_line, plain, root_rels, zip, Line, Run, PKG, R_NS, XML};
+use crate::localai_doc::{self as doc, cells, core_props, bare_table, esc, inline, is_divider, item, picture_line, plain, root_rels, zip, Line, Run, PKG, R_NS, XML};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -209,9 +209,9 @@ pub fn read(text: &str) -> Deck {
             s.picture = Some(p);
             continue;
         }
-        if t.contains('|') && i < lines.len() && is_divider(lines[i]) {
+        if t.contains('|') && i < lines.len() && (is_divider(lines[i]) || bare_table(t, lines[i])) {
             let mut rows = vec![cells(t)];
-            i += 1;
+            i += usize::from(is_divider(lines[i]));
             while i < lines.len() && lines[i].contains('|') {
                 rows.push(cells(lines[i]));
                 i += 1;

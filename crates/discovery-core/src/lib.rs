@@ -59,6 +59,7 @@ pub mod localai_phone;
 pub mod localai_place;
 pub mod localai_read;
 pub mod localai_tools;
+pub mod localai_translate;
 pub mod localai_workflows;
 #[cfg(test)]
 mod localai_tricks;
