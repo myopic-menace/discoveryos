@@ -775,7 +775,7 @@ fn small_things_go_as_a_person_means_them() {
     f.insert("b-screen.js".into(), "addScreen({ id: 'b', name: 'Lists', icon: 'music', draw: () => button('New list', () => {}) });\n".into());
     f.insert("tests-01.js".into(), "test('new', async t => { await t.tap('New list'); });\ntest('there', async t => { await t.tap('Lists'); await t.tap('New list'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(t.passed == 1 && t.failed[0].1.contains("the screen \u{201c}A\u{201d}, where the app opens"), "{t:?}");
+    assert!(t.passed == 1 && t.failed[0].1.contains("is on the screen \u{201c}Lists\u{201d}: the test needs"), "{t:?}");
     // And `await` where it can't be is named, not the bracket after it.
     let mut f = Files::new();
     f.insert("a-screen.js".into(), "function n() {\n  const l = (await keptFiles()).filter(x => x);\n}\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => empty('x') });\n".into());
