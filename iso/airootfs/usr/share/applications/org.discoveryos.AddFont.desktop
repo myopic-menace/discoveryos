@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Add to Fonts
+Exec=/usr/lib/discovery/bin/add-font %F
+Icon=org.discoveryos.Installer
+Terminal=false
+NoDisplay=true
+MimeType=font/ttf;font/otf;font/collection;application/x-font-ttf;application/x-font-otf;
