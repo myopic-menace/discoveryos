@@ -213,9 +213,9 @@ pub enum Phase {
 }
 
 /// Says sentences one after another, making the next while one plays.
-/// `speaking` stays on from the first sentence handed over until the last
-/// one has been said (not just while a sentence plays), so the gap while the
-/// next sentence is made doesn't let the microphone take its voice for a person.
+/// `speaking` is on while its voice can be heard, and only then: on while the
+/// first sentence was still being made, a person who talked in those seconds
+/// was taken for its own voice and not heard (5.179).
 struct Speaker {
     tx: Option<std::sync::mpsc::Sender<String>>,
     stop: Arc<AtomicBool>,
@@ -224,6 +224,8 @@ struct Speaker {
     /// Sentences handed over and not yet said.
     pending: Arc<AtomicUsize>,
     speaking: Arc<AtomicBool>,
+    /// A sentence is under way, heard or held still.
+    playing: Arc<AtomicBool>,
 }
 
 /// One sentence said (or dropped): speaking ends with the last one.
@@ -268,12 +270,29 @@ impl Speaker {
                 }
             }
         });
-        let (s2, pa2, p2, sp2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone());
+        let playing = Arc::new(AtomicBool::new(false));
+        let (s2, pa2, p2, sp2, pl2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone(), playing.clone());
         std::thread::spawn(move || {
-            while let Ok(w) = wav_rx.recv() {
+            loop {
+                // The next one isn't made yet: a silence, in which people may talk.
+                let next = match wav_rx.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        pl2.store(false, Ordering::Relaxed);
+                        if !s2.load(Ordering::Relaxed) {
+                            sp2.store(false, Ordering::Relaxed);
+                        }
+                        wav_rx.recv().ok()
+                    }
+                    w => w.ok(),
+                };
+                let Some(w) = next else { break };
                 if s2.load(Ordering::Relaxed) {
                     let _ = std::fs::remove_file(&w);
                     continue;
+                }
+                pl2.store(true, Ordering::Relaxed);
+                if !pa2.load(Ordering::Relaxed) {
+                    sp2.store(true, Ordering::Relaxed);
                 }
                 let r = caught(|| voice::play(&w, &s2, &pa2)).unwrap_or_else(|| Err(TRIPPED.into()));
                 sentence_done(&p2, &sp2, &s2);
@@ -283,16 +302,13 @@ impl Speaker {
             }
             let _ = done_tx.unbounded_send(None);
         });
-        (Speaker { tx: Some(tx), stop, paused, pending, speaking }, done_rx)
+        (Speaker { tx: Some(tx), stop, paused, pending, speaking, playing }, done_rx)
     }
     fn say(&self, t: &str) {
         let t = voice::aloud(t);
         if !t.is_empty() {
             if let Some(tx) = &self.tx {
                 self.pending.fetch_add(1, Ordering::Relaxed);
-                if !self.paused.load(Ordering::Relaxed) {
-                    self.speaking.store(true, Ordering::Relaxed);
-                }
                 if tx.send(t).is_err() {
                     sentence_done(&self.pending, &self.speaking, &self.stop);
                 }
@@ -311,7 +327,7 @@ impl Speaker {
     /// Carry on: it was only a cough, or its own voice.
     fn resume(&self) {
         self.paused.store(false, Ordering::Relaxed);
-        if self.busy() {
+        if self.busy() && self.playing.load(Ordering::Relaxed) {
             self.speaking.store(true, Ordering::Relaxed);
         }
     }
@@ -2126,6 +2142,9 @@ impl App {
         if live && self.elsewhere.is_some() && !self.can_ask() {
             return Task::none();
         }
+        // Ready by the time they have finished.
+        #[cfg(not(test))]
+        discovery_core::localai_engine::wake(&self.home, live);
         let v = Voice::new(live, Phase::Listening);
         let (stop, enough, speaking) = (v.stop.clone(), v.enough.clone(), v.speaking.clone());
         self.voice = Some(v);
@@ -3869,7 +3888,7 @@ impl App {
                 return self.listen(true);
             }
             Msg::Heard(h) => match h {
-                Heard::Level(l) => self.level = self.level * 0.5 + l * 0.5,
+                Heard::Level(l) => self.level = if l == 0.0 { 0.0 } else { self.level * 0.5 + l * 0.5 },
                 Heard::Started => {
                     // Maybe talking over it: hold the voice still and listen.
                     // The answer is stopped only once real words come back

@@ -18,6 +18,7 @@
 //!   out to be its own words (or nothing) lets it carry on.
 
 use crate::localai_addons as addons;
+use crate::localai_engine as engine;
 use crate::localai_turns::{Turn, Turns, FRAME};
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -138,8 +139,12 @@ pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
     Ok(t)
 }
 
-/// The engine, once over these files.
+/// The engine, once over these files: the helper that is kept ready, or
+/// else a run of its own.
 fn run_ear(home: &Path, files: &[PathBuf]) -> std::io::Result<std::process::Output> {
+    if let Some(said) = engine::hear(home, files) {
+        return Ok(std::process::Output { status: Default::default(), stdout: said.into_bytes(), stderr: Vec::new() });
+    }
     let f = addons::voice_files(home);
     let p = &f.parakeet;
     Command::new(&f.stt)
@@ -424,7 +429,7 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
     }
     let mut turns = Turns::new(end_after_ms, ec.is_some());
     let mut buf = vec![0u8; FRAME * 2];
-    let mut n = 0u32;
+    let (mut n, mut shown) = (0u32, 0f32);
     let mut filled = 0usize;
     let started = Instant::now();
     let mut last = Instant::now();
@@ -486,8 +491,15 @@ pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one
         }
         let frame: Vec<i16> = buf.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         n += 1;
-        if n % 3 == 0 {
-            on(Heard::Level((rms(&frame) / 6000.0).min(1.0)));
+        // Each one draws the window again: only when it can be seen. A silent
+        // room drew it seventeen times a second, which took almost half a
+        // processor core from the model (5.179).
+        if n % 4 == 0 {
+            let level = (rms(&frame) / 6000.0).min(1.0);
+            if (level - shown).abs() > 0.03 || (level < 0.03 && shown > 0.0) {
+                shown = if level < 0.03 { 0.0 } else { level };
+                on(Heard::Level(shown));
+            }
         }
         if let Some(h) = turns.take(&frame, speaking.load(Ordering::Relaxed)).map(heard) {
             let done = matches!(h, Heard::Done(_));
@@ -702,6 +714,9 @@ pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::res
     let f = addons::voice_files(home);
     let k = &f.kokoro;
     let out = work_dir().join(format!("{}.wav", crate::localai::new_id("say-")));
+    if engine::say(home, text, voice_id(voice), speed.clamp(0.6, 1.6), &out) {
+        return Ok(out);
+    }
     let o = Command::new(&f.tts)
         .arg(format!("--kokoro-model={}", k.join("model.int8.onnx").display()))
         .arg(format!("--kokoro-voices={}", k.join("voices.bin").display()))
@@ -729,26 +744,41 @@ pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::res
 pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::Result<(), String> {
     let pw = crate::util::have("pw-play");
     let player = if pw { "pw-play" } else { "paplay" };
+    let start = || {
+        let mut cmd = Command::new(player);
+        if EC_MODULE.load(Ordering::Relaxed) != 0 {
+            cmd.arg(if pw { format!("--target={EC_SINK}") } else { format!("--device={EC_SINK}") });
+        }
+        cmd.arg(wav).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+    };
     let mut r = Ok(());
-    let mut cmd = Command::new(player);
-    if EC_MODULE.load(Ordering::Relaxed) != 0 {
-        cmd.arg(if pw { format!("--target={EC_SINK}") } else { format!("--device={EC_SINK}") });
-    }
-    let mut held = false;
-    match cmd.arg(wav).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
-        Ok(mut c) => loop {
-            if stop.load(Ordering::Relaxed) {
-                if held {
-                    unsafe { libc::kill(c.id() as i32, libc::SIGCONT) };
-                }
-                let _ = c.kill();
-                let _ = c.wait();
+    // Held still, the player is ended, and the rest is played by a new one. A
+    // player that was only stopped (SIGSTOP) held up PipeWire, and with it the
+    // microphone: most words said over an answer were lost (5.179).
+    'parts: loop {
+        let mut c = match start() {
+            Ok(c) => c,
+            Err(e) => {
+                r = Err(format!("The sound couldn't be played ({player}: {e})."));
                 break;
             }
-            let hold = paused.load(Ordering::Relaxed);
-            if hold != held {
-                unsafe { libc::kill(c.id() as i32, if hold { libc::SIGSTOP } else { libc::SIGCONT }) };
-                held = hold;
+        };
+        let began = Instant::now();
+        loop {
+            let (over, hold) = (stop.load(Ordering::Relaxed), paused.load(Ordering::Relaxed));
+            if over || hold {
+                let _ = c.kill();
+                let _ = c.wait();
+                if over || !skip(wav, began.elapsed().saturating_sub(Duration::from_millis(300))) {
+                    break 'parts;
+                }
+                while paused.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) {
+                        break 'parts;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                continue 'parts;
             }
             match c.try_wait() {
                 Ok(Some(st)) => {
@@ -760,20 +790,52 @@ pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::
                         let why = note_failure(&env_home(), player, &st, &e);
                         r = Err(format!("The sound couldn't be played ({why})."));
                     }
-                    break;
+                    break 'parts;
                 }
-                Err(_) => break,
+                Err(_) => break 'parts,
                 Ok(None) => std::thread::sleep(Duration::from_millis(30)),
             }
-        },
-        Err(e) => r = Err(format!("The sound couldn't be played ({player}: {e}).")),
+        }
     }
     let _ = fs::remove_file(wav);
     r
 }
 
+/// Cut this much off the start of a WAV file. False when nothing is left.
+fn skip(wav: &Path, time: Duration) -> bool {
+    let Ok(b) = fs::read(wav) else { return false };
+    let Some(at) = b.windows(4).position(|w| w == b"data").map(|i| i + 8).filter(|at| *at >= 44 && *at < b.len()) else { return false };
+    let a_second = u32::from_le_bytes([b[28], b[29], b[30], b[31]]) as f64;
+    let sample = u16::from_le_bytes([b[32], b[33]]).max(1) as usize;
+    let cut = (time.as_secs_f64() * a_second) as usize / sample * sample;
+    if at + cut >= b.len() {
+        return false;
+    }
+    let rest = &b[at + cut..];
+    let mut out = b[..at].to_vec();
+    out[at - 4..at].copy_from_slice(&(rest.len() as u32).to_le_bytes());
+    let all = (at - 8 + rest.len()) as u32;
+    out[4..8].copy_from_slice(&all.to_le_bytes());
+    out.extend_from_slice(rest);
+    fs::write(wav, out).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_voice_goes_on_where_it_was() {
+        let f = std::env::temp_dir().join(format!("skip-{}.wav", std::process::id()));
+        let samples: Vec<i16> = (0..16000).map(|i| i as i16).collect();
+        super::write_wav(&f, &samples).unwrap();
+        assert!(super::skip(&f, std::time::Duration::from_millis(250)));
+        let b = std::fs::read(&f).unwrap();
+        assert_eq!(b.len(), 44 + 24000);
+        assert_eq!(u32::from_le_bytes([b[40], b[41], b[42], b[43]]), 24000);
+        assert_eq!(i16::from_le_bytes([b[44], b[45]]), 4000);
+        assert!(super::skip(&f, std::time::Duration::ZERO));
+        assert!(!super::skip(&f, std::time::Duration::from_secs(1)));
+        let _ = std::fs::remove_file(&f);
+    }
 
     #[test]
     fn audit_speech_split_preserves_unicode_tail() {

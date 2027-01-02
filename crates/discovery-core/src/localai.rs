@@ -3768,6 +3768,14 @@ fn ollama_history(req: &Request, ctx: &Ctx, from: usize, upto: usize, stop: &Ato
     Ok(out)
 }
 
+/// How hard a model thinks before it answers this chat. In a talk nobody
+/// should wait for the first word: qwen3.5:4b was silent for a minute over
+/// the time to boil an egg, and without thinking it began at once and was as
+/// right. Who asks for High still gets it.
+fn thinks(chat: &Chat) -> u8 {
+    if chat.spoken && chat.effort == 1 { 0 } else { chat.effort }
+}
+
 /// How a model is told to think, from the chat's effort (None: it can't).
 fn think_setting(m: &Model, effort: u8) -> Option<Value> {
     m.think.then(|| match effort {
@@ -3856,7 +3864,7 @@ fn get_ready(home: &Path, chat: &Chat, model: &Model, after: bool, stop: &Arc<At
     // only to a mark the engine leaves four tokens before the end. With just
     // the instructions, the longer opening of an answer without thinking
     // would put that mark too late to be of use.
-    if let Some(t) = think_setting(model, if only_opening { 1 } else { chat.effort }) {
+    if let Some(t) = think_setting(model, if only_opening { 1 } else { thinks(chat) }) {
         body["think"] = t;
     }
     let _ = stream_lines(&url, &[], &body, stop, &mut quiet);
@@ -3982,7 +3990,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if remembered.is_empty() && !req.carry_on {
         recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
     }
-    let mut effort = req.chat.effort;
+    let mut effort = thinks(&req.chat);
     if req.carry_on {
         if let Some(rest) = left_off(req) {
             // Handed its own words back, a model on this computer goes on from
@@ -4968,6 +4976,13 @@ fn spoken_change(chat: &Chat, text: &str) -> Option<(String, Value)> {
 
 fn newest_to_change(chat: &Chat) -> Option<String> {
     chat.msgs.iter().rev().find_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().filter(|a| !a.image).map(|a| a.path.clone())).find(|f| can_change(Path::new(f))))
+}
+
+#[cfg(test)]
+#[test]
+fn a_talk_is_answered_without_a_long_think() {
+    let chat = |spoken, effort| Chat { spoken, effort, ..Default::default() };
+    assert_eq!([thinks(&chat(true, 1)), thinks(&chat(true, 2)), thinks(&chat(false, 1)), thinks(&chat(false, 0))], [0, 2, 1, 0]);
 }
 
 #[test]
