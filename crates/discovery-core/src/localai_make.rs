@@ -378,6 +378,8 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Android => "an Android app",
     };
     let calm = if matches!(k, Kind::Page | Kind::Android) { format!(" If it is something to use, not something to read: {} What is worked out changes while they type, without a button for it; a box starts with its usual value; a label is a name and its unit. No emoji.", page::CALM) } else { String::new() };
+    // A small model wrote two pages and then needed minutes to shorten them.
+    let calm = if k == Kind::Document && says_one_page(&last.text) { " It must fit on one page: at most 220 words in all, 3 or 4 sections, a line or two for each thing.".into() } else { calm };
     // Only this: with the way to write a whole page after it, a small model
     // mixed the two.
     let (how, calm) = if k == Kind::Page && asked_for(&last.text).is_some() && chat.msgs.iter().all(|m| m.files.is_empty()) && sums::asked_for(&last.text) { (sums::HOW.trim_end(), String::new()) } else { (how, calm) };
@@ -2649,7 +2651,11 @@ fn slides_said(text: &str) -> Option<(usize, bool)> {
 
 /// Did the person ask for a single page?
 fn one_page(ctx: &Ctx) -> bool {
-    let t = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase().replace('-', " ")).unwrap_or_default();
+    ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| says_one_page(&m.text))
+}
+
+fn says_one_page(t: &str) -> bool {
+    let t = t.to_lowercase().replace('-', " ");
     ["one page ", "1 page ", "single page ", "one pager", "one page.", "fits on a page"].iter().any(|w| format!("{t} ").contains(w)) && !t.contains("web page")
 }
 
@@ -2791,6 +2797,7 @@ mod tests {
         // Went without any guidance: nothing in them was on the lists.
         assert_eq!(asked_for("Make me a page to work out how much paint I need for a room, with windows and doors."), Some(Kind::Page));
         assert_eq!(asked_for("Write me a one page document on looking after a cast iron pan."), Some(Kind::Document));
+        assert!(says_one_page("Write me a one-page document on looking after a cast iron pan.") && !says_one_page("Write me a document on pans") && !says_one_page("Make a one page web page"));
         assert_eq!(asked_for("Write a page that explains our plan"), None);
         assert_eq!(asked_for("What's the capital of Peru?"), None);
     }
