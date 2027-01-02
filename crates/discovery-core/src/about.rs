@@ -118,6 +118,21 @@ pub(crate) fn small_file(p: &Path, max: u64) -> Option<String> {
     Some(t)
 }
 
+/// A small settings file in someone's home, read for them by the system's own
+/// services. It may be a link (people keep settings elsewhere), but never a
+/// pipe or a device, which would be waited on for ever.
+pub(crate) fn small_plain(p: &Path, max: u64) -> Option<String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(p).ok()?;
+    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() <= max) {
+        return None;
+    }
+    let mut t = Vec::new();
+    f.take(max).read_to_end(&mut t).ok()?;
+    Some(String::from_utf8_lossy(&t).into_owned())
+}
+
 /// Packages that belong to the computer they are on, not to the person.
 fn of_the_hardware(p: &str) -> bool {
     ["linux", "nvidia", "lib32-nvidia", "opencl-nvidia", "vulkan-", "lib32-vulkan-", "xf86-video-", "broadcom-wl"].iter().any(|x| p.starts_with(x)) || p.ends_with("-ucode") || p.ends_with("-dkms")
