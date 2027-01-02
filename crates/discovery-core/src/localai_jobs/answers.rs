@@ -87,6 +87,14 @@ pub const JOBS: &[Job] = &[
         let g = s.ask("My parents come for the weekend by car. Where do they put it, and from Friday 6 PM until Sunday 8 PM, is that too long?");
         [must(&g.text, &["40", "46", "48|50"]), mustnt(&g.text, &["within the 48", "not too long", "n't too long", "under 48", "well within"])].concat()
     }),
+    // Two versions far too long for the model's memory, with two changes.
+    ("more-doc-versions", |s| {
+        let old = handbook().repeat(2).replace("ALDER COURT", "ALDER COURT HOUSE") + "\nRent: $1340 a month.\nNotice: 75 days.\n";
+        let new = old.replace("$1340", "$1415").replace("75 days", "90 days");
+        let (a, b) = (s.put("lease old.txt", &old), s.put("lease new.txt", &new));
+        let g = s.ask_with("What changed between the two versions of my lease?", &[a, b]);
+        must(&g.text, &["1340", "1415", "75", "90"])
+    }),
     ("ans-doc-german", |s| {
         let f = s.put("handbook.txt", &handbook());
         let g = s.ask_with("Darf ich auf dem Balkon mit Holzkohle grillen?", &[f]);
