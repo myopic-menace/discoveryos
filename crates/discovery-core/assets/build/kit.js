@@ -178,6 +178,8 @@
   // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
   const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
   const form = (title, fields, values, onsave, more) => {
+    // `form('New', fields, v => …)`: nothing filled in yet, left out.
+    if (typeof values === 'function') [values, onsave, more] = [{}, values, onsave];
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
       : f.type === 'textarea' ? h('textarea', { ...p, value: v })

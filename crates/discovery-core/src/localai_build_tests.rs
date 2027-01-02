@@ -620,6 +620,17 @@ fn a_new_screen_that_no_test_opens_is_noticed() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn a_form_without_its_first_values_saves() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list(load('l', []).map(x => ({ title: x.name }))), actions: () => button('Add', () => form('New', [{ name: 'name', label: 'Name' }], v => { save('l', [...load('l', []), v]); redraw(); })) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Hat');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_button_behind_an_open_window_is_found() {
     let (p, mut f) = plants();
     f.clear();
