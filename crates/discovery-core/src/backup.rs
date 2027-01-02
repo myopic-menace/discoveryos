@@ -97,7 +97,7 @@ impl Choice {
 
     /// The account's choice, or the default when it has made none.
     pub fn for_home(home: &Path) -> Choice {
-        let Some(t) = util::read_opt(&Self::file(home)) else { return Choice::default() };
+        let Some(t) = crate::about::small_plain(&Self::file(home), 256 << 10) else { return Choice::default() };
         let Ok(mut c) = serde_json::from_str::<Choice>(&t) else { return Choice::default() };
         let mut clean: Vec<String> = Vec::new();
         for f in c.folders.iter().filter_map(|f| clean_folder(f)) {
@@ -156,7 +156,7 @@ fn local_name(home: &Path, folder: &str) -> String {
         "Downloads" => "XDG_DOWNLOAD_DIR",
         _ => return folder.to_string(),
     };
-    let dirs = util::read_opt(&home.join(".config/user-dirs.dirs")).unwrap_or_default();
+    let dirs = crate::about::small_plain(&home.join(".config/user-dirs.dirs"), 256 << 10).unwrap_or_default();
     for line in dirs.lines() {
         if let Some(v) = line.trim().strip_prefix(key).and_then(|r| r.trim().strip_prefix('=')) {
             let v = v.trim().trim_matches('"');
@@ -888,6 +888,21 @@ pub fn folder_for(base: &Path, want: &str, own: &str, was: Option<&str>) -> Stri
     want.to_string()
 }
 
+/// The backup's folders on the drive are folders, not links that lead
+/// somewhere else: what is written and tidied there is the administrator's doing.
+fn stays_on_the_drive(mount: &Path, root: &Path, dated: bool) -> Result<()> {
+    let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let mut all = vec![mount.join(FOLDER), root.to_path_buf()];
+    if !dated {
+        // With dated backups "latest" is a link of our own, which nothing is written through.
+        all.extend([root.join("latest"), root.join("changed")]);
+    }
+    if let Some(p) = all.iter().find(|p| link(p)) {
+        crate::bail!("\u{201c}{}\u{201d} on the backup drive is a link to somewhere else, not a folder, so nothing was copied. Take it off the drive and back up again", p.strip_prefix(mount).unwrap_or(p).display());
+    }
+    Ok(())
+}
+
 /// `copy` into the folder `folder`, leaving alone what `keep` names.
 #[allow(clippy::too_many_arguments)]
 pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[String], scope: &[String], now: i64, interactive: bool, keep: &Keep) -> Result<(String, String)> {
@@ -897,6 +912,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
         crate::bail!("the home folders could not be read, so nothing was copied");
     }
     let root = mount.join(FOLDER).join(folder);
+    stays_on_the_drive(mount, &root, posix(fstype))?;
     fs::create_dir_all(&root).ctx("the backup folder could not be made on the drive (is it read-only?)")?;
     let src = util::path_str(source).to_string();
     if posix(fstype) {
@@ -2290,6 +2306,44 @@ mod tests {
             assert_eq!(fs::read_to_string(&old).unwrap(), "keep me");
         }
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_link_on_the_drive() {
+        let base = std::env::temp_dir().join(format!("discovery-drive-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (homes, other) = (base.join("homes"), base.join("other"));
+        fs::create_dir_all(homes.join("al/Documents")).unwrap();
+        fs::write(homes.join("al/Documents/a"), "a").unwrap();
+        fs::create_dir_all(other.join("al")).unwrap();
+        fs::write(other.join("al/mine"), "mine").unwrap();
+        for (n, (at, kind)) in [(FOLDER.to_string(), "ext4"), (format!("{FOLDER}/study"), "ext4"), (format!("{FOLDER}/study/latest"), "ntfs"), (format!("{FOLDER}/study/changed"), "ntfs")].into_iter().enumerate() {
+            let drive = base.join(format!("drive{n}"));
+            let link = drive.join(&at);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            let e = copy_to(&homes, &drive, "study", kind, &[], &[], 1_800_000_000, false, &Keep::default()).unwrap_err();
+            assert!(e.to_string().contains(&at) && e.to_string().contains("is a link"), "{e}");
+            assert_eq!(fs::read_dir(&other).unwrap().count(), 1, "{at}");
+            assert_eq!(fs::read_to_string(other.join("al/mine")).unwrap(), "mine");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_choice_is_read_through_a_link_but_never_waited_for() {
+        let home = std::env::temp_dir().join(format!("discovery-choice-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("dotfiles")).unwrap();
+        let mine = Choice { folders: vec!["Videos".into()], everything: false };
+        fs::create_dir_all(Choice::file(&home).parent().unwrap()).unwrap();
+        fs::write(home.join("dotfiles/b.json"), serde_json::to_string(&mine).unwrap()).unwrap();
+        std::os::unix::fs::symlink(home.join("dotfiles/b.json"), Choice::file(&home)).unwrap();
+        assert_eq!(Choice::for_home(&home), mine);
+        fs::remove_file(Choice::file(&home)).unwrap();
+        assert!(util::run(&["mkfifo", util::path_str(&Choice::file(&home))]).unwrap().code == 0);
+        assert_eq!(Choice::for_home(&home), Choice::default());
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

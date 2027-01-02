@@ -703,6 +703,120 @@ def s_backups(r):
     print(r.m.run("ls -l /etc/pam.d/polkit-1 /usr/lib/pam.d/polkit-1 /etc/pam.d/sudo; pacman -Qo /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1")[1])
 
 
+def s_bring_back(r):
+    """A computer is lost: its backup on a locked USB drive comes back on a clean one, every file compared. Then on another where the drive was pulled out while installing."""
+    drive = os.path.join(r.dir, "vault.qcow2")
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", drive, "12G"], check=True)
+
+    def plug():
+        r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": drive}})
+        r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+        r.m.ok("for n in $(seq 60); do d=$(lsblk -dno NAME,TRAN | awk '$2 == \"usb\" {print $1}'); [ -n \"$d\" ] && break; sleep 0.5; done; udevadm settle; [ -b /dev/$d ] && echo /dev/$d > /run/usb")
+
+    def pull():
+        r.m.qmp("device_del", id="late0")
+        r.m.run("for n in $(seq 40); do [ -b $(cat /run/usb) ] || break; sleep 0.5; done; sleep 2")
+        r.m.qmp("blockdev-del", **{"node-name": "late"})
+
+    folders = "Documents Pictures Music .local/share/discovery/local-ai"
+
+    def all_of(home, owner):
+        """Every file: its kind, rights, size, time, where a link leads, and what it holds. Each has to be the person's own."""
+        return r.m.ok(f"cd {home} && find {folders} -type d -printf '%y %m %p\\n' -o -printf '%y %m %s %TY-%Tm-%Td %TH:%TM %l %p\\n' | sort && find {folders} -type f -print0 | sort -z | xargs -0 sha256sum"
+                      f" && echo not theirs: && find {folders} '(' ! -user {owner} -o ! -group {owner} ')' -print", wait=300)
+
+    def same(got, old, what):
+        if got != old:
+            a, b = old.splitlines(), got.splitlines()
+            print("gone:", [i for i in a if i not in b][:20], "\nnew:", [i for i in b if i not in a][:20])
+        r.check(got == old, what)
+
+    # ---- the computer that gets lost
+    r.install()
+    r.boot()
+    r.make_files()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart()
+    r.m.ok(r"""cat > /run/fill <<'END'
+set -e
+cd ~
+mkdir -p Documents/Taxes/2025 Documents/empty Pictures/Été Music .local/share/discovery/local-ai/chats
+echo nine > 'Documents/100% done? [final] *.txt'; echo x > Documents/-rf; echo y > "$(printf 'Documents/two\nlines')"; echo z > 'Documents/ x '
+echo secret > Documents/Taxes/2025/return.pdf; chmod 600 Documents/Taxes/2025/return.pdf; chmod 700 Documents/Taxes
+printf '#!/bin/sh\necho hi\n' > Documents/run.sh; chmod 755 Documents/run.sh; : > Documents/nothing
+ln -s letter.txt Documents/link; ln -s /nowhere/at/all Documents/broken; ln Documents/run.sh Documents/twin.sh
+for n in $(seq 400); do echo "picture $n" > "Pictures/Été/$n ü.jpg"; done
+touch -d '2011-03-04 05:06' Pictures/Été/1*.jpg
+head -c 300000000 /dev/urandom > Music/concert.flac
+echo '{"id":"c1","title":"Soup","msgs":[{"user":true,"text":"How long for lentils?"}]}' > .local/share/discovery/local-ai/chats/c1.json
+END
+chmod 644 /run/fill; runuser -l test -c 'bash /run/fill'; useradd -m -c 'Bea Rivera' bea; runuser -l bea -c 'mkdir -p Documents && echo bea > Documents/poem.txt'; sync; sleep 2; systemctl start discovery-home-snapshot""", wait=200)
+    plug()
+    r.m.ok("printf drive-pass1 | cryptsetup luksFormat -q --pbkdf pbkdf2 $(cat /run/usb) - && printf drive-pass1 | cryptsetup open $(cat /run/usb) t - && mkfs.ext4 -q -L Vault /dev/mapper/t && cryptsetup close t && udevadm trigger --settle $(cat /run/usb)", wait=200)
+    print(r.m.ok("printf 'drive-pass1\\n' | discovery backup choose $(cat /run/usb) 2>&1", wait=200))
+    print(r.m.ok("printf 'y\\ndrive-pass1\\n' | discovery backup remember-password 2>&1", wait=200))
+    print(r.m.ok("discovery backup now 2>&1", wait=600))
+    # Bea leaves, a letter changes, something is thrown away; the next backup is the one to come back.
+    r.m.ok("userdel -r bea 2>/dev/null; runuser -l test -c 'echo second page >> ~/Documents/letter.txt; rm ~/Documents/nothing; echo new > ~/Documents/new.txt'; sync; sleep 61; systemctl start discovery-home-snapshot", wait=120)
+    print(r.m.ok("discovery backup now 2>&1", wait=600))
+    old = all_of("/home/test", "test")
+    r.check("concert.flac" in old and "c1.json" in old and old.endswith("not theirs:\n"), f"two backups are made, of {len(old.splitlines())} lines of files")
+    r.m.off()
+    lost = r.m
+    os.unlink(lost.disk)
+
+    def another(name):
+        """A clean computer: nothing of the first one is in it."""
+        r.m = Machine(os.path.join(r.dir, name), disk_gb=r.a.disk_gb)
+        r.live()
+        plug()
+
+    def ask(what, text="", good=True):
+        out = r.m.run(f"printf '%s\\n' {shlex.quote(text)} | {r.installer} --restore {what}", wait=120)[1]
+        try:
+            a = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise Trouble(f"--restore {what}: {out}")
+        r.check(("error" not in a) == good, f"--restore {what.split()[0]} " + ("answers" if good else f"says no: {a.get('error')}"))
+        return a.get("ok", a)
+
+    def pick(person="test"):
+        found = ask("find")
+        locked = [s for s in found if s["luks_uuid"]]
+        r.check(len(locked) == 1, "the locked drive is found")
+        ask(f"open {locked[0]['luks_uuid']}", "not it", good=False)
+        s = ask(f"open {locked[0]['luks_uuid']}", "drive-pass1")
+        print([(p["person"], p["snapshot"], p["folders"]) for p in s["people"]])
+        r.expect(sorted(p["person"] for p in s["people"]) == ["bea", "test"], "both people are offered, also the one who is only in the older backup")
+        p = next(p for p in s["people"] if p["person"] == person)
+        return {"uuid": s["uuid"], "luks_uuid": s["luks_uuid"], "drive": s["name"], **{k: p[k] for k in ("computer", "snapshot", "person", "id")}}
+
+    # ---- a clean computer, and another name for the same person
+    another("clean")
+    p = pick()
+    r.check(ask("size", json.dumps(p)) > 300_000_000, "it says how much comes back")
+    r.install(live=False, username="tess", hostname="newone", restore=p)
+    r.boot()
+    same(all_of("/home/tess", "tess"), old, "every file is back on the clean computer, the same in every way")
+    r.expect(r.m.run("ls /var/lib/discovery/bring-back.json /var/lib/discovery/bring-back.key")[0] != 0, "nothing waits any more, and the drive's key is gone")
+    r.healthy("after bringing everything back")
+    r.m.off()
+    os.unlink(r.m.disk)
+
+    # ---- one more, for Bea's older backup; the drive is pulled out before the files are copied
+    another("later")
+    p = pick("bea")
+    pull()
+    r.install(live=False, username="bea", hostname="third", restore=p)
+    r.boot()
+    r.check(r.m.run("ls /home/bea/Documents/poem.txt")[0] != 0, "without the drive her files wait")
+    plug()
+    r.check(r.m.run("for n in $(seq 120); do [ -e /home/bea/Documents/poem.txt ] && [ ! -e /var/lib/discovery/bring-back.json ] && exit 0; sleep 1; done; journalctl -b -u 'discovery-bring-back*' --no-pager | tail -20; exit 1", wait=150)[0] == 0, "plugged in, they come back by themselves")
+    r.check(r.m.ok("cat /home/bea/Documents/poem.txt; stat -c %U /home/bea/Documents/poem.txt").split() == ["bea", "bea"], "and they are hers")
+    r.healthy("after files that came later")
+
+
 def s_wrong_password(r):
     """Wrong passwords at the unlock screen: asked again each time, and a way on if unlocking stops for good."""
     r.install()
@@ -2115,7 +2229,7 @@ SCENARIOS = {
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,
     "windows": s_windows,
-    "backups": s_backups,
+    "backups": s_backups, "bring-back": s_bring_back,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
