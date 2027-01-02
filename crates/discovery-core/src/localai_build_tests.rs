@@ -466,6 +466,20 @@ fn a_few_lines_called_a_file_are_a_change() {
 }
 
 #[test]
+fn an_apps_style_leaves_the_ready_parts_alone() {
+    let css = ":root {\n  --accent: #e0d4fc;\n}\nbody { background: #111; }\nbutton.main { background: red; }\ninput:focus, select:focus { outline: 2px solid; }\n/* seats */\n.seat { width: 2rem; }\n.seat button { padding: 0; }\n.list-item { padding: 8px; }\n@media (max-width: 400px) { .seat { width: 1rem; } }\n";
+    let now = without_kit_rules(css);
+    for gone in [":root", "body", "button.main", "input"] {
+        assert!(!now.contains(gone), "{now}");
+    }
+    for stays in [".seat { width: 2rem; }", ".seat button", ".list-item", "@media"] {
+        assert!(now.contains(stays), "{now}");
+    }
+    assert!(without_kit_rules("body{margin:0}").starts_with("/*") && without_kit_rules("") .starts_with("/*"));
+    assert!(wants_a_look(&["make the background green".into()]) && !wants_a_look(&["A packing list for trips".into()]));
+}
+
+#[test]
 fn a_value_named_like_its_function_gets_its_own_name() {
     let js = "function late(d) {\n  const today = today();\n  return daysBetween(d, today) > 0 ? `since ${today}` : x.today;\n}\nconst add = () => put({ today: today, day: today(), at: 'today' });\n";
     let now = told_apart(js);

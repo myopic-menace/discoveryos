@@ -1160,6 +1160,42 @@ fn goes_on(tried: bool, said: &mut String, still: &mut String) -> &'static str {
     if still.is_empty() { "Nothing of your answer could be put in." } else { "Nothing of your last answer could be put in (why is said at the end), so the app is as it was before it." }
 }
 
+/// Did the person say how it should look? Then the app's own style may
+/// change the ready parts too.
+fn wants_a_look(asks: &[String]) -> bool {
+    let t = asks.join(" ").to_lowercase();
+    ["color", "colour", "background", "font", "theme", "dark", "bright", "style", "looks like", "look like", "bigger", "larger", "rounder", "pastel"].iter().any(|w| t.contains(w))
+}
+
+/// An app's own style without its rules for the ready parts: a small model
+/// writes pages of them by habit (body, button, input, .list), and the quiet
+/// look of every screen is gone. What it styles by names of its own stays.
+fn without_kit_rules(css: &str) -> String {
+    const OURS: [&str; 30] = ["*", ":root", "html", "body", "button", "input", "select", "textarea", "h1", "h2", "h3", "p", "a", "label", "form", "dialog", "nav", "main", "ul", "li", ".btn", ".card", ".list", ".item", ".chip", ".chips", ".buttons", ".stat", ".stats", ".field"];
+    let ours = |sel: &str| {
+        let s = sel.trim();
+        // `.seat button` is about its own part, `button.main` about ours.
+        let first = s.split([' ', '>', '+', '~']).next().unwrap_or("");
+        let base: String = first.char_indices().take_while(|(i, c)| *i == 0 || !matches!(c, '.' | ':' | '[' | '#')).map(|x| x.1).collect();
+        ["#app", "#nav", "#main", "#head", "#screen"].contains(&base.as_str()) || OURS.contains(&base.as_str()) && (base != ":root" || first == ":root")
+    };
+    let (mut out, mut rest) = (String::new(), css);
+    while let Some(open) = rest.find('{') {
+        let mut deep = 0;
+        let Some(end) = rest[open..].char_indices().find_map(|(i, c)| {
+            deep += i32::from(c == '{') - i32::from(c == '}');
+            (deep == 0).then_some(open + i + 1)
+        }) else { break };
+        let head = rest[..open].rsplit("*/").next().unwrap_or("").trim();
+        if head.starts_with('@') || !head.split(',').all(ours) {
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    if out.trim().is_empty() { "/* The ready parts have their look already. */\n".into() } else { out.trim_start().to_string() }
+}
+
 /// Is this a few lines of the script that is there, and not all of it anew?
 fn only_a_part(was: &str, body: &str) -> bool {
     if body.len() * 5 > was.len() * 3 {
@@ -1879,7 +1915,12 @@ impl Work<'_> {
                 let think = attempt > 0 || stuck;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
-                let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                let (mut next, wrong) = put_in(p.kind, &now, &w, &own, &there);
+                if p.kind.web() && !wants_a_look(&p.asks) {
+                    for (_, t) in next.iter_mut().filter(|(n, t)| n.ends_with(".css") && now.get(*n) != Some(*t)) {
+                        *t = without_kit_rules(t);
+                    }
+                }
                 if let Some(c) = &code {
                     let asked = own::wants_to_see(&text);
                     if w == Written::default() && !asked.is_empty() && looked < 3 {
