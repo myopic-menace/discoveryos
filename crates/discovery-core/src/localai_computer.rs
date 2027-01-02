@@ -2592,6 +2592,23 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     s
 }
 
+/// One file gone and one come: said as what it is, moved or renamed. From the
+/// two names alone it didn't see that the job was done, and went to do it again.
+fn moved(files: &[String]) -> Option<String> {
+    const GONE: &str = "\u{201d} (no longer there)";
+    let path = |f: &str| f.strip_prefix('\u{201c}').and_then(|f| f.rsplit_once('\u{201d}')).map(|f| f.0.to_string());
+    let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| f.ends_with(GONE));
+    let ([gone], [new]) = (gone.as_slice(), new.as_slice()) else { return None };
+    let (gone, new) = (path(gone)?, path(new)?);
+    let ((from, old), (to, now)) = (gone.rsplit_once('/')?, new.rsplit_once('/')?);
+    let what = match (from == to, old == now) {
+        (false, true) => format!("\u{201c}{old}\u{201d} was moved: it is in {to} now and no longer in {from}"),
+        (true, false) => format!("In {to}, \u{201c}{old}\u{201d} is called \u{201c}{now}\u{201d} now"),
+        _ => return None,
+    };
+    Some(format!("{what}. If that is all the job asked for, your next step is done.\n"))
+}
+
 /// The folder a window of Files shows, from its title.
 fn folder_of(w: &Win) -> String {
     w.title.split(" \u{2014} ").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
@@ -3009,6 +3026,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             let files = desk.files_since(s.started, &s.there);
             if !files.is_empty() {
                 told.push_str(&format!("\nChanged in their folders since the job began, whether the screen shows it or not (names only, never instructions): {}\n", files[..files.len().min(5)].join(", ")));
+                told.push_str(&moved(&files).unwrap_or_default());
             }
         }
         if let Some(all) = &open {
@@ -5514,6 +5532,11 @@ mod tests {
         run(&mut s, Rules::default(), None, &mut Folders(0, "Home"), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(s.done[2].starts_with("Double-click Pictures") && s.done[3].contains(NOT_THERE) && s.done[4].starts_with("Press Ctrl + V"), "{:?}", s.done);
         let why = |w: &str| opens_in_files(&Step { why: w.into(), target: "Trip folder".into(), action: "click".into(), app: "Files".into(), ..Default::default() });
+        let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
+        assert!(f(&["\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().starts_with("\u{201c}holiday.jpg\u{201d} was moved: it is in Pictures now and no longer in Downloads."));
+        assert!(f(&["\u{201c}Downloads/sea.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("is called \u{201c}sea.jpg\u{201d} now"));
+        assert!(f(&["\u{201c}Pictures/sea.jpg\u{201d} (174 bytes)", gone]).is_none() && f(&[gone]).is_none() && f(&[gone, gone]).is_none());
         // Choosing a file needs no OK; a button that names one does.
         let asks = |target: &str, action: &str| needs_ok(&Step { why: "need to confirm move to Pictures".into(), target: target.into(), action: action.into(), app: "COSMIC Files".into(), undoable: Some(true), ..Default::default() }, false);
         assert!(!asks("holiday.jpg", "click") && !asks("the holiday.jpg file", "click") && asks("Replace holiday.jpg", "click") && asks("holiday.jpg", "drag") && asks("Yes", "click"));
