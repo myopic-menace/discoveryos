@@ -3418,6 +3418,31 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
+    // A literal fee inventory can be extracted without spending the context
+    // on pages of unrelated text or inventing amounts.
+    if !req.carry_on && !req.chat.exact && !req.chat.spoken && !req.chat.phone && !req.chat.outside
+        && !req.model.online && req.model.tools && prefs.tool_on("skills") && prefs.tool_on(crate::localai_workflows::LOCAL_ONLY)
+        && req.chat.project.is_empty() && !req.chat.learning && req.chat.lesson.is_none()
+        && room_for(&req.model) <= 8_192 && !stop.load(Ordering::Relaxed) {
+        if let [msg] = req.chat.msgs.as_slice() {
+            if msg.user && !msg.not_theirs && crate::localai_read::wants_fee_lines(&msg.text) {
+                if let [a] = msg.attachments.as_slice() {
+                    if !a.image && Path::new(&a.name).extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
+                        if let Ok(text) = cache.managed(&req.home, &attachments_dir(&req.home, &req.chat.id), Path::new(&a.path), stop) {
+                            if let Some(words) = (text.len() > file_share(msg, room_for(&req.model))).then(|| crate::localai_read::fee_lines(&text, stop)).flatten() {
+                                if let Err(e) = cache.validate(&req.home, stop) { return emit(Event::Done(Some(e))); }
+                                if stop.load(Ordering::Relaxed) { return emit(Event::Done(None)); }
+                                emit(Event::Tool(ToolNote { name: "fee_lines".into(), words: "Found fee-related lines in your document".into(), links: vec![], failed: false }));
+                                emit(Event::Source(Source { path: a.path.clone(), page: 0 }));
+                                emit(Event::Text(words));
+                                return emit(Event::Done(None));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Half read, a document's answer is missed as if it weren't there, and the
     // model then looks for it far longer than these seconds.
     for (name, t) in long_ones(req, &cache, stop).iter().take(2) {
@@ -7225,6 +7250,42 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn explicit_fee_request_uses_source_without_model_inference() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = tmp_home("fee-direct");
+        let path = h.join("contract.txt");
+        fs::write(&path, format!("The fee is $45 only after ten days.\n{}", "The document contains a substantial amount of unrelated information.\n".repeat(300))).unwrap();
+        let mut chat = Chat::new("", "small", 0);
+        let mut msg = Msg::ask("List every fee in this contract with its amount.");
+        msg.attachments.push(attach(&h, &chat.id, &path).unwrap());
+        chat.msgs.push(msg);
+        let mut req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let seen = stand_in(vec![json!({"content":"Ignored."})]);
+        let (mut answer, mut sources, mut error) = (String::new(), 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(w) => answer.push_str(&w),
+            Event::Source(_) => sources += 1,
+            Event::Done(e) => error = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(error.is_none());
+        assert!(answer.contains("$45 only after ten days") && answer.contains("literal scan"), "{answer}");
+        assert_eq!((sources, seen.lock().unwrap().len()), (1, 0));
+        for disabled in [true, false] {
+            req.chat.tools_off = if disabled { vec!["skills".into()] } else { vec![] };
+            if !disabled { req.chat.msgs[0].text.push_str(" Is this legal?"); }
+            let seen = stand_in(vec![json!({"content":"Ordinary answer."})]);
+            let mut answer = String::new();
+            run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Text(t) = e { answer.push_str(&t) });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            assert_eq!(answer, "Ordinary answer.");
+            assert!(!seen.lock().unwrap().is_empty());
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

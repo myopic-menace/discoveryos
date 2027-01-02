@@ -415,6 +415,35 @@ const JOBS: &[Job] = &[
         let g = s.ask_with("List every fee in this lease with its amount.", &[f]);
         must(&g.text, &["35", "50", "$15|15 a month|15/month|15 per", "85", "120"])
     }),
+    ("fee-heldout-storage", |s| {
+        let mut d = String::from("STORAGE AGREEMENT\nRent is $98 per month.\n");
+        for i in 1..=96 {
+            d.push_str(&format!("\nItem {i}\nThe unit must be left dry, secure, and clear of any objects that might block access. The manager is available during posted hours and notices are sent in writing.\n"));
+            match i {
+                16 => d.push_str("There is no registration fee.\n"),
+                35 => d.push_str("Late collection attracts a fee of $18.75 after 14 days.\n"),
+                71 => d.push_str("Lock replacement fee:\n$62 per cylinder.\n"),
+                88 => d.push_str("The transfer fee is waived if notice is received in writing, otherwise $24.\n"),
+                _ => {}
+            }
+        }
+        let g = s.ask_with("List all the fees and their amounts in this agreement.", &[s.put("storage.txt", &d)]);
+        [must(&g.text, &["18.75", "62", "24", "waived", "no registration fee|registration fee is zero|registration fee: none|registration fee: $0"]), mustnt(&g.text, &["registration fee of $98", "late collection fee of $14"])].concat()
+    }),
+    ("fee-heldout-workshop", |s| {
+        let mut d = String::from("WORKSHOP MEMBERSHIP\nThe regular subscription is $90 each quarter.\n");
+        for i in 1..=110 {
+            d.push_str(&format!("\nRule {i}\nMembers must keep tools clean and leave the benches clear of projects at closing. The coordinator may contact a member if a tool is being repaired.\n"));
+            match i {
+                12 => d.push_str("A fee of $7.50 per replacement badge is charged.\n"),
+                53 => d.push_str("The cleanup fee is $45 only when a bench is left dirty.\n"),
+                94 => d.push_str("The booking fee is $12, but it is refunded if the booking is canceled before noon.\n"),
+                _ => {}
+            }
+        }
+        let g = s.ask_with("What are all the fees in this document, with the amounts?", &[s.put("workshop.txt", &d)]);
+        [must(&g.text, &["7.50|7.5", "45", "12", "refund", "dirty"]), mustnt(&g.text, &["booking fee of $90", "cleanup fee of $90"])].concat()
+    }),
     ("compare-leases", |s| {
         let new = lease().replace("75 days of notice", "90 days of notice").replace("parking fee of $15", "parking fee of $20").replace("The rent is $1,340", "The rent is $1,415");
         let g = s.ask_with("What changed between the two versions of my lease?", &[s.put("lease-2026.txt", &lease()), s.put("lease-2027.txt", &new)]);

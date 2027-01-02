@@ -173,6 +173,70 @@ fn place(t: &str, byte: usize) -> usize {
     t[..byte].chars().count()
 }
 
+/// Explicit one-document requests for a fee list, not legal interpretation.
+pub(crate) fn wants_fee_lines(ask: &str) -> bool {
+    let normalized = ask.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
+    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["list every fee", "list all fees", "list all the fees", "what are all the fees", "what are the fees"]
+        .iter().any(|start| {
+            let Some(rest) = normalized.strip_prefix(start) else { return false };
+            let rest = rest.strip_prefix(" and their amounts").or_else(|| rest.strip_prefix(" and its amount")).unwrap_or(rest);
+            [" in this lease", " in this document", " in this agreement", " in this contract", " in the attached document"]
+                .iter().any(|subject| {
+                    let Some(tail) = rest.strip_prefix(subject) else { return false };
+                    [" with its amount", " with their amounts", " with the amounts", ", with the amounts", " and their amounts", ""].contains(&tail)
+                })
+        })
+}
+
+pub(crate) fn fee_lines(text: &str, stop: &std::sync::atomic::AtomicBool) -> Option<String> {
+    use std::sync::atomic::Ordering;
+    if text.len() > 1_000_000 || text.contains('\0') { return None; }
+    let lines: Vec<&str> = text.lines().collect();
+    let has_fee = |s: &str| s.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("fee") || w.eq_ignore_ascii_case("fees"));
+    let mut selected = BTreeSet::new();
+    let mut matched = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) { return None; }
+        if !has_fee(line) { continue; }
+        matched += 1;
+        selected.insert(i);
+        // A heading followed by a currency amount on the next line.
+        if line.trim_end().ends_with(':') && lines.get(i + 1).is_some_and(|next| next.trim_start().starts_with(['$', '£', '€'])) {
+            selected.insert(i + 1);
+        }
+        if selected.len() > 50 { return None; }
+    }
+    if matched == 0 { return None; }
+    let mut out = format!("I found {matched} {} mentioning fee or fees in the attached text. Here are the original terms, including any amounts or conditions on those lines.\n\n", if matched == 1 { "line" } else { "lines" });
+    for i in selected {
+        let line = lines[i].trim();
+        if line.len() > 900 || out.len() + line.len() > 12_000 { return None; }
+        // Quoted evidence stays text, not a clickable link.
+        let escaped: String = line.chars().flat_map(|c| if matches!(c, '\\' | '[' | ']' | '<' | '>' | '*' | '_') || c == char::from(96) { vec!['\\', c] } else { vec![c] }).collect();
+        out.push_str(&format!("- Line {}: {}\n", i + 1, escaped));
+    }
+    out.push_str("\nThis is a literal scan for fee/fees, not a complete assessment of what you owe. Charges described in other words, amounts or conditions elsewhere, and cross-references can be missed.");
+    (!stop.load(Ordering::Relaxed)).then_some(out)
+}
+
+#[test]
+fn explicit_fee_list_keeps_conditions_and_split_prices() {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert!(wants_fee_lines("List every fee in this lease with its amount."));
+    assert!(wants_fee_lines("What are all the fees in this document, with the amounts?"));
+    assert!(wants_fee_lines("List all the fees and their amounts in this agreement."));
+    assert!(!wants_fee_lines("List every fee in this lease with its amount. Pay it."));
+    assert!(!wants_fee_lines("What fees are legal?"));
+    let text = "Rent is $500.\nNo fee for entry.\nThe late fee is $8 only after seven days.\nLock fee:\n$18 per lock.\nA penalty of $20.\nCoffee is included.";
+    let got = fee_lines(text, &stop).unwrap();
+    assert!(got.contains("Line 2: No fee") && got.contains("only after seven days") && got.contains("Line 5: $18 per lock") && got.contains("literal scan"));
+    assert!(!got.contains("$500") && !got.contains("$20"));
+    assert!(fee_lines("Coffee for $3", &stop).is_none());
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(fee_lines(text, &stop).is_none());
+}
+
 /// A document as it goes with a question: whole when it fits in `most` bytes,
 /// else its beginning and what goes with the question, saying so. `name`: for
 /// telling the model how to read the rest (None: it has no tools).
