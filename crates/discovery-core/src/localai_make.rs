@@ -159,6 +159,12 @@ fn slides_told_in_words_become_a_deck() {
     let deck = "# Garden\n58 members\n\n---\n\n# What Went Well\n- Shed\n\n---\n\n# What Didn't Go Right\n- Snails\n\n---\n\n# Quick Numbers\n58\n";
     let q = "Add a last slide that asks for volunteers, and take out the one about what didn't go well if there is one.";
     assert!(wrong_slide_out(deck, "# Quick Numbers", q).unwrap().contains("asked for \u{201c}What Didn't Go Right\u{201d}"));
+    assert!(wrong_slide_out(deck, "# What Went Well", q).unwrap().contains("asked for \u{201c}What Didn't Go Right\u{201d}"));
+    // The right one under another name, and none that is surely meant.
+    let other = deck.replace("What Didn't Go Right", "Challenges & Lessons Learned");
+    for f in ["# Challenges & Lessons Learned", "# Quick Numbers"] {
+        assert!(wrong_slide_out(&other, f, q).is_none(), "{f}");
+    }
     for (f, q) in [("# What Didn't Go Right", q), ("# Quick Numbers", "Take out the slide with the sums"), ("# Quick Numbers", "Remove slide 4"), ("", q)] {
         assert!(wrong_slide_out(deck, f, q).is_none(), "{f} {q}");
     }
@@ -1456,9 +1462,12 @@ fn slide_left_in(asked: &str, was: usize, is: usize) -> Option<String> {
 fn wrong_slide_out(text: &str, find: &str, asked: &str) -> Option<String> {
     let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1 && !["the", "and", "for", "of", "to", "in", "on", "our", "we", "is", "one", "last", "slide"].contains(w)).map(str::to_string).collect::<Vec<_>>();
     let said = words(asked);
-    let named = |t: &str| { let w = words(t); (w.iter().filter(|w| said.contains(w)).count(), w.len()) };
+    // "What didn't go well" isn't "What Went Well", however many words they
+    // share, and it may well be "Challenges".
+    let bad = |w: &[String]| w.iter().any(|w| ["not", "didn", "don", "doesn", "wasn", "isn", "wrong", "bad", "poorly", "problem", "problems", "trouble", "troubles", "challenge", "challenges", "difficulties", "setbacks", "struggles"].contains(&w.as_str()));
+    let named = |t: &str| { let w = words(t); if bad(&w) != bad(&said) { return (0, w.len()); } (w.iter().filter(|w| said.contains(w)).count(), w.len()) };
     let first = find.trim().trim_matches('-').trim().lines().next()?.trim_start_matches('#').trim();
-    if slide_left_in(asked, 2, 3).is_none() || named(first).0 > 0 || asked.chars().any(|c| c.is_ascii_digit()) {
+    if slide_left_in(asked, 2, 3).is_none() || named(first).0 > 0 || bad(&said) && bad(&words(first)) || asked.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
     let meant = slide_places(text).into_iter().map(|s| s.2).filter(|t| { let (n, of) = named(t); n > 1 && n * 2 > of }).max_by_key(|t| named(t).0)?;
