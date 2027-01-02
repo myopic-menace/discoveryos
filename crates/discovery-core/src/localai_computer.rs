@@ -2394,6 +2394,19 @@ fn a_file_name(t: &str) -> bool {
     t.chars().count() < 120 && !t.contains('\n') && t.rsplit_once('.').is_some_and(|(a, e)| !a.is_empty() && (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()) && e.contains(|c: char| c.is_ascii_alphabetic()))
 }
 
+/// Said once a new folder is there. It went to and fro between Home and
+/// Documents, with that part done and nothing that said so (Qwen3 VL 8B).
+const MADE: &str = " (that worked, this part is done: ";
+
+/// The one file they want moved or copied, and the folder it is still in.
+fn still_to_go(s: &Session) -> String {
+    let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
+    match their_file(s).as_deref().and_then(|f| f.rsplit_once('/')) {
+        Some((folder, name)) if ["move", "copy", "put"].iter().any(|w| contains_word(&asked, w)) => format!(". Next: \u{201c}{name}\u{201d} is in the folder \u{201c}{folder}\u{201d}, go there and choose it"),
+        _ => String::new(),
+    }
+}
+
 /// A file chosen in Files that is to go somewhere else: which keys take it
 /// along. Without that it chose the same one again (Qwen3 VL 8B).
 fn takes_it_along(s: &Session, step: &Step) -> Option<String> {
@@ -3814,6 +3827,16 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             desk.settle();
             let files = desk.files_since(pressed, &[]);
             if files.is_empty() { w } else { format!("{w}{SAVED}{})", files[..files.len().min(2)].join(", ")) }
+        } else if box_up && in_files(&step.app) && (step.action == "type" && step.text.ends_with('\n') || step.action == "key" && key_codes(&step.keys).as_deref() == Some(&[28]) || step.action == "click" && ["save", "create"].iter().any(|b| plain_target(&step).starts_with(b))) {
+            desk.settle();
+            match desk.files_since(pressed, &[]).into_iter().find(|f| f.ends_with("(a folder)")) {
+                Some(f) => {
+                    let name = f.split('\u{201d}').next().and_then(|p| p.rsplit(['/', '\u{201c}']).next()).unwrap_or_default().to_string();
+                    s.pad.folder_made(&name);
+                    format!("{w}{MADE}{f} is there now{})", still_to_go(s))
+                }
+                None => w,
+            }
         } else if step.action == "type" && step.text.ends_with('\n') && a_file_name(&step.text) {
             // Its name, typed where a file is saved.
             desk.settle();
@@ -5648,6 +5671,22 @@ mod tests {
         assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
         assert!(s.done[2].ends_with(IN_ITS_PLACE) && s.done[3].contains(TYPED_ALREADY) && !s.done[4].ends_with(IN_ITS_PLACE) && s.done[5].contains(TYPED_ALREADY), "{:?}", s.done);
         assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && !d.did[1].contains("Enter") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+    }
+
+    #[test]
+    fn a_folder_that_is_made_is_told_with_what_comes_next() {
+        let new = r#"{"action":"key","keys":"ctrl+shift+n","app":"Files","undoable":true}"#;
+        let mut s = Session { task: "Make a folder Recipes in Documents and move cake.pdf from Downloads into it".into(), opened: vec!["Files".into()], ..Default::default() };
+        let part = |w: &str| crate::localai_pad::Part { what: w.into(), ..Default::default() };
+        s.pad.take(vec![part("Make a folder Recipes in Documents"), part("Move cake.pdf into the Recipes folder")], 0);
+        let save = r#"{"action":"click","app":"Files","target":"Save button in Create new folder dialog","x":600,"y":500,"undoable":true}"#;
+        run(&mut s, Rules::default(), None, &mut Told::new(&[("Files", true)]), &mut Script(vec![new, r#"{"action":"type","text":"Recipes","app":"Files","undoable":true}"#, save], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(s.done[2].contains(MADE) && s.done[2].contains("Documents/Recipes"), "{:?}", s.done);
+        s.there = vec!["Downloads/cake.pdf".into()];
+        assert!(still_to_go(&s).contains("\u{201c}cake.pdf\u{201d} is in the folder \u{201c}Downloads\u{201d}"));
+        s.task = "Make a folder Recipes and open cake.pdf".into();
+        assert_eq!(still_to_go(&s), "");
+        assert_eq!(s.pad.parts.iter().map(|p| p.done).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]
