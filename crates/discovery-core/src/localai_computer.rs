@@ -2739,6 +2739,9 @@ fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
 /// Said when the word that is to go wasn't chosen first.
 const CHOOSE_FIRST: &str = "choose what goes first";
 
+/// Said after words typed over a word that was chosen.
+const IN_ITS_PLACE: &str = " (it took the place of the word that was chosen: that change is made)";
+
 /// Do they want it added to what is there ("add eggs at the end")?
 fn at_the_end(s: &Session) -> bool {
     let asked = std::iter::once(&s.task).chain(&s.said).map(String::as_str).collect::<Vec<_>>().join("\n").to_lowercase();
@@ -2907,6 +2910,17 @@ fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -
         "key" => key_codes(&now.keys).as_deref() == Some(&[28]) && last.is_some_and(|l| l.action == "type" && l.app == FILE_DIALOG && !l.text.contains('\n')),
         _ => false,
     }
+}
+
+/// Ctrl + S in a text editor, when the person said to save: their own words
+/// are the OK, whatever the model says about taking it back.
+fn saves_as_asked(s: &Session, now: &Step) -> bool {
+    let app = now.app.to_lowercase();
+    now.action == "key" && saves(now) && (app.contains("text editor") || app == "cosmic edit")
+        && std::iter::once(&s.task).chain(&s.said).any(|t| {
+            let t = t.to_lowercase().replace('\u{2019}', "'");
+            contains_word(&t, "save") && !["n't save", "not save", "never save"].iter().any(|w| t.contains(w))
+        })
 }
 
 /// Enter in the box that Files puts up for a new folder's name, another name,
@@ -3334,7 +3348,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             }
         }
         // A word that takes another's place: the other one is chosen first.
-        if step.action == "type" && approved.is_none() && on_the_page(&step) && !took.as_ref().is_some_and(|l| matches!(l.action.as_str(), "double_click" | "drag")) {
+        let made = step.action == "type" && s.done.iter().any(|d| d.ends_with(IN_ITS_PLACE) && d.starts_with(&format!("Type \u{201c}{}\u{201d}", step.text.trim())));
+        if !made && step.action == "type" && approved.is_none() && on_the_page(&step) && !took.as_ref().is_some_and(|l| matches!(l.action.as_str(), "double_click" | "drag")) {
             let told = s.done.iter().filter(|d| d.contains(CHOOSE_FIRST)).count();
             if let Some(old) = takes_the_place_of(s, &step.text).filter(|_| told < 2) {
                 before = None;
@@ -3349,7 +3364,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // over). Told once; then it is looked at whether the job is done, and
         // only if it isn't they are typed.
         let same_words = |l: &Step| l.action == "type" && !l.text.trim().is_empty() && l.text.trim() == step.text.trim() && plain_target(l) == plain_target(&step) && (l.app == step.app || desk.app_called(&l.app) == desk.app_called(&step.app));
-        if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && written.iter().any(same_words)) {
+        if step.action == "type" && approved.is_none() && idle == 0 && (took.as_ref().is_some_and(same_words) || on_the_page(&step) && (made || written.iter().any(same_words))) {
             let left_keys = second.as_mut().map(|(n, _)| *n = s.steps.saturating_sub(1)).is_some();
             if s.done.last().is_some_and(|d| d.contains(SAVED)) {
                 // Saved since, and it starts over: is anything left at all?
@@ -3563,7 +3578,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step) || saves_as_asked(s, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -3647,6 +3662,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                     let chosen = took.as_ref().is_some_and(|l| l.action == "double_click" && l.app == step.app);
                     if chosen {
                         (step.x, step.y) = (None, None);
+                        // Enter after it would break the line in two.
+                        step.text.truncate(step.text.trim_end_matches('\n').len());
                     } else if at_the_end(s) && (first || replaced || step.x.is_some()) {
                         let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+end".into(), app: step.app.clone(), ..Default::default() }, x, y);
                         (step.x, step.y) = (None, None);
@@ -3728,6 +3745,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         } else {
             w
         };
+        let w = if step.action == "type" && replaced && on_the_page(&step) { format!("{w}{IN_ITS_PLACE}") } else { w };
         let w = match &with {
             Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
             Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
@@ -5499,6 +5517,16 @@ mod tests {
     }
 
     #[test]
+    fn saving_that_was_asked_for_is_no_question() {
+        let save = Step { action: "key".into(), keys: "ctrl+s".into(), app: "COSMIC Text Editor".into(), undoable: Some(false), ..Default::default() };
+        let asked = |t: &str, now: &Step| saves_as_asked(&Session { task: t.into(), ..Default::default() }, now);
+        assert!(needs_ok(&save, false) && asked("change it, then save it", &save));
+        assert!(!asked("change it", &save) && !asked("change it, but don\u{2019}t save it", &save) && !asked("change it, then save it", &Step { app: "Firefox".into(), ..save.clone() }) && !asked("save it", &Step { keys: "ctrl+q".into(), ..save.clone() }));
+        let go = |rules: Rules| run(&mut Session { task: "save it".into(), opened: vec!["Text Editor".into()], ..Default::default() }, rules, None, &mut Told::new(&[("Text Editor", true)]), &mut Script(vec![r#"{"action":"key","keys":"ctrl+s","app":"Text Editor","undoable":false}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(!matches!(go(Rules::default()), End::Ask(_)) && matches!(go(Rules { every_step: true, ..Default::default() }), End::Ask(_)));
+    }
+
+    #[test]
     fn a_word_that_takes_anothers_place() {
         let s = |t: &str| Session { task: t.into(), ..Default::default() };
         let job = "Open notes.txt, and add the line Wednesday: dentist at 10 after the last line, and change Tuesday's 9 to 11, then save it";
@@ -5514,9 +5542,10 @@ mod tests {
         let two = r#"{"action":"double_click","app":"Text Editor","target":"the 9 on Tuesday","x":120,"y":110,"undoable":true,"left":"more"}"#;
         let mut d = Told::new(&[("Text Editor", true)]);
         let mut s = Session { task: job.into(), opened: vec!["Text Editor".into()], ..Default::default() };
-        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![t("11"), two, t("11"), t("Wednesday: dentist at 10")], vec![]), &AtomicBool::new(false), &mut |_| {});
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![t("11"), two, t("11\\n"), t("Wednesday: dentist at 10"), t("11")], vec![]), &AtomicBool::new(false), &mut |_| {});
         assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
-        assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+        assert!(s.done[2].ends_with(IN_ITS_PLACE) && !s.done[3].ends_with(IN_ITS_PLACE) && s.done[4].contains(TYPED_ALREADY), "{:?}", s.done);
+        assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && !d.did[1].contains("Enter") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
     }
 
     /// It said "saved", with the note as it was before (Qwen3 VL 8B).
