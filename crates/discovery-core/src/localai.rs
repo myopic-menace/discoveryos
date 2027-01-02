@@ -3413,6 +3413,14 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             return answer(&again, stop, prefs, images, emit);
         }
     }
+    if let Some(said) = check::worked_out_loud(req, code_on(&prefs), stop, &mut |w| emit(Event::Status(w.into()))) {
+        emit(check::mark("Worked it out with a program"));
+        emit(Event::Text(said));
+        return emit(Event::Done(None));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return emit(Event::Done(None));
+    }
     if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
         emit(Event::Tool(crate::localai_playbook::note(&k)));
     }

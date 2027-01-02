@@ -189,13 +189,19 @@ pub fn named(text: &str, today: i64) -> Option<String> {
     }
     let low = text.to_lowercase();
     let found = spans(text);
+    let past = low.split(|c: char| !c.is_alphanumeric()).any(|x| matches!(x, "was" | "were" | "did" | "had" | "last" | "ago" | "since"));
     let mut days: Vec<i64> = Vec::new();
     for (m, d, m2, d2, y) in found {
         let near = |y: i64| count(y, m, d);
         let this = civil_from_days(today).0;
         let Some(first) = (match y {
             Some(y) => near(y),
-            None => [this - 1, this, this + 1].into_iter().filter_map(near).min_by_key(|n| (n - today).abs()),
+            None if low.contains("this year") => near(this),
+            None if low.contains("next year") => near(this + 1),
+            None if low.contains("last year") => near(this - 1),
+            // People ask about what is to come: on January 2 "July 4" was
+            // taken for the last one, a day nearer (5.181).
+            None => [this - 1, this, this + 1].into_iter().filter_map(near).min_by_key(|n| if *n < today && !past { (today - n) * 2 } else { (n - today).abs() }),
         }) else { continue };
         let y = civil_from_days(first).0;
         let last = count(if m2 < m { y + 1 } else { y }, m2, d2).unwrap_or(first);
@@ -265,6 +271,9 @@ mod tests {
         assert!(n("Plan my week, January 4\u{2013}10").ends_with("Sunday is January 10, 2027.)"));
         // Without a year: the nearest.
         assert!(n("We met on December 20").contains("Sunday is December 20, 2026"));
+        for (q, day) in [("What day of the week is the 4th of July this year?", "Sunday is July 4, 2027"), ("What day is July 4?", "Sunday is July 4, 2027"), ("What day was July 4?", "Saturday is July 4, 2026"), ("What day is March 3 next year?", "Friday is March 3, 2028")] {
+            assert!(n(q).contains(day), "{q} {}", n(q));
+        }
         assert!(n("the 3rd of March").contains("Wednesday is March 3, 2027"));
         assert!(n("from Jan. 30 to Feb. 2").contains("Saturday is January 30, 2027") && n("from Jan. 30 to Feb. 2").contains("Tuesday is February 2, 2027"));
         assert!(n("30 December to 2 January").contains("December 30, 2026"));
