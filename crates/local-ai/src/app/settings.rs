@@ -9,6 +9,49 @@ impl App {
         ui::item(self.narrow(), title, about, right)
     }
 
+    /// One line: a name, a few words on how it is, and what can be pressed. In
+    /// a narrow window the few words go under the name.
+    pub(super) fn line<'a>(&self, name: impl Into<String>, say: impl Into<String>, tone: Tone, right: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
+        let say: String = say.into();
+        let few = (!say.is_empty()).then(|| small(say).tone(tone));
+        let mut r = Row::new().spacing(6).align_y(Alignment::Center).width(Length::Fill);
+        r = if self.narrow() {
+            r.push(Column::new().spacing(2).push(body(name)).push_maybe(few).width(Length::Fill))
+        } else {
+            // Shared out, so neither is squeezed by the other.
+            r.push(body(name).width(Length::FillPortion(3))).push_maybe(few.map(|w| w.width(Length::FillPortion(2)).align_x(Alignment::End)))
+        };
+        right.into_iter().fold(r, |r, e| r.push(e)).into()
+    }
+
+    /// The same with an "i" that opens the longer words under it.
+    pub(super) fn about<'a>(&self, name: &'static str, say: impl Into<String>, about: impl Into<String>, right: Vec<Element<'a, Msg>>) -> Item<'a, Msg> {
+        let open = self.unfolded.contains(name);
+        let info = icon_btn("dialog-information-symbolic", "What this is", open, Some(Msg::Fold(name)));
+        let all = std::iter::once(info).chain(right).collect();
+        Column::new().spacing(6).width(Length::Fill).push(self.line(name, say, Tone::Plain, all)).push_maybe(open.then(|| small(about.into()))).into()
+    }
+
+    /// A line with a list to pick one from; the list goes under it where it
+    /// would leave the name no room.
+    fn listed<'a>(&self, name: impl Into<String>, list: Element<'a, Msg>, after: Option<Element<'a, Msg>>) -> Item<'a, Msg> {
+        if self.narrow() {
+            return Column::new().spacing(4).push(self.line(name, "", Tone::Plain, after.into_iter().collect())).push(list).into();
+        }
+        Item::Row(self.line(name, "", Tone::Plain, std::iter::once(list).chain(after).collect()))
+    }
+
+    /// A line that opens what it names.
+    fn goes<'a>(&self, name: impl Into<String>, say: impl Into<String>, tone: Tone, m: Option<Msg>) -> Item<'a, Msg> {
+        Item::Press(cosmic::widget::list::button(self.line(name, say, tone, vec![symbol("go-next-symbolic", 16, Tone::Plain)])).on_press_maybe(m))
+    }
+
+    /// A plus at the end of a row, and the menu it opens.
+    fn plus(&self, id: &str, says: &'static str) -> Element<'_, Msg> {
+        let open = self.popup == Popup::Line && self.row_menu.1 == id;
+        self.menu_over(open, Popup::Line, icon_btn("list-add-symbolic", says, open, Some(Msg::RowMenu(Popup::Line, 0, id.to_string()))))
+    }
+
     pub(super) fn settings_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(20);
         let name = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
@@ -20,38 +63,43 @@ impl App {
                 let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
                 let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
                 let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
-                c = c.push(section("", vec![
-                    self.item("Model for new chats", "With two or more, Auto picks one for each question", Some(ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())))),
-                    self.item("Models", format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(btn("Models\u{2026}", Some(Msg::SettingsTab(Tab::Models))))),
-                ]));
-                c = c.push(section("", vec![column![
-                    body("How it answers"),
-                    small("About you and the answers you like: \u{201c}I garden in Colorado. Keep it short.\u{201d}"),
-                    ui::named("about", field("About you", &self.prefs.about).on_input(Msg::PrefAbout)),
-                ]
-                .spacing(6)
-                
-                .into()]));
+                let about_you = self.prefs.about.trim();
+                let first = vec![
+                    self.listed("Model for new chats", ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())), None),
+                    self.fold("about-you", "About you", if about_you.is_empty() { "Nothing yet".into() } else { about_you.to_string() }, || {
+                        column![
+                            small("About you and the answers you like: \u{201c}I garden in Colorado. Keep it short.\u{201d}"),
+                            ui::named("about", field("About you", &self.prefs.about).on_input(Msg::PrefAbout)),
+                        ]
+                        .spacing(6)
+                        .into()
+                    }),
+                    self.about("Morning brief", "", "The day, the weather and what finished overnight. Your town is in Tools \u{203a} Weather.", vec![ui::flip(self.prefs.morning_brief, Msg::PrefBrief)]),
+                ];
+                c = c.push(section("", first));
                 let apps = extras::apps(&self.home);
                 if !apps.is_empty() {
-                    let mut rows: Vec<Item<Msg>> = Vec::new();
-                    for (name, file) in apps {
-                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove {name}?"), "It leaves the app menu. The page in its chat stays.", "Remove", Msg::RemoveApp(name.clone()))))].spacing(6).align_y(Alignment::Center).into())));
-                    }
+                    let rows = apps.into_iter().map(|(name, file)| Item::Row(self.line(name.clone(), "", Tone::Plain, vec![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), self.dots(Popup::Line, &format!("app:{name}"), "More")]))).collect();
                     c = c.push(section("Your apps", rows));
                 }
-                c = c.push(section("", vec![switch("Morning brief", "The day, the weather and what finished overnight. Your town is in Tools \u{203a} Weather.", self.prefs.morning_brief, Some(Msg::PrefBrief))]));
-                c = c.push(section("", vec![self.item("Help with words in any app", format!("Highlight them and press {}: fix, shorten, explain or translate", words::SHORTCUT), Some(btn("Try it", Some(Msg::TryWords))))]));
-                let size = |z: f32, l: &'static str| -> Element<'_, Msg> { pick(l, (self.prefs.text_scale - z).abs() < 0.05, Some(Msg::TextSize(z))) };
-                c = c.push(section("", vec![self.item("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
+                const SIZES: [(f32, &str); 4] = [(0.9, "Smaller"), (1.0, "Normal"), (1.2, "Bigger"), (1.4, "Biggest")];
+                let size = SIZES.iter().position(|(z, _)| (self.prefs.text_scale - z).abs() < 0.05);
+                let mut rows = vec![
+                    self.listed("Text size", ui::choose(SIZES.iter().map(|s| s.1).collect(), size, |i| Msg::TextSize(SIZES[i].0)), None),
+                    self.about("Help with words in any app", words::SHORTCUT, "Highlight them and press the keys: fix, shorten, explain or translate.", vec![]),
+                ];
+                if self.unfolded.contains("Help with words in any app") {
+                    rows.push(row![btn("Try it", Some(Msg::TryWords))].into());
+                }
                 // What it does first, its keys at the right: a list to look things up in.
-                c = c.push(section("", vec![self.fold("keys", "Keyboard shortcuts", String::new(), || {
+                rows.push(self.fold("keys", "Keyboard shortcuts", String::new(), || {
                     let mut keys = Column::new().spacing(8);
                     for (what, k) in SHORTCUTS {
                         keys = keys.push(if self.narrow() { Element::from(label(what, k)) } else { row![body(what).width(Length::Fill), small(k)].spacing(12).align_y(Alignment::Center).into() });
                     }
                     keys.into()
-                })]));
+                }));
+                c = c.push(section("", rows));
             }
             Tab::Voice => {
                 c = c.push(body("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
@@ -210,7 +258,13 @@ impl App {
     }
 
     /// A line that opens when it's pressed: its name, a few words, and what is inside.
-    pub(super) fn fold<'a>(&self, id: &'static str, name: &str, what: String, inside: impl FnOnce() -> Element<'a, Msg>) -> Item<'a, Msg> {
+    fn fold<'a>(&self, id: &'static str, name: &str, what: String, inside: impl FnOnce() -> Element<'a, Msg>) -> Item<'a, Msg> {
+        let c = column![self.fold_head(id, name, what)].spacing(8);
+        if self.unfolded.contains(id) { c.push(inside()).into() } else { c.into() }
+    }
+
+    /// Its head alone, for what opens as rows of its own.
+    pub(super) fn fold_head<'a>(&self, id: &'static str, name: &str, what: String) -> Element<'a, Msg> {
         let open = self.unfolded.contains(id);
         let mut words = Row::new().spacing(12).align_y(Alignment::Center).width(Length::Fill);
         words = if what.is_empty() {
@@ -222,12 +276,7 @@ impl App {
             words.push(body(name.to_string())).push(container(ui::one_line(small(what))).width(Length::Fill).align_x(Alignment::End))
         };
         let face = row![words, symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain)].spacing(12).align_y(Alignment::Center);
-        let head = cosmic::widget::button::custom(face).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::Fold(id));
-        let mut c = column![head].spacing(8);
-        if open {
-            c = c.push(inside());
-        }
-        c.into()
+        cosmic::widget::button::custom(face).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::Fold(id)).into()
     }
 
     /// Add a ready-made MCP tool server, or any other by its command or address.
@@ -310,35 +359,31 @@ impl App {
     /// Settings › Tools › Your folders: finding things by meaning (5.122).
     fn index_rows(&self) -> Element<'_, Msg> {
         use discovery_core::localai_index as ix;
-        let mut c = Column::new().spacing(10);
+        const ABOUT: &str = "Finds your files by what they say. This all stays on this computer.";
         let mut rows: Vec<Item<Msg>> = Vec::new();
+        let name = "Find by meaning";
         match &self.index {
-            None => rows.push(self.item("Looking\u{2026}", "", None)),
+            None => rows.push(self.about(name, "Looking\u{2026}", ABOUT, vec![])),
             Some(st) if st.running => {
                 let p = st.progress.clone().unwrap_or_default();
-                let words = if p.state == "getting" { format!("Getting the search model: {}%", p.done) } else if p.total > 0 { format!("Reading your folders: {} of {} files", p.done, p.total) } else { "Starting\u{2026}".into() };
-                rows.push(self.item(&words, "Goes on with Local AI closed", None));
+                let words = if p.state == "getting" { format!("Getting the search model: {}%", p.done) } else if p.total > 0 { format!("{} of {} files read", p.done, p.total) } else { "Starting\u{2026}".into() };
+                rows.push(self.about(name, words, format!("{ABOUT} Reading goes on with Local AI closed."), vec![]));
             }
             Some(st) => {
-                let when = if st.updated > 0 { discovery_core::util::fmt_time(st.updated, "%A, %B %-d, %-I:%M %p", true) } else { String::new() };
-                if !st.model {
-                    rows.push(self.item("Not set up yet", format!("Find files by what they say. Needs a small model (about {} GB), then reads your folders once.", ix::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
+                let more = || self.dots(Popup::Line, "index", "More");
+                rows.push(if !st.model {
+                    self.about(name, format!("{} GB", ix::MODEL_GB), format!("{ABOUT} Needs a small model, then reads your folders once."), vec![btn("Get it", Some(Msg::IndexStart))])
                 } else if st.updated == 0 {
-                    rows.push(self.item("Your folders haven't been read yet", "The first time takes a while", Some(btn("Read now", Some(Msg::IndexStart)))));
+                    self.about(name, "Not read yet", format!("{ABOUT} The first time takes a while."), vec![btn("Read now", Some(Msg::IndexStart))])
                 } else {
-                    rows.push(self.item(format!("{} files can be searched by meaning", st.with_text), format!("Last read {when}"), Some(btn("Read now", Some(Msg::IndexStart)))));
-                }
+                    self.about(name, format!("{} files", st.with_text), ABOUT, vec![more()])
+                });
                 if !st.scans {
-                    rows.push(self.item("Scans and photos of pages", "Skipped until you add a reader for printed letters", Some(btn("Add it", Some(Msg::IndexScans)))));
-                }
-                if st.updated > 0 {
-                    rows.push(self.item("Start the search over", "Your folders are read again at the next update", Some(btn("Clear", Some(sure("Start the search over?", "What was read of your folders is thrown away, and reading it again can take a while. Your files stay as they are.", "Clear", Msg::IndexForget))))));
+                    rows.push(self.about("Scans and photos", "", "Photos and scans of pages are skipped until you add a reader for printed letters.", vec![btn("Add it", Some(Msg::IndexScans))]));
                 }
             }
         }
-        c = c.push(section("Find by meaning", rows));
-        c = c.push(small("This all stays on this computer."));
-        c.into()
+        section("", rows)
     }
 
     /// One tool's own page in Settings › Tools.
@@ -346,7 +391,7 @@ impl App {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
         let mut c = Column::new().spacing(20);
         c = c.push(row![ui::link("go-previous-symbolic", "Tools", Msg::ToolPage(None))]);
-        c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
+        c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name)].push_maybe((!matches!(k, "files" | "computer")).then(|| small(what))).width(Length::Fill), ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { pick(t, on, Some(m)) };
         let p = &self.prefs;
         match k {
@@ -374,28 +419,17 @@ impl App {
             "files" => {
                 let mut rows: Vec<Item<Msg>> = Vec::new();
                 for f in &self.folders.folders {
-                    let edit = self.folders.can_edit(f);
-                    let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
-                    let stop = quiet("Stop sharing", Some(Msg::FolderShare(f.clone(), false)));
-                    rows.push(if self.narrow() {
-                        column![body(f.clone()), ui::buttons(vec![choice.into(), stop])].spacing(8).into()
-                    } else {
-                        row![row![symbol("folder-symbolic", 16, Tone::Accent), body(f.clone())].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).into()
-                    });
+                    let name = f.clone();
+                    let list = ui::choose(vec!["Only read", "Read and edit"], Some(self.folders.can_edit(f) as usize), move |i| Msg::FolderEdit(name.clone(), i == 1));
+                    rows.push(self.listed(f.clone(), list, Some(self.dots(Popup::Line, &format!("folder:{f}"), "More"))));
                 }
-                if rows.is_empty() {
-                    rows.push(self.item("No folders shared yet", "Add one below. Local AI can only see the folders listed here.", None));
-                }
+                rows.push(self.about(
+                    "Add a folder",
+                    if rows.is_empty() { "None shared yet" } else { "" },
+                    "Local AI can only see the folders listed here. To change a file it asks you first, and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders.",
+                    vec![self.plus("add-folder", "Add a folder")],
+                ));
                 c = c.push(section("", rows));
-                let mut add = Row::new().spacing(6);
-                for f in ["Documents", "Pictures", "Downloads", "Desktop", "Music"] {
-                    if !self.folders.folders.iter().any(|x| x == f) {
-                        add = add.push(pick(format!("+ {f}"), false, Some(Msg::FolderShare(f.to_string(), true))));
-                    }
-                }
-                add = add.push(btn("Add another folder\u{2026}", Some(Msg::FolderPick)));
-                c = c.push(add.wrap());
-                c = c.push(body("To change a file it asks you first, and keeps the earlier copy. Ground Control \u{203a} AI helpers has the same folders."));
                 c = c.push(self.index_rows());
             }
             "fix" => {
@@ -403,49 +437,49 @@ impl App {
             }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
-                let ask = row![seg(!every, "What can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
-                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me before", "Counts for using the computer and for running commands", Some(ask.into()))];
+                let ask = ui::choose(vec!["What can't be undone", "Every step"], Some(every as usize), |i| Msg::CheckEveryStep(i == 1));
+                let mut rows: Vec<Item<Msg>> = vec![self.listed("Check with me before", ask, None)];
                 if k == "computer" {
                     let (best, why) = pc::suited_here();
                     // By the names the model list shows.
                     let called = |id: &str| self.models.iter().find(|m| m.id == id).map_or_else(|| { let (n, s) = ai::friendly(id, ""); format!("{n} {s}").trim().to_string() }, |m| m.label());
-                    let model_row = match pc::eyes_model(&self.home) {
-                        Some(m) if m.starts_with(best) => self.item(format!("Sees the screen with {}", called(&m)), why, None),
-                        Some(m) => self.item(format!("Sees the screen with {}", called(&m)), format!("{} suits this computer better: {why}", called(best)), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
-                        None => self.item("Needs a model that sees pictures", format!("{} suits this computer: {why}", called(best)), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
-                    };
-                    rows.push(model_row);
+                    let sees = "Model that sees the screen";
+                    let get = || vec![btn("Get it", Some(Msg::Pull(best.to_string())))];
+                    rows.push(match pc::eyes_model(&self.home) {
+                        Some(m) if m.starts_with(best) => self.about(sees, called(&m), why, vec![]),
+                        Some(m) => self.about(sees, called(&m), format!("{} suits this computer better: {why}", called(best)), get()),
+                        None => self.about(sees, "None yet", format!("It needs a model that sees pictures. {} suits this computer: {why}", called(best)), get()),
+                    });
                     // A bigger model leads long jobs, where there is room for one.
+                    let leads = "A bigger model for long jobs";
                     if let Some(l) = pc::lead_to_show(&self.home) {
                         let name = self.models.iter().find(|m| m.id == l).map_or(l, |m| m.label());
-                        rows.push(switch("A bigger model leads long jobs", &format!("{name} splits the job into parts, goes over them on the way and checks at the end. Slower, and surer"), p.long_model != pc::NO_LEAD, Some(Msg::ComputerLead)));
+                        rows.push(self.about(leads, "", format!("{name} splits the job into parts, goes over them on the way and checks at the end. Slower, and surer."), vec![ui::flip(p.long_model != pc::NO_LEAD, Msg::ComputerLead)]));
                     } else if pc::lead_fits() {
-                        rows.push(self.item("A bigger model for long jobs", "Muse Glimmer splits a long job into parts and checks that they are done. Without it, the model above does that. 17 GB", Some(btn("Get it", Some(Msg::Pull(pc::LEAD_TO_GET.to_string()))))));
+                        rows.push(self.about(leads, "17 GB", "Muse Glimmer splits a long job into parts and checks that they are done. Without it, the model above does that.", vec![btn("Get it", Some(Msg::Pull(pc::LEAD_TO_GET.to_string())))]));
                     }
                     // The model has its own row above.
                     let lacking: Vec<String> = pc::missing(&self.home).into_iter().filter(|m| !m.starts_with("a model")).collect();
                     if !lacking.is_empty() {
-                        rows.push(self.item("Still needed", &lacking.join(" \u{00b7} "), None));
+                        let n = lacking.len();
+                        rows.push(self.fold("lacking", "Still needed", format!("{n} thing{}", if n == 1 { "" } else { "s" }), || lacking.iter().fold(Column::new().spacing(4), |c, l| c.push(small(l.clone()))).into()));
                     }
-                }
-                if k == "computer" {
                     // Nothing listens without the voice add-on, so it doesn't show as on.
                     let hears = voice::ready(&self.home);
-                    rows.push(switch("Listen while it works", if hears { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, hears && !p.computer_deaf, hears.then_some(Msg::ComputerListens)));
+                    let on: Element<Msg> = if hears { ui::flip(!p.computer_deaf, Msg::ComputerListens) } else { btn("Voice", Some(Msg::SettingsTab(Tab::Voice))) };
+                    rows.push(self.about("Listen while it works", if hears { "" } else { "Needs Voice" }, "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change.", vec![on]));
+                    rows.push(self.about("Icon in the panel", "", "Give it a job, answer it or stop it from there, also with its window closed.", vec![ui::flip(panel::icon_is_in(&self.home), Msg::PanelIcon)]));
+                    rows.push(self.about("See the screen", "", "If you turned down COSMIC's question about screenshots, have it ask again.", vec![btn("Ask again", Some(Msg::SeeScreen))]));
                 }
-                if k == "computer" {
-                    rows.push(self.item("See the screen", "If you turned down COSMIC's question about screenshots, have it ask again", Some(btn("Ask again", Some(Msg::SeeScreen)))));
-                }
-                if k == "computer" {
-                    rows.push(switch("Icon in the panel", "Give it a job, answer it or stop it from there, also with its window closed", panel::icon_is_in(&self.home), Some(Msg::PanelIcon)));
-                }
-                rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
+                rows.push(self.about("Stop it", "Super + Escape", if k == "computer" && pc::mouse_watch_ready() { "Or click the notice. Taking the mouse yourself pauses it." } else { "Or click the notice." }, vec![]));
                 c = c.push(section("", rows));
-                c = c.push(body(if k == "computer" {
-                    "Pictures of your screen stay on this computer. It never types passwords or codes, and nothing it reads on a page or in mail can give it orders."
+                if k == "computer" {
+                    c = c.push(section("", vec![self.fold("never", "What it will never do", String::new(), || {
+                        small("It never types passwords or codes, and nothing it reads on a page or in mail can give it orders. Pictures of your screen stay on this computer.").into()
+                    })]));
                 } else {
-                    "Commands that only look (like how full the drive is) run straight away; anything that changes something waits for your OK on a card. It never runs administrator commands: those you type yourself, with your own password."
-                }));
+                    c = c.push(body("Commands that only look (like how full the drive is) run straight away; anything that changes something waits for your OK on a card. It never runs administrator commands: those you type yourself, with your own password."));
+                }
             }
             "code" => {
                 let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));
@@ -744,7 +778,6 @@ impl App {
             let words = column![bold("Writing down what you did"), small(format!("{}. The pictures stay on this computer and aren't kept.", s.words))].spacing(4);
             c = c.push(section("", vec![ui::beside(self.narrow(), words.width(Length::Fill).into(), Some(btn("Stop", Some(Msg::ShowStop)))).into()]));
         }
-        c = c.push(body("Your own way of doing a job, like your weekly review. Local AI follows it when you ask for that job. Or say \u{201c}save this as a skill\u{201d} in a chat."));
         if let Some(n) = &self.skill_note {
             c = c.push(body(n.clone()).tone(Tone::Accent));
         }
@@ -752,23 +785,18 @@ impl App {
         let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if skills.is_empty() {
-            rows.push(self.item("No skills yet", "Make one below. The dots have more ways.", None));
+            rows.push(self.item("No skills yet", sk_about(), None));
         }
         for k in &skills {
             let on = !self.prefs.skills_off.contains(&k.name);
             let name = k.name.clone();
-            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
-            let shown = shown.iter().any(|s| s.name == k.name);
-            if shown {
-                btns = btns.push(icon_btn("media-playback-start-symbolic", "Do it", false, Some(Msg::SkillRun(k.name.clone()))));
+            let mut ends = Vec::new();
+            if shown.iter().any(|s| s.name == k.name) {
+                ends.push(icon_btn("media-playback-start-symbolic", "Do it", false, Some(Msg::SkillRun(k.name.clone()))));
             }
-            btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::SkillEdit(k.name.clone()))));
-            if !k.builtin {
-                btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", sk::title(&k.name)), "Its steps are gone for good.", "Remove", Msg::SkillRemove(k.name.clone())))));
-            }
-            btns = btns.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
-            let who = if k.builtin { "Came with DiscoveryOS. " } else if shown { "You showed this. " } else { "" };
-            rows.push(self.item(&sk::title(&k.name), format!("{who}{}", k.description), Some(btns.into())));
+            ends.push(self.dots(Popup::Line, &format!("skill:{}", k.name), "More"));
+            ends.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
+            rows.push(Item::Row(self.line(sk::title(&k.name), "", Tone::Plain, ends)));
         }
         c = c.push(section("", rows));
         c = c.push(row![btn("New skill", Some(Msg::SkillNew)), self.dots(Popup::Skill, "", "Other ways to add one")].spacing(4).align_y(Alignment::Center));
@@ -880,31 +908,36 @@ impl App {
         let mut c = Column::new().spacing(14);
         let on = drop::is_on(&self.home);
         let dir = drop::folder(&self.home);
-        c = c.push(body(format!("Put a file into \u{201c}{}\u{201d} in your home folder and its job is done by itself. Your file ends up in Done, unchanged, beside what was made.", drop::FOLDER)));
-        let mut rows = vec![switch("Drop folder", "A notice tells you when something is ready", on, Some(Msg::DropOn))];
-        if on {
-            if dir.is_dir() {
-                rows.push(self.item("The folder", "Take a file out again to stop its job", Some(btn("Open", Some(Msg::OpenFile(dir.display().to_string()))))));
-            } else {
-                rows.push(self.item("The folder is gone", "It was moved or deleted", Some(btn("Make it again", Some(Msg::DropOn(true))))));
-            }
+        let about = format!("Put a file into \u{201c}{}\u{201d} in your home folder and its job is done by itself. A notice tells you when it is ready. Your file ends up in Done, unchanged, beside what was made. Take a file out again to stop its job.", drop::FOLDER);
+        let mut ends = Vec::new();
+        if on && dir.is_dir() {
+            ends.push(btn("Open", Some(Msg::OpenFile(dir.display().to_string()))));
+        }
+        ends.push(ui::flip(on, Msg::DropOn));
+        let mut rows = vec![self.about("Drop folder", "", about, ends)];
+        if on && !dir.is_dir() {
+            rows.push(Item::Row(self.line("The folder is gone", "", Tone::Warn, vec![btn("Make it again", Some(Msg::DropOn(true)))])));
         }
         c = c.push(section("", rows));
         if let Some(n) = drop::now().filter(|_| on) {
-            c = c.push(section("Now", vec![self.item(n.name, n.words, None)]));
+            c = c.push(section("Now", vec![Item::Row(self.line(n.name, n.words, Tone::Plain, vec![]))]));
         }
-        c = c.push(section("What it does", drop::KINDS.iter().map(|k| switch(k.name, k.about, drop::kind_on(&self.home, k.id), on.then_some(move |v| Msg::DropKind(k.id, v)))).collect()));
+        c = c.push(section("What it does", drop::KINDS.iter().map(|k| {
+            let set = cosmic::widget::toggler(drop::kind_on(&self.home, k.id)).width(Length::Shrink);
+            let end: Element<Msg> = if on { ui::flip(drop::kind_on(&self.home, k.id), move |v| Msg::DropKind(k.id, v)) } else { set.into() };
+            self.about(k.name, "", k.about, vec![end])
+        }).collect()));
         let list = drop::entries(&self.home);
         if !list.is_empty() {
             let mut rows: Vec<Item<Msg>> = Vec::new();
             for e in &list {
                 let place = e.place.display().to_string();
-                let (state, go) = match e.state {
-                    drop::State::Done => ("", Msg::OpenFile(place)),
-                    drop::State::Waiting => ("Waiting. ", Msg::ShowFile(place)),
-                    drop::State::NotDone => ("Not done. ", Msg::ShowFile(place)),
+                let (state, tone, go) = match e.state {
+                    drop::State::Done => ("", Tone::Plain, Msg::OpenFile(place)),
+                    drop::State::Waiting => ("Waiting. ", Tone::Plain, Msg::ShowFile(place)),
+                    drop::State::NotDone => ("Not done. ", Tone::Warn, Msg::ShowFile(place)),
                 };
-                rows.push(self.item(&e.name, format!("{state}{}", e.words), Some(btn(if e.state == drop::State::Done { "Open" } else { "Show" }, e.place.exists().then_some(go)))));
+                rows.push(self.goes(&e.name, format!("{state}{}", e.words), tone, e.place.exists().then_some(go)));
             }
             c = c.push(section("Lately", rows));
             c = c.push(row![fill(), quiet("Clear the list", Some(Msg::DropClear))]);
@@ -989,22 +1022,29 @@ impl App {
     fn phone_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(16);
         let p = &self.phone;
-        c = c.push(body("Message Local AI from your phone, wherever you are, and this computer answers. It uses SimpleX Chat, a free app without accounts or phone numbers."));
+        const ABOUT: &str = "Message Local AI from your phone, wherever you are, and this computer answers. It uses SimpleX Chat, a free app without accounts or phone numbers.";
+        const MORE: &str = "This computer has to be on and online to answer. Otherwise messages wait, up to three weeks (photos and files two days). From your phone it never uses your apps, runs commands or asks an online model. Results of your schedules go to your phone too.";
         let ready = addons::ready(&self.home, "phone");
         if !ready || !self.prefs.phone {
+            c = c.push(body(ABOUT));
             c = c.push(self.addon_card("phone", "SimpleX for this computer", "Sends and receives the messages. Kept in your home folder.", addons::phone().bytes()));
         }
         if ready {
             let what = if self.prefs.offline {
-                "Offline only is on (Privacy and data), so nothing is sent or received"
+                "Offline only is on"
             } else if !self.prefs.phone {
-                "Off: nothing is connected"
+                "Off"
             } else if p.running {
-                "On, also while this window is closed"
+                "On"
             } else {
                 "Starting\u{2026}"
             };
-            c = c.push(section("", vec![switch("Answer messages from my phone", what, self.prefs.phone && !self.prefs.offline, (!self.prefs.offline).then_some(Msg::PrefPhone))]));
+            let mut about = format!("{ABOUT} It does so while this window is closed as well. {MORE}");
+            if self.prefs.offline {
+                about = format!("Offline only is on in Privacy and data, so nothing is sent or received. {about}");
+            }
+            let set: Element<Msg> = if self.prefs.offline { cosmic::widget::toggler(false).width(Length::Shrink).into() } else { ui::flip(self.prefs.phone, Msg::PrefPhone) };
+            c = c.push(section("", vec![self.about("Answer messages from my phone", what, about, vec![set])]));
         }
         for e in [&p.error.clone().unwrap_or_default(), &p.state.error] {
             if ready && self.prefs.phone && !e.is_empty() {
@@ -1014,7 +1054,7 @@ impl App {
         if ready && self.prefs.phone && !self.prefs.offline {
             let mut rows: Vec<Item<Msg>> = Vec::new();
             for f in &p.state.phones {
-                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%B %-d, %Y", true)), Some(btn("Remove", Some(sure(&format!("Remove {}?", f.name), "It can't write to Local AI until you link it again.", "Remove", Msg::PhoneRemove(f.id)))))));
+                rows.push(Item::Row(self.line(&f.name, "", Tone::Plain, vec![self.dots(Popup::Line, &format!("phone:{}", f.id), "More")])));
             }
             if let Some((_, code)) = &p.code {
                 let step = |n: &str, t: &str| row![bold(n).tone(Tone::Accent), body(t).width(Length::Fill)].spacing(10);
@@ -1028,13 +1068,14 @@ impl App {
                 let code = cosmic::iced::widget::svg(code.clone()).width(220).height(220);
                 rows.push(Item::Row(if self.narrow() { column![code, steps].spacing(16).into() } else { row![code, steps].spacing(20).align_y(Alignment::Center).into() }));
             } else {
-                let title = if p.state.phones.is_empty() { "Link your phone" } else { "Link another phone" };
-                let words = if p.asked > 0 { "Making a code\u{2026}" } else { "Show a code" };
                 let ask = (p.asked == 0).then_some(Msg::PhoneLink);
-                let right = if p.state.phones.is_empty() { go(words, ask) } else { btn(words, ask) };
-                rows.push(self.item(title, "Shows a code to scan with SimpleX Chat", Some(right)));
+                let words = if p.asked > 0 { "Making a code\u{2026}" } else { "" };
+                rows.push(if p.state.phones.is_empty() {
+                    self.item("Link your phone", "Shows a code to scan with SimpleX Chat", Some(go(if p.asked > 0 { words } else { "Show a code" }, ask)))
+                } else {
+                    Item::Row(self.line("Link another phone", words, Tone::Plain, vec![icon_btn("list-add-symbolic", "Show a code", false, ask)]))
+                });
             }
-            c = c.push(section("Your phones", rows));
             let own = !p.state.servers.is_empty();
             let named = |kind: &str| {
                 let l: Vec<&str> = p.state.servers.iter().filter(|s| s.starts_with(kind)).filter_map(|s| s.split_once('@')).map(|s| s.1).collect();
@@ -1052,12 +1093,17 @@ impl App {
                 }
                 col.into()
             });
-            c = c.push(section("", vec![servers]));
+            rows.push(servers);
+            c = c.push(section("", rows));
             if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
                 c = c.push(body("Photos and files still go through SimpleX's servers until you add an xftp:// one.").tone(Tone::Warn));
             }
         }
-        c = c.push(body("This computer has to be on and online to answer. Otherwise messages wait, up to three weeks (photos and files two days). From your phone it never uses your apps, runs commands or asks an online model. Results of your schedules go to your phone too."));
         c.into()
     }
+}
+
+/// What a skill is, where there is none yet and in the menu beside New skill.
+pub(super) fn sk_about() -> &'static str {
+    "Your own way of doing a job, like your weekly review. Local AI follows it when you ask for that job. Or say \u{201c}save this as a skill\u{201d} in a chat."
 }

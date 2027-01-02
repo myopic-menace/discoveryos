@@ -200,7 +200,10 @@ impl App {
         let mut rows: Vec<Item<Msg>> = vec![switch("Learn when you correct it", "", !self.prefs.corrections_off, Some(|on| Msg::Fix(Do::Switch(on))))];
         rows.extend(all.iter().rev().take(SHOWN).map(|c| line(c).into()));
         if all.len() > SHOWN {
-            rows.push(self.fold("corrections", "Older", (all.len() - SHOWN).to_string(), || all.iter().rev().skip(SHOWN).fold(Column::new(), |c, x| c.push(line(x))).into()));
+            rows.push(self.fold_head("corrections", "Older", (all.len() - SHOWN).to_string()).into());
+            if self.unfolded.contains("corrections") {
+                rows.extend(all.iter().rev().skip(SHOWN).map(|c| line(c).into()));
+            }
         }
         section("Corrections", rows)
     }

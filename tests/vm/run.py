@@ -41,7 +41,7 @@ class Run:
         self.name = name
         self.dir = os.path.join(a.work, name)
         shutil.rmtree(self.dir, ignore_errors=True)
-        self.m = Machine(self.dir, disk_gb=80 if name == "windows" else a.disk_gb, secure=name == "secure-boot")
+        self.m = Machine(self.dir, disk_gb={"windows": 80, "newcomer-windows": 80, "newcomer-small": 25}.get(name, a.disk_gb), secure=name == "secure-boot", memory=8192 if name in ("newcomer", "newcomer-update") else 4096)
         self.t0 = time.time()
         self.wrong = []
 
@@ -2269,7 +2269,9 @@ def main():
     p.add_argument("--seed", type=int, default=int(time.time()))
     p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
     import stress  # it uses this file
+    import first_day
     SCENARIOS.update(stress.SCENARIOS)
+    SCENARIOS.update(first_day.SCENARIOS)
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")

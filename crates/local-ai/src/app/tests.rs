@@ -286,6 +286,14 @@ fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
+/// A recording in its chat and saved, as it is when the window hears of it.
+fn filed(a: &App, chat: &Chat, at: ai::Attachment) -> Box<Chat> {
+    let mut c = chat.clone();
+    notes_to_come(&mut c, at);
+    ai::save_chat(&a.home, &c).unwrap();
+    Box::new(c)
+}
+
 #[test]
 fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     let mut a = app("recorded");
@@ -295,7 +303,7 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, sound.clone()))));
     assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
     a.models.clear();
     let _ = a.step(Msg::Engine(Event::Done(None)));
@@ -304,7 +312,7 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     assert!(a.chat.msgs[0].attachments == vec![sound.clone()] && a.chat.msgs[0].text == sound::SUM_UP && a.can_retry() && a.notice.is_some());
     // One that couldn't be kept says why.
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
+    let _ = a.step(Msg::Recorded(Err("The drive is full.".into())));
     assert!(!a.recording_kept && a.notice.as_deref() == Some("The drive is full."));
 
     a.pending.clear();
@@ -388,14 +396,14 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.models.clear();
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     let _ = a.step(Msg::NewChat);
     assert!(kept(&a, &chat.id), "opening a new chat threw the recording away");
     // The window was closed on it.
     a.away = true;
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(kept(&a, &chat.id), "closing the window threw the recording away");
     let _ = std::fs::remove_dir_all(&a.home);
 
@@ -404,7 +412,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.draft = text_editor::Content::with_text("Ask Sam about the hall");
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert_eq!(a.draft.text().trim(), "Ask Sam about the hall");
     assert!(kept(&a, &chat.id) && a.notice.as_deref().is_some_and(|n| n.contains("Try again")));
     // So does a private chat, which is kept nowhere else.
@@ -413,7 +421,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.chat.msgs = vec![Turn::ask("Between us"), Turn { text: "Yes.".into(), ..Default::default() }];
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(a.chat.temporary && a.chat.msgs.len() == 2 && kept(&a, &chat.id));
     let _ = std::fs::remove_dir_all(&a.home);
 
@@ -423,7 +431,7 @@ fn a_recording_is_never_lost_and_costs_nothing_else() {
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     a.recording_kept = true;
     let (chat, at) = made(&a);
-    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::Recorded(Ok(filed(&a, &chat, at))));
     assert!(kept(&a, &chat.id) && a.at_work());
     a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
     assert!(!a.at_work(), "it would stay without a window for good");
@@ -447,7 +455,8 @@ fn a_recording_goes_online_only_when_that_is_said() {
     let mut chat = Chat::new("", &a.recording_model(), 1);
     chat.title = "Recording".into();
     a.recording_kept = true;
-    let _ = a.step(Msg::Recorded(Box::new(chat), Ok(at())));
+    let chat = filed(&a, &chat, at());
+    let _ = a.step(Msg::Recorded(Ok(chat)));
     assert!(a.busy.is_none() && a.can_retry() && a.notice.is_some());
     // It is there now: Try again finds it by itself, as after a recording that was cut short.
     a.models.push(Model { id: "m:7b".into(), name: "M".into(), bytes: 4 << 30, ..Default::default() });
@@ -1438,12 +1447,12 @@ fn a_job_is_set_changed_and_removed_in_settings() {
 fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     let mut a = app("voice");
     // The microphone button: what was heard lands in the box, to check.
-    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    a.voice = Some(Voice::new(false, Phase::Hearing));
     let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
     assert!(a.voice.is_none());
     assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
     // Heard but no words: it says so instead of going quiet.
-    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    a.voice = Some(Voice::new(false, Phase::Hearing));
     let _ = a.update(Msg::HeardText(Ok(String::new())));
     assert!(a.voice.is_none());
     assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
@@ -1461,7 +1470,7 @@ fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     }
     a.notice = None;
     // Voice mode draws its own panel.
-    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
+    a.voice = Some(Voice::new(true, Phase::Speaking));
     whole(&a);
     let _ = a.update(Msg::VoiceMode);
     assert!(a.voice.is_none(), "End leaves voice mode");
@@ -1474,6 +1483,54 @@ fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     let _ = a.update(Msg::Rate(1, Some(true)));
     assert_eq!(a.chat.msgs[1].liked, None);
     assert!(extras::ratings(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_was_said_is_never_thrown_away_or_cut_in_two() {
+    let mut a = app("voice-whole");
+    // The button pressed again, when they have finished: it asks for what was
+    // said so far instead of letting go of it.
+    a.voice = Some(Voice::new(false, Phase::Listening));
+    let _ = a.update(Msg::Mic);
+    let v = a.voice.as_ref().expect("still there for the words");
+    assert!(v.enough.load(Ordering::Relaxed) && !v.stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Heard(Heard::Ended));
+    assert!(a.voice.is_none() && a.notice.is_none(), "nothing was said: it just stops");
+    // The words go where the cursor is.
+    a.draft = text_editor::Content::with_text("Write to about the fence.");
+    a.draft.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 8 }, selection: None });
+    a.write_in("Anna");
+    assert_eq!(a.draft.text().trim_end(), "Write to Anna about the fence.");
+    a.draft.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 9 }, selection: Some(text_editor::Position { line: 0, column: 13 }) });
+    a.write_in("Zo\u{eb} and Bo");
+    assert_eq!(a.draft.text().trim_end(), "Write to Zo\u{eb} and Bo about the fence.");
+    // A box nobody has clicked in: at the end.
+    a.draft = text_editor::Content::with_text("Dear Anna,");
+    a.write_in("hello.");
+    assert_eq!(a.draft.text().trim_end(), "Dear Anna, hello.");
+    // In a talk, half a sentence waits for its end.
+    a.chat.msgs.clear();
+    a.voice = Some(Voice::new(true, Phase::Hearing));
+    let _ = a.update(Msg::HeardText(Ok("I would like to change the".into())));
+    assert!(a.chat.msgs.is_empty(), "not asked yet");
+    let n = a.voice.as_ref().unwrap().wait;
+    let _ = a.update(Msg::Heard(Heard::Started));
+    let _ = a.update(Msg::HalfOver(n));
+    assert_eq!(a.voice.as_ref().unwrap().half.as_deref(), Some("I would like to change the"), "they went on talking");
+    // A cough is not the end of it either.
+    let _ = a.update(Msg::Heard(Heard::Nothing));
+    assert!(a.voice.as_ref().unwrap().half.is_some());
+    a.models.clear();
+    let _ = a.update(Msg::HeardText(Ok("color of the door.".into())));
+    assert_eq!(a.draft.text().trim_end(), "Dear Anna, hello. I would like to change the color of the door.");
+    // Nothing more came: it is asked as it is.
+    a.draft = text_editor::Content::new();
+    a.voice = Some(Voice::new(true, Phase::Hearing));
+    let _ = a.update(Msg::HeardText(Ok("so what about the".into())));
+    let n = a.voice.as_ref().unwrap().wait;
+    let _ = a.update(Msg::HalfOver(n));
+    assert_eq!(a.draft.text().trim_end(), "so what about the");
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -2115,6 +2172,23 @@ fn the_dots_in_settings_open_one_menu_that_closes_once_used() {
     assert!(a.popup == Popup::Sure && jobs::all(&a.home).len() == 1);
     let _ = a.update(Msg::SureYes);
     assert!(a.popup == Popup::None && jobs::all(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_folder_is_added_and_taken_back_from_its_menus() {
+    let mut a = app("line-menus");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+    let _ = a.update(Msg::ToolPage(Some("files")));
+    std::fs::create_dir_all(a.home.join("Music")).unwrap();
+    let had = a.folders.folders.iter().any(|f| f == "Music");
+    let _ = a.update(Msg::RowMenu(Popup::Line, 0, "add-folder".into()));
+    assert!(a.popup == Popup::Line && !had);
+    let _ = a.update(Msg::FolderShare("Music".into(), true));
+    assert!(a.popup == Popup::None && a.folders.folders.iter().any(|f| f == "Music"));
+    let _ = a.update(Msg::RowMenu(Popup::Line, 0, "folder:Music".into()));
+    let _ = a.update(Msg::FolderShare("Music".into(), false));
+    assert!(a.popup == Popup::None && !a.folders.folders.iter().any(|f| f == "Music"));
     let _ = std::fs::remove_dir_all(&a.home);
 }
 

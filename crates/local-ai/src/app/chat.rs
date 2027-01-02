@@ -288,7 +288,53 @@ impl App {
                     c = c.push(ui::menu_item(side_row("edit-delete-symbolic", "Remove\u{2026}"), Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
                 }
             }
+            Popup::Line => {
+                let item = |i: &'static str, t: &str, m: Msg| ui::menu_item(side_row(i, t), Some(m));
+                let note = |t: String| container(small(t)).padding([6, 12]);
+                let (kind, of) = self.row_menu.1.split_once(':').unwrap_or((&self.row_menu.1, ""));
+                match kind {
+                    "app" => {
+                        c = c.push(note("In the app menu. Opens in your web browser.".into()));
+                        c = c.push(item("edit-delete-symbolic", "Remove\u{2026}", sure(&format!("Remove {of}?"), "It leaves the app menu. The page in its chat stays.", "Remove", Msg::RemoveApp(of.to_string()))));
+                    }
+                    "folder" => c = c.push(item("window-close-symbolic", "Stop sharing", Msg::FolderShare(of.to_string(), false))),
+                    "add-folder" => {
+                        for f in ["Documents", "Pictures", "Downloads", "Desktop", "Music"] {
+                            if !self.folders.folders.iter().any(|x| x == f) {
+                                c = c.push(item("folder-symbolic", f, Msg::FolderShare(f.to_string(), true)));
+                            }
+                        }
+                        c = c.push(item("list-add-symbolic", "Another folder\u{2026}", Msg::FolderPick));
+                    }
+                    "index" => {
+                        if let Some(st) = &self.index {
+                            c = c.push(note(format!("Last read {}", discovery_core::util::fmt_time(st.updated, "%A, %B %-d, %-I:%M %p", true))));
+                        }
+                        c = c.push(item("view-refresh-symbolic", "Read now", Msg::IndexStart));
+                        c = c.push(item("edit-delete-symbolic", "Start over\u{2026}", sure("Start the search over?", "What was read of your folders is thrown away, and reading it again can take a while. Your files stay as they are.", "Clear", Msg::IndexForget)));
+                    }
+                    "phone" => {
+                        if let Some(f) = self.phone.state.phones.iter().find(|f| f.id.to_string() == of) {
+                            c = c.push(note(format!("Linked {}", discovery_core::util::fmt_time(f.since, "%B %-d, %Y", true))));
+                            c = c.push(item("edit-delete-symbolic", "Remove\u{2026}", sure(&format!("Remove {}?", f.name), "It can't write to Local AI until you link it again.", "Remove", Msg::PhoneRemove(f.id))));
+                        }
+                    }
+                    "skill" => {
+                        if let Some(k) = sk::all(&self.home).into_iter().find(|k| k.name == of) {
+                            let shown = discovery_core::localai_show::shown(&self.home, &self.prefs).iter().any(|s| s.name == k.name);
+                            let who = if k.builtin { "Came with DiscoveryOS. " } else if shown { "You showed this. " } else { "" };
+                            c = c.push(note(format!("{who}{}", k.description)));
+                            c = c.push(item("edit-symbolic", "Change", Msg::SkillEdit(k.name.clone())));
+                            if !k.builtin {
+                                c = c.push(item("edit-delete-symbolic", "Remove\u{2026}", sure(&format!("Remove \u{201c}{}\u{201d}?", sk::title(&k.name)), "Its steps are gone for good.", "Remove", Msg::SkillRemove(k.name.clone()))));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Popup::Skill => {
+                c = c.push(container(small(settings::sk_about())).padding([6, 12]));
                 c = c.push(way("media-record-symbolic", "Show it once", "Do the job while it watches", false, self.showing.is_none().then_some(Msg::ShowOnce)));
                 c = c.push(way("list-add-symbolic", "Add a skill folder\u{2026}", "From other assistants too. Nothing in it is run.", false, Some(Msg::SkillAdd)));
                 c = c.push(way("folder-symbolic", "Open the skills folder", "Yours, as files", false, Some(Msg::SkillFolder)));
@@ -1006,7 +1052,7 @@ impl App {
 
     pub(super) fn menu_over<'a>(&'a self, open: bool, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
         let mut pop = popover(button).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
-        if open && self.sheet == if matches!(p, Popup::Built | Popup::Plan | Popup::Skill) { Sheet::Settings } else { Sheet::None } {
+        if open && self.sheet == if matches!(p, Popup::Built | Popup::Plan | Popup::Skill | Popup::Line) { Sheet::Settings } else { Sheet::None } {
             let room = (self.window_height - 120.0).clamp(160.0, 620.0);
             let menu = container(id_container(scrollable(self.menu(p)).spacing(4), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));

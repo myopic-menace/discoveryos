@@ -3,6 +3,7 @@
 mod bring;
 mod drive;
 mod more;
+mod quiet;
 
 pub use drive::{Mode, Swap};
 
@@ -156,6 +157,8 @@ pub enum Msg {
     AppDrives(Vec<discovery_core::appdrive::Seen>),
     WifiToggle,
     WifiScan,
+    /// The connection came or went, by cable or from the panel.
+    Net(bool),
     Nets(Vec<Network>, bool),
     WifiPick(String),
     WifiPw(String),
@@ -1093,13 +1096,20 @@ impl App {
                 self.check_power();
             }
             Msg::Booted(online, zone) => {
-                self.online = online;
+                // Asked as the window opened, maybe before the cable was ready: Msg::Net knows better about "no".
+                self.online |= online;
                 if let (Some(id), false) = (zone, self.zone_edited) {
                     if let Some(z) = probe::zones().into_iter().find(|z| z.id == id) {
                         self.zone_time = probe::time_in(&z.id);
                         self.zone = Some(z);
                         self.zone_auto = true;
                     }
+                }
+            }
+            Msg::Net(online) => {
+                let was = std::mem::replace(&mut self.online, online);
+                if online && !was && !self.zone_edited {
+                    return self.boot();
                 }
             }
             Msg::WifiToggle => {
@@ -1445,7 +1455,14 @@ impl App {
             },
             Msg::Restart => {
                 if !self.demo {
-                    let _ = Command::new("systemctl").arg("reboot").status();
+                    // Straight away: everything is written and the new drive is
+                    // closed. Where the stick's system didn't fit in memory, an
+                    // orderly shutdown still reads from the stick, and the page
+                    // says to pull that out: it then hung on a black screen (5.177).
+                    let now = Command::new("sudo").args(["-n", "systemctl", "reboot", "--force", "--force"]).status();
+                    if !now.is_ok_and(|s| s.success()) {
+                        let _ = Command::new("systemctl").arg("reboot").status();
+                    }
                 }
                 return iced::exit();
             }
@@ -1477,6 +1494,7 @@ impl App {
         // Drives with a backup are looked for until the installation starts.
         if !self.demo && !self.apps_only && !matches!(self.step, Step::Installing | Step::Done | Step::Failed | Step::Repair) {
             subs.push(bring::plugs());
+            subs.push(more::connection());
         }
         if self.step == Step::Installing {
             let cfg = self.config();
@@ -1675,53 +1693,6 @@ impl App {
         }
     }
 
-    fn welcome(&self) -> Element<'_, Msg> {
-        let main = button(
-            column![text("Install DiscoveryOS").font(DISPLAY).size(19), text("About 10 minutes").size(14).color(MUTED)].spacing(4),
-        )
-        .padding([20, 22])
-        .width(Length::Fill)
-        .style(style::choice_main)
-        .on_press(Msg::Start);
-        let explore = button(
-            column![
-                text("Keep Exploring").font(DISPLAY).size(19),
-                text("Install later").size(14).color(MUTED)
-            ]
-            .spacing(4),
-        )
-        .padding([20, 22])
-        .width(Length::Fill)
-        .style(style::choice)
-        .on_press(Msg::Leave);
-        let col = column![
-            h1("Welcome to DiscoveryOS"),
-            lede("Running from the USB stick. Nothing changes until you choose Install."),
-            Space::with_height(4),
-            self.pair(container(main).padding(1.5).width(Length::Fill).style(style::aurora_edge(style::R_M)).into(), explore.into()),
-            self.precheck_line(),
-            small("You can reopen this window any time from Install DiscoveryOS in your apps.", MUTED),
-        ]
-        .spacing(14);
-        let col = col.push(
-            row![
-                text("Already have DiscoveryOS on this computer and it won't start?").size(14).color(TEXT2),
-                button(text("Repair this computer").size(14)).padding(0).style(style::link).on_press(Msg::Repair)
-            ]
-            .spacing(8)
-            .wrap(),
-        );
-        let col = col.push(
-            row![
-                text("Asking for help, or checking this computer first?").size(14).color(TEXT2),
-                button(text("Hardware report").size(14)).padding(0).style(style::link).on_press(Msg::HwReport)
-            ]
-            .spacing(8)
-            .wrap(),
-        );
-        col.into()
-    }
-
     fn region(&self) -> Element<'_, Msg> {
         let zone = field(
             "Time zone",
@@ -1877,7 +1848,7 @@ impl App {
         );
         let user_hint = match self.user_problem() {
             Some(p) if self.strict || (self.user_edited && !self.user.is_empty()) => (p.to_string(), RED),
-            _ => ("What you type to sign in.".to_string(), MUTED),
+            _ => (String::new(), MUTED),
         };
         let user = field(
             "Sign-in name",
@@ -1887,7 +1858,7 @@ impl App {
         );
         let host_hint = match self.host_problem() {
             Some(p) if self.strict || (self.host_edited && !self.host.is_empty()) => (p.to_string(), RED),
-            _ => ("How it appears on your network.".to_string(), MUTED),
+            _ => (String::new(), MUTED),
         };
         let host = field(
             "Name this computer",
@@ -1897,26 +1868,22 @@ impl App {
         );
         let len = self.pw.chars().count();
         let pw_hint = if len >= 8 {
-            ("Long enough.".to_string(), GREEN)
+            (String::new(), MUTED)
         } else if len > 0 || self.strict {
             (format!("Add {} more character{}.", 8 - len, if 8 - len == 1 { "" } else { "s" }), if self.strict { RED } else { MUTED })
         } else {
-            ("At least 8 characters. Four random words work well.".to_string(), MUTED)
+            (String::new(), MUTED)
         };
-        let pw = field(
-            "Password",
-            row![
-                text_input("", &self.pw).on_input(Msg::Pw).secure(!self.show_pw).padding(11).size(15).style(style::input),
-                button(text(if self.show_pw { "Hide" } else { "Show" }).size(14)).padding([11, 14]).style(style::plain).on_press(Msg::ShowPw)
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-            pw_hint.0,
-            pw_hint.1,
-        );
+        let show = button(text(if self.show_pw { "Hide" } else { "Show" }).size(14)).padding(0).style(style::link).on_press(Msg::ShowPw);
+        let pw = column![
+            row![text("Password").font(BOLD).size(14.5), horizontal_space(), show],
+            text_input("At least 8 characters, or four random words", &self.pw).on_input(Msg::Pw).secure(!self.show_pw).padding(11).size(15).style(style::input)
+        ]
+        .spacing(6)
+        .push_maybe((!pw_hint.0.is_empty()).then(|| text(pw_hint.0).size(13.5).color(pw_hint.1)))
+        .into();
         let pw2_hint = if !self.pw2.is_empty() && self.pw == self.pw2 {
-            ("Passwords match.".to_string(), GREEN)
+            (String::new(), MUTED)
         } else if !self.pw2.is_empty() || self.strict {
             ("The two passwords don't match yet.".to_string(), if self.strict { RED } else { MUTED })
         } else {
@@ -1928,147 +1895,107 @@ impl App {
             pw2_hint.0,
             pw2_hint.1,
         );
-        let lock_text = if self.encrypt {
-            "Keeps your files private if the computer is lost. If you forget the password, they can't be recovered."
-        } else {
-            "Anyone who takes the drive can read your files."
-        };
-        let mut col = column![
-            h1("Set up your account"),
-            self.pair(name, user),
-            self.pair(pw, pw2),
-            self.pair(host, Space::with_height(0).into()),
-            switch_card("Lock the drive with this password", lock_text, self.encrypt, Msg::Encrypt),
-        ]
-        .spacing(16);
+        let flip = |on: bool, msg: fn(bool) -> Msg| -> Element<'_, Msg> { toggler(on).on_toggle(msg).size(24).style(style::switch).into() };
+        // What can't be undone later stays in sight.
+        let (lock_say, lock_color) = if self.encrypt { ("Can't be recovered if you forget it", MUTED) } else { ("Anyone who takes the drive can read your files", AMBER) };
+        let lock = "Keeps your files private if the computer is lost. If you forget the password, they can't be recovered.";
+        let mut rows = vec![self.about("i:lock", "Lock the drive with this password", lock_say, lock_color, lock, flip(self.encrypt, Msg::Encrypt))];
         if self.encrypt {
-            col = col.push(switch_card(
-                "Type your password only once at startup",
-                "After you unlock the drive, go straight to your desktop instead of signing in again.",
-                self.once,
-                Msg::Once,
-            ));
+            rows.push(self.about("i:once", "Type it only once at startup", "", MUTED, "After you unlock the drive, go straight to your desktop instead of signing in again.", flip(self.once, Msg::Once)));
         }
-        // Extra protection. Both are off unless chosen, and neither is needed to use the computer.
-        let sb_text = if self.hw.setup_mode || self.demo {
-            "Stops anyone tampering with the startup screen to capture your password. This computer is ready for it, so it is set up during installation."
-        } else {
-            "Stops anyone tampering with the startup screen to capture your password. It needs one change in this computer's firmware settings first, so you finish it after the first start. You'll be shown how."
-        };
-        // Firmware without Secure Boot (a Steam Deck): nothing here could be
-        // finished, so the fold is left out (build 5.32).
-        if !self.hw.secure_boot_capable && !self.demo {
-            return col.into();
-        }
-        // Folded away by default: neither is needed to use the computer.
-        let summary = if self.secure_boot {
-            if self.pin_unlock && self.encrypt { "Secure Boot and PIN unlock are on." } else { "Secure Boot is on." }
-        } else {
-            "Startup protection and PIN unlock. Both are off."
-        };
-        col = col.push(fold("Extra protection (optional)", summary.to_string(), self.xp_open, Msg::ExtraProtection));
-        if !self.xp_open {
-            return col.into();
-        }
-        col = col.push(switch_card("Secure Boot with this computer's own keys", sb_text, self.secure_boot, Msg::SecureBoot));
-        if self.encrypt && (self.hw.tpm || self.demo) {
-            if self.secure_boot {
-                col = col.push(switch_card(
-                    "Unlock the drive with a short PIN",
-                    "A PIN kept by this computer's security chip, which limits wrong guesses. Your password still works as a backup. You choose the PIN after the first start; a reminder shows you the one command.",
-                    self.pin_unlock,
-                    Msg::PinUnlock,
-                ));
-            } else {
-                col = col.push(
-                    crate::fx::lined(container(
-                        column![
-                            text("Unlock the drive with a short PIN").font(BOLD).size(15).color(MUTED),
-                            text("Available when Secure Boot is switched on above.").size(14).color(MUTED)
-                        ]
-                        .spacing(2),
-                    )
-                    .padding([13, 16])
-                    .width(Length::Fill)
-                    .style(style::card), style::R_S),
-                );
+        // Extra protection: folded away, off unless chosen, and not needed to
+        // use the computer. Firmware without Secure Boot (a Steam Deck) could
+        // finish nothing here, so there it is left out (build 5.32).
+        if self.hw.secure_boot_capable || self.demo {
+            let say = match (self.secure_boot, self.pin_unlock && self.encrypt) {
+                (true, true) => "Secure Boot and PIN",
+                (true, false) => "Secure Boot",
+                _ => "Off",
+            };
+            rows.push(self.press("Extra protection", say, MUTED, vec![quiet::plus(self.xp_open)], Msg::ExtraProtection));
+            if self.xp_open {
+                let sb_text = if self.hw.setup_mode || self.demo {
+                    "Stops anyone tampering with the startup screen to capture your password. This computer is ready for it, so it is set up during installation."
+                } else {
+                    "Stops anyone tampering with the startup screen to capture your password. It needs one change in this computer's firmware settings first, so you finish it after the first start. You'll be shown how."
+                };
+                rows.push(self.about("i:boot", "Secure Boot with this computer's own keys", "", MUTED, sb_text, flip(self.secure_boot, Msg::SecureBoot)));
+                if self.encrypt && (self.hw.tpm || self.demo) {
+                    let about = "A PIN kept by this computer's security chip, which limits wrong guesses. Your password still works as a backup. You choose the PIN after the first start; a reminder shows you how.";
+                    let name = "Unlock the drive with a short PIN";
+                    rows.push(if self.secure_boot {
+                        self.about("i:pin", name, "", MUTED, about, flip(self.pin_unlock, Msg::PinUnlock))
+                    } else {
+                        self.about("i:pin", name, "Needs Secure Boot", MUTED, about, toggler(false).size(24).style(style::switch).into())
+                    });
+                }
             }
         }
-        col.into()
+        column![h1("Set up your account"), self.pair(name, user), self.pair(pw, pw2), self.pair(host, Space::with_height(0).into()), quiet::lines(rows)].spacing(18).into()
     }
 
-    fn app_card<'a>(&self, a: &'a catalog::App) -> Element<'a, Msg> {
+    fn app_line<'a>(&'a self, a: &'a catalog::App) -> Element<'a, Msg> {
         let on = a.fixed || self.apps.contains(&a.id);
         let hash = a.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         // The app's own icon when the ISO carries it, otherwise its initials.
         let mono: Element<'a, Msg> = match self.icons.get(&a.flatpak) {
-            Some(icon) => iced::widget::image(icon.clone()).width(40).height(40).into(),
+            Some(icon) => iced::widget::image(icon.clone()).width(28).height(28).into(),
             // Skyglass tiles: a dark tint with ice initials and a hairline edge.
-            None => container(text(initials(&a.name)).font(DISPLAY).size(15).color(style::ICE))
-                .center_x(40)
-                .center_y(40)
-                .style(style::app_tile(style::TILES[hash as usize % style::TILES.len()], 12.0))
+            None => container(text(initials(&a.name)).font(DISPLAY).size(12).color(style::ICE))
+                .center_x(28)
+                .center_y(28)
+                .style(style::app_tile(style::TILES[hash as usize % style::TILES.len()], 9.0))
                 .into(),
         };
-        let mut title = Row::new().spacing(6).align_y(Alignment::Center).push(text(&a.name).font(BOLD).size(14.5));
-        if a.rust {
-            title = title.push(container(text("Rust").font(BOLD).size(11)).padding([1, 7]).style(style::tag(AMBER)));
-        }
-        if a.acct {
-            title = title.push(container(text("Needs an account").size(11)).padding([1, 7]).style(style::tag(MUTED)));
-        }
-        let foot = if self.have.contains(&a.id) {
+        let say = if self.have.contains(&a.id) {
             "Already installed".to_string()
         } else if a.fixed {
-            "Always included, your default browser".to_string()
+            "Always included".to_string()
+        } else if a.like.is_empty() {
+            String::new()
         } else {
-            let from = if self.on_drive(a) { "On the USB drive".to_string() } else { size_text(a.mb) };
-            if a.like.is_empty() { from } else { format!("Like {}  ·  {from}", a.like) }
+            format!("Like {}", a.like)
         };
-        let meta = column![title.wrap(), text(&a.text).size(13.5).color(TEXT2), text(foot).size(12.5).color(MUTED)].spacing(3).width(Length::Fill);
         let mark: Element<'a, Msg> = if on { canvas(Icon::new("tick", VOID)).width(14).height(14).into() } else { Space::new(14, 14).into() };
         let tick = container(mark).center_x(22).center_y(22).style(style::tick_mark(on));
-        let mut card = button(row![mono, meta, tick].spacing(12).align_y(Alignment::Center))
-            .padding([11, 12])
-            .width(Length::Fill)
-            .style(style::app_card(on));
-        if !self.narrow {
-            card = card.height(108);
-        }
+        let key = format!("i:{}", a.id);
+        let mut line = Row::new().spacing(14).align_y(Alignment::Center).push(mono);
+        line = if self.narrow {
+            line.push(Column::new().spacing(2).push(text(&a.name).size(15)).push_maybe((!say.is_empty()).then(|| text(say).size(13.5).color(MUTED))).width(Length::Fill))
+        } else {
+            line.push(text(&a.name).size(15).width(Length::FillPortion(3))).push(text(say).size(14).color(MUTED).width(Length::FillPortion(2)).align_x(Alignment::End))
+        };
+        let mut head = button(line.push(self.info(&key)).push(tick)).padding([9, 20]).width(Length::Fill).style(style::row_line);
         if !a.fixed {
-            card = card.on_press(Msg::App(a.id.clone()));
+            head = head.on_press(Msg::App(a.id.clone()));
         }
-        card.into()
+        if !self.shows(&key) {
+            return head.into();
+        }
+        let mut facts = vec![if self.on_drive(a) { "On the USB drive".to_string() } else { size_text(a.mb) }];
+        if a.fixed {
+            facts.push("Your default browser".into());
+        }
+        if a.acct {
+            facts.push("Needs an account".into());
+        }
+        if a.rust {
+            facts.push("Made with Rust".into());
+        }
+        column![head, quiet::under(row![text(&a.text).size(14).color(TEXT2), text(facts.join("  ·  ")).size(13.5).color(MUTED)].spacing(12).align_y(Alignment::Center).wrap())].into()
     }
 
     fn apps_step(&self) -> Element<'_, Msg> {
         let cat = self.cat.min(self.catalog.app_groups.len().saturating_sub(1));
 
-        // Category tiles.
-        let mut tiles: Vec<Element<'_, Msg>> = Vec::new();
+        // The categories. Only what was picked is counted; an untouched one
+        // just shows its name.
+        let mut tabs = Row::new().spacing(8);
         for (i, g) in self.catalog.app_groups.iter().enumerate() {
-            let on = i == cat;
             let picked = g.apps.iter().filter(|a| !a.fixed && self.apps.contains(&a.id)).count();
-            let icon = container(canvas(Icon::new(&g.id, if on { VOID } else { soft() })).width(18).height(18))
-                .center_x(30)
-                .center_y(30)
-                .style(style::tile(if on { soft() } else { VOID }, 9.0));
-            // Only what was picked is counted; an untouched category just shows its name.
-            let mut label = Column::new().spacing(1).width(Length::Fill).push(text(&g.name).font(DISPLAY).size(14));
-            if picked > 0 {
-                label = label.push(text(format!("{picked} picked")).font(BOLD).size(12).color(soft()));
-            }
-            tiles.push(
-                button(row![icon, label].spacing(10).align_y(Alignment::Center))
-                    .padding([8, 10])
-                    .width(Length::Fill)
-                    .height(56)
-                    .style(style::tile_card(on))
-                    .on_press(Msg::Cat(i))
-                    .into(),
-            );
+            let name = if picked > 0 { format!("{}  {picked}", g.name) } else { g.name.clone() };
+            tabs = tabs.push(button(text(name).size(14.5)).padding([8, 14]).style(style::pick(i == cat)).on_press(Msg::Cat(i)));
         }
-        let tiles = grid(tiles, if self.narrow { 2 } else { 4 }, 12);
 
         // The apps to show: one category, or matches from all of them.
         let mut shown: Vec<&catalog::App> = Vec::new();
@@ -2083,37 +2010,26 @@ impl App {
                 shown.push(a);
             }
         }
-        let title = self.catalog.app_groups.get(cat).map(|g| g.name.clone()).unwrap_or_default();
-        let sub = if self.rust_only { "Showing Rust apps only" } else { "Tap any to add it" };
-        let rust = button(text(if self.rust_only { "Show all apps" } else { "Only Rust apps" }).size(13.5).color(MUTED)).padding(0).style(style::link).on_press(Msg::RustOnly(!self.rust_only));
-        let head = row![text(title).font(DISPLAY).size(18), horizontal_space(), row![text(sub).size(13.5).color(MUTED), rust].spacing(12).align_y(Alignment::Center)]
-            .align_y(Alignment::End)
-            .wrap();
         let list: Element<'_, Msg> = if shown.is_empty() {
             container(text("Nothing matches. After you install, the app store has thousands more.").size(14.5).color(TEXT2))
                 .padding(18)
                 .center_x(Length::Fill)
                 .into()
         } else {
-            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.narrow { 1 } else { 2 }, 20)
+            quiet::lines(shown.into_iter().map(|a| self.app_line(a)).collect())
         };
 
         // What's picked so far, and setup codes.
         let picked = self.picked();
-        let sum = self.picked_words();
-        let top = row![
-            column![
-                text(format!("{} app{} picked", picked.len(), if picked.len() == 1 { "" } else { "s" })).font(BOLD).size(15),
-                text(sum).size(14).color(TEXT2)
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            button(text(if self.show_picks { "Hide your picks" } else { "See your picks" }).size(14.5)).padding(0).style(style::link).on_press(Msg::TogglePicks),
-            button(text("Share or use a saved setup").size(14.5)).padding(0).style(style::link).on_press(Msg::ToggleSetup)
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
-        let mut tray = Column::new().spacing(10).push(if self.narrow { Element::from(top.wrap()) } else { top.into() });
+        let words = format!("{} app{} picked", picked.len(), if picked.len() == 1 { "" } else { "s" });
+        let when = if picked.iter().any(|a| !self.have.contains(&a.id) && self.on_drive(a)) {
+            "Leave the USB drive plugged in"
+        } else if self.apps_only || picked.is_empty() {
+            ""
+        } else {
+            "They download after you restart"
+        };
+        let mut rows = vec![self.press(words, when, MUTED, vec![quiet::plus(self.show_picks)], Msg::TogglePicks)];
         if self.show_picks {
             let mut chips = Row::new().spacing(6);
             for a in self.catalog.apps().filter(|a| a.fixed) {
@@ -2133,14 +2049,12 @@ impl App {
                     .style(style::chip),
                 );
             }
-            tray = tray.push(chips.wrap());
+            rows.push(quiet::under(column![text(self.picked_words()).size(14).color(TEXT2), chips.wrap()].spacing(10)));
         }
+        rows.push(self.press("Same setup as another computer", "", MUTED, vec![quiet::plus(self.show_setup)], Msg::ToggleSetup));
         if self.show_setup {
-            tray = tray.push(container(Space::with_height(1)).width(Length::Fill).style(style::line));
-            tray = tray.push(
-                text("Setting up another computer the same way? Give it this code, or paste one from another DiscoveryOS computer.").size(14).color(TEXT2),
-            );
-            tray = tray.push(
+            let mut code = column![
+                text("Give the other computer this code, or paste one from it.").size(14).color(TEXT2),
                 row![
                     text_input("DOS1-", &self.code).on_input(Msg::Code).padding(11).size(15).font(BOLD).style(style::input),
                     button(text("Copy").size(14)).padding([11, 14]).style(style::plain).on_press(Msg::CopyCode),
@@ -2148,235 +2062,23 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            );
+            ]
+            .spacing(10);
             if !self.code_note.is_empty() {
-                tray = tray.push(small(&self.code_note, TEXT2));
+                code = code.push(small(&self.code_note, TEXT2));
             }
+            rows.push(quiet::under(code));
         }
-
-        column![
-            h1(if self.apps_only { "Change your apps" } else { "Pick your apps" }),
-            lede(if self.apps_only {
-                "What you already have is ticked. Pick more and press Add; they download in the background. To remove an app, use the app store."
-            } else {
-                "Pick any you like. They download after you restart."
-            }),
-            tiles,
-            head,
-            list,
-            crate::fx::lined(container(tray).padding(20).width(Length::Fill).style(style::card), style::R_S)
-        ]
-        .spacing(14)
-        .into()
+        rows.push(self.one("Only Rust apps", "", MUTED, vec![toggler(self.rust_only).on_toggle(Msg::RustOnly).size(24).style(style::switch).into()]));
+        if self.apps_only {
+            rows.push(self.about("i:remove", "Removing an app", "", MUTED, "What you already have is ticked, and nothing is removed here. To remove an app, use the app store.", Space::with_width(0).into()));
+        }
+        column![h1(if self.apps_only { "Change your apps" } else { "Pick your apps" }), tabs.wrap(), list, quiet::lines(rows)].spacing(18).into()
     }
 
     fn extras_step(&self) -> Element<'_, Msg> {
-        let chip = |label: Element<'static, Msg>, on: bool, msg: Msg| button(label).padding([8, 14]).style(style::pick(on)).on_press(msg);
-        let mut list = Column::new();
-        for (n, e) in self.catalog.extras.iter().enumerate() {
-            if n > 0 {
-                list = list.push(container(Space::with_height(1)).width(Length::Fill).style(style::line));
-            }
-            let on = self.extras.contains(&e.id);
-            let key = |p: &catalog::Part| format!("{}/{}", e.id, p.id);
-            let mut title = Row::new().spacing(8).align_y(Alignment::Center).push(text(&e.name).font(BOLD).size(15));
-            if self.have_parts.iter().any(|k| k.starts_with(&format!("{}/", e.id))) {
-                title = title.push(container(text("Set up").size(12)).padding([2, 9]).style(style::chip_safe));
-            } else if self.suggested.contains(&e.id) {
-                title = title.push(container(text("Suggested").size(12)).padding([2, 9]).style(style::chip_hint));
-            }
-            let id = e.id.clone();
-            let head = row![
-                column![title, text(&e.text).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
-                toggler(on).on_toggle(move |v| Msg::Extra(id.clone(), v)).size(24).style(style::switch)
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center);
-            let mut block = Column::new().spacing(0).push(head);
-            if on {
-                let names: Vec<&str> = e.parts.iter().filter(|p| p.fixed || self.parts.contains(&key(p))).map(|p| p.name.as_str()).collect();
-                let summary = if names.is_empty() { "Nothing picked yet.".to_string() } else { format!("Includes {}.", names.join(", ")) };
-                let opened = self.open.contains(&e.id);
-                let mut line = Row::new().spacing(8).push(text(summary).size(14).color(MUTED));
-                if e.parts.iter().any(|p| !p.fixed) || !e.note.is_empty() {
-                    line = line.push(button(text(if opened { "Hide options" } else { "Show options" }).size(14)).padding(0).style(style::link).on_press(Msg::Open(e.id.clone())));
-                }
-                block = block.push(Space::with_height(6)).push(line.wrap());
-                if opened {
-                    let mut body = Column::new().spacing(12);
-                    let mut groups: Option<Column<'_, Msg>> = Some(Column::new().spacing(12));
-                    for g in &e.groups {
-                        let mut chips = Row::new().spacing(8);
-                        if g.one() {
-                            let mut any = false;
-                            for p in e.in_group(&g.id) {
-                                let picked = self.parts.contains(&key(p));
-                                any |= picked;
-                                let label: Element<'static, Msg> = row![text(p.name.clone()).size(14.5), text(p.text.clone()).size(13).color(MUTED)].spacing(8).align_y(Alignment::Center).into();
-                                chips = chips.push(chip(label, picked, Msg::PickOne(e.id.clone(), g.id.clone(), p.id.clone())));
-                            }
-                            chips = chips.push(chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new())));
-                        } else {
-                            for p in e.in_group(&g.id) {
-                                let k = key(p);
-                                let picked = self.parts.contains(&k);
-                                chips = chips.push(chip(text(p.name.clone()).size(14.5).into(), picked, Msg::Part(k, !picked)));
-                            }
-                        }
-                        let mut grp = Column::new().spacing(6).push(text(&g.name).font(BOLD).size(14)).push(chips.wrap());
-                        if !g.hint.is_empty() {
-                            grp = grp.push(small(&g.hint, MUTED));
-                        }
-                        groups = groups.map(|c| c.push(grp));
-                    }
-                    // Shown in catalog order: choices first when the first option is part of one.
-                    let groups_first = e.parts.iter().find(|p| !p.fixed).map(|p| !p.group.is_empty()).unwrap_or(true);
-                    if groups_first && !e.groups.is_empty() {
-                        if let Some(g) = groups.take() {
-                            body = body.push(g);
-                        }
-                    }
-                    let mut cells: Vec<Element<'_, Msg>> = Vec::new();
-                    for p in e.parts.iter().filter(|p| !p.fixed && p.group.is_empty()) {
-                        let k = key(p);
-                        let checked = self.parts.contains(&k);
-                        let cell = container(
-                            column![
-                                checkbox(p.name.as_str(), checked).on_toggle(move |v| Msg::Part(k.clone(), v)).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick),
-                                text(&p.text).size(13.5).color(TEXT2)
-                            ]
-                            .spacing(4),
-                        )
-                        .padding([10, 12])
-                        .width(Length::Fill)
-                        .style(style::inset);
-                        cells.push(cell.into());
-                    }
-                    if !cells.is_empty() {
-                        body = body.push(grid(cells, if self.narrow { 1 } else { 2 }, 8));
-                    }
-                    if let Some(g) = groups.take().filter(|_| !e.groups.is_empty()) {
-                        body = body.push(g);
-                    }
-                    if e.id == "ai" && self.parts.contains("ai/local") {
-                        body = body.push(self.ai_settings());
-                    }
-                    if !e.note.is_empty() {
-                        body = body.push(small(&e.note, MUTED));
-                    }
-                    block = block.push(Space::with_height(12)).push(body);
-                }
-            }
-            list = list.push(container(block).padding([14, 20]).width(Length::Fill));
-        }
-        let mut col = column![h1("Use cases")].spacing(16);
-        if self.apps_only {
-            col = col.push(lede("What's already set up is switched on. Turn on more, or open the options to add parts, then press Add. They download in the background; nothing is removed here."));
-        } else {
-            col = col
-                .push(lede("Turn on anything you'll use this computer for, then pick what comes with it. All optional. They download after you restart."))
-                .push(self.hardware_found());
-        }
-        col.push(crate::fx::lined(container(list).width(Length::Fill).style(style::card), style::R_S)).into()
-    }
-
-    fn review(&self) -> Element<'_, Msg> {
-        let mut app_names: Vec<&str> = Vec::new();
-        for g in &self.catalog.app_groups {
-            for a in &g.apps {
-                if a.fixed || self.apps.contains(&a.id) {
-                    app_names.push(&a.name);
-                }
-            }
-        }
-        let mut extra_names: Vec<String> = Vec::new();
-        for e in &self.catalog.extras {
-            if !self.extras.contains(&e.id) {
-                continue;
-            }
-            let parts: Vec<&str> = e
-                .parts
-                .iter()
-                .filter(|p| !p.fixed && self.parts.contains(&format!("{}/{}", e.id, p.id)))
-                .map(|p| p.name.as_str())
-                .collect();
-            extra_names.push(if parts.is_empty() { e.name.clone() } else { format!("{} ({})", e.name, parts.join(", ")) });
-        }
-        let lock = if !self.encrypt {
-            "Off".to_string()
-        } else if self.once {
-            "On. Type your password at startup and go straight to your desktop.".to_string()
-        } else {
-            "On. Type your password at startup, then sign in.".to_string()
-        };
-        let mut hardware: Vec<&str> = Vec::new();
-        if self.nvidia && self.hw.nvidia_new {
-            hardware.push("NVIDIA's driver");
-        }
-        if self.firmware {
-            hardware.push("firmware updates");
-        }
-        let mut rows: Vec<(&str, Element<'_, Msg>, Step)> = vec![
-            ("Storage", text(format!("Btrfs with snapshots, and {}", self.swap.words())).size(15).into(), Step::Drive),
-            ("Account", text(format!("{}, signing in as {} on {}", self.name.trim(), self.user, self.host)).size(15).into(), Step::Account),
-            ("Drive lock", text(lock).size(15).into(), Step::Account),
-            (
-                "Protection",
-                text(match (self.secure_boot, self.pin_unlock && self.encrypt) {
-                    (false, _) => "Secure Boot: not set up (you can add it later with one command)".to_string(),
-                    (true, false) if self.hw.setup_mode => "Secure Boot: set up during installation".to_string(),
-                    (true, false) => "Secure Boot: finished after the first start".to_string(),
-                    (true, true) => "Secure Boot, and a PIN for unlocking, finished after the first start".to_string(),
-                })
-                .size(15)
-                .into(),
-                Step::Account,
-            ),
-            (
-                "Region",
-                text(format!(
-                    "{}. {}, {} clock",
-                    self.zone.as_ref().map(|z| z.label.clone()).unwrap_or_default(),
-                    self.lang.name,
-                    if self.clock12 { "12-hour" } else { "24-hour" }
-                ))
-                .size(15)
-                .into(),
-                Step::Region,
-            ),
-            ("Keyboard", text(self.layout.as_ref().map(|k| k.name.clone()).unwrap_or_default()).size(15).into(), Step::Keyboard),
-            ("Use cases", text(if extra_names.is_empty() { "None".to_string() } else { extra_names.join("; ") }).size(15).into(), Step::Extras),
-            ("Apps", text(app_names.join(", ")).size(15).into(), Step::Apps),
-            ("Hardware", text(if hardware.is_empty() { "Nothing extra".to_string() } else { format!("After restarting: {}", hardware.join(" and ")) }).size(15).into(), Step::Extras),
-        ];
-        if !self.others.is_empty() {
-            let words = self.others.iter().map(discovery_core::drives::describe).collect::<Vec<_>>().join("; ");
-            rows.insert(1, ("Other drives", text(format!("Kept as they are: {words}")).size(15).into(), Step::Drive));
-        }
-        if let Some(words) = self.bring_review() {
-            rows.insert(0, ("Your backup", text(words).size(15).into(), Step::Restore));
-        }
-        let mut table = Column::new();
-        for (n, (label, value, step)) in rows.into_iter().enumerate() {
-            if n > 0 {
-                table = table.push(container(Space::with_height(1)).width(Length::Fill).style(style::line));
-            }
-            let change = button(text("Change").size(14)).padding(0).style(style::link).on_press(Msg::Goto(step));
-            let line: Element<'_, Msg> = if self.narrow {
-                column![row![text(label).size(14).color(MUTED), horizontal_space(), change], value].spacing(4).into()
-            } else {
-                row![text(label).size(14).color(MUTED).width(110), container(value).width(Length::Fill), change].spacing(12).into()
-            };
-            table = table.push(container(line).padding([12, 20]).width(Length::Fill));
-        }
-        column![
-            h1("Ready to install"),
-            crate::fx::lined(container(self.drive_review()).padding(20).width(Length::Fill).style(style::card), style::R_S),
-            crate::fx::lined(container(table).width(Length::Fill).style(style::card), style::R_S),
-            small("Nothing has been changed yet. Pressing the button below starts the installation.", MUTED)
-        ]
-        .spacing(18)
-        .into()
+        let col = column![h1("Use cases"), quiet::lines(self.catalog.extras.iter().map(|e| self.use_case(e)).collect())].spacing(18);
+        if self.apps_only { col.into() } else { col.push(self.hardware_found()).into() }
     }
 
     fn done(&self) -> Element<'_, Msg> {
@@ -2462,6 +2164,74 @@ fn grid<'a>(cells: Vec<Element<'a, Msg>>, columns: usize, gap: u16) -> Element<'
     col.into()
 }
 
+/// What a use case that is on can come with.
+fn fold_body<'a>(app: &'a App, e: &'a catalog::Extra) -> Element<'a, Msg> {
+    let chip = |label: Element<'static, Msg>, on: bool, msg: Msg| button(label).padding([8, 14]).style(style::pick(on)).on_press(msg);
+    let key = |p: &catalog::Part| format!("{}/{}", e.id, p.id);
+    let mut body = Column::new().spacing(12);
+    let mut groups: Option<Column<'_, Msg>> = Some(Column::new().spacing(12));
+    for g in &e.groups {
+        let mut chips = Row::new().spacing(8);
+        if g.one() {
+            let mut any = false;
+            for p in e.in_group(&g.id) {
+                let picked = app.parts.contains(&key(p));
+                any |= picked;
+                let label: Element<'static, Msg> = row![text(p.name.clone()).size(14.5), text(p.text.clone()).size(13).color(MUTED)].spacing(8).align_y(Alignment::Center).into();
+                chips = chips.push(chip(label, picked, Msg::PickOne(e.id.clone(), g.id.clone(), p.id.clone())));
+            }
+            chips = chips.push(chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new())));
+        } else {
+            for p in e.in_group(&g.id) {
+                let k = key(p);
+                let picked = app.parts.contains(&k);
+                chips = chips.push(chip(text(p.name.clone()).size(14.5).into(), picked, Msg::Part(k, !picked)));
+            }
+        }
+        let mut grp = Column::new().spacing(6).push(text(&g.name).font(BOLD).size(14)).push(chips.wrap());
+        if !g.hint.is_empty() {
+            grp = grp.push(small(&g.hint, MUTED));
+        }
+        groups = groups.map(|c| c.push(grp));
+    }
+    // Shown in catalog order: choices first when the first option is part of one.
+    let groups_first = e.parts.iter().find(|p| !p.fixed).map(|p| !p.group.is_empty()).unwrap_or(true);
+    if groups_first && !e.groups.is_empty() {
+        if let Some(g) = groups.take() {
+            body = body.push(g);
+        }
+    }
+    let mut cells: Vec<Element<'_, Msg>> = Vec::new();
+    for p in e.parts.iter().filter(|p| !p.fixed && p.group.is_empty()) {
+        let k = key(p);
+        let checked = app.parts.contains(&k);
+        let cell = container(
+            column![
+                checkbox(p.name.as_str(), checked).on_toggle(move |v| Msg::Part(k.clone(), v)).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick),
+                text(&p.text).size(13.5).color(TEXT2)
+            ]
+            .spacing(4),
+        )
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(style::inset);
+        cells.push(cell.into());
+    }
+    if !cells.is_empty() {
+        body = body.push(grid(cells, if app.narrow { 1 } else { 2 }, 8));
+    }
+    if let Some(g) = groups.take().filter(|_| !e.groups.is_empty()) {
+        body = body.push(g);
+    }
+    if e.id == "ai" && app.parts.contains("ai/local") {
+        body = body.push(app.ai_settings());
+    }
+    if !e.note.is_empty() {
+        body = body.push(small(&e.note, MUTED));
+    }
+    body.into()
+}
+
 /// Two letters to stand for an app: "GIMP" gives GI, "OBS Studio" gives OS.
 fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
@@ -2495,26 +2265,7 @@ fn small<'a>(s: impl text::IntoFragment<'a>, color: iced::Color) -> Element<'a, 
 }
 
 fn field<'a>(label: &'a str, control: Element<'a, Msg>, hint: String, hint_color: iced::Color) -> Element<'a, Msg> {
-    let mut col = column![text(label).font(BOLD).size(14.5), control].spacing(6);
-    col = col.push(text(hint).size(13.5).color(hint_color));
-    col.into()
-}
-
-/// A heading that opens and closes what is under it, with a one-line summary.
-fn fold<'a>(title: &'a str, summary: String, open: bool, msg: Msg) -> Element<'a, Msg> {
-    button(
-        row![
-            text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(soft()).width(14),
-            column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding([6, 2])
-    .width(Length::Fill)
-    .style(style::ghost)
-    .on_press(msg)
-    .into()
+    column![text(label).font(BOLD).size(14.5), control].spacing(6).push_maybe((!hint.is_empty()).then(|| text(hint).size(13.5).color(hint_color))).into()
 }
 
 fn switch_card<'a>(title: &'a str, body: &'a str, on: bool, msg: fn(bool) -> Msg) -> Element<'a, Msg> {
@@ -2721,6 +2472,19 @@ mod tests {
         let _ = a.update(Msg::AppDrives(vec![]));
         assert!(a.picked_words().ends_with("to download after you restart."));
         assert!(a.first_start_words().contains("online"));
+    }
+
+    #[test]
+    fn a_connection_that_comes_late_is_noticed() {
+        let mut a = App::new();
+        a.online = false;
+        let _ = a.update(Msg::Net(true));
+        assert!(a.online);
+        // The question from when the window opened is answered last.
+        let _ = a.update(Msg::Booted(false, None));
+        assert!(a.online);
+        let _ = a.update(Msg::Net(false));
+        assert!(!a.online);
     }
 
     #[test]
