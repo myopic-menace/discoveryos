@@ -15,6 +15,8 @@
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
   // Every test begins on the first screen, which is easily forgotten.
   const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens. If it is on another screen, press that name first; if it belongs here, it was not drawn yet: redraw() after the change' : ''; };
+  // Behind three dots: pressed the way a person would.
+  const behind = (w, just) => [...top().querySelectorAll('.dots')].filter(shown).flatMap(b => b.ways.map(x => [b, x[0]])).filter(([, t]) => just ? t.toLowerCase() === w : has(t.toLowerCase(), w) || w.startsWith(t.toLowerCase() + ' ')).map(([b, name]) => ({ innerText: name, scrollIntoView() { b.scrollIntoView({ block: 'center' }); }, click() { b.click(); [...top().querySelectorAll('.way')].find(e => words(e) === name).click(); } }));
   // What else a press could have meant, told when the test then fails.
   let meant = [];
   const find = (what, n) => {
@@ -23,7 +25,8 @@
     if (/^[#.\[]|^[a-z]+[.#\[:]/i.test(what)) try { l = [...top().querySelectorAll(what)].filter(shown); } catch { /* words, then */ }
     if (!l.length) {
       const all = [...top().querySelectorAll('button,[role=button],a[href],summary,label,option,[onclick],.item')].filter(shown), w = what.toLowerCase();
-      l = all.filter(e => words(e).toLowerCase() === w); if (!l.length) {
+      l = all.filter(e => words(e).toLowerCase() === w); if (l.length <= (n || 0)) { const b = behind(w, true); if (b.length > (n || 0)) return b[n || 0]; }
+      if (!l.length) {
         l = all.filter(e => has(words(e).toLowerCase(), w));
         // "Road Trip" is the row that begins with it, not the "Edit Road Trip" inside that row.
         const first = l.filter(e => words(e).toLowerCase().startsWith(w)); if (first.length > (n || 0)) l = first;
@@ -33,8 +36,7 @@
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       // "Delete this recipe", where the one button for it says only "Delete".
       if (!l.length) { const s = all.filter(e => words(e) && w.startsWith(words(e).toLowerCase() + ' ') && !e.closest('#nav')); if (s.length === 1) l = s; }
-      // Behind three dots: pressed the way a person would.
-      if (!l.length) { const all = [...top().querySelectorAll('.dots')].filter(shown).flatMap(b => b.ways.map(x => [b, x[0]])), m = all.filter(x => x[1].toLowerCase() === w), p = m.length ? m : all.filter(x => has(x[1].toLowerCase(), w) || w.startsWith(x[1].toLowerCase() + ' ')); l = p.map(([b, name]) => ({ innerText: name, scrollIntoView() { b.scrollIntoView({ block: 'center' }); }, click() { b.click(); [...top().querySelectorAll('.way')].find(e => words(e) === name).click(); } })); }
+      if (!l.length) l = behind(w, false);
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
     if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
