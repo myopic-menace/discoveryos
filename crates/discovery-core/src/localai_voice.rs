@@ -650,7 +650,10 @@ pub fn speakable(md: &str) -> String {
             };
             matches!(c[i], '*' | 'x') && side(i.checked_sub(1), true) && side(Some(i + 1), false) && (c[i] == '*' || c[i - 1] == ' ')
         };
-        let c: Vec<char> = (0..c.len()).flat_map(|i| if times(i) { if c[i] == 'x' && !c.contains(&'=') { "by" } else { " times " }.chars().collect() } else { vec![c[i]] }).collect();
+        // "#1" is number 1, and C# is no C.
+        let sharp = |i: usize| c[i] == '#' && matches!(i.checked_sub(1).map(|j| c[j]), Some('C' | 'F')) && !i.checked_sub(2).is_some_and(|j| c[j].is_alphanumeric());
+        let nth = |i: usize| c[i] == '#' && c.get(i + 1).is_some_and(char::is_ascii_digit) && !i.checked_sub(1).is_some_and(|j| c[j].is_alphanumeric());
+        let c: Vec<char> = (0..c.len()).flat_map(|i| if sharp(i) { " sharp".chars().collect() } else if nth(i) { "number ".chars().collect() } else if times(i) { if c[i] == 'x' && !c.contains(&'=') { "by" } else { " times " }.chars().collect() } else { vec![c[i]] }).collect();
         let inside = |i: usize| i > 0 && c[i - 1].is_alphanumeric() && c.get(i + 1).is_some_and(|x| x.is_alphanumeric());
         let s: String = c.iter().enumerate().filter(|(i, c)| !matches!(c, '*' | '`' | '#') && (**c != '_' || inside(*i)) && !picture_sign(**c)).map(|(_, c)| *c).collect();
         let s = signs_as_words(s.trim());
@@ -984,7 +987,7 @@ mod tests {
     fn answers_are_said_without_their_marks() {
         let md = "## Planting\nStart **tomatoes** in [late March](https://x.org).\n\n- Keep them warm\n- Light\n\n```python\nprint(1)\n```\n| a | b |\n|---|---|";
         assert_eq!(speakable("That is $340 \\times 3 = 1{,}020$, or $x^2$."), "That is 340 times 3 = 1,020, or x squared.");
-        for (written, said) in [("42.60 * 0.15 = 6.39", "42.60  times  0.15 = 6.39."), ("A 4 x 6 card", "A 4 by 6 card."), ("3 x 4 = 12", "3 times 4 = 12."), ("2*3", "2 times 3."), ("It's **12** now", "It's 12 now."), ("**2** x", "2 x.")] {
+        for (written, said) in [("42.60 * 0.15 = 6.39", "42.60  times  0.15 = 6.39."), ("A 4 x 6 card", "A 4 by 6 card."), ("3 x 4 = 12", "3 times 4 = 12."), ("2*3", "2 times 3."), ("It's been #1 in C#", "It's been number 1 in C sharp."), ("# A heading", "A heading."), ("It's **12** now", "It's 12 now."), ("**2** x", "2 x.")] {
             assert_eq!(speakable(written).replace("  ", " "), said.replace("  ", " "), "{written}");
         }
         assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
