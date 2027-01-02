@@ -1814,6 +1814,10 @@ impl Work<'_> {
             let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
+                // Planned by habit, and minutes of writing for what the ready look does.
+                if kind.web() && p.files.len() > 1 && !wants_a_look(&[ask.to_string()]) {
+                    p.files.retain(|f| !f.ends_with(".css"));
+                }
             }
             let name = clean(v["name"].as_str().unwrap_or(""), 28);
             return Ok(Project {
