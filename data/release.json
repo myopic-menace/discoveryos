@@ -1,6 +1,21 @@
 {
-  "version": "5.178",
+  "version": "5.179",
   "history": [
+    {
+      "version": "5.179",
+      "date": "2027-01-02",
+      "changes": [
+        "Hard questions overnight: press + and Overnight, and your best model works on it while you sleep. It picks up where it was after a restart, and the next best model takes over when memory runs out",
+        "Correct Local AI once and it remembers: it writes down what was wrong and looks at it before later answers. Undo is right under the answer, and the list is in Settings, Memory and taste",
+        "“Open Firefox and turn on dark mode”, “volume to 30” and “open my Downloads folder” happen at once, without clicking around",
+        "“Undo that” brings back what Local AI last changed, and it knows the apps, folders and settings of this computer",
+        "Apps made in Forge have quiet screens from the first version, and each one is used for a few seconds and mended before you get it. Plans take half as long, and a change to an app is tried by pressing the new button",
+        "Local AI at the computer remembers what it cut or copied and which folder is open, so moving a file ends where you wanted it",
+        "A timer is really cancelled when you ask, “put this first in a list” puts it first, and a sheet always gets its grand total",
+        "Recipes written in one sentence are scaled right, also later in the chat",
+        "Brave, Vivaldi and Opera tell Local AI the names of their buttons from their next start, so it clicks the right one"
+      ]
+    },
     {
       "version": "5.178",
       "date": "2027-01-02",
