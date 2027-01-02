@@ -2712,6 +2712,20 @@ fn on_the_page(s: &Step) -> bool {
     (app.contains("text editor") || app == "cosmic edit") && !["find", "search", "replace", "name", "box", "dialog"].iter().any(|w| contains_word(&t, w))
 }
 
+/// A click at "the end of the file", or a key there that only reaches the end
+/// of a line: it hit the line numbers, saw nothing change and went round and
+/// round (Qwen3 VL 8B). Ctrl + End gets there from anywhere.
+fn goes_to_the_end(s: &Step) -> bool {
+    let t = s.target.to_lowercase();
+    let keys = || matches!(key_codes(&s.keys).as_deref(), Some([107] | [29, 107]));
+    (s.action == "click" && s.keys.is_empty() || s.action == "key" && keys()) && on_the_page(s)
+        && (["end", "bottom"].iter().any(|e| ["file", "document", "text", "page", "note", "list"].iter().any(|w| t.contains(&format!("{e} of the {w}")) || t.contains(&format!("{e} of {w}"))))
+            || ["after", "below", "under"].iter().any(|w| t.contains(&format!("{w} the last line"))))
+}
+
+/// Said after that: the screen may look the same.
+const AT_THE_END: &str = " (the cursor is after the last words now: type what goes there)";
+
 /// "Change Tuesday's 9 to 11", and it is about to type 11: what that takes
 /// the place of. It was typed beside the 9, or under everything (Qwen3 VL 8B).
 fn takes_the_place_of(s: &Session, typed: &str) -> Option<String> {
@@ -3128,7 +3142,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         };
         if let (Some((old, last)), Some(new)) = (&before, &seen) {
             // Saving mostly shows nothing: the file says that it worked.
-            let saved = s.done.last().is_some_and(|d| d.contains(SAVED));
+            let saved = s.done.last().is_some_and(|d| d.contains(SAVED) || d.ends_with(AT_THE_END));
             if last.action != "wait" && last.action != "other_screen" && !saved && same_screen(old, new) {
                 idle += 1;
                 if took.as_ref().is_some_and(|t| t.action == "type") {
@@ -3253,6 +3267,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
             // Done, with a part left by its own account: not yet.
             None if x.action == "done" && !x.left.is_empty() => Err(format!("The job isn't done yet, you said this is left: {}", clip(&x.left, 160))),
+            // There already, and it wants to go there again.
+            None if goes_to_the_end(&x) && s.done.last().is_some_and(|d| d.ends_with(AT_THE_END)) => Err("The cursor is at the end of the text already. Your next step has action type, with the words that go there".into()),
             None => Ok(x),
         });
         let mut step = match step {
@@ -3263,6 +3279,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 second = Some((s.steps, Step { keys: String::new(), x: None, y: None, number: None, ..x }));
                 first
             }
+            Ok(x) if goes_to_the_end(&x) => Step { action: "key".into(), keys: "ctrl+end".into(), target: "the end of the text".into(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) if x.action == "type" && two_in_one(&x).is_some() => {
                 let (now, then) = two_in_one(&x).unwrap_or((x, Step::default()));
                 second = Some((s.steps, then));
@@ -3756,6 +3773,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             w
         };
         let w = if step.action == "type" && replaced && on_the_page(&step) { format!("{w}{IN_ITS_PLACE}") } else { w };
+        let w = if goes_to_the_end(&step) { format!("{w}{AT_THE_END}") } else { w };
         let w = match &with {
             Some(f) if in_files(&step.app) => format!("{w}, in the folder \u{201c}{f}\u{201d}"),
             Some(f) => format!("{w} with \u{201c}{f}\u{201d} in it"),
@@ -5567,6 +5585,22 @@ mod tests {
         assert!(s.done[0].contains(CHOOSE_FIRST) && s.done[0].contains("\u{201c}9\u{201d}"), "{:?}", s.done);
         assert!(s.done[2].ends_with(IN_ITS_PLACE) && !s.done[3].ends_with(IN_ITS_PLACE) && s.done[4].contains(TYPED_ALREADY), "{:?}", s.done);
         assert!(d.did.len() == 4 && d.did[0].starts_with("Double-click") && d.did[1].contains("11") && !d.did[1].contains("Enter") && d.did[2].contains("Ctrl + End") && d.did[3].contains("Wednesday"), "{:?} {:?}", d.did, s.done);
+    }
+
+    /// It clicked beside the line numbers for the end of the file, three times.
+    #[test]
+    fn the_end_of_a_text_is_reached_by_its_key() {
+        let at = |action: &str, keys: &str, target: &str| Step { action: action.into(), keys: keys.into(), target: target.into(), app: "COSMIC Text Editor".into(), x: Some(10.0), y: Some(100.0), ..Default::default() };
+        assert!(goes_to_the_end(&at("click", "", "the end of the file (line 3)")) && goes_to_the_end(&at("key", "end", "end of file")) && goes_to_the_end(&at("click", "", "empty space below the last line")));
+        for other in [at("click", "", "the end of line 2"), at("click", "", "the 9 on Tuesday"), at("click", "shift", "the end of the file"), at("key", "enter", "end of file"), at("double_click", "", "the end of the text"), Step { app: "Firefox".into(), ..at("click", "", "the end of the page") }] {
+            assert!(!goes_to_the_end(&other), "{other:?}");
+        }
+        let click = r#"{"action":"click","app":"Text Editor","target":"the end of the file (line 3)","x":10,"y":100,"undoable":true,"left":"more"}"#;
+        let mut d = Told::new(&[("Text Editor", true)]);
+        let mut s = Session { task: "write eggs under it".into(), opened: vec!["Text Editor".into()], ..Default::default() };
+        run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![click, click, r#"{"action":"type","text":"eggs","app":"Text Editor","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
+        assert!(d.did.len() == 2 && d.did[0].contains("Ctrl + End") && d.did[1].starts_with("Type"), "{:?}", d.did);
+        assert!(s.done[0].ends_with(AT_THE_END) && s.done[1].contains("at the end of the text already"), "{:?}", s.done);
     }
 
     /// It said "saved", with the note as it was before (Qwen3 VL 8B).
