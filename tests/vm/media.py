@@ -93,18 +93,25 @@ def s_play(r):
 def play_keys(r):
     """The play key goes to what played last, not to something paused before it."""
     say(r, "the service", "systemctl --user status discovery-play-keys --no-pager | head -12; cat /usr/share/dbus-1/services/*playerctld*; gst-inspect-1.0 va 2>&1 | grep -v MESA | head -12")
-    state = lambda n: desk(r, f"for p in $(playerctl -l); do case \"$(playerctl -p $p metadata xesam:url)\" in *{n}*) playerctl -p $p status; esac; done")[1].strip()
+    # By the place in the film: cosmic-player 1.12 goes on saying "Playing" when its play key paused it.
+    at = lambda n: desk(r, f"for p in $(playerctl -l); do case \"$(playerctl -p $p metadata xesam:url)\" in *{n}*) playerctl -p $p position;; esac; done")[1].strip()
+
+    def moves():
+        was = at("phone"), at("tv")
+        time.sleep(1.5)
+        return tuple(a != b for a, b in zip(was, (at("phone"), at("tv"))))
+
     for on in (False, True):
-        desk(r, f"systemctl --user {'start' if on else 'stop'} discovery-play-keys; cd ~; for n in phone.mp4 tv.ts; do (setsid cosmic-player ~/Videos/$n > /tmp/p.log 2>&1 &); sleep 4; [ $n != phone.mp4 ] || {{ playerctl play-pause; sleep 1; }}; done")
-        first = state("phone"), state("tv")
+        desk(r, f"systemctl --user {'start' if on else 'stop'} discovery-play-keys; cd ~; for n in phone.mp4 tv.ts; do (setsid cosmic-player ~/Videos/$n > /tmp/p.log 2>&1 &); sleep 4; [ $n != phone.mp4 ] || {{ playerctl pause; sleep 1; }}; done")
+        first = moves()
         r.m.run("python3 /root/press.py 164")
-        then = state("phone"), state("tv")
+        then = moves()
         r.m.run("python3 /root/press.py 164")
-        last = state("phone"), state("tv")
+        last = moves()
         say(r, "players", "playerctl -l; busctl --user list | grep -i mpris")
         print("with the service" if on else "without it", first, then, last, flush=True)
         if on:
-            r.expect((first, then, last) == (("Paused", "Playing"), ("Paused", "Paused"), ("Paused", "Playing")), f"the play key stops and starts the film that plays, not the one paused before: {first} {then} {last}")
+            r.expect((first, then, last) == ((False, True), (False, False), (False, True)), f"the play key stops and starts the film that plays, not the one paused before: {first} {then} {last}")
             r.m.shot("two-players")
         desk(r, "pkill -u test -x cosmic-player; sleep 1")
 
@@ -129,24 +136,28 @@ def s_keys(r):
     at_home(r)
     r.m.ok("cat > /root/press.py <<'END'\n" + PRESS + "\nEND\nmodprobe uinput")
     samples(r, ["phone.mp4", "tv.ts"], [])
-    say(r, "the keys", "pacman -Q xkeyboard-config libxkbcommon; grep -nE 'I(163|164|165|171|172|173|174|208|209)>' /usr/share/X11/xkb/symbols/inet | head -20; find /usr/share/cosmic ~/.config/cosmic /etc/cosmic -path '*Shortcuts*' -type f; grep -rn Audio /usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/; cat /usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions | grep -i play")
     desk(r, "(setsid cosmic-player ~/Videos/phone.mp4 > /tmp/p.log 2>&1 &); sleep 5")
-    r.m.tell("timeout 6 cat /dev/input/event* | od -An -tx2 -w24 | head -20 > /tmp/ev; (timeout 6 libinput debug-events --show-keycodes > /tmp/li 2>&1)")
-    print("before", status(r))
+    def moves():
+        was = desk(r, "playerctl position")[1].strip()
+        time.sleep(1.2)
+        return was != desk(r, "playerctl position")[1].strip()
+
+    r.expect(moves(), "the film plays")
     r.m.key("audioplay")
-    time.sleep(2)
-    print("after QEMU's key", status(r))
-    for name, code in (("play or pause", 164), ("play", 200), ("pause", 201), ("pause", 201), ("play", 200), ("stop", 166), ("play", 200)):
+    time.sleep(1)
+    r.expect(not moves(), "a keyboard's play key pauses the film")
+    for name, code, plays in (("play or pause", 164, True), ("pause", 201, False), ("pause", 201, False), ("play", 200, True), ("pause", 201, False)):
         r.m.run(f"python3 /root/press.py {code}")
-        time.sleep(1)
-        print(name, code, "->", status(r), flush=True)
-    say(r, "what it said", "cat /tmp/ev /tmp/li; journalctl -b --no-pager | grep -iE 'playerctl|shortcut|spawn' | tail; playerctl play; playerctl status; playerctl pause; sleep 1; playerctl status", person=True)
+        now = moves()
+        r.expect(now == plays, f"headphones' {name} key ({code}): plays {now}")
+    say(r, "what it said", "journalctl -b --no-pager | grep -iE 'playerctl|shortcut|spawn' | tail", person=True)
     desk(r, "pkill -u test -x cosmic-player; sleep 1")
     play_keys(r)
     from run import CURL, WEB
     import shutil
     shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples/portrait.jpg"), os.path.join(r.a.work, "web"))
     desk(r, f"mkdir -p ~/photos; {CURL} -o ~/photos/portrait.jpg {WEB}/portrait.jpg; cp ~/photos/portrait.jpg ~/photos/second.jpg; (setsid cosmic-files ~/photos > /tmp/f.log 2>&1 &); sleep 6")
+    # COSMIC's viewer and Files show a phone's photo lying on its side as of 1.12: looked at, not judged.
     r.m.shot("photo-in-files")
     desk(r, "pkill -u test -x cosmic-files; (setsid gio open ~/photos/portrait.jpg > /tmp/f.log 2>&1 &); sleep 6")
     r.m.shot("photo-open")
