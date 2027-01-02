@@ -1282,8 +1282,10 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // The table was put into commas when it was saved; the model still has
     // it as it typed it.
     let plain = sheet && !text.contains('|') && !text.contains("  ");
-    let in_order = if ext_of(&name_of(&from)) == "pptx" { asked_order(&text, &asked).or_else(|| other_order(&text, changes)) } else { None };
-    let in_order = in_order.or_else(|| asked_swap(&text, &asked).filter(|_| matches!(ext_of(&name_of(&from)).as_str(), "pptx" | "docx" | "pdf" | "md" | "txt")));
+    // Once an answer: a swap done twice is undone again.
+    let first = !ctx.trail.borrow().made.iter().any(|m| m.0 == from);
+    let in_order = if ext_of(&name_of(&from)) == "pptx" { asked_order(&text, &asked).filter(|_| first).or_else(|| other_order(&text, changes)) } else { None };
+    let in_order = in_order.or_else(|| asked_swap(&text, &asked).filter(|_| first && matches!(ext_of(&name_of(&from)).as_str(), "pptx" | "docx" | "pdf" | "md" | "txt")));
     let changes = if let Some(t) = in_order { text = t; &[] } else { changes };
     for (n, (f, r)) in changes.iter().enumerate() {
         let typed = plain && !text.contains(f.as_str()) && (f.contains('|') || f.trim().contains("  "));
@@ -2821,6 +2823,27 @@ mod tests {
 
     /// A letter with its own look, changed twice: the look and the second
     /// change stay, and theirs isn't touched.
+    #[test]
+    fn slides_swapped_stay_swapped() {
+        let first = Chat { msgs: vec![localai::Msg::ask("Make a three-slide deck")], ..Default::default() };
+        with("pptx", &first, |ctx| {
+            let m = save(ctx, "party.pptx", "# Party\nJune 12\n\n---\n\n# Food\n- A dish each\n\n---\n\n# Music\n- Leo's band\n").unwrap();
+            for (ask, titles) in [("Swap the food and the music.", "# Party # Music # Food"), ("Change Leo to Leo Brandt", "Leo Brandt's band"), ("Move slide 1 to the end", "# Food # Music # Party")] {
+                let mut chat = first.clone();
+                chat.msgs.push(localai::Msg { files: vec![m.path.display().to_string()], user: false, text: "Made.".into(), ..Default::default() });
+                chat.msgs.push(localai::Msg::ask(ask));
+                let ctx = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+                // What the model sends is beside the point, and it may send more.
+                let change = |f: &str, t: &str| edit(&ctx, "party.pptx", &[(f.to_string(), t.to_string())]);
+                change("# Food", "# Music").unwrap();
+                let m = change("- A dish each", "- One dish each").unwrap();
+                let t = fs::read_to_string(written(&m.path).unwrap()).unwrap();
+                let found = t.lines().filter(|l| l.starts_with("# ")).collect::<Vec<_>>().join(" ");
+                assert!((found == titles || t.contains(titles)) && t.contains("One dish") && !t.contains("Brandt Brandt"), "{ask}: {t}");
+            }
+        });
+    }
+
     #[test]
     fn a_dropped_word_file_is_changed_where_it_lies() {
         with("docx", &Chat::default(), |ctx| {
