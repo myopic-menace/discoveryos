@@ -294,7 +294,7 @@ impl Session {
 /// Clipped words, words that can't be read, an empty page.
 const READ: &str = r#"(() => {
   const out = [];
-  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
+  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return (!e.checkVisibility || e.checkVisibility()) && r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
   const say = e => '“' + e.textContent.trim().replace(/\s+/g, ' ').slice(0, 40) + '”';
   const rgb = c => { const m = c.match(/[\d.]+/g); return m ? m.map(Number) : [0, 0, 0, 0]; };
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
@@ -317,8 +317,10 @@ const READ: &str = r#"(() => {
     }
     if (cut < 3 && (s.overflowX === 'hidden' || s.overflowX === 'clip') && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 3 && e.clientWidth > 20) { cut++; out.push('The text ' + say(e) + ' is cut off: it is wider than its box.'); }
     const fill = rgb(s.webkitTextFillColor || s.color), b = behind(e);
-    if (pale < 4 && b && !(fill.length > 3 && fill[3] < 0.5)) {
-      const x = lum(fill), y = lum(b), c = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    // Half see-through words are as pale as what shows through them; words
+    // that aren't painted at all have a picture or a gradient in them.
+    if (pale < 4 && b && !(fill.length > 3 && fill[3] === 0)) {
+      const o = fill.length > 3 ? fill[3] : 1, x = lum([0, 1, 2].map(i => fill[i] * o + b[i] * (1 - o))), y = lum(b), c = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
       if (c < 2.2) { pale++; out.push('The text ' + say(e) + ' can hardly be read: its color is too close to its background.'); }
     }
   }
@@ -362,7 +364,7 @@ const SYNTAX: &str = r#"(() => {
 /// there is nothing to tell.
 const QUIET: &str = r#"(() => {
   const out = [], D = document, main = D.getElementById('screen') || D.body;
-  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
+  const seen = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return (!e.checkVisibility || e.checkVisibility()) && r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && +s.opacity > 0.1; };
   const words = e => (e.innerText || e.getAttribute('aria-label') || e.value || '').trim().replace(/\s+/g, ' '), q = s => '“' + (s.length > 60 ? s.slice(0, 58) + '…' : s) + '”';
   const all = (s, of) => [...(of || main).querySelectorAll(s)].filter(seen), some = l => [...new Set(l)].slice(0, 6).map(q).join(', ');
   const kit = !!window.addScreen; if (!kit && (all('input,select,textarea,button', D.body).length < 4 || words(D.body).split(' ').length > 400)) return '[]'; const out1 = (kitWay, other) => kit ? kitWay : other;
@@ -385,6 +387,11 @@ const QUIET: &str = r#"(() => {
   const heads = all('h1,h2,h3', D.body).filter(h => !h.closest('dialog')).map(words), twice = heads.filter((h, i) => h && heads.findIndex(x => x.toLowerCase() === h.toLowerCase()) < i);
   if (twice.length) out.push('Said twice: ' + some(twice) + '. Once is enough.');
   const boxes = all('input,select,textarea').filter(e => !e.closest('.rows,table') && !['checkbox', 'radio', 'range'].includes(e.type)); if (kit && boxes.length > 6) out.push(boxes.length + ' boxes to fill in stand on the screen. Ask in a form(...) that opens from a button.');
+  if (!kit) {
+    if (boxes.length > 6) out.push(boxes.length + ' boxes to fill in at once (' + some(boxes.map(b => (b.labels && b.labels[0] ? words(b.labels[0]) : b.name || b.id || '').slice(0, 30)).filter(Boolean)) + '). Keep the ones that differ each time; the others, with their usual value filled in, go in a <details> named \u201cMore details\u201d.');
+    const long = all('label').map(l => words(l)).filter(t => t.split(' ').length > 8); if (long.length) out.push('A label that explains: ' + some(long) + '. Only a name and its unit, like \u201cWindows\u201d; the usual value stands in the box already.');
+    const face = all('h1,h2,h3,button,label,th', D.body).map(words).filter(t => /\p{Extended_Pictographic}/u.test(t) && /\p{L}/u.test(t)); if (face.length) out.push('Emoji beside words: ' + some(face) + '. The words are enough.');
+  }
   return JSON.stringify(out.slice(0, 3));
 })()"#;
 

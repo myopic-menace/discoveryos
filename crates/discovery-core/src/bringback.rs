@@ -136,8 +136,11 @@ impl Job {
     /// What the next backups must leave alone on the drive.
     pub fn keep(&self) -> Keep {
         let left = !self.left.is_empty();
+        // The next dated backup first repairs a moved-aside copy to its
+        // original name. Protect that name if some files stayed on the drive.
+        let stamp = self.pick.snapshot.strip_suffix(".replaced").unwrap_or(&self.pick.snapshot);
         Keep {
-            stamp: if left && backup::is_stamp(&self.pick.snapshot) { self.pick.snapshot.clone() } else { String::new() },
+            stamp: if left && backup::is_stamp(stamp) { stamp.to_string() } else { String::new() },
             paths: self.left.iter().map(|x| format!("{}/{}", self.user, x.name)).collect(),
             renamed: (self.pick.person != self.user).then(|| (self.pick.person.clone(), self.user.clone())),
         }
@@ -275,6 +278,26 @@ fn real_folder(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
+/// The newest whole one; one moved aside for a newer copy that never
+/// got its name counts when there is no other.
+fn newest_snapshot<'a>(dir: &Path, all: &'a [String]) -> Option<&'a String> {
+    let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back()
+        .or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back())
+        .or_else(|| all.iter().find(|n| *n == "latest"))?;
+    // A bad future clock must not override the drive's valid latest link.
+    let tomorrow = backup::stamp(util::now_unix() + 86_400);
+    if newest > &tomorrow && backup::is_stamp(newest) {
+        if let Some(linked) = fs::read_link(dir.join("latest")).ok().and_then(|p| p.to_str().map(str::to_string)) {
+            if linked < tomorrow && backup::is_stamp(&linked) {
+                if let Some(current) = all.iter().find(|n| **n == linked) {
+                    return Some(current);
+                }
+            }
+        }
+    }
+    Some(newest)
+}
+
 /// Everyone whose files are in a backup on an opened drive, newest first.
 pub fn look(drive: &Path) -> Vec<Someone> {
     let mut out = Vec::new();
@@ -285,17 +308,7 @@ pub fn look(drive: &Path) -> Vec<Someone> {
     for computer in folders_in(&base).into_iter().filter(|n| folder_name_ok(n)) {
         let dir = base.join(&computer);
         let all = folders_in(&dir);
-        // The newest whole one; one moved aside for a newer copy that never
-        // got its name counts when there is no other.
-        let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back().or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back()).or_else(|| all.iter().find(|n| *n == "latest")).cloned();
-        let Some(mut snapshot) = newest else { continue };
-        // One named by a clock that was far ahead stays the newest by name for
-        // years: then the one the drive's own link calls the latest.
-        let tomorrow = backup::stamp(util::now_unix() + 86_400);
-        if snapshot > tomorrow && backup::is_stamp(&snapshot) {
-            let linked = fs::read_link(dir.join("latest")).ok().and_then(|p| p.to_str().map(str::to_string));
-            snapshot = linked.filter(|n| *n < tomorrow && all.contains(n) && backup::is_stamp(n)).unwrap_or(snapshot);
-        }
+        let Some(snapshot) = newest_snapshot(&dir, &all).cloned() else { continue };
         let info = about::read(&dir);
         // Someone who isn't in the newest one any more (their account was
         // removed) still has the last backup with their files: it is kept
@@ -322,19 +335,22 @@ pub fn look(drive: &Path) -> Vec<Someone> {
                 snapshot[..15].to_string()
             };
             let home = at.join(&person);
-            let about = info.as_ref().and_then(|a| a.people.get(&person));
+            // The computer-wide description is overwritten on each backup,
+            // not a history of the older copies.
+            let described = info.as_ref().filter(|_| newest_snapshot(&dir, &all) == Some(&snapshot));
+            let about = described.and_then(|a| a.people.get(&person));
             let known = |x: &str| about.is_some_and(|p| p.settings.keys().any(|k| k.starts_with(x)));
             let has = |x: &str| fs::symlink_metadata(home.join(x)).is_ok();
-            let a = info.clone().unwrap_or_default();
+            let a = described.cloned().unwrap_or_default();
             out.push(Someone {
                 computer: computer.clone(),
                 name: about.map(|p| p.name.clone()).unwrap_or_else(|| person.clone()),
                 snapshot: snapshot.clone(),
                 when: day_words(&stamp),
                 stamp: stamp.clone(),
-                id: a.id,
+                id: info.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
                 folders: in_order(folders_in(&home).into_iter().filter(|n| !n.starts_with('.') && n != "lost+found").collect()),
-                described: info.is_some(),
+                described: described.is_some(),
                 look: known(".config/cosmic/") || has(".config/cosmic"),
                 mouse: known(crate::mouse::CONF) || has(crate::mouse::CONF),
                 apps: a.apps,
@@ -848,7 +864,11 @@ fn another_try(job: &mut Job, key: &str, need: u64) -> bool {
 
 /// Copy what is left of `job` from an opened drive. Split from `carry_on`
 /// so it can be tried on any two folders.
-pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64)) -> Result<End> {
+pub fn copy(l: &Layout, job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64)) -> Result<End> {
+    copy_with_flush(l, job, drive, to, stop, say, &backup::flushed)
+}
+
+fn copy_with_flush(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(u64, u64), flush: &dyn Fn(&Path) -> bool) -> Result<End> {
     let from = job.pick.on(drive);
     // Every folder on the way must be a real one.
     let mut at = drive.to_path_buf();
@@ -869,7 +889,11 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
     let linux = linux && job.pick.snapshot != "latest";
     let rules = left_out();
     let list = pieces(&from, &rules);
-    let info = about::read(&drive.join(backup::FOLDER).join(&job.pick.computer));
+    let computer = drive.join(backup::FOLDER).join(&job.pick.computer);
+    // A newer backup may have been made after this copy was picked. Use the
+    // selected home files, never settings from a different snapshot.
+    let info = about::read(&computer)
+        .filter(|_| newest_snapshot(&computer, &folders_in(&computer)) == Some(&job.pick.snapshot));
     let temp = to.home.join(TEMP);
     {
         let _as = AsUser::enter(to.uid, to.gid)?;
@@ -899,6 +923,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
         }
         let again = another_try(&mut job, &key, *need);
         save(l, &job)?;
+        let left_before = job.left.len();
         let leave = |job: &mut Job, no_room: bool| job.left.push(Left { name: key.clone(), bytes: *need, no_room });
         let (free, all) = util::avail_and_total(to.home).unwrap_or((0, 0));
         if job.tries > 5 {
@@ -914,6 +939,9 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             // An app that has been used here since: two sets of its files
             // must not be mixed.
             util::log(&format!("bring back: {key} is in use here already and stays as it is"));
+            // The old app data was deliberately not restored. Keep its
+            // backup source and tell the person it stayed on the drive.
+            leave(&mut job, false);
         } else {
             let links = linked(&from, r, to.home, &rules);
             for x in &links {
@@ -958,7 +986,15 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             }
         }
         // Written down as done only once it is on the drive for good.
-        backup::flushed(to.home);
+        if !flush(to.home) {
+            // A failing destination is not a failed attempt to read this
+            // particular folder. Keep the pending job and don't give up on
+            // the folder merely because a writeback failed repeatedly.
+            job.tries = job.tries.saturating_sub(1);
+            job.left.truncate(left_before);
+            save(l, &job)?;
+            crate::bail!("the restored files could not be saved to the new drive; the restore is still pending");
+        }
         done_bytes = done_bytes.saturating_add(*need);
         job.done.push(key);
         job.current.clear();
@@ -972,7 +1008,9 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
         let _as = AsUser::enter(to.uid, to.gid)?;
         let _ = fs::remove_dir_all(&temp);
     }
-    backup::flushed(to.home);
+    if !flush(to.home) {
+        crate::bail!("the restored files could not be saved to the new drive; the restore is still pending");
+    }
     finish(l, job.clone())?;
     Ok(End::Done(job))
 }
@@ -1175,6 +1213,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_flush_does_not_mark_a_restore_piece_done() {
+        let r = Rig::new("failed-flush-piece");
+        r.old("Documents/letter", "keep this");
+        begin(&r.l, &r.pick(), "al").unwrap();
+        let (home, skel) = (r.base.join("home"), r.base.join("skel"));
+        let me = unsafe { (libc::getuid(), libc::getgid()) };
+        let to = To { home: &home, skel: &skel, uid: me.0, gid: me.1, in_use: false };
+        for _ in 0..7 {
+            let result = copy_with_flush(&r.l, pending(&r.l).unwrap(), &r.base.join("drive"),
+                &to, &|| false, &mut |_, _| {}, &|_| false);
+            assert!(result.is_err(), "the failed writeback must not be success");
+            let job = pending(&r.l).expect("it must still be waiting");
+            assert_eq!(job.current, "Documents");
+            assert!(job.done.is_empty());
+            assert!(job.left.is_empty());
+            assert_eq!(job.tries, 0);
+            assert!(record(&r.l).is_none());
+        }
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("keep this"));
+    }
+
+    #[test]
+    fn a_failed_final_flush_does_not_finish_the_restore() {
+        let r = Rig::new("failed-flush-final");
+        r.old("Documents/letter", "keep this");
+        begin(&r.l, &r.pick(), "al").unwrap();
+        let (home, skel) = (r.base.join("home"), r.base.join("skel"));
+        let me = unsafe { (libc::getuid(), libc::getgid()) };
+        let to = To { home: &home, skel: &skel, uid: me.0, gid: me.1, in_use: false };
+        let calls = std::cell::Cell::new(0);
+        let result = copy_with_flush(&r.l, pending(&r.l).unwrap(), &r.base.join("drive"),
+            &to, &|| false, &mut |_, _| {}, &|_| { calls.set(calls.get() + 1); calls.get() == 1 });
+        assert_eq!(calls.get(), 2);
+        assert!(result.is_err());
+        assert_eq!(pending(&r.l).unwrap().done, vec!["Documents"]);
+        assert!(record(&r.l).is_none());
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("keep this"));
+    }
+
+    #[test]
     fn a_folder_cut_short_many_times_is_not_given_up() {
         let mut j = Job::default();
         assert!(!another_try(&mut j, "Videos", 9000));
@@ -1357,7 +1437,21 @@ mod tests {
         begin(&r.l, &r.pick(), "al").unwrap();
         r.go(true, &|| false).unwrap();
         assert!(r.home(".config/used/x").is_none());
+        assert_eq!(r.home(".config/used/y").unwrap(), "here");
         assert_eq!(r.home(".config/new/x").unwrap(), "old");
+        let job = record(&r.l).unwrap();
+        assert!(job.left.iter().any(|x| x.name == ".config/used" && !x.no_room));
+        assert_eq!(job.keep().stamp, r.pick().snapshot);
+        assert!(job.keep().paths.contains(&"al/.config/used".to_string()));
+        // A subsequent backup on the same day would ordinarily prune this copy.
+        let source = r.base.join("next");
+        fs::create_dir_all(&source).unwrap();
+        fs::rename(r.base.join("home"), source.join("al")).unwrap();
+        let day = util::Day { y: 2026, m: 12, d: 7 }.to_days() * 86400;
+        let now = (day..day + 3 * 86400).step_by(900)
+            .find(|&t| backup::stamp(t) == "2026-12-07_2300").unwrap();
+        backup::copy_to(&source, &r.base.join("drive"), "study", "ext4", &[], &[], now, false, &job.keep()).unwrap();
+        assert_eq!(fs::read_to_string(r.pick().on(&r.base.join("drive")).join(".config/used/x")).unwrap(), "old");
     }
 
     #[test]
@@ -1379,6 +1473,39 @@ mod tests {
         assert!(r.home(about::WALLPAPER).unwrap().contains("\"/home/bea/Pictures/lake.jpg\""));
         assert!(r.home(".bashrc").is_none());
         assert_eq!(record(&r.l).unwrap().keep().renamed, Some(("al".into(), "bea".into())));
+    }
+
+    #[test]
+    fn restored_from_a_moved_aside_backup_keeps_the_uncopied_files() {
+        let r = Rig::new("replaced-restore");
+        r.old("Videos/movie", "old movie");
+        r.old("Documents/letter", "old letter");
+        let drive = r.base.join("drive");
+        let root = drive.join(backup::FOLDER).join("study");
+        let stamp = r.pick().snapshot;
+        let aside = format!("{stamp}.replaced");
+        fs::rename(root.join(&stamp), root.join(&aside)).unwrap();
+        let found = look(&drive);
+        assert_eq!(found[0].snapshot, aside);
+        let pick = Source { uuid: r.pick().uuid, ..Default::default() }.pick(&found[0], false);
+        let outside = r.base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, r.base.join("home/Videos")).unwrap();
+        begin(&r.l, &pick, "al").unwrap();
+        let End::Done(j) = r.go(false, &|| false).unwrap() else { panic!() };
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("old letter"));
+        assert!(j.left.iter().any(|x| x.name == "Videos"));
+        let source = r.base.join("next");
+        fs::create_dir_all(&source).unwrap();
+        fs::rename(r.base.join("home"), source.join("al")).unwrap();
+        let day = util::Day { y: 2026, m: 12, d: 7 }.to_days() * 86400;
+        let now = (day..day + 3 * 86400).step_by(900)
+            .find(|&t| backup::stamp(t) == "2026-12-07_2300").unwrap();
+        // The interrupted backup is first repaired back to its dated name.
+        backup::copy_to(&source, &drive, "study", "ext4", &[], &[], now, false, &j.keep()).unwrap();
+        assert_eq!(fs::read_to_string(root.join(&stamp).join("al/Videos/movie")).unwrap(), "old movie");
+        assert!(!root.join(&aside).exists());
+        assert_eq!(j.keep().stamp, stamp);
     }
 
     #[test]
@@ -1425,6 +1552,35 @@ mod tests {
         // cyrus only has another name now.
         assert_eq!(got, [("al", "2026-12-07_2145"), ("cy", "2026-12-07_2145"), ("bea", "2026-12-06_0100")]);
         assert_eq!(s[2].when, "6 December 2026");
+    }
+
+    #[test]
+    fn an_older_pick_does_not_get_the_newest_description() {
+        let r = Rig::new("older-description");
+        r.old("Documents/letter", "older files");
+        let dir = r.base.join("drive").join(backup::FOLDER).join("study");
+        // The person picked the earlier copy before a subsequent backup.
+        let pick = r.pick();
+        fs::create_dir_all(dir.join("2026-12-08_2145/al/Documents")).unwrap();
+        let mut a = About { version: about::VERSION, id: "0123456789abcdef0123456789abcdef".into(), made: 1, packages: vec!["newest-app".into()], ..Default::default() };
+        let mut p = about::Person { name: "Al".into(), ..Default::default() };
+        p.settings.insert(about::WALLPAPER.into(), "(source: 1)".into());
+        a.people.insert("al".into(), p);
+        fs::write(dir.join(about::FILE), serde_json::to_string(&a).unwrap()).unwrap();
+        let newest = look(&r.base.join("drive"));
+        assert_eq!(newest[0].snapshot, "2026-12-08_2145");
+        assert!(newest[0].described);
+        begin(&r.l, &pick, "al").unwrap();
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("older files"));
+        assert!(r.home(about::WALLPAPER).is_none(), "newest settings were applied to an older snapshot");
+        // An account absent from the latest copy is still offered its files,
+        // but the computer-wide description must not be shown as its own.
+        fs::remove_dir_all(dir.join("2026-12-08_2145/al")).unwrap();
+        let older = look(&r.base.join("drive"));
+        assert_eq!(older[0].snapshot, pick.snapshot);
+        assert_eq!(older[0].id, "0123456789abcdef0123456789abcdef");
+        assert!(!older[0].described && !older[0].look && older[0].packages.is_empty());
     }
 
     #[test]

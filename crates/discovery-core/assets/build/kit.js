@@ -48,7 +48,7 @@
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
   const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
-  let saves = 0, draws = 0;
+  let saves = 0, draws = 0, drawn = 0;
   const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
@@ -104,7 +104,9 @@
     const isButton = x => x instanceof Element && x.matches('button:not(.dots)'), rare = x => isButton(x) && !x.disabled && RARE.test(x.getAttribute('aria-label') || x.textContent.trim());
     let more = o.more ? menu(o.more, 'More for ' + String(o.title instanceof Node ? o.title.textContent : o.title)) : null;
     if (right.filter(isButton).length + (more ? 1 : 0) > 1 && right.some(rare)) { const l = right.filter(rare); right = right.filter(x => !rare(x)); more = more || menu(l, 'More for ' + String(o.title instanceof Node ? o.title.textContent : o.title)); if (o.more) more.ways.push(...l.map(way)); }
-    const flip = o.onswitch ? h('input', { type: 'checkbox', role: 'switch', class: 'flip', 'aria-label': String(o.title), checked: !!o.on, onclick: e => e.stopPropagation(), onchange: e => o.onswitch(e.target.checked) }) : null;
+    // A switch written like a box of a form: { name, on, onchange }.
+    if (o.onswitch && typeof o.onswitch === 'object') { const w = o.onswitch; o = { ...o, on: w.on ?? w.checked ?? w.value ?? o.on, onswitch: w.onchange || w.onclick || w.onswitch || w.fn || (() => {}), named: w.label || w.name }; }
+    const flip = o.onswitch ? h('input', { type: 'checkbox', role: 'switch', class: 'flip', 'aria-label': String(o.named || o.title), checked: !!o.on, onclick: e => e.stopPropagation(), onchange: e => o.onswitch(e.target.checked) }) : null;
     const press = o.onclick || (flip ? () => flip.click() : null);
     if (o.info) right.push(info(o.info, 'About ' + o.title)); if (more) right.push(more); if (flip) right.push(flip);
     const e = h('div', { class: 'item' + (press ? ' tap' : ''), ...(press ? { role: flip ? null : 'button', tabindex: flip ? null : 0, onclick: press, onkeydown: k => { if ((k.key === 'Enter' || k.key === ' ') && k.target === e) { k.preventDefault(); press(k); } } } : {}) }, o.left ? h('div', { class: 'left' }, o.left) : null, h('div', { class: 'words' }, h('div', null, o.title), o.detail ? h('div', { class: 'soft' }, o.detail) : null), o.value === undefined || o.value === null || o.value === '' ? null : h('div', { class: 'value' + (o.late ? ' late' : '') }, o.value), right.length ? h('div', { class: 'right' }, right) : null); return e;
@@ -236,7 +238,7 @@
   // A page meant to be given something, opened by its button in the menu.
   const bare = (s, e) => { if (given === undefined && !s.hidden && !s.under && s.draw.length > 1 && e instanceof TypeError) e.message += ' (the page "' + s.id + '" was opened from the menu, which gives it no data. Is it only opened from another page? Then it needs under: \'the id of that page\' to stay out of the menu)'; return e; };
   const draw = () => {
-    draws++;
+    draws++; drawn = saves;
     for (const f of after.splice(0)) try { f(); } catch { /* it is leaving anyway */ }
     const s = all.find(x => x.id === now); if (!s) return;
     const old = D.getElementById('screen'), el = h('div', { id: 'screen' }), head = D.getElementById('head');
@@ -283,5 +285,6 @@
     // On a phone they pick where it goes first, and can think better of it.
     Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
+  K.KEPT = { get saves() { return saves; }, get drawn() { return drawn; } };
   Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, menu, fold, info, steps, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
 })();

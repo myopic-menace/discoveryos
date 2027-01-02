@@ -66,6 +66,7 @@ curl
 wl-clipboard
 xdg-user-dirs
 xdg-utils
+desktop-file-utils
 libnotify
 noto-fonts
 ttf-liberation
