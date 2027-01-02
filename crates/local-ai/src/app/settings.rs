@@ -523,7 +523,7 @@ impl App {
                 c = c.push(body("Ask \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Adding waits for your OK, and the earlier version is kept."));
             }
             "skills" => {
-                let n = discovery_core::localai_skills::all(&self.home).len();
+                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|k| k.fits.is_empty()).count();
                 c = c.push(section("", vec![self.item(if n == 0 { "No skills yet".to_string() } else { format!("{n} skill{}", if n == 1 { "" } else { "s" }) }, "Make, change and switch off skills", Some(btn("Open Skills", Some(Msg::SettingsTab(Tab::Skills)))))]));
             }
             "pictures" => {
@@ -783,10 +783,9 @@ impl App {
         let skills = sk::all(&self.home);
         let shown = discovery_core::localai_show::shown(&self.home, &self.prefs);
         let mut rows: Vec<Item<Msg>> = Vec::new();
-        if skills.is_empty() {
-            rows.push(self.item("No skills yet", sk_about(), None));
-        }
-        for k in &skills {
+        // The playbook's guides are many, and work by themselves: folded up.
+        let (guides, own): (Vec<sk::Skill>, Vec<sk::Skill>) = skills.into_iter().partition(|k| !k.fits.is_empty());
+        let line = |k: &sk::Skill| {
             let on = !self.prefs.skills_off.contains(&k.name);
             let name = k.name.clone();
             let mut ends = Vec::new();
@@ -795,9 +794,25 @@ impl App {
             }
             ends.push(self.dots(Popup::Line, &format!("skill:{}", k.name), "More"));
             ends.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
-            rows.push(Item::Row(self.line(sk::title(&k.name), "", Tone::Plain, ends)));
+            Item::Row(self.line(sk::title(&k.name), "", Tone::Plain, ends))
+        };
+        if own.is_empty() {
+            rows.push(self.item("No skills yet", sk_about(), None));
         }
+        rows.extend(own.iter().map(line));
         c = c.push(section("", rows));
+        if !guides.is_empty() {
+            let off = guides.iter().filter(|k| self.prefs.skills_off.contains(&k.name)).count();
+            let what = if off == 0 { guides.len().to_string() } else { format!("{} of {} on", guides.len() - off, guides.len()) };
+            let mut rows: Vec<Item<Msg>> = vec![self.fold_head("playbook", "Guides for usual jobs", what).into()];
+            if self.unfolded.contains("playbook") {
+                if self.index.as_ref().is_some_and(|i| !i.model && !i.running) {
+                    rows.push(self.item("Picks the right one more often", format!("With the search model, {} GB", discovery_core::localai_index::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
+                }
+                rows.extend(guides.iter().map(line));
+            }
+            c = c.push(section("", rows));
+        }
         c = c.push(row![btn("New skill", Some(Msg::SkillNew)), self.dots(Popup::Skill, "", "Other ways to add one")].spacing(4).align_y(Alignment::Center));
         if !self.prefs.tool_on("skills") {
             c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));

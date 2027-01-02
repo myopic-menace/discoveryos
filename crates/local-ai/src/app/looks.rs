@@ -619,7 +619,17 @@ fn skills_and_schedules_look_right() {
     show::looked_over(&a.home, &k).unwrap();
     let _ = a.update(Msg::OpenSettingsAt(Tab::Skills));
     a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() });
+    // The playbook, folded up and open, with one guide switched off.
+    for n in ["meeting-notes", "numbers-into-update", "where-money-went"] {
+        let d = sk::own_dir(&a.home).join(n);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), format!("---\nname: {n}\ndescription: \"When I ask\"\nmatch: {n}\nnot: x\n---\n\n1. Do it.\n")).unwrap();
+    }
     a = look("shown skills", a, &mut out);
+    a.prefs.skills_off.push("meeting-notes".into());
+    a.index = Some(Default::default());
+    a.unfolded.insert("playbook");
+    a = look("open playbook", a, &mut out);
     let _ = a.update(Msg::ShowWritten(Ok(sk::Draft { name: "Job in Files".into(), when: "When I ask for it".into(), steps: "1. Open Files.\n2. Type the month (this time it was March).".into() })));
     look("shown form", a, &mut out);
     let mut a = used("look-schedules");
@@ -803,6 +813,7 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         let id = jobs::all(&a.home)[0].id.clone();
         let _ = a.update(Msg::RowMenu(Popup::Plan, 0, id));
     }, empty);
+    add("playbook", |a, _| { a.unfolded.insert("playbook"); a.index = Some(Default::default()); let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); }, empty);
     add("skills-menu", |a, _| { let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); let _ = a.update(Msg::RowMenu(Popup::Skill, 0, String::new())); }, empty);
     add("brief-bare", |a, _| a.brief = Some(extras::Brief { hello: "Good morning".into(), day: "Friday, January 1".into(), ..Default::default() }), empty);
     fn mail(a: &mut App, now: i64) {

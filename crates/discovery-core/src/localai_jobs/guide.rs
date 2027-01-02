@@ -12,6 +12,22 @@
 
 use super::*;
 
+/// The text has `w`; a date counts in its other usual forms too.
+fn says(t: &str, w: &str) -> bool {
+    if t.contains(w) {
+        return true;
+    }
+    const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let Some((m, d)) = w.split_once(' ').filter(|(m, d)| MONTHS.contains(m) && d.parse::<u32>().is_ok()) else { return false };
+    let s = &m[..3];
+    [format!("{s} {d}"), format!("{s}. {d}"), format!("{d} {m}"), format!("{d} {s}")].iter().any(|x| t.contains(x.as_str()))
+}
+
+fn must(t: &str, all: &[&str]) -> Wrong {
+    let t = flat(t);
+    all.iter().filter(|w| !w.split('|').any(|x| says(&t, x))).map(|w| format!("missing: {w}")).collect()
+}
+
 fn words(t: &str) -> usize {
     t.split_whitespace().filter(|w| w.contains(char::is_alphanumeric)).count()
 }
@@ -24,7 +40,7 @@ fn at_most(t: &str, n: usize) -> Wrong {
 /// Some line that has all of `of` (each "a|b") has `need` too.
 fn together(t: &str, of: &[&str], need: &[&str]) -> Wrong {
     let t = flat(t);
-    let has = |l: &str, all: &[&str]| all.iter().all(|w| w.split('|').any(|x| l.contains(x)));
+    let has = |l: &str, all: &[&str]| all.iter().all(|w| w.split('|').any(|x| says(l, x)));
     if t.lines().any(|l| has(l, of) && has(l, need)) { Vec::new() } else { vec![format!("missing: {need:?} beside {of:?}")] }
 }
 
@@ -107,11 +123,11 @@ pub(super) const JOBS: &[Job] = &[
     }),
     ("guide-a-complaint", |s| {
         let t = s.ask("Write a letter to Brightway Appliances, I want my money back. I bought a Corvane toaster on December 3 for $58, it stopped working on December 19, I called twice and nobody called back.").text;
-        [must(&t, &["brightway", "corvane", "december 3", "58", "december 19", "twice|two times|two calls", "refund|money back", "january"]), mustnt(&t, &["lawyer", "sue ", "consumer protection act", "warranty act"]), mustnt(&t, FILLER), at_most(&t, 260)].concat()
+        [must(&t, &["brightway", "corvane", "december 3", "58", "december 19", "twice|two times|two calls", "refund|money back", "january"]), mustnt(&t, &["lawyer", " sue ", "consumer protection act", "warranty act"]), mustnt(&t, FILLER), at_most(&t, 260)].concat()
     }),
     ("guide-b-complaint", |s| {
         let t = s.ask("Help me write an email to Lakeside Gym, they charged me $45 again on January 1 although I cancelled on November 28 and got a confirmation. I want the $45 refunded.").text;
-        [must(&t, &["lakeside", "45", "january 1", "november 28", "confirmation|confirmed", "refund", "january 15|january 16|january 1|by january|within"]), mustnt(&t, &["lawyer", "sue ", " act "]), mustnt(&t, FILLER), at_most(&t, 260)].concat()
+        [must(&t, &["lakeside", "45", "january 1", "november 28", "confirmation|confirmed", "refund", "january 15|january 16|january 1|by january|within"]), mustnt(&t, &["lawyer", " sue ", " act "]), mustnt(&t, FILLER), at_most(&t, 260)].concat()
     }),
     ("guide-a-shorter", |s| {
         let src = "Dear all, as many of you may already have heard or possibly read on the board in the kitchen, we are going to be having some work done on the roof, which, as you know, has been leaking for quite some time now and has been a source of frustration to everybody, myself included. The work begins on Tuesday, February 9 and, if everything goes according to plan, which we very much hope it does, it will be finished by Friday, February 19. During that time the top parking deck can't be used at all. Please park on Mill Street instead. Anybody who needs a step-free way in should call Renata on 555-0118 so that we can sort something out for them. We do apologize for any inconvenience that this might cause and would like to thank you all in advance for your patience and understanding. Best, Hugo";
