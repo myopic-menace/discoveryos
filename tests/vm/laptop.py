@@ -5,6 +5,7 @@ sleep. Cannot be tried here: watts, real firmware, real docks.
 import base64
 import time
 
+import first_day
 from run import PW, desk, weigh, weighed
 from week import at_home, logs, say, until
 
@@ -72,8 +73,35 @@ def s_laptop(r):
     say(r, "discovery power", "discovery power")
 
     # ---- the limit, as COSMIC's battery menu asks for it
+    # The pretend battery has no such thing: a folder stands in for one that has.
     bus = "busctl --system call com.system76.PowerDaemon /com/system76/PowerDaemon com.system76.PowerDaemon"
-    say(r, "limit", f"{bus} GetChargeThresholds; {bus} GetProfile; {bus} SetChargeThresholds '(yy)' 70 80; {bus} GetChargeThresholds; grep -H . /sys/class/power_supply/test_battery/charge*")
+    limit = "/var/lib/test-supply/BAT1/charge_control_end_threshold"
+    r.expect(r.m.run(f"{bus} GetChargeThresholds")[0] != 0, "a battery without a limit: COSMIC is told so, and shows no switch")
+    r.m.ok("mkdir -p /var/lib/test-supply/BAT1 /etc/systemd/system/discovery-charge-bus.service.d /etc/systemd/system/discovery-charge-limit.service.d; cd /var/lib/test-supply/BAT1; echo Battery > type; echo System > scope; echo 0 > charge_control_start_threshold; echo 100 > charge_control_end_threshold;"
+           " for u in bus limit; do printf '[Service]\\nEnvironment=DISCOVERY_POWER_SUPPLY=/var/lib/test-supply\\n' > /etc/systemd/system/discovery-charge-$u.service.d/test.conf; done; systemctl daemon-reload; systemctl stop discovery-charge-bus; pkill -x cosmic-panel; sleep 12")
+    say(r, "limit", f"{bus} GetChargeThresholds; {bus} GetProfile; systemctl status discovery-charge-bus --no-pager | tail -6", person=False)
+    eyes = first_day.Screen(r)
+    eyes.words()
+    for x in range(int(eyes.size[0]) - 20, int(eyes.size[0]) - 480, -28):
+        eyes.press(x, 14)
+        time.sleep(1.5)
+        if eyes.find("lifespan") or eyes.find("maximum charge"):
+            break
+        r.m.key("esc")
+    r.m.shot("battery-menu")
+    seen = eyes.find("lifespan") or eyes.find("maximum charge")
+    r.expect(bool(seen), "the battery menu has the switch for 80%")
+    if seen:
+        for dx in (0, 60, 100, 140, 180):
+            eyes.press(seen[0] + dx, seen[1])
+            time.sleep(1)
+            if r.m.ok(f"cat {limit}").strip() == "80":
+                break
+        r.m.shot("battery-menu-80")
+        r.expect(r.m.ok(f"cat {limit}").strip() == "80", "pressing it limits charging to 80%")
+        r.m.key("esc")
+    r.m.ok(f"discovery charge-limit on; echo 100 > {limit}; systemctl start discovery-charge-limit")
+    r.expect(r.m.ok(f"cat {limit}").strip() == "80", "the limit is set again at a start, after the BIOS")
 
     # ---- the lid
     r.m.ok(f"modprobe uinput; echo 0 > /run/lid; echo {base64.b64encode(LID.encode()).decode()} | base64 -d > /run/lid.py; systemd-run --unit=test-lid --quiet python3 /run/lid.py; sleep 3; systemctl is-active test-lid")

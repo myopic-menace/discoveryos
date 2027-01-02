@@ -8,3 +8,5 @@ license.workspace = true
 discovery-core = { path = "../discovery-core" }
 serde_json.workspace = true
 libc.workspace = true
+# The limit on charging, for COSMIC's battery menu (charge_bus.rs); already in the build.
+zbus = "5"

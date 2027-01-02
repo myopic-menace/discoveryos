@@ -27,6 +27,7 @@ discovery-setup-retry.timer
 discovery-auto-update.timer
 scx_loader.service
 discovery-power.service
+discovery-charge-limit.service
 discovery-memory.service
 discovery-zen-defaults.service
 discovery-browser-gamepads.service

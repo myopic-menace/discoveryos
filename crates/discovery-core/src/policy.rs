@@ -174,6 +174,56 @@ pub fn batteries_at(dir: &Path) -> Option<Batteries> {
     Some(Batteries { percent, watts: sum("power_now", "current_now", "voltage_now"), left })
 }
 
+/// Calls `then` once, when the charger has been out for a minute (moving from
+/// the desk to the sofa with the other charger there is not worth stopping
+/// for). Looks until what it returns is dropped.
+#[must_use]
+pub fn when_unplugged(then: impl FnOnce() + Send + 'static) -> Unplugged {
+    watch_for(on_battery, std::time::Duration::from_secs(20), then)
+}
+
+pub struct Unplugged(Option<std::sync::mpsc::Sender<()>>);
+
+impl Drop for Unplugged {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
+fn watch_for(out: impl Fn() -> bool + Send + 'static, every: std::time::Duration, then: impl FnOnce() + Send + 'static) -> Unplugged {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut times = 0;
+        while matches!(rx.recv_timeout(every), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            times = if out() { times + 1 } else { 0 };
+            if times >= 3 {
+                return then();
+            }
+        }
+    });
+    Unplugged(Some(tx))
+}
+
+/// May work nobody is waiting for run now? Not on a battery that is getting low.
+pub fn battery_is_low() -> bool {
+    on_battery() && battery_percent().is_some_and(|p| p < 30)
+}
+
+/// Who keeps the computer from falling asleep by itself, and why, from
+/// logind's list (busctl's JSON). Each once; what only delays sleep for a
+/// moment, or minds the lid, keeps nothing awake.
+pub fn kept_awake(json: &str) -> Vec<(String, String)> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for i in v["data"][0].as_array().into_iter().flatten() {
+        let t = |n: usize| i[n].as_str().unwrap_or("").to_string();
+        if t(3) == "block" && t(0).split(':').any(|w| matches!(w, "sleep" | "idle")) && !out.contains(&(t(1), t(2))) {
+            out.push((t(1), t(2)));
+        }
+    }
+    out
+}
+
 /// Why a background update should wait, if it should.
 pub fn background_blocker(root: &Path) -> Option<&'static str> {
     if on_battery() {
@@ -401,6 +451,32 @@ pub fn set_fingerprint(root: &Path, on: bool) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_work_ends_when_the_charger_is_out_for_good() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let tick = std::time::Duration::from_millis(5);
+        let ran = |pattern: &'static [bool]| {
+            let (n, hit) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+            let (a, b) = (n.clone(), hit.clone());
+            let w = watch_for(move || *pattern.get(a.fetch_add(1, SeqCst)).unwrap_or(&false), tick, move || b.store(true, SeqCst));
+            while n.load(SeqCst) <= pattern.len() && !hit.load(SeqCst) {
+                std::thread::sleep(tick);
+            }
+            drop(w);
+            hit.load(SeqCst)
+        };
+        assert!(ran(&[false, true, true, true]));
+        assert!(!ran(&[true, true, false, true, true, false]), "back in time");
+    }
+
+    #[test]
+    fn who_keeps_it_awake() {
+        let j = r#"{"type":"a(ssssuu)","data":[[["sleep","NetworkManager","NetworkManager needs to turn off networks","delay",0,500],["handle-lid-switch","cosmic-comp","External output connected","block",1000,900],["idle:sleep","Local AI","Working on an answer","block",1000,901],["idle:sleep","Local AI","Working on an answer","block",1000,902],["idle","Zen","video-playing","block",1000,903]]]}"#;
+        assert_eq!(kept_awake(j), [("Local AI".into(), "Working on an answer".into()), ("Zen".to_string(), "video-playing".to_string())]);
+        assert!(kept_awake("").is_empty() && kept_awake(r#"{"data":[[]]}"#).is_empty());
+    }
+
     #[test]
     fn a_background_update_that_fails_is_tried_once_more_not_for_ever() {
         let dir = std::env::temp_dir().join(format!("discovery-retry-once-{}", std::process::id()));

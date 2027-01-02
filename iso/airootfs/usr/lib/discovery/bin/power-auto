@@ -8,6 +8,13 @@
 # Acts only when the power source changes, so a profile picked by hand in
 # COSMIC's settings stays until the next plug or unplug.
 # Off with: discovery power-saver off (writes "off" to /etc/discovery/power-saver).
+# Build 5.187: the LAVD scheduler rests on battery. Even with nothing to do it
+# looks at every processor core 100 times a second, and a core that is woken
+# never gets to its deepest sleep (measured: 50 wake-ups a second without it,
+# 270 with it). It is stopped once when the charger goes, and comes back a
+# little after the charger does, never in the seconds after waking.
+# 'power-auto --scheduler-ok' answers whether it may run now
+# (scx_loader.service.d/50-discovery-battery.conf asks at each start).
 set -u
 ROOT="${DISCOVERY_ROOT:-}"
 SWITCH="$ROOT/etc/discovery/power-saver"
@@ -31,10 +38,14 @@ if [ "$REPLY" = Valve ] && [ "$switch" != on ]; then
     exit 0
 fi
 
+asked=0
+[ "${1:-}" = --scheduler-ok ] && asked=1
+if [ "$asked" = 0 ]; then
 # Serialize the read, switch and final write, including manual invocations.
 [ -d "${BOOTED%/*}" ] || mkdir -p "${BOOTED%/*}" || exit 0
 exec 9>"$BOOTED.lock" || exit 0
 flock -x 9 || exit 0
+fi
 
 # What every supply says of being online, in one word: compared at the end
 # to see whether a charger came or went while this ran.
@@ -64,6 +75,20 @@ done
 # No charger online, or (when no charger is listed at all) a battery that is
 # running down, means battery power.
 if [ "$mains" = 0 ] || { [ -z "$mains" ] && [ "$draining" = 1 ]; }; then now=battery; else now=ac; fi
+if [ "$asked" = 1 ]; then [ "$now" = ac ]; exit; fi
+
+sc() { if [ -n "${DISCOVERY_TEST_SC:-}" ]; then "$DISCOVERY_TEST_SC" "$@"; else "$@"; fi; }
+# Off for good (discovery scheduler off) stays off: only an enabled one returns.
+scheduler() {
+    sc systemctl --quiet is-enabled scx_loader.service 2>/dev/null || return 0
+    if [ "$now" = battery ]; then
+        sc systemctl --no-block stop scx_loader.service
+    else
+        sc systemd-run --quiet --collect --no-block --on-active=20 --unit=discovery-scheduler-back \
+            /usr/bin/systemctl start scx_loader.service 2>/dev/null
+    fi
+    :
+}
 
 last=""; ac_profile=balanced
 if [ -r "$STATE" ]; then
@@ -120,6 +145,7 @@ elif [ "$last" = battery ] || [ "$last" = pending ]; then
 fi
 
 record "$now" || exit 0
+[ "$now" = "$last" ] || scheduler
 : > "$BOOTED"
 # A charger plugged in or pulled out while this ran started nothing (the
 # service was still busy), so its change would wait for the next one: when

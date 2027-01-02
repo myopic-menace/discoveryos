@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: the limit on charging picked here, after the BIOS has set its own
+ConditionPathExists=/var/lib/discovery/charge-limit
+After=discovery-power.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery charge-limit --again
+
+[Install]
+WantedBy=multi-user.target

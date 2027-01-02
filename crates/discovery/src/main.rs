@@ -1,6 +1,7 @@
 //! `discovery`: look after an installed DiscoveryOS.
 
 mod app_drive;
+mod charge_bus;
 
 use discovery_core::catalog::{Catalog, Queue};
 use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
@@ -136,6 +137,22 @@ fn run(args: &[String]) -> Result<u8> {
         "power-saver" => switch(args, rest, "Power Saver on battery", set_power_saver, || {
             policy::has_battery().then(|| policy::power_saver_auto(Path::new("/")))
         }),
+        "charge-limit" if rest.first().map(|s| s.as_str()) == Some("--serve") => charge_bus::serve(),
+        // At each start, after the BIOS has set its own (discovery-charge-limit.service).
+        "charge-limit" if rest.first().map(|s| s.as_str()) == Some("--again") => {
+            // The chip's own driver may still be loading.
+            for left in (0..10).rev() {
+                match discovery_core::charge::Charging::here().again() {
+                    Ok(_) => break,
+                    Err(e) if left == 0 => println!("charge limit: {e}"),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_secs(1)),
+                }
+            }
+            Ok(0)
+        }
+        "charge-limit" => switch(args, rest, "Charging stops at 80%", |on| {
+            discovery_core::charge::Charging::here().set(if on { (70, discovery_core::charge::LIMIT) } else { (90, 100) })
+        }, || if util::is_root() { charge_limits() } else { charge_limits_asked() }.map(|l| l.1 < 100)),
         "power" | "battery" => power_report(),
         "drives" => drives_cmd(args, rest),
         "library" => library_cmd(args, rest),
@@ -815,6 +832,15 @@ fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 // Editions are many GB: said, not silently skipped (5.78).
                 println!("On a phone hotspot or metered connection: newer editions are left for ordinary Wi-Fi.");
             }
+            // Many GB, by itself, and the charger is pulled out: this ends here
+            // (and the download with it, one service). What came so far stays,
+            // and the next look carries on.
+            let _watch = (quiet && !policy::on_battery()).then(|| {
+                policy::when_unplugged(|| {
+                    println!("On battery now: the rest of the offline copies waits for the charger.");
+                    std::process::exit(0)
+                })
+            });
             let r = library::update(Path::new(library::STATE), true)?;
             if !quiet {
                 println!("Offline copies looked at: {}", r.checked);
@@ -2222,6 +2248,10 @@ fn scrub_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     } else {
         println!("Reading everything on the drive and checking it. This can take a while; the computer stays usable.");
     }
+    // The charger pulled out in the middle: the rest waits for the next day
+    // (it carries on from there), instead of hours of reading on battery.
+    let by_itself = rest.first().map(|s| s.as_str()) == Some("--if-due");
+    let _watch = by_itself.then(|| policy::when_unplugged(|| drivehealth::scrub_stop("/")));
     let s = drivehealth::scrub(l, "/")?;
     util::log(&format!("scrub: finished={} corrected={} uncorrectable={}", s.finished, s.corrected, s.uncorrectable));
     if s.uncorrectable > 0 || s.reported_uncorrectable {
@@ -2647,6 +2677,18 @@ fn switch(args: &[String], rest: &[String], name: &str, set: impl FnOnce(bool) -
     })
 }
 
+fn charge_limits() -> Option<discovery_core::charge::Limits> {
+    discovery_core::charge::Charging::here().get()
+}
+
+/// The same for somebody who may not speak to the battery's chip: through the
+/// service COSMIC's battery menu asks. It says "yy 70 80".
+fn charge_limits_asked() -> Option<discovery_core::charge::Limits> {
+    let o = util::run(&["busctl", "--system", "--timeout=5", "call", "com.system76.PowerDaemon", "/com/system76/PowerDaemon", "com.system76.PowerDaemon", "GetChargeThresholds"]).ok().filter(|o| o.code == 0)?;
+    let mut n = o.out.split_whitespace().filter_map(|w| w.parse::<u8>().ok());
+    Some((n.next()?, n.next()?))
+}
+
 fn set_scheduler(on: bool) -> Result<()> {
     if !Path::new("/usr/lib/systemd/system/scx_loader.service").exists() {
         bail!("the scheduler is not installed on this computer");
@@ -2784,6 +2826,11 @@ fn power_report() -> Result<u8> {
     }
     if let Some(ops) = util::read_opt(Path::new("/sys/kernel/sched_ext/root/ops")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         println!("  CPU scheduler: {ops}");
+    } else if on_battery && unit_is("is-enabled", "scx_loader.service", "enabled") {
+        println!("  CPU scheduler: the kernel's own (LAVD wakes the processor more often, so it rests on battery)");
+    }
+    if let Some(l) = charge_limits_asked().filter(|l| bat.is_some() && l.1 < 100) {
+        println!("  Charging stops at {}%", l.1);
     }
 
     // Screen.
@@ -2860,6 +2907,13 @@ fn power_report() -> Result<u8> {
                     println!("    They are added by the next app update on mains power, or now: sudo flatpak install flathub {codecs}");
                 }
             }
+        }
+    }
+
+    // What keeps the computer from going to sleep by itself.
+    if let Ok(o) = util::run(&["busctl", "--system", "--json=short", "--timeout=5", "call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "ListInhibitors"]) {
+        for (who, why) in policy::kept_awake(&o.out) {
+            println!("  Kept from sleeping by itself: {who}{}", if why.is_empty() { String::new() } else { format!(" ({why})") });
         }
     }
 
@@ -8092,8 +8146,14 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             let quiet = flags.contains(&"--quiet");
             let get = flags.contains(&"--get");
-            let stop = std::sync::atomic::AtomicBool::new(false);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut last: Option<usize> = None;
+            // By itself, and the charger is pulled out: what was read is kept,
+            // and the rest waits for the charger.
+            let _watch = (quiet && !policy::on_battery()).then(|| {
+                let stop = stop.clone();
+                policy::when_unplugged(move || stop.store(true, std::sync::atomic::Ordering::Relaxed))
+            });
             if quiet {
                 // Started by the timer or by Local AI: the engine may still be starting.
                 discovery_core::localai::wait_for_ollama(120);
@@ -8155,6 +8215,10 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             use discovery_core::localai_today as td;
             let quiet = rest.iter().any(|a| a == "--quiet");
             if word == "checkin" {
+                // By itself: a model's work is not worth the last of a battery.
+                if quiet && policy::battery_is_low() {
+                    return Ok(0);
+                }
                 if !td::account(&home).set_up() {
                     if !quiet {
                         println!("Nothing to check yet: connect your mail or a calendar in Local AI \u{203a} Settings \u{203a} Check-ins.");

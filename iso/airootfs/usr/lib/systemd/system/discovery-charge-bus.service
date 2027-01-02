@@ -1,0 +1,12 @@
+[Unit]
+Description=DiscoveryOS: the limit on charging, for the switch in COSMIC's battery menu
+
+# Started by the bus when it is asked, and ends by itself half a minute later.
+[Service]
+Type=dbus
+BusName=com.system76.PowerDaemon
+ExecStart=/usr/bin/discovery charge-limit --serve
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX

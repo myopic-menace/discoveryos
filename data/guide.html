@@ -9270,8 +9270,11 @@ fixes that. After a night's sleep, <code>discovery power</code> also
 shows how much of the sleep was in the deepest power state: well under
 half means something kept the laptop partly awake.</li>
 <li><strong>Battery charge limit</strong> (to keep the battery healthy):
-set it in the Framework firmware settings (<strong>F2</strong> at
-startup). 80% is a good everyday limit.</li>
+click the battery in the panel and switch on the 80% limit, or type
+<code>discovery charge-limit on</code>. Discovery sets it again at every
+start, because some BIOS versions go back to their own. For another
+number, leave the switch alone and use the firmware settings
+(<strong>F2</strong> at startup).</li>
 <li><strong>Fingerprint reader:</strong>
 <code>discovery fingerprint on</code>.</li>
 <li><strong>Sleep:</strong> close the lid. If the battery drains a lot
@@ -10225,7 +10228,10 @@ PCIe link power states and graphics driver options.</li>
 responsive under load. <code>discovery scheduler off</code> returns to
 the kernel's own; the kernel also falls back by itself if it misbehaves.
 It stays in its Auto mode, which saves power by itself when the computer
-is quiet (5.31 stopped switching it on every plug and unplug).</li>
+is quiet (5.31 stopped switching it on every plug and unplug). Since 5.187 it
+rests on battery, because it wakes the processor about 200 times a
+second even when nothing is going on; it is back 20 seconds after the
+charger is.</li>
 <li><strong>Kernel hardening:</strong> hidden kernel addresses and logs,
 hardened BPF, kexec disabled, safer network defaults (SYN cookies, no
 ICMP redirects, loose reverse-path filtering so VPNs and tethering still

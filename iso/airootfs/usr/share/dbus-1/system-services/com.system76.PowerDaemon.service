@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=com.system76.PowerDaemon
+Exec=/usr/bin/discovery charge-limit --serve
+User=root
+SystemdService=discovery-charge-bus.service

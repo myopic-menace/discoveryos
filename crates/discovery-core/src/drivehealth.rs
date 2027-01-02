@@ -277,6 +277,13 @@ pub fn scrub(l: &Layout, at: &str) -> Result<Scrub> {
     Ok(s)
 }
 
+/// End the read-through that is going. Where it was is kept, and the next
+/// one carries on from there.
+pub fn scrub_stop(at: &str) {
+    let (place, _) = scrub_place(&util::read_opt(std::path::Path::new("/proc/self/mountinfo")).unwrap_or_default(), at);
+    let _ = util::run(&["btrfs", "scrub", "cancel", &place]);
+}
+
 pub fn scrub_check(s: &Scrub) -> Option<Check> {
     if !s.finished {
         return None;

@@ -578,6 +578,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
     if night::order(&models, &prefs, false, room).is_empty() {
         return 0;
     }
+    let charger = !crate::policy::on_battery();
     let _at_work = (!only_scheduled).then(|| night::AtWork::new(home));
     let mut n = 0;
     // The job that is having its second go.
@@ -589,6 +590,10 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         // What is left of the night. Too little: this one waits for the next.
         let left = night::NIGHT_MINUTES.saturating_sub(began.elapsed().as_secs() / 60);
         if left < 10 {
+            break;
+        }
+        // Unplugged meanwhile: the other overnight jobs keep for the charger.
+        if charger && !only_scheduled && crate::policy::on_battery() {
             break;
         }
         let minutes = if by_itself(&job) { night::share(left, more) } else { JOB_MINUTES.min(left) };

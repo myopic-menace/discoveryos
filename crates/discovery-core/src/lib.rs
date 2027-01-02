@@ -5,6 +5,7 @@ pub mod about;
 pub mod ai;
 pub mod android;
 pub mod apparmor;
+pub mod charge;
 pub mod claude;
 pub mod crash;
 pub mod appdrive;
@@ -206,6 +207,7 @@ Switches:
   discovery sign-in-once on|off  After unlocking the drive, go straight to your desktop
   discovery scheduler on|off     The LAVD scheduler that keeps the desktop responsive
   discovery power-saver on|off   Switch to Power Saver on battery, and back when plugged in
+  discovery charge-limit on|off  Stop charging at 80%, so the battery wears slower (also in the battery menu)
   discovery adaptive-refresh on|off  Let the screen slow down when nothing moves (off by default)
   discovery unlock-screen        Show or change the design of the startup unlock screen
   discovery icons starlight|nebula|cosmic   Choose the icons

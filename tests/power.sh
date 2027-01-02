@@ -16,7 +16,9 @@ cat > "$T/ppc" <<P
 case "\$1" in get) cat "$T/profile" ;; set) echo "\$2" > "$T/profile" ;; esac
 P
 chmod 755 "$T/ppc"
-run() { DISCOVERY_DMI="$T/dmi" DISCOVERY_ROOT="$T" DISCOVERY_POWER_SUPPLY="$PS" DISCOVERY_TEST_PPC="$T/ppc" DISCOVERY_POWER_RUN="$T/run/booted" bash iso/airootfs/usr/lib/discovery/bin/power-auto >/dev/null; }
+# Stands in for systemctl and systemd-run: notes what it is asked for.
+printf '#!/bin/sh\ncase "$*" in *is-enabled*) [ ! -e "%s/sched-off" ]; exit ;; esac\necho "$*" >> "%s/sc.log"\n' "$T" "$T" > "$T/sc"; chmod 755 "$T/sc"
+run() { DISCOVERY_TEST_SC="$T/sc" DISCOVERY_DMI="$T/dmi" DISCOVERY_ROOT="$T" DISCOVERY_POWER_SUPPLY="$PS" DISCOVERY_TEST_PPC="$T/ppc" DISCOVERY_POWER_RUN="$T/run/booted" bash iso/airootfs/usr/lib/discovery/bin/power-auto "$@" >/dev/null; }
 AC=ACAD
 plug() { echo "$1" > "$PS/$AC/online"; }
 reboot() { rm -f "$T/run/booted"; }
@@ -134,6 +136,23 @@ check "Steam Deck on battery: games keep Balanced" 'prof balanced'
 echo on > "$T/etc/discovery/power-saver"; plug 1; run; plug 0; run
 check "Steam Deck with Power Saver switched on by hand: Power Saver" 'prof power-saver'
 rm -f "$T/etc/discovery/power-saver" "$T/dmi/sys_vendor"
+# Build 5.187: the LAVD scheduler rests on battery.
+echo balanced > "$T/profile"; plug 1; run; : > "$T/sc.log"; plug 0; run; run
+check "unplugged: the scheduler is stopped, once" '[ "$(cat "$T/sc.log")" = "systemctl --no-block stop scx_loader.service" ]'
+check "and may not start by itself on battery" '! run --scheduler-ok'
+reboot; : > "$T/sc.log"; run
+check "a restart on battery asks for nothing (the unit looks by itself)" '[ ! -s "$T/sc.log" ]'
+plug 1; run; run
+check "plugged in: it comes back a little later, once" '[ "$(wc -l < "$T/sc.log")" = 1 ] && grep -q "on-active=20 .*start scx_loader.service" "$T/sc.log"'
+check "and may start" 'run --scheduler-ok'
+touch "$T/sched-off"; : > "$T/sc.log"; plug 0; run; plug 1; run; rm "$T/sched-off"
+check "switched off for good (discovery scheduler off): left alone" '[ ! -s "$T/sc.log" ]'
+echo off > "$T/etc/discovery/power-saver"; plug 0
+check "Power Saver on battery switched off: the scheduler may run there" 'run --scheduler-ok && [ ! -s "$T/sc.log" ]'
+rm "$T/etc/discovery/power-saver"; mv "$PS/BAT1" "$T/bat"
+check "a desktop: it may always run" 'run --scheduler-ok'
+mv "$T/bat" "$PS/BAT1"; plug 1; run
+check "the scheduler's unit asks at each start, and the limit on charging is set again at each start" 'grep -qx "ExecCondition=/usr/lib/discovery/bin/power-auto --scheduler-ok" iso/airootfs/usr/lib/systemd/system/scx_loader.service.d/50-discovery-battery.conf && grep -qx discovery-charge-limit.service iso/airootfs/usr/share/discovery/enable-units.txt'
 check "Zen's default settings: the copy in /usr matches the one new installs get" 'cmp -s iso/airootfs/usr/share/discovery/zen/discovery.js iso/airootfs/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/defaults/pref/discovery.js'
 # shellcheck disable=SC2016
 check "the power services are switched on for installed systems" 'for u in discovery-power.service discovery-memory.service discovery-zen-defaults.service; do grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || exit 1; done'
