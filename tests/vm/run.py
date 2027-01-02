@@ -984,6 +984,30 @@ def s_ground_control(r):
     desk(r, "(setsid discovery-installer --welcome --page updates > /tmp/old.log 2>&1 &)")
     time.sleep(6)
     r.expect(desk(r, "pgrep -u test -x ground-control >/dev/null")[0] == 0, "the old name still opens it")
+    # Opened again under another window: the same one comes forward, at the page asked for (5.187).
+    desk(r, "(setsid cosmic-files > /dev/null 2>&1 &)")
+    time.sleep(6)
+    again = desk(r, "timeout 20 ground-control --page backup")[0]
+    time.sleep(4)
+    r.m.shot("gc-again")
+    n = desk(r, "pgrep -u test -xc ground-control")[1].strip()
+    r.expect(again == 0 and n == "1", f"opened again it is still one Ground Control ({n}, {again})")
+    desk(r, "pkill -u test -x cosmic-files; pkill -u test -x ground-control; sleep 1")
+    # Its pages are found in the launcher by what somebody would type.
+    for words in ("install app", "backup", "go back"):
+        r.m.key("meta_l")
+        time.sleep(2)
+        r.m.type(words)
+        time.sleep(3)
+        r.m.shot("launcher-" + words.replace(" ", "-"))
+        if words == "backup":
+            r.m.key("ret")
+            time.sleep(7)
+            r.m.shot("launcher-opened")
+            r.expect(desk(r, "pgrep -u test -xa ground-control | grep -q backup")[0] == 0, "typing backup opens Back up your files")
+        else:
+            r.m.key("esc")
+            time.sleep(1)
     # Fixes as Ground Control runs them: each names its steps, then its outcome.
     for fix, steps in [("fix boot-entry", 3), ("fix sleep", 3), ("fix app-store", 4), ("space free --yes", 2)]:
         code, said = r.m.run(f"bash -c 'discovery --window {fix} < <(sleep 900 2>/dev/null) 2>&1'", wait=900)

@@ -15,6 +15,7 @@ libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = fa
     "a11y",
     "dbus-config",
     "multi-window",
+    "single-instance",
     "tokio",
     "wayland",
     "wgpu",

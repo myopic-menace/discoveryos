@@ -5,7 +5,9 @@ Comment=Put DiscoveryOS back in the computer's startup menu
 Exec=ground-control --page tools
 Icon=org.discoveryos.FixBoot
 Terminal=false
-# Kept out of the app drawer: Ground Control's Tools card opens these.
+# Kept out of the app drawer. The launcher finds it by its name, which it
+# only does for such an entry with OnlyShowIn (as COSMIC Settings' pages have).
 NoDisplay=true
+OnlyShowIn=COSMIC;
 Categories=System;
 Keywords=discovery;boot;startup;repair;
