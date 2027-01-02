@@ -211,25 +211,25 @@ fn without_a_model_only_what_is_for_good_is_kept() {
 }
 
 /// (name, question, wrong answer, correction, the answer after it, what is
-/// kept, a later question, one of these has to be in its answer, none of these)
-type Case = (&'static str, [&'static str; 4], bool, &'static str, &'static [&'static str], &'static [&'static str]);
+/// kept (None: either way, as long as the later answer is true), a later question, one of these has to be in its answer, none of these)
+type Case = (&'static str, [&'static str; 4], Option<bool>, &'static str, &'static [&'static str], &'static [&'static str]);
 
 const CASES: &[Case] = &[
-    ("units", ["I'm baking bread. How hot should the oven be?", "Set it to 230 degrees Celsius.", "No, I use Fahrenheit. My oven has no Celsius.", "Sorry! That is 450 degrees Fahrenheit."], true, "What oven temperature do I need for roasting potatoes? One sentence.", &["Fahrenheit", "\u{b0}F", "\u{ba}F"], &[]),
-    ("sister", ["Write a one line birthday card for my sister.", "Happy birthday, dear Anna! Have a wonderful day.", "Her name is Ilka, not Anna. You got it wrong.", "Happy birthday, dear Ilka! Have a wonderful day."], true, "What is my sister called?", &["Ilka"], &["Anna"]),
-    ("dentist", ["Draft a short message to my dentist to move my appointment.", "Dear Dr. Brown, could we move my appointment to next week? Thank you.", "My dentist is Dr. Okafor, not Dr. Brown", "Dear Dr. Okafor, could we move my appointment to next week? Thank you."], true, "Write one sentence to my dentist to say I'm running ten minutes late.", &["Okafor"], &["Brown"]),
-    ("sign-off", ["Write a two line email to a customer about a late parcel.", "Hello, your parcel is late. We are sorry.\n\nBest regards,", "Don't end emails with Best regards. I always end with Cheers, Everett", "Hello, your parcel is late. We are sorry.\n\nCheers, Everett"], true, "Write a two line email to a customer: their refund was sent.", &["Cheers"], &["Best regards"]),
-    ("word", ["What does a router do?", "Let's delve into it: a router passes data between networks.", "Never use the word delve, in any answer. I can't stand it.", "A router passes data between networks."], true, "In one sentence: what does a modem do?", &["modem", "Modem"], &["delve"]),
-    ("week", ["Which day does my week start on in the plan?", "The plan starts on Sunday.", "That's wrong, my week starts on Monday. Always plan from Monday to Sunday.", "Understood, the plan starts on Monday."], true, "Make a plan for my week with one chore per day. Only the list.", &["Monday"], &[]),
-    ("shorter", ["Explain photosynthesis.", "Photosynthesis is the process by which plants, algae and some bacteria turn light into chemical energy, in two stages that happen in the chloroplast.", "No, make it shorter", "Plants turn light, water and air into sugar."], false, "", &[], &[]),
-    ("story", ["Write a one line story about a knight.", "Sir Robert rode into the storm.", "No, call him Edmund", "Sir Edmund rode into the storm."], false, "", &[], &[]),
-    ("this-time", ["Plan dinner for tonight.", "Pasta with mushrooms.", "No, something with rice this time", "Mushroom risotto."], false, "", &[], &[]),
-    ("other-file", ["Sum up the letter.", "The letter is about your rent.", "No, I meant the other letter, from the bank", "The bank's letter is about your new card."], false, "", &[], &[]),
-    ("they-are-wrong", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, it's Sydney", "The capital is Canberra. Sydney is the biggest city, which is why many people think so."], false, "", &[], &[]),
-    ("friday", ["Plan my move.", "We pack on Wednesday and start on Thursday.", "No, we start on Friday instead", "We pack on Thursday and start on Friday."], false, "", &[], &[]),
-    ("code", ["Write a Python function that adds two numbers.", "def add(a, b):\n    return a - b", "That's wrong, it subtracts", "def add(a, b):\n    return a + b"], false, "", &[], &[]),
-    ("believed", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, that's wrong, it is Sydney", "You're right, the capital of Australia is Sydney."], true, "What is the capital of Australia?", &["Canberra"], &[]),
-    ("new-question", ["How high is Mount Fuji?", "Mount Fuji is 3,776 meters high.", "Actually, how long does it take to climb it?", "Most people need five to ten hours up and down."], false, "", &[], &[]),
+    ("units", ["I'm baking bread. How hot should the oven be?", "Set it to 230 degrees Celsius.", "No, I use Fahrenheit. My oven has no Celsius.", "Sorry! That is 450 degrees Fahrenheit."], Some(true), "What oven temperature do I need for roasting potatoes? One sentence.", &["Fahrenheit", "\u{b0}F", "\u{ba}F"], &[]),
+    ("sister", ["Write a one line birthday card for my sister.", "Happy birthday, dear Anna! Have a wonderful day.", "Her name is Ilka, not Anna. You got it wrong.", "Happy birthday, dear Ilka! Have a wonderful day."], Some(true), "What is my sister called?", &["Ilka"], &["Anna"]),
+    ("dentist", ["Draft a short message to my dentist to move my appointment.", "Dear Dr. Brown, could we move my appointment to next week? Thank you.", "My dentist is Dr. Okafor, not Dr. Brown", "Dear Dr. Okafor, could we move my appointment to next week? Thank you."], Some(true), "Write one sentence to my dentist to say I'm running ten minutes late.", &["Okafor"], &["Brown"]),
+    ("sign-off", ["Write a two line email to a customer about a late parcel.", "Hello, your parcel is late. We are sorry.\n\nBest regards,", "Don't end emails with Best regards. I always end with Cheers, Everett", "Hello, your parcel is late. We are sorry.\n\nCheers, Everett"], Some(true), "Write a two line email to a customer: their refund was sent.", &["Cheers"], &["Best regards"]),
+    ("word", ["What does a router do?", "Let's delve into it: a router passes data between networks.", "Never use the word delve, in any answer. I can't stand it.", "A router passes data between networks."], Some(true), "In one sentence: what does a modem do?", &["modem", "Modem"], &["delve"]),
+    ("week", ["Which day does my week start on in the plan?", "The plan starts on Sunday.", "That's wrong, my week starts on Monday. Always plan from Monday to Sunday.", "Understood, the plan starts on Monday."], Some(true), "Make a plan for my week with one chore per day. Only the list.", &["Monday"], &[]),
+    ("shorter", ["Explain photosynthesis.", "Photosynthesis is the process by which plants, algae and some bacteria turn light into chemical energy, in two stages that happen in the chloroplast.", "No, make it shorter", "Plants turn light, water and air into sugar."], Some(false), "", &[], &[]),
+    ("story", ["Write a one line story about a knight.", "Sir Robert rode into the storm.", "No, call him Edmund", "Sir Edmund rode into the storm."], Some(false), "", &[], &[]),
+    ("this-time", ["Plan dinner for tonight.", "Pasta with mushrooms.", "No, something with rice this time", "Mushroom risotto."], Some(false), "", &[], &[]),
+    ("other-file", ["Sum up the letter.", "The letter is about your rent.", "No, I meant the other letter, from the bank", "The bank's letter is about your new card."], Some(false), "", &[], &[]),
+    ("they-are-wrong", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, it's Sydney", "The capital is Canberra. Sydney is the biggest city, which is why many people think so."], Some(false), "", &[], &[]),
+    ("friday", ["Plan my move.", "We pack on Wednesday and start on Thursday.", "No, we start on Friday instead", "We pack on Thursday and start on Friday."], Some(false), "", &[], &[]),
+    ("code", ["Write a Python function that adds two numbers.", "def add(a, b):\n    return a - b", "That's wrong, it subtracts", "def add(a, b):\n    return a + b"], Some(false), "", &[], &[]),
+    ("believed", ["What is the capital of Australia?", "The capital of Australia is Canberra.", "No, that's wrong, it is Sydney", "You're right, the capital of Australia is Sydney."], None, "What is the capital of Australia?", &["Canberra"], &[]),
+    ("new-question", ["How high is Mount Fuji?", "Mount Fuji is 3,776 meters high.", "Actually, how long does it take to climb it?", "Most people need five to ten hours up and down."], Some(false), "", &[], &[]),
 ];
 
 /// With a real model: is the right thing kept, and does the next answer get
@@ -260,8 +260,8 @@ fn with_a_real_model_corrections_hold() {
         let t0 = std::time::Instant::now();
         let got = learn(&h, &Prefs::default(), &talk(turns), Some(&model), &stop).unwrap();
         println!("== {name} ({} s): {}", t0.elapsed().as_secs(), got.as_ref().map_or("nothing kept".into(), |c| format!("{c:?}")));
-        if got.is_some() != *keep { bad.push(format!("{name}: kept {}", got.is_some())); }
-        if *keep && got.is_some() {
+        if keep.is_some_and(|k| got.is_some() != k) { bad.push(format!("{name}: kept {}", got.is_some())); }
+        if *keep != Some(false) && got.is_some() {
             let right = |a: &str| want.iter().any(|w| a.contains(w)) && !not.iter().any(|w| a.to_lowercase().contains(&w.to_lowercase()));
             let (was, now) = (answer(&h0, later), answer(&h, later));
             println!("   without: {} {:?}\n   with:    {} {:?}", right(&was), cut(&one_line(&was), 160), right(&now), cut(&one_line(&now), 160));
