@@ -35,15 +35,14 @@ FILMS = {
 SONGS = {
     "song.mp3": "-c:a libmp3lame", "song.flac": "-c:a flac", "song.m4a": "-c:a aac", "apple.m4a": "-c:a alac", "book.m4b": "-f mp4 -c:a aac",
     "song.ogg": "-c:a libvorbis", "song.opus": "-c:a libopus", "song.wma": "-c:a wmav2", "song.wav": "-c:a pcm_s24le", "song.aiff": "-c:a pcm_s16be",
-    "song.aac": "-c:a aac", "surround.ac3": "-c:a ac3",
+    "song.aac": "-c:a aac", "surround.ac3": "-c:a ac3", "song.wv": "-c:a wavpack", "memo.amr": "-ar 8000 -ac 1 -c:a libopencore_amrnb",
+    "song.mka": "-c:a libopus", "ring.m4r": "-f ipod -c:a aac", "song.mp2": "-c:a mp2",
 }
 SRT = "1\n00:00:00,000 --> 00:00:19,000\nHELLO UNDER THE FILM\n"
 
 
 def samples(r):
-    made = "mkdir -p ~/Videos ~/Music; cd ~/Videos; command -v ffmpeg || exit 9; f='ffmpeg -hide_banner -loglevel error -nostdin -y'; "
-    made += "printf '%s' " + repr(SRT).replace("\\n", "\\n") + " | sed 's/\\\\n/\\n/g' > film.srt; "
-    desk(r, made)
+    desk(r, "mkdir -p ~/Videos ~/Music")
     r.m.ok("cat > /home/test/Videos/sidecar.srt <<'END'\n" + SRT + "END\ncp /home/test/Videos/sidecar.srt /home/test/Videos/film.srt; chown test /home/test/Videos/*.srt")
     jobs = [f"$f {PIC} {TONE} {how} {n} || echo FAILED {n}" for n, how in FILMS.items()]
     jobs += [f"$f {TONE} -metadata title='A Song' -metadata artist=Somebody {how} ~/Music/{n} || echo FAILED {n}" for n, how in SONGS.items()]
@@ -65,9 +64,8 @@ def s_play(r):
     """Films and music of every usual kind, subtitles, the play keys, and the screen that stays on."""
     r.m.sound = True
     r.m.light_sleep = True
-    at_home(r)
+    at_home(r, packages=("gst-plugin-va",))  # an upgrade brings it (upgrade-packages.txt)
     say(r, "what is there", "pacman -Q | grep -iE 'gst|gstreamer|pipewire|wireplumber|libva|ffmpeg|playerctl|mesa|vulkan|x26|dav1d|svt|libcamera|bluez|ldac|aptx|lc3|fdk|heif|avif|jxl|portal|cosmic'; pacman -Qi cosmic-player cosmic-settings-daemon gst-plugins-bad gst-libav pipewire-audio | grep -E '^(Name|Version|Depends|Optional|  )'; ls /usr/lib/dri/*_drv_video.so /usr/lib/spa-0.2/bluez5", person=False)
-    say(r, "to be had", "pacman -Sy >/dev/null; pacman -Si gst-plugin-va libva-utils libcamera pipewire-libcamera gst-plugins-bad playerctl 2>&1 | grep -E '^(Name|Version|Desc|Depends|Installed|Download)|error'; pacman -Ss '^gst-'", person=False, wait=300)
     say(r, "decoders", "gst-inspect-1.0 | grep -iE 'dec|demux|parse' | grep -iE '264|265|av1|vp9|vp8|aac|ac3|dca|dts|truehd|opus|alac|flac|mp3|mpg|mpeg|vorbis|wma|wmv|subparse|ssa|ass|pgs|dvd' | cut -c1-120; gst-inspect-1.0 va 2>&1 | head -20; gst-inspect-1.0 vaapi 2>&1 | head; gst-inspect-1.0 vulkan 2>&1 | grep dec")
     say(r, "who opens what", "for k in audio/mpeg audio/flac audio/mp4 audio/x-m4b audio/ogg audio/x-opus+ogg audio/x-ms-wma audio/x-wav audio/x-aiff audio/aac audio/ac3 audio/x-mpegurl video/mp4 video/x-matroska video/webm video/quicktime video/mp2t video/mpeg video/x-msvideo video/vnd.avi video/x-ms-wmv video/x-flv video/3gpp video/x-m4v video/ogg application/x-matroska inode/directory; do echo \"$k: $(xdg-mime query default $k) $(gio mime $k 2>/dev/null | head -1)\"; done")
     samples(r)
@@ -86,20 +84,46 @@ def s_play(r):
         desk(r, "pkill -u test -x cosmic-player; sleep 1")
     say(r, "how the picture is worked out", "cd ~/Videos; (timeout 9 cosmic-player uhd60.mp4 > /tmp/4k.log 2>&1 &); sleep 5; top -b -n1 | head -14; tail -3 /tmp/4k.log")
 
-    # ---- the play keys
-    desk(r, "(setsid cosmic-player ~/Videos/phone.mp4 > /tmp/p.log 2>&1 &); sleep 5")
-    say(r, "players", "playerctl -l; playerctl metadata")
-    was = status(r)
-    r.m.key("audioplay")
-    time.sleep(1.5)
-    paused = status(r)
-    r.m.key("audioplay")
-    time.sleep(1.5)
-    r.expect("Playing" in was and "Paused" in paused and "Playing" in status(r), f"the play key stops and starts a film: {was} | {paused} | {status(r)}")
-    r.m.shot("applet-before")
-    desk(r, "pkill -u test -x cosmic-player; sleep 1")
+    play_keys(r)
+    double_clicks(r)
     awake(r)
     logs(r)
+
+
+def play_keys(r):
+    """The play key goes to what played last, not to something paused before it."""
+    say(r, "the service", "systemctl --user status discovery-play-keys --no-pager | head -12; cat /usr/share/dbus-1/services/*playerctld*; gst-inspect-1.0 va 2>&1 | grep -v MESA | head -12")
+    state = lambda n: desk(r, f"for p in $(playerctl -l); do case \"$(playerctl -p $p metadata xesam:url)\" in *{n}*) playerctl -p $p status; esac; done")[1].strip()
+    for on in (False, True):
+        desk(r, f"systemctl --user {'start' if on else 'stop'} discovery-play-keys; cd ~; for n in phone.mp4 tv.ts; do (setsid cosmic-player ~/Videos/$n > /tmp/p.log 2>&1 &); sleep 4; [ $n != phone.mp4 ] || {{ playerctl play-pause; sleep 1; }}; done")
+        first = state("phone"), state("tv")
+        r.m.key("audioplay")
+        time.sleep(1.5)
+        then = state("phone"), state("tv")
+        r.m.key("audioplay")
+        time.sleep(1.5)
+        last = state("phone"), state("tv")
+        say(r, "players", "playerctl -l; busctl --user list | grep -i mpris")
+        print("with the service" if on else "without it", first, then, last, flush=True)
+        if on:
+            r.expect((first, then, last) == (("Paused", "Playing"), ("Paused", "Paused"), ("Paused", "Playing")), f"the play key stops and starts the film that plays, not the one paused before: {first} {then} {last}")
+            r.m.shot("two-players")
+        desk(r, "pkill -u test -x cosmic-player; sleep 1")
+
+
+def double_clicks(r):
+    """Opened from Files, which looks for the app in a way of its own."""
+    for n in ("Videos/tv.ts", "Videos/camera.mts", "Music/song.aiff", "Music/song.aac", "Music/song.opus", "Music/book.m4b", "Music/song.wma", "Music/memo.amr"):
+        name = n.split("/")[1]
+        desk(r, f"rm -rf ~/one; mkdir ~/one; cp ~/{n} ~/one/; (setsid cosmic-files ~/one > /tmp/f.log 2>&1 &); sleep 5")
+        r.m.key("right")
+        time.sleep(0.5)
+        r.m.key("ret")
+        time.sleep(6)
+        r.expect("Playing" in status(r), f"Files opens {name}: {status(r)}")
+        if "Playing" not in status(r):
+            r.m.shot("files-" + name)
+        desk(r, "pkill -u test -x cosmic-player; pkill -u test -x cosmic-files; sleep 1")
 
 
 def dark(r):
@@ -144,20 +168,6 @@ def awake(r):
             print("paused for 35 s:", dark(r))
         desk(r, "pkill -u test -x cosmic-player; sleep 1")
         back()
-    # Players from the app list, with the same film.
-    for app, ref in (("vlc", "org.videolan.VLC"), ("mpv", "io.mpv.Mpv")):
-        say(r, app, f"timeout 400 flatpak install -y --noninteractive flathub {ref} 2>&1 | tail -3", person=False, wait=420)
-        desk(r, f"(setsid flatpak run --filesystem=home {ref} ~/Videos/long.mp4 > /tmp/p.log 2>&1 &); sleep 12")
-        r.m.shot(app)
-        r.m.key("shift")
-        time.sleep(35)
-        print(app, dark(r), status(r))
-        r.m.shot(app + "-later")
-        say(r, app, "tail -5 /tmp/p.log")
-        desk(r, f"flatpak kill {ref}; sleep 1")
-        back()
-    for k in ("video/mp4", "video/x-matroska", "audio/mpeg"):
-        say(r, k, f"xdg-mime query default {k}")
 
 
 def s_sound(r):
@@ -198,7 +208,7 @@ def s_sound(r):
 
 
 PAGE = r"""<!doctype html><title>t</title><style>body{margin:0;background:#234}#b{position:fixed;inset:0;font:40px sans-serif;width:100%;height:60%}video{width:300px;height:170px}</style>
-<button id=b>press</button><div style="position:fixed;bottom:0" id=v></div><script>
+<button id=b autofocus>press</button><div style="position:fixed;bottom:0" id=v></div><script>
 const say=(...w)=>fetch('/log',{method:'POST',body:w.join(' ')});
 const wait=ms=>new Promise(d=>setTimeout(d,ms));
 onerror=e=>say('error',e);
@@ -245,38 +255,55 @@ def s_calls(r):
     desk(r, "(setsid python3 ~/web.py > /tmp/py.log 2>&1 &); sleep 1")
     desk(r, "(setsid flatpak run app.zen_browser.zen about:blank > /tmp/zen.log 2>&1 &); sleep 30")
     r.m.shot("zen")
-    say(r, "profiles", "ls -d ~/.var/app/app.zen_browser.zen/*/* ~/.var/app/app.zen_browser.zen/.zen/* ~/.zen/* 2>/dev/null")
-    desk(r, "pkill -u test -f '/app/zen'; sleep 4; for p in $(find ~/.var/app/app.zen_browser.zen ~/.zen -name prefs.js 2>/dev/null); do printf 'user_pref(\"media.autoplay.default\", 0);\\nuser_pref(\"zen.welcome-screen.seen\", true);\\nuser_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);\\n' >> $(dirname $p)/user.js; echo $p; done")
-    desk(r, "(setsid flatpak run app.zen_browser.zen http://localhost:8123/page.html#films > /tmp/zen.log 2>&1 &)")
-    until(r, "grep -q ready /tmp/web.log", 120)
+    say(r, "playing with the graphics chip", "flatpak run --command=sh app.zen_browser.zen -c 'ls /usr/lib/x86_64-linux-gnu/GL/default/lib/dri/*video* /usr/lib/x86_64-linux-gnu/dri/intel-vaapi-driver 2>&1 | head'")
+
+    def zen(where, *prefs):
+        """Started again with these settings, in a full window."""
+        mine = "".join(f'user_pref("{k}", {v});\\n' for k, v in (("media.autoplay.default", "0"), ("zen.welcome-screen.seen", "true"), *prefs))
+        desk(r, f"flatpak kill app.zen_browser.zen; sleep 3; for d in ~/.var/app/app.zen_browser.zen/.zen/*/; do printf '{mine}' > \"$d/user.js\"; done; : > /tmp/web.log; (setsid flatpak run app.zen_browser.zen --new-window {where} > /tmp/zen.log 2>&1 &)")
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default")
+    page = "http://localhost:8123/page.html"
+    zen(page + "#films", ("media.eme.enabled", "true"))
+    until(r, "grep -q ready /tmp/web.log", 150)
     r.m.shot("zen-films")
-    say(r, "the browser says", "cat /tmp/web.log; tail -20 /tmp/zen.log")
+    got, said = say(r, "the browser says", "cat /tmp/web.log; tail -5 /tmp/zen.log")
+    r.expect(said.count("film ") >= 8 and "FAILED" not in said, "the browser plays every film")
+    time.sleep(40)
     desk(r, ": > /tmp/web.log")
-    r.m.press(640, 300)
-    time.sleep(6)
+    zen(page, ("media.eme.enabled", "true"))
+    until(r, "grep -q ready /tmp/web.log", 90)
+    got, said = say(r, "protected films", "cat /tmp/web.log; find ~/.var/app/app.zen_browser.zen/.zen -ipath '*widevine*' | head")
+    print("WIDEVINE", "drm com.widevine.alpha yes" in said)
+    # The camera: asked the first time, then allowed.
+    r.m.key("ret")
+    time.sleep(5)
     r.m.shot("camera-asked")
     say(r, "camera", "cat /tmp/web.log")
-    for k in (("tab",), ("ret",)):
-        pass
-    r.m.key("alt", "a")
-    time.sleep(6)
-    r.m.shot("camera-after")
-    say(r, "camera", "cat /tmp/web.log; wpctl status | tail -30")
-    desk(r, "pkill -u test -f '/app/zen'; sleep 4; for p in $(find ~/.var/app/app.zen_browser.zen ~/.zen -name user.js 2>/dev/null); do printf 'user_pref(\"media.navigator.permission.disabled\", true);\\n' >> $p; done; : > /tmp/web.log; (setsid flatpak run app.zen_browser.zen http://localhost:8123/page.html > /tmp/zen.log 2>&1 &); sleep 25")
-    r.m.press(640, 300)
+    zen(page, ("media.navigator.permission.disabled", "true"))
+    until(r, "grep -q ready /tmp/web.log", 90)
+    time.sleep(3)
+    r.m.shot("before-camera")
+    r.m.key("ret")
     time.sleep(8)
     r.m.shot("camera-two")
-    say(r, "camera, always allowed", "cat /tmp/web.log")
-    r.m.press(640, 300)
-    time.sleep(6)
-    r.m.shot("share-asked")
-    for n in range(1, 4):
-        r.m.key("tab")
-    r.m.shot("share-tabbed")
-    say(r, "sharing", "cat /tmp/web.log; journalctl --user -b --no-pager | grep -iE 'portal|screencast' | tail -20")
+    got, said = say(r, "camera, always allowed", "cat /tmp/web.log; wpctl status | grep -A8 Streams")
+    r.expect("camera works" in said, "a camera and microphone work in the browser")
+    for n in (1, 2):
+        r.m.key("ret")
+        time.sleep(6)
+        r.m.shot(f"share-asked-{n}")
+        r.m.press(640, 400)
+        time.sleep(1)
+        r.m.shot(f"share-picked-{n}")
+        r.m.key("ret")
+        time.sleep(8)
+        r.m.shot(f"shared-{n}")
+        got, said = say(r, "sharing", "cat /tmp/web.log; journalctl --user -b --no-pager | grep -iE 'portal|screencast|pipewire' | tail -12")
+    r.expect("screen works" in said, "the screen can be shared")
+    desk(r, "flatpak kill app.zen_browser.zen; sleep 1")
     # Snapshot, the camera app, and GNOME's way of recording.
     say(r, "camera app", "timeout 300 flatpak install -y --noninteractive flathub org.gnome.Snapshot 2>&1 | tail -2", person=False, wait=320)
-    desk(r, "pkill -u test -f '/app/zen'; (setsid flatpak run org.gnome.Snapshot > /tmp/snap.log 2>&1 &); sleep 12")
+    desk(r, "(setsid flatpak run org.gnome.Snapshot > /tmp/snap.log 2>&1 &); sleep 12")
     r.m.shot("camera-app")
     say(r, "camera app", "tail /tmp/snap.log; flatpak permission-show org.gnome.Snapshot; flatpak permissions devices")
     logs(r)

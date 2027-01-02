@@ -1,0 +1,17 @@
+[Unit]
+Description=Discovery: the play keys go to what played last
+Documentation=man:playerctl(1)
+# With a paused song in the browser and a film in the player, the play key
+# started or stopped whichever of the two had started first. playerctl, which
+# COSMIC runs for these keys, asks this for the one used last.
+ConditionPathExists=/usr/bin/playerctld
+
+[Service]
+Type=dbus
+BusName=org.mpris.MediaPlayer2.playerctld
+ExecStart=/usr/bin/playerctld
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
