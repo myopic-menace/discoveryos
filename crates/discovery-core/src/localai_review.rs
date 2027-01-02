@@ -58,6 +58,8 @@ pub fn reader(models: &[Model], writer: &Model, prefs: &Prefs) -> Option<Model> 
 pub struct Found {
     /// The words in the draft, letter for letter.
     pub quote: String,
+    /// Where a whole part is written anew: its last line. `quote` is its first.
+    pub until: String,
     /// Why, in a sentence.
     pub why: String,
     /// What belongs there.
@@ -92,12 +94,13 @@ fn words_for(d: &Draft) -> String {
 /// The same words as in tests/local-ai-review/review.py, where they were measured.
 const ASK: &str = "First work out for yourself what a right answer has to hold: every number, date, condition and wish in the request. Then hold the draft against that, line by line.\n\
 Report only what is wrong for certain: a number, date or fact that doesn't follow from the request, a condition that is broken, something asked for that isn't there, code that would do the wrong thing. Not style, not taste, not what could be added, and nothing you only suspect. Many drafts are right: then the list is empty.\n\
-For each one give \"quote\": the shortest piece of the draft that has to change, copied letter for letter, long enough to stand there only once; \"why\": one short sentence; \"put\": the words that take the place of the quote, complete, in the draft's own style and language. Where something is missing, quote the line it belongs after and put that line with the missing part behind it. When one mistake shows in several places, give each place.\n\
-Answer with JSON only: {\"problems\": [{\"quote\": \"\", \"why\": \"\", \"put\": \"\"}]}";
+For each one give \"quote\": the shortest piece of the draft that has to change, copied letter for letter, long enough to stand there only once; \"until\": empty; \"why\": one short sentence; \"put\": the words that take the place of the quote, complete, in the draft's own style and language. Where something is missing, quote the line it belongs after and put that line with the missing part behind it. When one mistake shows in several places, give each place.\n\
+When a mistake moves other lines too, such as the later times of a plan, its order, or sums further down, changing one line isn't enough. Work out the right version of that whole part first. Then give it once: \"quote\" is its first line, \"until\" its last line, and \"put\" is the whole part written anew. What you put in has to be right and has to fit the rest of the draft.\n\
+Answer with JSON only: {\"problems\": [{\"quote\": \"\", \"until\": \"\", \"why\": \"\", \"put\": \"\"}]}";
 
 fn shape() -> Value {
     let s = json!({ "type": "string" });
-    json!({ "type": "object", "required": ["problems"], "properties": { "problems": { "type": "array", "maxItems": MOST_FOUND, "items": { "type": "object", "required": ["quote", "why", "put"], "properties": { "quote": s, "why": s, "put": s } } } } })
+    json!({ "type": "object", "required": ["problems"], "properties": { "problems": { "type": "array", "maxItems": MOST_FOUND, "items": { "type": "object", "required": ["quote", "until", "why", "put"], "properties": { "quote": s, "until": s, "why": s, "put": s } } } } })
 }
 
 /// Have a model on this computer read a draft over.
@@ -181,11 +184,21 @@ fn place(text: &str, quote: &str) -> Option<(usize, usize)> {
     hits.next().is_none().then_some((first[0].0, last.0 + last.1.len_utf8()))
 }
 
+/// From where to where a change reaches.
+fn span(text: &str, f: &Found) -> Option<(usize, usize)> {
+    let (a, b) = place(text, &f.quote)?;
+    if f.until.trim().is_empty() {
+        return Some((a, b));
+    }
+    let end = place(text, &f.until)?.1;
+    (end >= b).then_some((a, end))
+}
+
 /// The draft with what was found put right, and what couldn't be put in.
 pub fn mended(text: &str, found: &[Found]) -> (String, Vec<Found>) {
     let (mut spots, mut left) = (Vec::<(usize, usize, &Found)>::new(), Vec::new());
     for f in found {
-        match place(text, &f.quote) {
+        match span(text, f) {
             // Two that overlap: the first one stands.
             Some((a, b)) if spots.iter().all(|s| b <= s.0 || a >= s.1) => spots.push((a, b, f)),
             Some(_) => {}
@@ -276,10 +289,12 @@ pub fn over(look_at: &check::Look, reader: &Model, text: &str, looked_up: &[Stri
     let Ok(came) = look(reader, &d, stop) else { return check::Verdict::default() };
     note_time(&req.home, &reader.id, came.load + came.work);
     let (mut new, left) = mended(text, &came.found);
+    let mut note = None;
     if new != text && !holds(&d, &new, stop) {
         new = text.to_string();
+        // Its cure was worse, but it may be right that something is wrong.
+        note = came.found.iter().find(|f| !left.contains(f)).map(|f| format!("*{} has a doubt: {}*", reader.name, f.why.trim()));
     }
-    let mut note = None;
     if let Some(first) = left.first() {
         // Words for the whole answer: the one who wrote it puts those right.
         emit(Event::Status("Putting it right\u{2026}".into()));
@@ -380,7 +395,7 @@ mod tests {
     }
 
     fn f(quote: &str, put: &str) -> Found {
-        Found { quote: quote.into(), why: "It is wrong.".into(), put: put.into() }
+        Found { quote: quote.into(), until: String::new(), why: "It is wrong.".into(), put: put.into() }
     }
 
     #[test]
@@ -432,6 +447,12 @@ mod tests {
         assert_eq!((new.as_str(), left.len()), ("a b a b", 3));
         // Of two in the same place, the first.
         assert_eq!(mended("one two three", &[f("one two", "1 2"), f("two three", "2 3")]).0, "1 2 three");
+        // A whole part written anew, from its first line to its last.
+        let whole = |quote: &str, until: &str| Found { until: until.into(), ..f(quote, "10:05 Store\n10:25 Leave") };
+        assert_eq!(mended("Plan:\n9:20 Store\n9:40 Leave\nDone.", &[whole("9:20 Store", "9:40 Leave")]).0, "Plan:\n10:05 Store\n10:25 Leave\nDone.");
+        for (quote, until) in [("9:40 Leave", "9:20 Store"), ("9:20 Store", "Home")] {
+            assert_eq!(mended("Plan:\n9:20 Store\n9:40 Leave", &[whole(quote, until)]).1.len(), 1);
+        }
         // Not inside a letter of several bytes.
         assert_eq!(mended("Caf\u{e9} um 9 Uhr, \u{20ac}5", &[f("\u{20ac}5", "\u{20ac}7")]).0, "Caf\u{e9} um 9 Uhr, \u{20ac}7");
     }

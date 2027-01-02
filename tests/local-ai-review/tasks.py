@@ -26,7 +26,7 @@ def letter():
 def lease():
     q="""From this lease, tell me: (a) how much notice I must give to leave at the end of March 2027, and the latest day I can give it, (b) what I get back of my $1,800 deposit if I leave then and the carpet cleaning costs $140, (c) whether I can sublet in February, (d) who pays for a broken window.
 
-LEASE, 1 April 2025
+LEASE, 1 March 2025
 3. Notice. Either party may end this lease at the end of any month with two calendar months' notice in writing.
 5. Deposit. $1,800. Returned within 30 days, less unpaid rent, cleaning and damage.
 8. Subletting. Allowed with the landlord's written consent, which may not be refused without a reason.
@@ -35,7 +35,7 @@ LEASE, 1 April 2025
 ADDENDUM, 1 June 2026
 A. Clause 3 is changed: notice is three calendar months for the landlord and the tenant.
 B. Clause 8 does not apply from December to February."""
-    def g(t): return must(t,"three","31 december|december 31|dec 31","1,660|1660|910","no|not","100")+([] if "1,660" in t or "1660" in t else ["deposit: 24 months are over on 31 March 2027, so 1,660"])+mustnt(t,"31 january|january 31")
+    def g(t): return must(t,"three","31 december|december 31|dec 31","1,660|1660|910","no|not","100")+([] if "1,660" in t or "1660" in t else ["deposit: 24 months were over on 28 February 2027, so 1,660"])+mustnt(t,"31 january|january 31")
     return q,g
 @task
 def schedule():
@@ -46,9 +46,9 @@ def schedule():
         def times(name):
             for l in L.split("\n"):
                 if name in l:
-                    x=[int(a)*60+int(b) for a,b in re.findall(r"(\d{1,2}):(\d\d)",l)]
+                    x=[int(v) for m in re.findall(r"(\d{1,2}):(\d\d)[ *]*(?:–|—|-|to|until|\|)[ *]*(\d{1,2}):(\d\d)",l)[:1] for v in m]; x=[x[0]*60+x[1],x[2]*60+x[3]] if x else []
                     x=[a+720 if a<8*60 else a for a in x]
-                    if len(x)>=2 and not any(w in l for w in("travel","drive","trip to","leave ","wait","arrive","→")): return x[0],x[1]
+                    if len(x)>=2 and not any(w in l for w in("travel","drive","trip to","leave ","wait")): return x[0],x[1]
         for n,a,b,d in(("hardware",600,780,20),("library",570,750,15),("dentist",690,735,45),("garden",840,960,30),("ana",810,870,60)):
             x=times(n)
             if not x: f.append("no times for "+n); continue
