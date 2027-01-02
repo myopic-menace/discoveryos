@@ -2590,6 +2590,11 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     s
 }
 
+/// The folder a window of Files shows, from its title.
+fn folder_of(w: &Win) -> String {
+    w.title.split(" \u{2014} ").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Words for the page of a text editor, not for its box to search in.
 fn on_the_page(s: &Step) -> bool {
     let (app, t) = (s.app.to_lowercase(), s.target.to_lowercase());
@@ -2863,6 +2868,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     let mut took: Option<Step> = None;
     // How often in a row it wanted to type what it had just typed.
     let mut again = 0;
+    // What it cut or copied in Files and hasn't pasted: what, how, from where.
+    let mut held: Option<(String, &str, String)> = None;
     // What it wrote on the page of a text editor: also some steps later
     // ("eggs and milk" once more, after saving).
     let mut written: Vec<Step> = Vec::new();
@@ -2961,6 +2968,14 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             told = told.replace(SUM_HERE, " (in front, has the keyboard)");
         }
         told.push_str(&s.pad.told_after(s.steps));
+        // What it cut in Files is nowhere to be seen, and it went back to cut
+        // it again. Said last, and with the folder that is open now.
+        if let (Some(h), Some(w)) = (&held, open.iter().flatten().find(|w| w.front && in_files(&w.app))) {
+            let folder = folder_of(w);
+            if !folder.is_empty() && folder != h.2 {
+                told.push_str(&format!("\n{} was {} and waits to be pasted. The folder that is open now is {}. If that is where it goes, your next step is the key ctrl+v.\n", clip(&h.0, 80), h.1, clip(&folder, 80)));
+            }
+        }
         // A folder it made can be out of sight (a search is on, or another
         // folder is shown), and it went to make it again.
         if s.steps > 0 {
@@ -3482,10 +3497,22 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
         box_up = box_in_files(box_up, &step);
-        took = Some(step.clone());
+        let earlier = took.replace(step.clone());
         again = if step.action == "type" { 0 } else { again };
         if step.action == "type" && on_the_page(&step) {
             written.push(step.clone());
+        }
+        // Cut or copied in Files, until it is pasted.
+        if step.action == "key" && in_files(&step.app) {
+            match key_codes(&step.keys).as_deref() {
+                Some(k @ ([29, 45] | [29, 46])) => {
+                    let from = open.iter().flatten().find(|w| w.front).map(folder_of).unwrap_or_default();
+                    let what = earlier.as_ref().filter(|t| t.action == "click" && !t.target.is_empty()).map_or("What was chosen".to_string(), |t| t.target.clone());
+                    held = Some((what, if k[1] == 45 { "cut" } else { "copied" }, from));
+                }
+                Some([29, 47]) => held = None,
+                _ => {}
+            }
         }
         // Taken back or wiped out: it may write it anew.
         if step.action == "key" && key_codes(&step.keys).is_some_and(|k| k == [29, 44] || k.contains(&14) || k.contains(&111)) {
@@ -5426,6 +5453,31 @@ mod tests {
         assert!(did.len() == 3 && did[0].contains("Ctrl + End") && did[1].contains("eggs") && did[2].contains("milk"), "{did:?}");
         assert_eq!(go("write eggs at the top of the list", vec![at]).len(), 1);
         assert_eq!(go("add eggs", vec![r#"{"action":"type","app":"COSMIC Text Editor","target":"the find box","text":"eggs","x":500,"y":900,"undoable":true}"#]).len(), 1);
+    }
+
+    #[test]
+    fn what_was_cut_is_not_forgotten() {
+        struct Folders(usize);
+        impl Desk for Folders {
+            fn look(&mut self) -> Result<Shot, String> {
+                FakeDesk { did: vec![] }.look()
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 += 1;
+                Ok(())
+            }
+            fn windows(&self) -> Option<Vec<Win>> {
+                let title = if self.0 < 3 { "Downloads \u{2014} COSMIC Files" } else { "Pictures \u{2014} COSMIC Files" };
+                Some(vec![Win { id: "f".into(), app: "Files".into(), title: title.into(), front: true, place: Some((0, 0, 1000, 800)), ..Default::default() }])
+            }
+            fn app_called(&self, name: &str) -> Option<String> {
+                Some(name.to_string())
+            }
+        }
+        let mut eyes = Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+x","undoable":true}"#, r#"{"action":"double_click","app":"Files","target":"Pictures","x":200,"y":500,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#], vec![]);
+        run(&mut Session { task: "move holiday.jpg to Pictures".into(), opened: vec!["Files".into()], ..Default::default() }, Rules::default(), None, &mut Folders(0), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        let told: Vec<bool> = eyes.1.iter().map(|p| p.contains("holiday.jpg was cut and waits to be pasted. The folder that is open now is Pictures.")).collect();
+        assert_eq!(told, [false, false, false, true, false], "{}", eyes.1[3]);
     }
 
     #[test]
