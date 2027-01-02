@@ -2873,6 +2873,14 @@ fn only_the_way(text: &str) -> bool {
         && t.split('\n').map(|p| p.trim().to_lowercase().replace('\u{2019}', "'")).filter(|p| !p.is_empty()).all(|p| SO.iter().any(|s| p.starts_with(s)))
 }
 
+/// Is a whole thought what the person was to be told? It starts as such an
+/// answer does and never speaks of them.
+fn told_to_them(thought: &str) -> bool {
+    let t = thought.trim().to_lowercase().replace('\u{2019}', "'");
+    t.len() < 900 && ["i've ", "i have saved", "i have made", "i saved ", "i made ", "your ", "here's ", "here is ", "done."].iter().any(|s| t.starts_with(s))
+        && !["the user", "the person", "let me ", "i need to", "i should", "i'll ", "now i "].iter().any(|s| t.contains(s))
+}
+
 /// Does the clock matter to this question? Then it carries the time it was
 /// asked, the same each time the chat is read.
 fn about_time(text: &str) -> bool {
@@ -4652,6 +4660,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // Nothing came after it: then that was the answer.
         if text.trim().is_empty() && calls.is_empty() && !aloud.trim().is_empty() {
             text = aloud.trim().to_string();
+            emit(Event::Text(text.clone()));
+        }
+        // The answer stuck among its thoughts, as a small model does after a
+        // tool: the person saw a file and not a word with it.
+        if text.trim().is_empty() && calls.is_empty() && !cut && told_to_them(&thought) {
+            text = thought.trim().to_string();
             emit(Event::Text(text.clone()));
         }
         // A note meant for the model, copied from an earlier answer.
@@ -8026,6 +8040,10 @@ mod tests {
         assert!(seen[1]["messages"].to_string().contains("work that out first"));
         let (text, _, _) = with_answers("way2", vec![way("Six sevens are easy. Let me check."), yes.clone()]);
         assert_eq!(text, "Six sevens are easy. Let me check.\n\nYes, both are 42.");
+        // All of it among the thoughts.
+        let (text, _, seen) = with_answers("stuck", vec![sum("6*7"), json!({ "content": "", "thinking": "I've worked it out: both are 42." })]);
+        assert_eq!((text.as_str(), seen.len()), ("I've worked it out: both are 42.", 2));
+        assert!(!told_to_them("I've saved it. Now I should tell the user.") && !told_to_them("The user wants a page."));
         // It won't stop even then.
         let (_, end, seen) = with_answers("never", vec![sum("6*7")]);
         assert_eq!((end.as_deref(), seen.len()), (Some(TOO_MANY_ROUNDS), 4));
