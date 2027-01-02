@@ -6,7 +6,8 @@ use super::{h1, lede, small, switch_card, App, Msg};
 use crate::repair::{Found, Opened};
 use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2};
 use discovery_core::ai;
-use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
+use crate::keys::button;
+use iced::widget::{column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
 /// Told when the computer comes online or goes offline: the installer opens
@@ -257,9 +258,9 @@ impl App {
             small(format!("{} About 1.6 GB downloads {}, plus the models you pick.", ai::vram_words(self.hw.vram_mb), if self.apps_only { "in the background" } else { "after you restart" }), TEXT2),
             container(
                 text(if self.apps_only {
-                    "Pick your models, choose which folders it may look in, and where models are kept, in Ground Control's Local AI card once it is set up."
+                    "Pick your models, choose which folders it may look in, and where models are kept, in Ground Control \u{203a} AI helpers once it is set up."
                 } else {
-                    "Pick your models, choose which folders it may look in, and where models are kept, in Ground Control after you restart."
+                    "Pick your models, choose which folders it may look in, and where models are kept, in Ground Control \u{203a} AI helpers after you restart."
                 })
                 .size(14)
             )

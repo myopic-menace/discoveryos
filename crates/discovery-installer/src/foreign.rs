@@ -10,7 +10,8 @@
 use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
 use discovery_core::catalog::{App, Catalog};
 use discovery_core::util;
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, scrollable, text, Space};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -97,6 +98,7 @@ pub fn same_app<'a>(c: &'a Catalog, file: &str) -> Option<(&'a App, bool)> {
 
 #[derive(Debug, Clone)]
 enum Msg {
+    Tab(bool),
     Close,
     Get,
     Got(Result<(), String>),
@@ -126,6 +128,7 @@ fn quiet(program: &str, args: &[&str]) -> std::io::Result<()> {
 fn update(w: &mut Win, m: Msg) -> Task<Msg> {
     let id = w.app.as_ref().map(|a| a.flatpak.clone()).unwrap_or_default();
     let started = match m {
+        Msg::Tab(back) => return keys::go(back),
         Msg::Close => return iced::exit(),
         Msg::Get => {
             let Some(a) = w.app.as_ref().filter(|_| !w.busy) else { return Task::none() };
@@ -136,8 +139,8 @@ fn update(w: &mut Win, m: Msg) -> Task<Msg> {
                 async move {
                     match util::run(&["pkexec", "/usr/bin/discovery", "apps", "--add", &want]) {
                         Ok(o) if o.code == 0 => Ok(()),
-                        Ok(o) if o.code == 126 || o.code == 127 => Err("Nothing was added: the password prompt was closed.".to_string()),
-                        _ => Err("It could not be added. Try Ground Control \u{203a} Change your apps.".to_string()),
+                        Ok(o) if o.code == 126 || o.code == 127 => Err("Nothing was added: the password prompt was closed. Press the button again to go on.".to_string()),
+                        _ => Err("It could not be added. Try Ground Control \u{203a} Your apps.".to_string()),
                     }
                 },
                 Msg::Got,
@@ -213,8 +216,8 @@ fn view(w: &Win) -> Element<'_, Msg> {
     .spacing(12);
     body = body.push(
         text(match (&w.app, w.have) {
-            _ if w.kind == Kind::Office => "It opens Word, Excel and PowerPoint files. Other office apps are in Ground Control \u{203a} Change your apps.".into(),
-            _ if w.kind == Kind::Book => "Other readers are in Ground Control \u{203a} Change your apps.".into(),
+            _ if w.kind == Kind::Office => "It opens Word, Excel and PowerPoint files. Other office apps are in Ground Control \u{203a} Your apps.".into(),
+            _ if w.kind == Kind::Book => "Other readers are in Ground Control \u{203a} Your apps.".into(),
             _ if opens => "It comes from the app store, is checked, and updates by itself.".into(),
             (Some(a), true) => format!("{} is in your apps already, and updates by itself.", a.name),
             (Some(a), false) => format!("{} It comes from the app store, is checked, and updates by itself.", if w.same { format!("{} is here too.", a.name) } else { format!("{} does the same job here.", a.name) }),
@@ -232,7 +235,7 @@ fn view(w: &Win) -> Element<'_, Msg> {
             text(if w.bottles {
                 "Bottles, which you have, can run some Windows programs. Only try one you trust."
             } else {
-                "For a Windows program with no version for this computer, add Bottles in Ground Control \u{203a} Change your apps. It runs some of them."
+                "For a Windows program with no version for this computer, add Bottles in Ground Control \u{203a} Your apps. It runs some of them."
             })
             .size(13.5)
             .color(MUTED),
@@ -282,6 +285,7 @@ pub fn run(file: &str) -> Result<(), String> {
     let have = app.as_ref().is_some_and(|a| has(&a.flatpak));
     let bottles = has(BOTTLES);
     iced::application(if kind.opener().is_some() { "Open this file" } else { "Program for another system" }, update, view)
+        .subscription(|_| keys::tabs(Msg::Tab))
         .theme(|_| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])

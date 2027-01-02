@@ -18,8 +18,9 @@ use discovery_core::catalog::{self, Catalog};
 use discovery_core::keyboard::{self, KeyLayout};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
+use crate::keys::{self, button};
 use iced::widget::{
-    button, canvas, checkbox, column, combo_box, container, horizontal_space, pick_list, row, scrollable, stack, text, text_input, toggler, Column, Row,
+    canvas, checkbox, column, combo_box, container, horizontal_space, pick_list, row, scrollable, stack, text, text_input, toggler, Column, Row,
     Space,
 };
 use iced::{window, Alignment, Element, Length, Size, Subscription, Task};
@@ -125,12 +126,16 @@ pub enum Msg {
     PickOne(String, String, String),
     HwOpen,
     Open(String),
+    /// The COSMIC Store, where apps are removed.
+    Store,
     Backend(Event),
     Restart,
     CloseRequested,
     Resized(Size),
     /// Tab was pressed (true with Shift held: go backwards).
     Tab(bool),
+    /// The keyboard came to a box or left it: the window is made anew.
+    Moved,
 
     // The drive step.
     Probed(usize, Option<Disk>),
@@ -191,6 +196,9 @@ pub enum Msg {
     RepTerminal,
     RepClose,
 }
+
+/// Under this a page has no room for the steps beside it.
+const NARROW: f32 = 680.0;
 
 pub struct App {
     step: Step,
@@ -275,6 +283,8 @@ pub struct App {
     wifi_note: String,
     wifi_busy: bool,
     big_text: bool,
+    /// How wide the window is, as far as it is known.
+    wide: f32,
     /// The time zone was found from the internet connection.
     zone_auto: bool,
     zone_edited: bool,
@@ -414,6 +424,7 @@ impl App {
             wifi_note: String::new(),
             wifi_busy: false,
             big_text: false,
+            wide: 900.0,
             zone_auto: false,
             zone_edited: false,
             clock12: probe::twelve_hour(LANGS[0].code),
@@ -515,6 +526,13 @@ impl App {
         self.chosen_parts().into_iter().filter(|k| !self.have_parts.contains(k)).collect()
     }
 
+    /// Something of this use case is on the computer. Nothing is removed in
+    /// Change your apps, so it can't be switched off there (5.187: it could,
+    /// and nothing came of it).
+    pub(super) fn has_case(&self, id: &str) -> bool {
+        self.have_parts.iter().any(|k| k.split('/').next() == Some(id))
+    }
+
     /// Apps picked now that are not installed yet.
     fn new_picks(&self) -> Vec<String> {
         self.catalog.apps().filter(|a| !a.fixed && self.apps.contains(&a.id) && !self.have.contains(&a.id)).map(|a| a.id.clone()).collect()
@@ -526,7 +544,12 @@ impl App {
         if !self.demo {
             return;
         }
-        let Ok(want) = std::env::var("DISCOVERY_DEMO_STEP") else { return };
+        if let Ok(want) = std::env::var("DISCOVERY_DEMO_STEP") {
+            self.jump_to(&want);
+        }
+    }
+
+    fn jump_to(&mut self, want: &str) {
         self.name = "Sam Rivera".into();
         self.user = "sam".into();
         self.host = "sam-computer".into();
@@ -536,7 +559,7 @@ impl App {
         self.drive_read();
         self.mode = Some(Mode::Erase);
         self.layout = self.layouts.iter().find(|k| k.layout == "us" && k.variant == "colemak").cloned().or(self.layout.take());
-        self.step = match want.as_str() {
+        self.step = match want {
             "restore" | "restore-locked" => {
                 let locked = want == "restore-locked";
                 (self.name, self.user, self.host, self.drive) = (String::new(), String::new(), String::new(), None);
@@ -927,7 +950,10 @@ impl App {
         if self.step == was {
             return task;
         }
-        Task::batch([task, scrollable::snap_to(page_scroll(), scrollable::RelativeOffset::START)])
+        let top = scrollable::snap_to(page_scroll(), scrollable::RelativeOffset::START);
+        // Enter goes from page to page while it stays on Continue, but the
+        // button that erases the drive is never pressed by going on.
+        if matches!(self.step, Step::Review | Step::Repair | Step::Failed | Step::Done) { Task::batch([task, top, keys::leave()]) } else { Task::batch([task, top]) }
     }
 
     fn update_step(&mut self, msg: Msg) -> Task<Msg> {
@@ -1074,6 +1100,11 @@ impl App {
                     let _ = Command::new("gnome-disks").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                 }
             }
+            Msg::Store => {
+                if !self.demo && Command::new("gtk-launch").arg("com.system76.CosmicStore").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_err() {
+                    self.apps_note = "The COSMIC Store could not be opened.".into();
+                }
+            }
             Msg::HwReport => {
                 // Saved in Downloads/discovery-reports and opened in the text editor.
                 if !self.demo {
@@ -1161,7 +1192,13 @@ impl App {
                     Err(why) => self.wifi_note = why,
                 }
             }
-            Msg::BigText => self.big_text = !self.big_text,
+            Msg::BigText => {
+                // The window stays as it is, so nothing says that there is less room now.
+                let before = self.scale();
+                self.big_text = !self.big_text;
+                self.wide *= (before / self.scale()) as f32;
+                self.narrow = self.wide < NARROW;
+            }
             Msg::Clock(twelve) => {
                 self.clock12 = twelve;
                 self.clock_edited = true;
@@ -1411,7 +1448,7 @@ impl App {
                 }
                 if on {
                     self.extras.insert(id);
-                } else {
+                } else if !self.has_case(&id) {
                     self.extras.remove(&id);
                 }
             }
@@ -1422,7 +1459,7 @@ impl App {
                 }
                 if on {
                     self.parts.insert(key);
-                } else {
+                } else if !self.have_parts.contains(&key) {
                     self.parts.remove(&key);
                 }
             }
@@ -1493,8 +1530,12 @@ impl App {
                     return iced::exit();
                 }
             }
-            Msg::Resized(size) => self.narrow = size.width < 680.0,
-            Msg::Tab(back) => return if back { iced::widget::focus_previous() } else { iced::widget::focus_next() },
+            Msg::Resized(size) => {
+                self.wide = size.width;
+                self.narrow = self.wide < NARROW;
+            }
+            Msg::Tab(back) => return keys::go(back),
+            Msg::Moved => {}
         }
         Task::none()
     }
@@ -1503,10 +1544,7 @@ impl App {
         let mut subs = vec![
             window::close_requests().map(|_| Msg::CloseRequested),
             window::resize_events().map(|(_, size)| Msg::Resized(size)),
-            iced::keyboard::on_key_press(|key, mods| match key {
-                iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) => Some(Msg::Tab(mods.shift())),
-                _ => None,
-            }),
+            keys::tabs(Msg::Tab),
         ];
         // Drives with a backup are looked for until the installation starts.
         if !self.demo && !self.apps_only && !matches!(self.step, Step::Installing | Step::Done | Step::Failed | Step::Repair) {
@@ -1713,12 +1751,7 @@ impl App {
     fn region(&self) -> Element<'_, Msg> {
         let zone = field(
             "Time zone",
-            combo_box(&self.zones, "Type a city", self.zone.as_ref(), Msg::Zone)
-                .padding(11)
-                .size(15.0)
-                .input_style(style::input)
-                .menu_style(style::dropdown)
-                .into(),
+            keys::typed(combo_box(&self.zones, "Type a city", self.zone.as_ref(), Msg::Zone).padding(11).size(15.0).input_style(style::input).menu_style(style::dropdown), Msg::Moved),
             match (self.zone_time.is_empty(), self.zone_auto) {
                 (true, _) => String::new(),
                 (false, true) => format!("Found from your internet connection. It's {} there.", self.zone_time),
@@ -1726,15 +1759,10 @@ impl App {
             },
             if self.zone_auto { GREEN } else { MUTED },
         );
+        let (before, next) = keys::beside(LANGS, &self.lang);
         let lang = field(
             "Language",
-            pick_list(LANGS, Some(self.lang.clone()), Msg::Lang)
-                .padding(11)
-                .text_size(15.0)
-                .width(Length::Fill)
-                .style(style::select)
-                .menu_style(style::dropdown)
-                .into(),
+            keys::turn(pick_list(LANGS, Some(self.lang.clone()), Msg::Lang).padding(11).text_size(15.0).width(Length::Fill).style(style::select).menu_style(style::dropdown), before.map(Msg::Lang), next.map(Msg::Lang)),
             "For menus, dates and numbers. This installer stays in English.".into(),
             MUTED,
         );
@@ -1742,7 +1770,7 @@ impl App {
         let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
         let clock = field(
             "Clock",
-            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).into(),
+            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).wrap().into(),
             "Follows the language unless you change it.".into(),
             MUTED,
         );
@@ -1891,7 +1919,7 @@ impl App {
         } else {
             (String::new(), MUTED)
         };
-        let show = button(text(if self.show_pw { "Hide" } else { "Show" }).size(14)).padding(0).style(style::link).on_press(Msg::ShowPw);
+        let show = button(text(if self.show_pw { "Hide" } else { "Show" }).size(14)).padding(0).style(style::link).on_press(Msg::ShowPw).passed_by();
         let pw = column![
             row![text("Password").font(BOLD).size(14.5), horizontal_space(), show],
             text_input("At least 8 characters, or four random words", &self.pw).on_input(Msg::Pw).secure(!self.show_pw).padding(11).size(15).style(style::input)
@@ -1912,7 +1940,7 @@ impl App {
             pw2_hint.0,
             pw2_hint.1,
         );
-        let flip = |on: bool, msg: fn(bool) -> Msg| -> Element<'_, Msg> { toggler(on).on_toggle(msg).size(24).style(style::switch).into() };
+        let flip = |on: bool, msg: fn(bool) -> Msg| -> Element<'_, Msg> { keys::press(toggler(on).on_toggle(msg).size(24).style(style::switch)) };
         // What can't be undone later stays in sight.
         let (lock_say, lock_color) = if self.encrypt { ("Can't be recovered if you forget it", MUTED) } else { ("Anyone who takes the drive can read your files", AMBER) };
         let lock = "Keeps your files private if the computer is lost. If you forget the password, they can't be recovered.";
@@ -2085,9 +2113,9 @@ impl App {
             }
             rows.push(quiet::under(code));
         }
-        rows.push(self.one("Only Rust apps", "", MUTED, vec![toggler(self.rust_only).on_toggle(Msg::RustOnly).size(24).style(style::switch).into()]));
+        rows.push(self.one("Only Rust apps", "", MUTED, vec![keys::press(toggler(self.rust_only).on_toggle(Msg::RustOnly).size(24).style(style::switch))]));
         if self.apps_only {
-            rows.push(self.about("i:remove", "Removing an app", "", MUTED, "What you already have is ticked, and nothing is removed here. To remove an app, use the app store.", Space::with_width(0).into()));
+            rows.push(self.press("Remove an app", "In the COSMIC Store", MUTED, vec![quiet::onward()], Msg::Store));
         }
         column![h1(if self.apps_only { "Change your apps" } else { "Pick your apps" }), tabs.wrap(), list, quiet::lines(rows)].spacing(18).into()
     }
@@ -2190,13 +2218,14 @@ fn fold_body<'a>(app: &'a App, e: &'a catalog::Extra) -> Element<'a, Msg> {
         let mut chips = Row::new().spacing(8);
         if g.one() {
             let mut any = false;
+            let there = e.in_group(&g.id).any(|p| app.have_parts.contains(&key(p)));
             for p in e.in_group(&g.id) {
                 let picked = app.parts.contains(&key(p));
                 any |= picked;
                 let label: Element<'static, Msg> = row![text(p.name.clone()).size(14.5), text(p.text.clone()).size(13).color(MUTED)].spacing(8).align_y(Alignment::Center).into();
                 chips = chips.push(chip(label, picked, Msg::PickOne(e.id.clone(), g.id.clone(), p.id.clone())));
             }
-            chips = chips.push(chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new())));
+            chips = chips.push_maybe((!there).then(|| chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new()))));
         } else {
             for p in e.in_group(&g.id) {
                 let k = key(p);
@@ -2223,7 +2252,7 @@ fn fold_body<'a>(app: &'a App, e: &'a catalog::Extra) -> Element<'a, Msg> {
         let checked = app.parts.contains(&k);
         let cell = container(
             column![
-                checkbox(p.name.as_str(), checked).on_toggle(move |v| Msg::Part(k.clone(), v)).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick),
+                keys::press(checkbox(p.name.as_str(), checked).on_toggle_maybe((!app.have_parts.contains(&key(p))).then(|| move |v| Msg::Part(k.clone(), v))).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick)),
                 text(&p.text).size(13.5).color(TEXT2)
             ]
             .spacing(4),
@@ -2288,7 +2317,7 @@ fn switch_card<'a>(title: &'a str, body: &'a str, on: bool, msg: fn(bool) -> Msg
     crate::fx::lined(container(
         row![
             column![text(title).font(BOLD).size(15), text(body).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
-            toggler(on).on_toggle(msg).size(24).style(style::switch)
+            keys::press(toggler(on).on_toggle(msg).size(24).style(style::switch))
         ]
         .spacing(16)
         .align_y(Alignment::Center),

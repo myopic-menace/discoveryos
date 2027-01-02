@@ -195,6 +195,24 @@ fn ensure_group(group: &str, user: &str) -> Result<()> {
     step(&["usermod", "-aG", group, user])
 }
 
+/// Game Mode asks the processor for full speed and puts the game first. Arch's
+/// lets only members of its group do that, and before 5.187 nobody was put
+/// into it: Game Mode said it was on and changed next to nothing. For
+/// computers that were set up before; new ones have it from the catalog.
+fn game_mode_rights(l: &Layout) -> Result<()> {
+    let user = Queue::read(&queue_file(l))?.map(|q| q.user).unwrap_or_default();
+    let members = util::run(&["getent", "group", "gamemode"])?;
+    if user.is_empty() || !util::have("gamemoded") || members.code != 0 || in_group(&members.out, &user) {
+        return Ok(());
+    }
+    step(&["usermod", "-aG", "gamemode", &user])
+}
+
+/// "gamemode:x:969:al,sam": is the person one of them?
+fn in_group(line: &str, user: &str) -> bool {
+    line.trim().rsplit(':').next().is_some_and(|m| m.split(',').any(|u| u == user))
+}
+
 /// The home folder of an account, from the account list.
 fn home_of(user: &str) -> Result<PathBuf> {
     let o = util::run(&["getent", "passwd", user])?;
@@ -1906,6 +1924,8 @@ fn work_through(l: &Layout) -> Result<Status> {
     let _ = ollama_context(true);
     // And, from 5.125, the quicker graphics-card setting.
     let _ = ollama_speed(true);
+    // And, from 5.187, the rights Game Mode does its work with.
+    let _ = game_mode_rights(l);
     let catalog = crate::catalog::Catalog::load();
     let build = crate::release::Release::load().version;
     let mut q = edit_queue(l, |disk| {

@@ -2,7 +2,8 @@
 //! ask for, and what comes of it. How it looks is in pages.rs.
 
 use crate::ui::{self, El};
-use cosmic::app::Core;
+use cosmic::app::{Core, CosmicFlags};
+use cosmic::dbus_activation::{Details, Message};
 use cosmic::iced::clipboard;
 use cosmic::iced::futures::channel::{mpsc, oneshot};
 use cosmic::iced::futures::{SinkExt, StreamExt};
@@ -19,10 +20,14 @@ use discovery_core::{claude, policy, secure, unlock, util};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 mod job;
+/// Local AI's: a page follows Tab, arrows go through an open menu.
+#[path = "../../local-ai/src/app/keys.rs"]
+mod keys;
 #[cfg(test)]
 mod looks;
 mod pages;
@@ -396,6 +401,11 @@ pub enum Msg {
     Open(String),
     /// Open or close a row's three dots, by its key; something picked in them.
     Dots(Option<String>),
+    /// Tab went on: what it went to, scrolled into sight once it is known.
+    Tabbed,
+    InSight,
+    /// An arrow in an open menu.
+    Walk(bool),
     Picked(Box<Msg>),
     /// Settings › Microphone (5.108): listen for a few seconds, each
     /// moment's level, what it heard; unmute or turn up; pick another.
@@ -450,7 +460,10 @@ pub enum Msg {
     AndroidRun(Vec<String>),
     AndroidUser(&'static str, Option<String>),
     AndroidUserDone(Result<String, String>),
-    AndroidResetAsk(bool),
+    /// Something that can't be taken back: asked first.
+    Ask(Sure),
+    /// What was said to it: go on, or leave it.
+    Asked(bool),
     AndroidPicked(Option<PathBuf>),
     AndroidUnshare(PathBuf),
     LaunchOpen(String),
@@ -1186,7 +1199,10 @@ pub struct App {
     tv: TvUi,
     /// The Android page (5.28).
     android: AndroidUi,
-    android_reset_ask: bool,
+    /// What is being asked, on top of the page.
+    ask: Option<Sure>,
+    /// Change your apps, opened from here, is still open.
+    apps_open: Option<Arc<AtomicBool>>,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
     /// The window is the one in use.
@@ -1217,10 +1233,62 @@ fn autostart_file() -> Option<PathBuf> {
     home().map(|h| h.join(".config/autostart/org.discoveryos.Welcome.desktop"))
 }
 
-fn spawn(program: &str, args: &[&str]) {
-    if let Ok(mut c) = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        // Waited for, or each one closed stays on the list of programs as a dead one.
-        std::thread::spawn(move || c.wait());
+/// Gives back whether it still runs; None: it didn't start.
+fn spawn(program: &str, args: &[&str]) -> Option<Arc<AtomicBool>> {
+    let mut c = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let runs = Arc::new(AtomicBool::new(true));
+    let told = runs.clone();
+    // Waited for, or each one closed stays on the list of programs as a dead one.
+    std::thread::spawn(move || {
+        let _ = c.wait();
+        told.store(false, Ordering::Relaxed);
+    });
+    Some(runs)
+}
+
+/// What can't be taken back, or closes what is open: asked first (5.187).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sure {
+    Restart,
+    AndroidReset,
+    /// An app in Android: its package and its name.
+    AndroidApp(String, String),
+    Box(String),
+    Chat,
+    Key,
+    /// An icon set that was added: its folder and its name.
+    Icons(String, String),
+}
+
+impl Sure {
+    /// What happens on a yes.
+    fn go(self) -> Msg {
+        match self {
+            Sure::Restart => Msg::UpdRestart,
+            Sure::AndroidReset => Msg::AndroidRun(["android", "reset", "--yes"].map(String::from).to_vec()),
+            Sure::AndroidApp(package, _) => Msg::AndroidUser("remove", Some(package)),
+            Sure::Box(name) => Msg::BoxRemove(name),
+            Sure::Chat => Msg::ChatForget,
+            Sure::Key => Msg::KeyRemove,
+            Sure::Icons(id, _) => Msg::IconsRemove(id),
+        }
+    }
+
+    /// The question, what comes with it, and the button that says yes.
+    fn words(&self) -> (String, &'static str, &'static str) {
+        match self {
+            Sure::Restart => ("Restart the computer?".into(), "Save your work first. Everything that is open closes.", "Restart"),
+            Sure::AndroidReset => (
+                "Remove every Android app and its data?".into(),
+                "Android starts over, and the app stores you picked go back in. Your own files and shared folders are not touched.",
+                "Reset Android",
+            ),
+            Sure::AndroidApp(_, name) => (format!("Remove {name}?"), "What it keeps inside Android goes too.", "Remove"),
+            Sure::Box(name) => (format!("Remove the {} box?", box_title(name)), "The apps in it go too. Its settings are kept for the next time.", "Remove"),
+            Sure::Chat => ("Delete this chat?".into(), "It can't be brought back.", "Delete"),
+            Sure::Key => ("Remove the key?".into(), "The Claude helpers stay hidden until you add a key again.", "Remove"),
+            Sure::Icons(_, name) => (format!("Remove the {name} icons?"), "To have them again, add them again.", "Remove"),
+        }
     }
 }
 
@@ -1533,7 +1601,8 @@ impl App {
             mic: MicUi::default(),
             tv: TvUi::default(),
             android: AndroidUi::default(),
-            android_reset_ask: false,
+            ask: None,
+            apps_open: None,
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
             focused: true,
             app_drives: Vec::new(),
@@ -1788,6 +1857,7 @@ impl App {
                 if self.note.as_ref().is_some_and(|n| n.0 == self.page) {
                     self.note = None;
                 }
+                self.ask = None;
                 self.page = p;
                 if p == Page::Android {
                     return work(|| { AndroidUi::read() }, Msg::AndroidRead);
@@ -1920,7 +1990,7 @@ impl App {
                 }
                 self.reread();
                 if page == Page::Android {
-                    self.android_reset_ask = false;
+                    self.ask = None;
                     self.android = AndroidUi::read();
                 }
                 self.note = Some(match r {
@@ -1951,8 +2021,8 @@ impl App {
                 }
             }
             Msg::UpdNews => {
-                if let Some((_, link)) = self.updates.held.as_ref().filter(|(_, link)| link.starts_with("https://")) {
-                    spawn("xdg-open", &[link]);
+                if let Some((_, link)) = self.updates.held.clone().filter(|(_, link)| link.starts_with("https://")) {
+                    self.launch("xdg-open", &[&link]);
                 }
             }
             Msg::OnlineChecked(l) => self.online = l,
@@ -2074,7 +2144,12 @@ impl App {
                     Err(t) => Some((Page::Android, t, false)),
                 };
             }
-            Msg::AndroidResetAsk(on) => self.android_reset_ask = on,
+            Msg::Ask(what) => self.ask = Some(what),
+            Msg::Asked(yes) => {
+                if let Some(what) = self.ask.take().filter(|_| yes) {
+                    return self.update(what.go());
+                }
+            }
             Msg::AndroidPicked(None) => {}
             Msg::AndroidPicked(Some(path)) => {
                 let Some(dir) = plain_path(&path) else { return Task::none() };
@@ -2089,7 +2164,7 @@ impl App {
                 return self.run_admin(Page::Settings, "Adding Keyboard Configurator\u{2026}", vec!["apps".into(), "--add".into(), "app/keyboardconfig".into()]);
             }
             Msg::LaunchOpen(id) => {
-                spawn("gtk-launch", &[&id]);
+                self.launch("gtk-launch", &[&id]);
             }
             Msg::MouseReconnect => {
                 self.mouse.busy = true;
@@ -2198,6 +2273,9 @@ impl App {
                 }
             }
             Msg::Dots(key) => self.dots = key,
+            Msg::Tabbed => return Task::perform(async { std::thread::sleep(Duration::from_millis(30)) }, |_| Msg::InSight),
+            Msg::InSight => return keys::show(),
+            Msg::Walk(down) => return keys::walk(down),
             Msg::Picked(msg) => {
                 self.dots = None;
                 return self.update_page(*msg);
@@ -2362,7 +2440,9 @@ impl App {
             }),
             Msg::Fold(10) => self.good_checks = !self.good_checks,
             Msg::Fold(_) => self.all_checks = !self.all_checks,
-            Msg::CosmicSettings(page) => spawn("cosmic-settings", &[page]),
+            Msg::CosmicSettings(page) => {
+                self.launch("cosmic-settings", &[page]);
+            }
             Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
             Msg::Upd(UpdEv::End(code, why)) => {
                 self.upd.running = false;
@@ -2433,11 +2513,16 @@ impl App {
                 return self.start_job(Page::Updates, "Go back to this version", &["back", &id]);
             }
             Msg::Apps => {
-                spawn(INSTALLER, &["--apps"]);
+                // One window of it: pressed again, that one comes forward.
+                if self.apps_open.as_ref().is_some_and(|runs| runs.load(Ordering::Relaxed)) {
+                    std::thread::spawn(|| crate::front::bring("org.discoveryos.Installer"));
+                } else {
+                    self.apps_open = self.launch(INSTALLER, &["--apps"]);
+                }
             }
             Msg::Help => {
                 if self.help_installed {
-                    spawn("flatpak", &["run", REMOTE_HELP]);
+                    self.launch("flatpak", &["run", REMOTE_HELP]);
                 } else if !self.help_busy {
                     self.help_busy = true;
                     self.help_note = "Downloading (about 45 MB)\u{2026}".into();
@@ -2457,12 +2542,14 @@ impl App {
                     Ok(()) => {
                         self.help_installed = true;
                         self.help_note = "Ready. It shows an ID and a one-time password: read both to the person helping you.".into();
-                        spawn("flatpak", &["run", REMOTE_HELP]);
+                        self.launch("flatpak", &["run", REMOTE_HELP]);
                     }
                     Err(why) => self.help_note = why,
                 }
             }
-            Msg::Guide => spawn("xdg-open", &[GUIDE]),
+            Msg::Guide => {
+                self.launch("xdg-open", &[GUIDE]);
+            }
             Msg::BugInput(v) => self.bug.input = v,
             Msg::BugAi(on) => self.bug.no_ai = !on,
             Msg::BugSend => {
@@ -2489,7 +2576,7 @@ impl App {
             }
             Msg::BugOpen => {
                 if let Some(h) = home() {
-                    spawn("xdg-open", &[util::path_str(&discovery_core::bug::reports_dir(&h))]);
+                    self.launch("xdg-open", &[util::path_str(&discovery_core::bug::reports_dir(&h))]);
                 }
             }
             Msg::Build(i) => self.build_open = if self.build_open == Some(i) { None } else { Some(i) },
@@ -2544,14 +2631,16 @@ impl App {
             Msg::RollbackReported(r) => {
                 self.note = Some(match r {
                     Ok(path) => {
-                        spawn("xdg-open", &[&path]);
+                        self.launch("xdg-open", &[&path]);
                         (Page::Home, format!("Saved as {path}. Send that file to whoever is helping you."), true)
                     }
                     Err(why) => (Page::Home, format!("The report could not be saved: {why}"), false),
                 });
             }
             Msg::BoxesRead(b) => self.boxes = b,
-            Msg::BoxOpen(name) => spawn("cosmic-term", &["-e", name]),
+            Msg::BoxOpen(name) => {
+                self.launch("cosmic-term", &["-e", name]);
+            }
             Msg::BoxRemove(name) => {
                 if !self.free() {
                     self.say_not_now(Page::Boxes);
@@ -2685,9 +2774,11 @@ impl App {
             // didn't, 5.60) and sets Claude Code up first when it is missing.
             Msg::AssistantOpen(cmd) => {
                 let name = ASSISTANTS.iter().find(|a| a.2 == cmd).map(|a| a.1).unwrap_or(cmd);
-                spawn("cosmic-term", &["-e", OPEN_ASSISTANT, name, cmd])
+                self.launch("cosmic-term", &["-e", OPEN_ASSISTANT, name, cmd]);
             }
-            Msg::AiOpen => spawn("local-ai", &[]),
+            Msg::AiOpen => {
+                self.launch("local-ai", &[]);
+            }
             Msg::KeyInput(k) => self.claude.key_input = k,
             Msg::KeyOpen(open) => {
                 self.claude.key_open = open;
@@ -2874,7 +2965,9 @@ impl App {
                     Msg::IconsAdded,
                 );
             }
-            Msg::IconsFind => spawn("xdg-open", &[discovery_core::icons::FIND_MORE_URL]),
+            Msg::IconsFind => {
+                self.launch("xdg-open", &[discovery_core::icons::FIND_MORE_URL]);
+            }
             Msg::IconsAdded(r) => {
                 self.busy = None;
                 self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
@@ -2944,6 +3037,18 @@ impl App {
                 _ => None,
             }),
         ];
+        // Tab is COSMIC's own; the page only follows it.
+        subs.push(iced::event::listen_with(|e, _, _| match e {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Tab), modifiers, .. }) if !modifiers.control() => Some(Msg::Tabbed),
+            _ => None,
+        }));
+        if self.dots.is_some() {
+            subs.push(keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowDown), .. } => Some(Msg::Walk(true)),
+                keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowUp), .. } => Some(Msg::Walk(false)),
+                _ => None,
+            }));
+        }
         if self.tour.is_some() {
             subs.push(keyboard::listen().filter_map(|e| match e {
                 keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowRight), .. } => Some(Msg::TourNext),
@@ -3005,6 +3110,26 @@ impl App {
         Subscription::batch(subs)
     }
 
+    /// What goes with the page asked for by name, and which page that is.
+    fn open_at(&mut self, name: &str) -> Option<Page> {
+        let page = page_named(name)?;
+        self.tour = None;
+        self.tv.open |= name == "tv";
+        if name == "crash" {
+            self.bug = std::mem::take(&mut self.bug).for_crash();
+        }
+        Some(page)
+    }
+
+    /// Open another program, and say so when it can't be.
+    fn launch(&mut self, program: &str, args: &[&str]) -> Option<Arc<AtomicBool>> {
+        let runs = spawn(program, args);
+        if runs.is_none() {
+            self.note = Some((self.page, "It could not be opened.".into(), false));
+        }
+        runs
+    }
+
     fn free(&self) -> bool {
         self.busy.is_none() && !self.job_running()
     }
@@ -3038,6 +3163,15 @@ pub struct Flags {
     /// The page to open at (`--page NAME`), for the launcher and the menu's
     /// own entries such as "Go back a version".
     pub page: Option<String>,
+}
+
+impl CosmicFlags for Flags {
+    type SubCommand = String;
+    type Args = Vec<String>;
+    /// The page goes along to the Ground Control that is already open.
+    fn action(&self) -> Option<&String> {
+        self.page.as_ref()
+    }
 }
 
 fn page_named(name: &str) -> Option<Page> {
@@ -3074,15 +3208,10 @@ impl cosmic::Application for App {
 
     fn init(core: Core, flags: Flags) -> (Self, cosmic::app::Task<Msg>) {
         let mut w = App::new(core, flags.first);
-        if let Some(p) = flags.page.as_deref().and_then(page_named) {
+        if let Some(p) = flags.page.as_deref().and_then(|name| w.open_at(name)) {
             w.page = p;
-            w.tour = None;
             if p == Page::Android {
                 w.android = AndroidUi::read();
-            }
-            w.tv.open = flags.page.as_deref() == Some("tv");
-            if flags.page.as_deref() == Some("crash") {
-                w.bug = std::mem::take(&mut w.bug).for_crash();
             }
         }
         w.sync_nav();
@@ -3093,6 +3222,17 @@ impl cosmic::Application for App {
             None => Task::none(),
         };
         (w, Task::batch([title, first]))
+    }
+
+    /// Opened again while it is open: this window comes forward, at the page
+    /// that was asked for. Before, each time made another Ground Control.
+    fn dbus_activation(&mut self, msg: Message) -> cosmic::app::Task<Msg> {
+        std::thread::spawn(|| crate::front::bring(APP_ID));
+        let Details::ActivateAction { action, .. } = msg.msg else { return Task::none() };
+        match self.open_at(&action) {
+            Some(p) => cosmic::Application::update(self, Msg::Go(p)),
+            None => Task::none(),
+        }
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -3111,6 +3251,7 @@ impl cosmic::Application for App {
     }
 
     fn on_escape(&mut self) -> cosmic::app::Task<Msg> {
+        self.ask = None;
         self.dots = None;
         Task::none()
     }
@@ -3144,7 +3285,7 @@ pub fn run(flags: Flags) -> iced::Result {
         .size(Size::new(980.0, 720.0))
         .size_limits(iced::Limits::NONE.min_width(360.0).min_height(420.0))
         .exit_on_close(false);
-    cosmic::app::run::<App>(settings, flags)
+    cosmic::app::run_single_instance::<App>(settings, flags)
 }
 #[cfg(test)]
 mod tests {
@@ -3201,7 +3342,8 @@ mod tests {
             mic: MicUi::default(),
             tv: TvUi::default(),
             android: AndroidUi::default(),
-            android_reset_ask: false,
+            ask: None,
+            apps_open: None,
             backup_pick: Default::default(),
             focused: true,
             app_drives: Vec::new(),

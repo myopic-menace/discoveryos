@@ -98,7 +98,7 @@ impl App {
             PlaceMsg::Picked(None) => {}
             PlaceMsg::Picked(Some(p)) => {
                 let h = self.home.clone();
-                return Task::perform(async move { std::thread::spawn(move || (p.clone(), pl::look(&h, &p))).join().unwrap_or_else(|_| (PathBuf::new(), Err("That folder couldn't be looked at.".into()))) }, |(p, r)| Msg::Place(PlaceMsg::Looked(p, r)));
+                return Task::perform(async move { std::thread::spawn(move || (p.clone(), pl::look(&h, &p))).join().unwrap_or_else(|_| (PathBuf::new(), Err("That folder couldn't be looked at. Pick another one.".into()))) }, |(p, r)| Msg::Place(PlaceMsg::Looked(p, r)));
             }
             PlaceMsg::Looked(_, Err(e)) => self.notice = Some(e),
             PlaceMsg::Looked(picked, Ok(l)) => {
@@ -269,7 +269,7 @@ fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::proces
     let mut c = Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "move"]).arg(picked).arg("--app").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("The models couldn't be moved ({e})."))?;
     *held(input) = c.stdin.take();
     let (mut to, mut lost) = (None, String::new());
-    for l in discovery_core::util::lines_of(c.stdout.take().ok_or("The models couldn't be moved.")?) {
+    for l in discovery_core::util::lines_of(c.stdout.take().ok_or("The models couldn't be moved. They are still where they were; try again.")?) {
         if let Some(rest) = l.strip_prefix("@ ") {
             let mut p = rest.splitn(3, ' ');
             if let (Some(Ok(a)), Some(Ok(b)), Some(w)) = (p.next().map(str::parse), p.next().map(str::parse), p.next()) {
@@ -291,7 +291,7 @@ fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::proces
         (Some(126 | 127), _) => Err("Nothing was moved: it needs your password.".into()),
         _ => {
             let e = String::from_utf8_lossy(&o.stderr);
-            let last = e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("The models couldn't be moved.").trim_start_matches("discovery: ").trim_start_matches("error: ").to_string();
+            let last = e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("The models couldn't be moved. Try again.").trim_start_matches("discovery: ").trim_start_matches("error: ").to_string();
             let mut ch = last.trim_end_matches('.').chars();
             Err(ch.next().map(|f| f.to_uppercase().chain(ch).collect::<String>() + ".").unwrap_or_default())
         }

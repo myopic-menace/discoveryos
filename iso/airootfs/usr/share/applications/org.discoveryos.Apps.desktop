@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Change Your Apps
+Comment=Add apps and use cases such as games or Local AI
+Exec=ground-control --page apps
+Icon=org.discoveryos.Welcome
+Terminal=false
+# Kept out of the app drawer. The launcher finds it by its name, which it
+# only does for such an entry with OnlyShowIn (as COSMIC Settings' pages have).
+NoDisplay=true
+OnlyShowIn=COSMIC;
+Categories=System;
+Keywords=install;add;apps;app;software;programs;

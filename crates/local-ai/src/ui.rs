@@ -14,14 +14,29 @@ pub type El<'a, M> = cosmic::Element<'a, M>;
 pub type Words<'a> = widget::Text<'a, Theme, cosmic::Renderer>;
 
 /// The Text size of Settings, in tenths.
+#[cfg(not(test))]
 static TENTHS: AtomicU32 = AtomicU32::new(10);
+#[cfg(not(test))]
+fn tenths() -> &'static AtomicU32 {
+    &TENTHS
+}
+/// Each test has its own, so that one in large words doesn't change the others.
+#[cfg(test)]
+fn tenths() -> &'static AtomicU32 {
+    thread_local!(static TENTHS: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(10))));
+    TENTHS.with(|t| *t)
+}
 
 pub fn set_text_size(scale: f32) {
-    TENTHS.store((scale * 10.0).round().clamp(5.0, 30.0) as u32, Ordering::Relaxed);
+    tenths().store((scale * 10.0).round().clamp(5.0, 30.0) as u32, Ordering::Relaxed);
 }
 /// A size of words, at the Text size picked.
 pub fn px(size: f32) -> f32 {
-    size * TENTHS.load(Ordering::Relaxed) as f32 / 10.0
+    size * tenths().load(Ordering::Relaxed) as f32 / 10.0
+}
+/// A width that words need: more with larger ones, never less than this.
+pub fn room(width: f32) -> f32 {
+    px(width).max(width)
 }
 
 /// What a line of text or an icon says by its colour.
@@ -211,7 +226,7 @@ pub fn buttons<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
 
 /// The buttons that end a card, on its right.
 pub fn ending<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
-    let r = row::with_children(list).spacing(theme::spacing().space_xxs).align_y(Alignment::Center);
+    let r = row::with_children(list).spacing(theme::spacing().space_xxs).align_y(Alignment::Center).wrap().align_x(Alignment::End);
     widget::container(r).width(Length::Fill).align_x(Alignment::End).into()
 }
 
@@ -310,7 +325,7 @@ pub fn beside<'a, M: 'static>(narrow: bool, left: El<'a, M>, right: Option<El<'a
     if narrow {
         column::with_capacity(2).spacing(s.space_xxs).push(left).push(right).width(Length::Fill).into()
     } else {
-        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(widget::container(right).max_width(360)).into()
+        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(widget::container(right).max_width(room(360.0))).into()
     }
 }
 

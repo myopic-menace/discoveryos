@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::tour_art::{self, TourArt};
-use crate::ui::{arrow, beside, bold, buttons, card, copyable, danger, folds, item, label, line, link, mark, opens, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
+use crate::ui::{arrow, beside, bold, buttons, card, choose, copyable, danger, flip, folds, item, label, line, link, mark, opens, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
 use cosmic::iced::widget::{image, stack, svg};
 use cosmic::iced::{Alignment, Color, Length};
 use cosmic::theme;
-use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, dropdown, flex_row, progress_bar, row, scrollable, secure_input, text_input, toggler, Column, Row, Space};
+use cosmic::widget::{button, canvas::Canvas, checkbox, column, container, flex_row, progress_bar, row, scrollable, secure_input, text_input, toggler, Column, Row, Space};
 use cosmic::Theme;
 
 /// Pages are never wider than this, as in COSMIC Settings.
@@ -136,7 +136,7 @@ impl App {
         let list = what.into_iter().fold(Column::new(), |c, (name, msg)| {
             c.push(button::custom(words(name)).class(theme::Button::MenuItem).padding([gap(), room()]).width(Length::Fill).on_press_maybe(msg.map(|m| Msg::Picked(Box::new(m)))))
         });
-        p.popup(container(list).width(240).padding(gap()).class(theme::Container::Dropdown)).into()
+        p.popup(container(widget::id_container(list, Id::new(keys::MENU))).width(240).padding(gap()).class(theme::Container::Dropdown)).into()
     }
 
     /// The working line or last result on a page.
@@ -213,19 +213,18 @@ impl App {
         both.into()
     }
 
-    /// Asked on top of the page, for the one thing that throws work away.
+    /// Asked on top of the page, for what can't be taken back.
     pub(super) fn dialog_view(&self) -> Option<El<'_>> {
-        if !self.android_reset_ask || self.page != Page::Android {
-            return None;
-        }
-        let go = Msg::AndroidRun(["android", "reset", "--yes"].map(String::from).to_vec());
+        let ask = self.ask.as_ref()?;
+        let (title, about, yes) = ask.words();
+        let go = Some(Msg::Asked(true));
         Some(
             widget::dialog()
                 .icon(symbol("dialog-warning-symbolic", 48, Tone::Warn))
-                .title("Remove every Android app and its data?")
-                .body("Android starts over, and the app stores you picked go back in. Your own files and shared folders are not touched.")
-                .primary_action(danger("Reset Android", self.free().then_some(go)))
-                .secondary_action(plain("Cancel", Some(Msg::AndroidResetAsk(false))))
+                .title(title)
+                .body(about)
+                .primary_action(if *ask == Sure::Restart { primary(yes, go) } else { danger(yes, go) })
+                .secondary_action(plain("Cancel", Some(Msg::Asked(false))))
                 .into(),
         )
     }
@@ -243,8 +242,14 @@ impl App {
         let free = self.free();
         let mut sorted: Vec<_> = self.report.iter().flat_map(|r| &r.checks).filter(|c| c.level != Level::Good).collect();
         sorted.sort_by_key(|c| c.level != Level::Problem);
+        // Home lists apps that could not be set up by themselves, with the reason.
+        let home = self.page == Page::Home;
+        if home && self.jobs.iter().any(|j| j.failed) {
+            sorted.retain(|c| c.fix.as_deref() != Some("apps"));
+        }
         let mut rows = Vec::new();
-        let mut first = true;
+        // One main button on the page: Restart when an update waits for it.
+        let mut first = !home || self.updates.waiting.is_none();
         for c in sorted {
             let mut col = column![words(c.title.clone())].spacing(4).width(Length::Fill);
             if !c.detail.is_empty() {
@@ -263,7 +268,6 @@ impl App {
                 } else if undo.starts_with("Nothing to undo") { "It asks for your password." } else { "It asks for your password and can be undone." };
                 more = more.push(small(format!("{what} {tail}").trim().to_string()));
                 any = true;
-                // One main button on the page: the first fix.
                 let b = if std::mem::take(&mut first) { primary } else { plain };
                 acts.push(b("Fix".to_string(), free.then(|| Msg::Fix(f.clone()))));
             }
@@ -340,7 +344,7 @@ impl App {
                 Some(b) => format!("Build {b} is ready"),
                 None => "An update is ready".to_string(),
             };
-            page = page.push(section("Up next", vec![self.item(what, "Restart when it suits you.", Some(primary("Restart", Some(Msg::UpdRestart))))]));
+            page = page.push(section("Up next", vec![self.item(what, "Restart when it suits you.", Some(primary("Restart", Some(Msg::Ask(Sure::Restart)))))]));
         }
 
         let looks = self.needs_look();
@@ -453,7 +457,7 @@ impl App {
             UpdState::Checking => primary("Checking\u{2026}", None),
             UpdState::Preparing => small("You can keep working, and close this window: it finishes first.").into(),
             UpdState::Ready => {
-                buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), self.dots("update", vec![("Later".into(), Some(Msg::UpdLater)), ("Don't use it".into(), free.then_some(Msg::UpdDrop))])])
+                buttons(vec![primary("Restart now", Some(Msg::Ask(Sure::Restart))), self.dots("update", vec![("Later".into(), Some(Msg::UpdLater)), ("Don't use it".into(), free.then_some(Msg::UpdDrop))])])
             },
             UpdState::Failed => buttons(vec![primary("Try again", free.then_some(Msg::UpdCheck)), self.dots("update", vec![("Fix a problem".into(), Some(Msg::Go(Page::Tools)))])]),
         };
@@ -820,7 +824,7 @@ impl App {
     fn perm_rows(&self) -> Vec<Item<'_>> {
         use discovery_core::perms::{self, Kind, Mode, KINDS};
         if self.perms.is_empty() {
-            return vec![Item::Row(small("No App Store app asks for the internet, camera, microphone or your files.").into())];
+            return vec![Item::Row(small("No store app asks for the internet, camera, microphone or your files.").into())];
         }
         let name = |k: Kind| match k {
             Kind::Net => "Internet",
@@ -855,8 +859,7 @@ impl App {
             let mut set = Vec::new();
             for k in KINDS.into_iter().filter(|k| a.wants.has(*k)) {
                 let id = a.id.clone();
-                let t = toggler(a.answers.get(k) == Some(true)).label(name(k).to_string()).spacing(gap()).width(Length::Shrink).on_toggle(move |v| Msg::PermSet(id.clone(), k, v));
-                set.push(t.into());
+                set.push(flip(name(k), true, a.answers.get(k) == Some(true), move |v| Msg::PermSet(id.clone(), k, v)));
             }
             if files {
                 set.push(quiet(if folders { "Done" } else { "Choose folders" }, Some(Msg::PermFolders(a.id.clone()))));
@@ -872,8 +875,8 @@ impl App {
                 let (id, entries) = (a.id.clone(), g.entries.clone());
                 let names: Vec<String> = Mode::ALL.iter().map(|m| m.label().to_string()).collect();
                 let now = Mode::ALL.iter().position(|m| *m == g.mode);
-                let pick = dropdown(names, now, move |i| Msg::PermFolder(id.clone(), entries.clone(), Mode::ALL[i]));
-                let line = beside(false, label(g.label, about), Some(pick.into()));
+                let pick = choose(g.label.clone(), names, now, move |i| Msg::PermFolder(id.clone(), entries.clone(), Mode::ALL[i]));
+                let line = beside(false, label(g.label, about), Some(pick));
                 rows.push(Item::Row(container(line).padding([0, 0, 0, theme::spacing().space_m]).into()));
             }
             rows.push(Item::Row(container(quiet("Add a folder\u{2026}", Some(Msg::PermAdd(a.id.clone())))).padding([0, 0, 0, theme::spacing().space_xs]).into()));
@@ -893,21 +896,21 @@ impl App {
         if models.len() > 1 {
             let names: Vec<String> = models.iter().map(|m| if mu.connected(*m) { m.name().to_string() } else { format!("{} (not connected)", m.name()) }).collect();
             let now = models.iter().position(|m| mu.sel == Some(*m));
-            rows.push(self.item("Mouse", "", Some(dropdown(names, now, move |i| Msg::MouseSel(models[i])).into())));
+            rows.push(self.item("Mouse", "", Some(choose("Mouse", names, now, move |i| Msg::MouseSel(models[i])))));
         }
         let Some(m) = mu.sel else {
             rows.push(Item::Row(small("Turn the mouse on, then open this again.").into()));
             return rows;
         };
         if m.solaar() && !mouse::solaar_installed() {
-            rows.push(self.item("Solaar is needed", "The MX Master's extra buttons are changed through Solaar. Add it in Change your apps, then come back.", Some(plain("Change your apps", Some(Msg::Apps)))));
+            rows.push(self.item("Solaar is needed", "The MX Master's extra buttons are changed through Solaar. Add it, then come back.", Some(plain("Add it", Some(Msg::Apps)))));
         }
         let picture = Path::new(MICE_PICTURES).join(format!("{}.png", m.id()));
         if picture.exists() {
             rows.push(Item::Row(container(image(image::Handle::from_path(picture)).height(220)).center_x(Length::Fill).into()));
         }
         // One choice list for a button (or one direction of its gestures).
-        let picker = |id: &'static str, dir: Option<usize>, a: &MouseAction, gestures: bool| -> El<'_> {
+        let picker = |title: String, id: &'static str, dir: Option<usize>, a: &MouseAction, gestures: bool| -> El<'_> {
             let mut opts = vec![MouseChoice::Default];
             opts.extend((0..mouse::PRESETS.len()).map(MouseChoice::Preset));
             opts.push(MouseChoice::Dictate);
@@ -924,7 +927,7 @@ impl App {
             opts.push(MouseChoice::Other);
             let names: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
             let now = opts.iter().position(|o| *o == cur);
-            dropdown(names, now, move |i| Msg::MousePick(id, dir, opts[i].clone())).into()
+            choose(title, names, now, move |i| Msg::MousePick(id, dir, opts[i].clone()))
         };
         let typing_box = |id: &'static str, dir: Option<usize>| -> Option<Item<'_>> {
             if mu.typing != Some((id, dir)) {
@@ -943,13 +946,13 @@ impl App {
         };
         for (i, b) in m.buttons().into_iter().enumerate() {
             let a = mu.conf.get(m, b.id);
-            rows.push(self.item(format!("{}. {}", i + 1, b.name), "", Some(picker(b.id, None, &a, b.gestures))));
+            rows.push(self.item(format!("{}. {}", i + 1, b.name), "", Some(picker(b.name.to_string(), b.id, None, &a, b.gestures))));
             rows.extend(typing_box(b.id, None));
             if let MouseAction::Gestures(g) = &a {
                 rows.push(Item::Row(small("Hold the button and move the mouse. A press without moving does nothing.").into()));
                 for (d, name) in mouse::DIRECTIONS.iter().enumerate() {
                     let ga = g.get(d).cloned().unwrap_or(MouseAction::Default);
-                    rows.push(item(n, format!("Move {}", name.to_lowercase()), "", Some(picker(b.id, Some(d), &ga, false))));
+                    rows.push(item(n, format!("Move {}", name.to_lowercase()), "", Some(picker(format!("Move {}", name.to_lowercase()), b.id, Some(d), &ga, false))));
                     rows.extend(typing_box(b.id, Some(d)));
                 }
             }
@@ -986,7 +989,7 @@ impl App {
         let free = self.free();
         let a = &self.android;
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
-        let reset = self.dots("android", vec![("Reset Android\u{2026}".into(), free.then_some(Msg::AndroidResetAsk(true)))]);
+        let reset = self.dots("android", vec![("Reset Android\u{2026}".into(), free.then_some(Msg::Ask(Sure::AndroidReset)))]);
         let (state, acts) = if a.running {
             ("Android is running", vec![plain("Open Android", free.then_some(Msg::AndroidUser("open", None))), plain("Stop", free.then_some(Msg::AndroidUser("stop", None))), reset])
         } else {
@@ -1029,10 +1032,10 @@ impl App {
             let f = file.clone();
             let mut right = Vec::new();
             if let Some(pkg) = file.strip_prefix("waydroid.").and_then(|x| x.strip_suffix(".desktop")) {
-                let what = if a.running { "Remove the app" } else { "Remove (start Android first)" };
-                right.push(self.dots(file, vec![(what.into(), (free && a.running).then(|| Msg::AndroidUser("remove", Some(pkg.to_string()))))]));
+                let what = if a.running { "Remove the app\u{2026}" } else { "Remove (start Android first)" };
+                right.push(self.dots(file, vec![(what.into(), (free && a.running).then(|| Msg::Ask(Sure::AndroidApp(pkg.to_string(), name.clone()))))]));
             }
-            right.push(toggler(*shown).width(Length::Shrink).on_toggle(move |on| Msg::AndroidShow(f.clone(), on)).into());
+            right.push(flip(format!("{name} among your apps"), false, *shown, move |on| Msg::AndroidShow(f.clone(), on)));
             apps.push(Item::Row(line(self.narrow(), name.clone(), "", Tone::Plain, right)));
         }
 
@@ -1126,7 +1129,7 @@ impl App {
             let shown = pictures.into_iter().fold(Row::new().spacing(gap()), |r, f| r.push(picture(f)));
             let mut right = Row::new().spacing(gap()).align_y(Alignment::Center).push(shown);
             if own {
-                right = right.push(quiet("Remove", Some(Msg::IconsRemove(theme.clone()))));
+                right = right.push(quiet("Remove", Some(Msg::Ask(Sure::Icons(theme.clone(), title.clone())))));
             }
             right = right.push(if in_use { container(small("In use").class(Tone::Good.class())).center_x(56).into() } else { plain("Use", Some(Msg::Icons(theme))) });
             self.item(title, about, Some(right.into()))
@@ -1266,7 +1269,7 @@ impl App {
             };
             let mut b = Vec::new();
             if matches!(found, Some((_, _, true))) {
-                b.push(self.dots(name, vec![("Remove this box".into(), self.free().then(|| Msg::BoxRemove(name.to_string())))]));
+                b.push(self.dots(name, vec![("Remove this box\u{2026}".into(), self.free().then(|| Msg::Ask(Sure::Box(name.to_string()))))]));
             }
             b.push(plain(if self.narrow() { "Open" } else { "Open terminal" }, Some(Msg::BoxOpen(cmd))));
             rows.push(Item::Row(line(self.narrow(), box_title(name), about, Tone::Plain, b)));
@@ -1361,7 +1364,7 @@ impl App {
         let names: Vec<String> = c.models.iter().map(|m| m.label.clone()).collect();
         let now = c.models.iter().position(|m| m.key == c.pick).or(if c.models.is_empty() { None } else { Some(0) });
         let models = c.models.clone();
-        let picker = dropdown(names, now, move |i| Msg::Pick(models[i].clone()));
+        let picker = choose("Model", names, now, move |i| Msg::Pick(models[i].clone()));
         let title = if c.turns.is_empty() { "New chat".to_string() } else { claude::chat_title(&c.turns) };
         let tools = row![
             plain("New chat", (!c.asking).then_some(Msg::ChatNew)),
@@ -1370,7 +1373,7 @@ impl App {
                 vec![
                     (if c.show_chats { "Hide past chats" } else { "Past chats" }.into(), Some(Msg::ChatsToggle)),
                     ("Copy this chat".into(), (!c.turns.is_empty()).then_some(Msg::ChatCopy)),
-                    ("Delete this chat".into(), (!c.turns.is_empty() && !c.asking).then_some(Msg::ChatForget)),
+                    ("Delete this chat\u{2026}".into(), (!c.turns.is_empty() && !c.asking).then_some(Msg::Ask(Sure::Chat))),
                 ]
             ),
         ]
@@ -1432,7 +1435,7 @@ impl App {
             for (j, (cmd, b)) in answer_blocks(&t.text).into_iter().enumerate() {
                 if cmd {
                     let done = c.copied == Some((i, j));
-                    let copy = button::icon(widget::icon::from_name(if done { "object-select-symbolic" } else { "edit-copy-symbolic" })).on_press(Msg::CopyCmd(i, j));
+                    let copy = button::icon(widget::icon::from_name(if done { "object-select-symbolic" } else { "edit-copy-symbolic" })).name(if done { "Copied" } else { "Copy" }).on_press(Msg::CopyCmd(i, j));
                     ans = ans.push(row![ui::command(b), widget::tooltip(copy, widget::text::body(if done { "Copied" } else { "Copy" }), widget::tooltip::Position::Top)].spacing(gap()).align_y(Alignment::Center));
                 } else {
                     ans = ans.push(ui::copyable(b));
@@ -1462,7 +1465,7 @@ impl App {
             (Some(_), _) => Item::Row(line(n, "Local AI", "Free and private", Tone::Plain, vec![plain("Open", Some(Msg::AiOpen))])),
             (None, Some(j)) if j.failed => self.item("Local AI", format!("Could not be set up{}. Press Set up and add it again to try once more.", why(j)), Some(plain("Set up", Some(Msg::Apps)))),
             (None, Some(j)) if !j.done => self.item("Local AI", "Downloading in the background. It is a large download, so it can take a while; an Open button appears here when it is ready.", None),
-            _ => self.item("Local AI", "Not set up. It is one of the use cases in Change your apps.", Some(plain("Set up", Some(Msg::Apps)))),
+            _ => self.item("Local AI", "Not set up. It comes with AI assistants.", Some(plain("Set up", Some(Msg::Apps)))),
         };
         let mut helpers = vec![local];
         if c.has_key {
@@ -1514,13 +1517,13 @@ impl App {
         use claude::Who;
         const ALL: [Who; 3] = [Who::Claude, Who::Local, Who::Battery];
         let now = ALL.iter().position(|w| self.claude.who == Some(*w));
-        let pick = dropdown(ALL.map(|w| w.words().to_string()).to_vec(), now, |i| Msg::Who(ALL[i]));
+        let pick = choose("Who answers", ALL.map(|w| w.words().to_string()).to_vec(), now, |i| Msg::Who(ALL[i]));
         let about = "Local AI answers whenever Claude can't: no key, or this month's limit is reached.";
         // Its words are long: in a narrow window the list goes under the name.
         Item::Row(if self.narrow() {
             column![self.about_line("Who answers", "", about, None), pick].spacing(gap()).into()
         } else {
-            self.about_line("Who answers", "", about, Some(pick.into()))
+            self.about_line("Who answers", "", about, Some(pick))
         })
     }
 
@@ -1540,7 +1543,7 @@ impl App {
             let about = format!("{} this month. Claude stops answering at this amount and says so. Empty or 0 means no limit.", plural(c.asked as usize, "question", "questions"));
             rows.push(Item::Row(beside(self.narrow(), small(about).width(Length::Fill).into(), Some(limit.into()))));
         }
-        let key = self.dots("key", vec![("Remove key".into(), Some(Msg::KeyRemove))]);
+        let key = self.dots("key", vec![("Remove key\u{2026}".into(), Some(Msg::Ask(Sure::Key)))]);
         rows.push(Item::Row(self.about_line("Your key", "Saved", "Kept on this computer, readable only by you, and sent only to Anthropic.", Some(key))));
         rows
     }
@@ -1553,9 +1556,9 @@ impl App {
         for f in &a.folders {
             let name = f.clone();
             let modes = vec!["Only read".to_string(), "Read and edit".to_string()];
-            let mode = dropdown(modes, Some(a.can_edit(f) as usize), move |i| Msg::AiEdit(name.clone(), i == 1));
+            let mode = choose(f.clone(), modes, Some(a.can_edit(f) as usize), move |i| Msg::AiEdit(name.clone(), i == 1));
             let more = self.dots(&format!("folder:{f}"), vec![("Stop sharing".into(), Some(Msg::AiFolder(f.clone(), false)))]);
-            rows.push(Item::Row(line(n, f.clone(), "", Tone::Plain, vec![mode.into(), more])));
+            rows.push(Item::Row(line(n, f.clone(), "", Tone::Plain, vec![mode, more])));
         }
         for f in &a.never {
             let more = self.dots(&format!("never:{f}"), vec![("Take off this list".into(), Some(Msg::AiNever(f.clone())))]);
@@ -1585,7 +1588,7 @@ impl App {
     fn apps_page(&self) -> Col<'_> {
         let n = self.narrow();
         let first = vec![
-            Item::Row(line(n, "Apps and use cases", "", Tone::Plain, vec![primary("Change", Some(Msg::Apps))])),
+            Item::Row(line(n, "Change your apps", "", Tone::Plain, vec![primary("Open", Some(Msg::Apps))])),
             self.goes("COSMIC Store", "Thousands more", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))),
         ];
         // Pages of their own, reached from here.
@@ -1743,7 +1746,7 @@ impl App {
                 rows.push(self.item("Another folder", format!("Only the folders picked here are copied. {other}"), Some(plain("Add a folder\u{2026}", Some(Msg::BackupPick)))));
             }
         }
-        rows.push(Item::Row(self.about_line("Get a file back", "", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None)));
+        rows.push(Item::Row(self.about_line("Get a file from the drive", "", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None)));
         rows
     }
 

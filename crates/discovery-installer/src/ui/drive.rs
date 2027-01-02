@@ -5,7 +5,8 @@ use super::{h1, lede, small, App, Msg};
 use crate::disk::{self, Disk, DiskPlan, Level, Role, Seg, SegKind, SlotKind, Tag, GIB};
 use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, a2, RED, TEAL, TEXT, TEXT2};
 use discovery_core::util::human_size;
-use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, slider, text, text_input, Column, Row, Space};
+use crate::keys::{self, button};
+use iced::widget::{checkbox, column, container, horizontal_space, pick_list, row, slider, text, text_input, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +327,8 @@ impl App {
                 let room = self.room_gb.clamp(lo, hi);
                 let windows_after = w.size.saturating_sub(room as u64 * GIB);
                 col = col.push(text("How much room should DiscoveryOS get?").font(BOLD).size(14.5));
-                col = col.push(slider(lo..=hi, room, Msg::Room));
+                let step = ((hi - lo) / 40).max(1);
+                col = col.push(keys::turn(slider(lo..=hi, room, Msg::Room), Some(Msg::Room(room.saturating_sub(step).max(lo))), Some(Msg::Room((room + step).min(hi)))));
                 col = col.push(
                     row![
                         text(format!("Windows keeps {}", human_size(windows_after))).size(14).color(a2()),
@@ -382,7 +384,7 @@ impl App {
         container(
             column![
                 text("This drive uses BitLocker. After the startup setup changes, Windows may ask for your BitLocker recovery key the next time it starts.").size(14),
-                checkbox("I have my recovery key, or I've turned BitLocker off", self.bitlocker_ok).on_toggle(Msg::BitlockerOk).size(18).spacing(10).text_size(14.5).style(style::tick)
+                keys::press(checkbox("I have my recovery key, or I've turned BitLocker off", self.bitlocker_ok).on_toggle(Msg::BitlockerOk).size(18).spacing(10).text_size(14.5).style(style::tick))
             ]
             .spacing(8),
         )
@@ -474,11 +476,11 @@ impl App {
                         column![text(p.what()).size(14.5), text(format!("{size}, partition {}", p.number)).size(12.5).color(MUTED)].spacing(1).width(Length::Fill),
                     );
                     if s.role == Role::Esp {
-                        r = r.push(checkbox("Erase", s.erase).on_toggle(move |v| Msg::ManErase(i, v)).size(17).spacing(7).text_size(14).style(style::tick));
+                        r = r.push(keys::press(checkbox("Erase", s.erase).on_toggle(move |v| Msg::ManErase(i, v)).size(17).spacing(7).text_size(14).style(style::tick)));
                     } else if s.role == Role::Root {
                         r = r.push(text("Erased").size(13.5).color(RED));
                     }
-                    r = r.push(pick_list(Role::ALL, Some(s.role), move |role| Msg::ManRole(i, role)).padding(8).text_size(14.0).width(170).style(style::select).menu_style(style::dropdown));
+                    r = r.push(role_list(i, s.role));
                     r = r.push(button(text("Delete").size(14)).padding([7, 12]).style(style::plain).on_press(Msg::ManDelete(i)));
                     r.into()
                 }
@@ -488,7 +490,7 @@ impl App {
                         column![text("New partition").size(14.5).color(GREEN), text(size).size(12.5).color(MUTED)].spacing(1).width(Length::Fill),
                         text_input("GB", &typed).on_input(move |t| Msg::ManSize(i, t)).padding(8).size(14).width(70).style(style::input),
                         text("GB").size(13.5).color(MUTED),
-                        pick_list(Role::ALL, Some(s.role), move |role| Msg::ManRole(i, role)).padding(8).text_size(14.0).width(170).style(style::select).menu_style(style::dropdown),
+                        role_list(i, s.role),
                         button(text("Remove").size(14)).padding([7, 12]).style(style::plain).on_press(Msg::ManDelete(i))
                     ]
                     .spacing(10)
@@ -726,4 +728,11 @@ mod tests {
         let _ = a.update(Msg::Drive(1));
         assert!(a.more_choices().is_empty());
     }
+}
+
+/// What a partition is for.
+fn role_list<'a>(i: usize, now: Role) -> Element<'a, Msg> {
+    let (before, next) = keys::beside(&Role::ALL, &now);
+    let list = pick_list(Role::ALL, Some(now), move |role| Msg::ManRole(i, role)).padding(8).text_size(14.0).width(170).style(style::select).menu_style(style::dropdown);
+    keys::turn(list, before.map(|r| Msg::ManRole(i, r)), next.map(|r| Msg::ManRole(i, r)))
 }

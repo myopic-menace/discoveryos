@@ -49,6 +49,12 @@ impl App {
         }
     }
 
+    /// A download's name and how far it is, which goes under it where there is little room.
+    fn getting(&self, name: String, how: String) -> Element<'_, Msg> {
+        let name = ui::one_line(body(name)).width(Length::Fill);
+        if self.narrow() { column![name, small(how)].spacing(2).into() } else { row![name, small(how)].spacing(12).align_y(Alignment::Center).into() }
+    }
+
     pub(super) fn models_part(&self) -> Element<'_, Msg> {
         let offers = ai::offers();
         let mut c = Column::new().spacing(20);
@@ -93,7 +99,7 @@ impl App {
             let pausing = stop.load(Ordering::Relaxed);
             let how = if pausing { "Pausing\u{2026}".into() } else if *total > 0 && self.narrow() { format!("{:.0}%", part * 100.0) } else if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { "Starting\u{2026}".into() };
             c = c.push(section("Downloading", vec![Item::Row(
-                row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), icon_btn("media-playback-pause-symbolic", "Pause", false, (!pausing).then_some(Msg::PullPause))].spacing(16).align_y(Alignment::Center).into(),
+                row![column![self.getting(name, how), meter(part)].spacing(8).width(Length::Fill), icon_btn("media-playback-pause-symbolic", "Pause", false, (!pausing).then_some(Msg::PullPause))].spacing(16).align_y(Alignment::Center).into(),
             )]));
             if self.place.missing.is_some() {
                 c = c.push(body("The drive it goes to isn't connected. Connect it and the download goes on from there.").tone(Tone::Warn));
@@ -116,7 +122,7 @@ impl App {
                     icon_btn("edit-delete-symbolic", "Remove", false, can_manage.then_some(ask))
                 ]
                 .spacing(4);
-                Item::Row(row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), ends].spacing(16).align_y(Alignment::Center).into())
+                Item::Row(row![column![self.getting(name, how), meter(part)].spacing(8).width(Length::Fill), ends].spacing(16).align_y(Alignment::Center).into())
             })
             .collect();
         if !paused.is_empty() {

@@ -444,7 +444,7 @@ impl App {
                     }
                 }
                 Stage::Stopping => {}
-                Stage::Done if job.wants_restart() => side = side.push(buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), plain("Later", Some(say(JobMsg::Close)))])),
+                Stage::Done if job.wants_restart() => side = side.push(buttons(vec![primary("Restart now", Some(Msg::Ask(super::Sure::Restart))), plain("Later", Some(say(JobMsg::Close)))])),
                 Stage::Done => side = side.push(primary("Close", Some(say(JobMsg::Close)))),
                 Stage::Failed(why) => {
                     side = side.push(primary("Close", Some(say(JobMsg::Close))));

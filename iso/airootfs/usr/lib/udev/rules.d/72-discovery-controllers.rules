@@ -1,0 +1,5 @@
+# DiscoveryOS (5.187): COSMIC doesn't count a game controller as somebody
+# being there, so the screen went dark and locked in the middle of a game.
+# While one is connected, 'discovery controllers' asks for the screen to stay
+# on whenever it is used. Nothing runs on a computer without one.
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="discovery-controllers.service"

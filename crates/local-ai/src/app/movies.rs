@@ -148,7 +148,7 @@ impl App {
         }
         (m.looking, m.error, m.editing, m.folder) = (true, None, None, Some(dir.clone()));
         let look = m.look;
-        aside(move || mv::look(&dir, &AtomicBool::new(false)), || Err("That folder couldn't be looked at.".into()), move |r| MoviesMsg::Found(look, r))
+        aside(move || mv::look(&dir, &AtomicBool::new(false)), || Err("That folder couldn't be looked at. Pick another one.".into()), move |r| MoviesMsg::Found(look, r))
     }
 
     pub(super) fn update_movies(&mut self, msg: MoviesMsg) -> Task<Msg> {

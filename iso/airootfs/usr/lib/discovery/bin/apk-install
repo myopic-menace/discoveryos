@@ -6,7 +6,7 @@ set -u
 note() { notify-send -a "DiscoveryOS" "$1" "$2" 2>/dev/null || echo "$1: $2"; }
 [ -n "${1:-}" ] || exit 2
 if ! command -v waydroid >/dev/null; then
-    note "Android isn't set up" "Android apps need the Android apps extra. Add it in Ground Control › Change your apps."
+    note "Android isn't set up" "Add Android apps in Ground Control › Your apps."
     exit 1
 fi
 # --yes skips the question (used when Discovery itself installs app stores).
@@ -28,7 +28,7 @@ if ! running; then
 fi
 # Waydroid can print an error and still end as if all went well.
 if out=$(waydroid app install "$1" 2>&1) && ! grep "ERROR" <<<"$out" >/dev/null; then
-    note "Installed into Android" "$(basename "$1") is in Android's app list. To add it to your own app list, switch it on in Ground Control › Android."
+    note "Installed into Android" "$(basename "$1") is in Android's app list. To add it to your own app list, switch it on in Ground Control › Your apps › Android."
 else
     echo "$out" >&2
     note "The Android app could not be installed" "$(basename "$1") could not go into Android. Is it an app for phones (an .apk)?"

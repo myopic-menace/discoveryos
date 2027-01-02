@@ -583,6 +583,11 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
     // The job that is having its second go.
     let mut again = String::new();
     loop {
+        // Somebody is still up and playing: the game has the graphics card.
+        // Only when the night timer began this, not Start now.
+        while !only_scheduled && std::env::var("TRIGGER_UNIT").is_ok_and(|t| t == "discovery-ai-jobs.timer") && night::NIGHT_MINUTES.saturating_sub(began.elapsed().as_secs() / 60) >= 10 && crate::games::running() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
         let waiting = jobs(home);
         let more = waiting.iter().filter(|j| !j.done && by_itself(j)).count() as u64;
         let Some(job) = next_job(waiting, only_scheduled) else { break };
@@ -632,7 +637,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         drop(turn);
         // Ended in the middle by a restart, or by a model that couldn't go on:
         // the answer carries on from there.
-        let so_far = p.answer.clone().filter(|a| !scheduled && !a.text.trim().is_empty());
+        let so_far = p.answer.clone().filter(|a| !scheduled && (!a.text.trim().is_empty() || a.tools.iter().any(|t| !t.failed && !localai::only_looks(&t.name))));
         let carry_on = so_far.is_some();
         chat.msgs.push(Msg { user: false, at: began, by: format!("{by} \u{00b7} {}", if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..so_far.unwrap_or_default() });
         if let Some(a) = chat.msgs.last_mut() {

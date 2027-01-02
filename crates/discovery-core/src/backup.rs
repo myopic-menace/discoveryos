@@ -878,7 +878,7 @@ pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String
     match code {
         0 | 24 => Ok(String::new()),
         _ if full => Err(FULL.to_string()),
-        _ if read_only => Err("the backup drive can only be read, not written to".to_string()),
+        _ if read_only => Err("the backup drive can only be read, not written to. Open Disks, choose it and pick Repair Filesystem, or use another drive".to_string()),
         23 => Ok("Some files could not be copied (the details are in /var/log/discovery/discovery.log).".to_string()),
         20 => Err("it was stopped".to_string()),
         c => Err(format!("copying stopped with an error (rsync {c})")),
@@ -935,7 +935,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
     // No home folders to read (not mounted, say) is not the same as
     // everything having been deleted: never copy that over a good backup.
     if unreadable(source) {
-        crate::bail!("the home folders could not be read, so nothing was copied");
+        crate::bail!("the home folders could not be read, so nothing was copied. Restart the computer and back up again");
     }
     let root = mount.join(FOLDER).join(folder);
     stays_on_the_drive(mount, &root, posix(fstype))?;
@@ -1435,7 +1435,7 @@ fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactiv
         let secret = match password {
             Some(p) => Secret::Password(p),
             None if has_key(l, &cfg.luks_uuid) => Secret::Key(key_path(l, &cfg.luks_uuid)),
-            None => crate::bail!("{} is locked and its password is not remembered on this computer. Press Back up now in Ground Control to type it", cfg.name()),
+            None => crate::bail!("{} is locked and its password is not remembered on this computer. Press Back up now in Ground Control \u{203a} Back up your files to type it", cfg.name()),
         };
         tell(interactive, &format!("opening {}", cfg.name()));
         unlock(&cfg.luks_uuid, &secret)?;
@@ -1453,7 +1453,7 @@ fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactiv
         }
     }
     let Some(d) = found else {
-        crate::bail!("{} is not plugged in", cfg.name());
+        crate::bail!("{} is not plugged in. Plug it in and try again", cfg.name());
     };
     // Picked before 5.43 while open in Files: note its lock now, so later
     // backups can open it by themselves.
@@ -1524,7 +1524,7 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
         Ok(x) if on_drive => x,
         Ok(_) => crate::bail!("{NOT_FINISHED}"),
         // The usual reason for a copy that stops: the drive was pulled out.
-        Err(_) if pulled_out(&cfg.uuid, &cfg.luks_uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
+        Err(_) if pulled_out(&cfg.uuid, &cfg.luks_uuid) => crate::bail!("{} was unplugged before the copy was finished. Plug it in again and the rest is copied", cfg.name()),
         Err(e) => return Err(e),
     };
     Ok(Outcome { folder, note, unplug_ok })

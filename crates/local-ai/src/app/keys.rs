@@ -34,14 +34,19 @@ impl<T: 'static> Operation<T> for Show {
     /// Said by a scrolling part after everything in it.
     fn scrollable(&mut self, _: Option<&Id>, bounds: Rectangle, content: Rectangle, moved: Vector, state: &mut dyn Scrollable) {
         const ROOM: f32 = 24.0;
-        if let Some(at) = self.at.take() {
+        let before = self.outside.pop().flatten();
+        let at = self.at.take();
+        self.at = before;
+        if let Some(at) = at {
             let (top, low) = (at.y - moved.y - ROOM, at.y + at.height - moved.y + ROOM);
             let by = if top < bounds.y || at.height + 2.0 * ROOM > bounds.height { top - bounds.y } else { (low - bounds.y - bounds.height).max(0.0) };
             if by != 0.0 {
                 state.scroll_by(AbsoluteOffset { x: 0.0, y: by }, bounds, content);
             }
+            // The part around this one may have to scroll as well.
+            let by = by.clamp(-moved.y, (content.height - bounds.height - moved.y).max(0.0));
+            self.at = Some(at - moved - Vector::new(0.0, by));
         }
-        self.at = self.outside.pop().flatten();
     }
 }
 

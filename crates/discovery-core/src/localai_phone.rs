@@ -430,7 +430,7 @@ pub fn run(home: &Path) -> std::result::Result<(), String> {
     let broke = worker.join().is_err();
     desk.unlink();
     let _ = desk.line.cmd("/_stop");
-    if broke { Err("Answering stopped unexpectedly.".into()) } else { Ok(()) }
+    if broke { Err("Answering stopped unexpectedly. Switch it off and on again in Settings \u{203a} Phone.".into()) } else { Ok(()) }
 }
 
 impl Desk {
@@ -479,6 +479,7 @@ impl Desk {
         let desk = Desk { home: home.to_path_buf(), line, user, inner: Mutex::new(Inner { state, waiting, ..Default::default() }), more: Condvar::new(), over: AtomicBool::new(false) };
         // An invitation from last time is no use to anybody now.
         desk.unlink();
+        desk.cut_off();
         desk.save();
         Ok(desk)
     }
@@ -676,6 +677,23 @@ impl Desk {
                 self.say(id, "That file didn't arrive. Please send it again.");
             }
             _ => {}
+        }
+    }
+
+    /// A plan that got its yes from a phone, and the computer went off in the
+    /// middle: that phone hears how far it came, and is asked about the rest.
+    fn cut_off(&self) {
+        let phones: Vec<(i64, String)> = self.inner().state.phones.iter().filter(|p| !p.chat.is_empty()).map(|p| (p.id, p.chat.clone())).collect();
+        for c in crate::localai_cut::cut_off(&self.home, &|chat| phones.iter().any(|p| p.1 == chat), SIGN) {
+            for (id, _) in phones.iter().filter(|p| p.1 == c.chat) {
+                // The yes that started it is answered with this.
+                self.let_go(|w| w.phone == *id && w.tries > 0);
+                self.say(*id, &for_phone(&c.words));
+                if let Some(p) = c.rest.as_ref().filter(|p| from_afar(p)) {
+                    self.change_phone(*id, |ph| ph.plan = p.made);
+                    self.say(*id, &plan_words(p));
+                }
+            }
         }
     }
 

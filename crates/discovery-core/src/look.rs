@@ -73,7 +73,8 @@ const PANEL_DIR: &str = "com.system76.CosmicPanel.Panel/v1";
 /// The panel settings the look changes: floating, 12px from the edges,
 /// rounded (20 in Frostline, 24 in Northlight, a full pill in Skyglass), a
 /// 1px edge, see-through for the frost (0.82 in Frostline, 0.65 since
-/// Northlight), and from Skyglass only as wide as what it holds. A look
+/// Northlight), and from Skyglass only as wide as what it holds. Since 5.187
+/// Duskfall's reaches the screen's edges, with no gap and no corners. A look
 /// without a file for one of these leaves it as it is.
 pub const PANEL_KEYS: [&str; 6] = ["anchor_gap", "margin", "border_radius_override", "border_width", "opacity", "expand_to_edges"];
 /// App files that follow the look, laid out like ~/.config (in the share
@@ -167,6 +168,25 @@ fn shipped_elsewhere(share: &Path, rel: &str, data: &[u8]) -> bool {
     siblings(share).iter().any(|s| std::fs::read(s.join("config").join(rel)).ok().as_deref() == Some(data))
 }
 
+/// Changes the panel's settings with `f`, and lets COSMIC start the panel anew
+/// when its shape changed. A running panel that changes its shape while a
+/// window covers it left every see-through window undrawn until the next
+/// sign-in (COSMIC 1.12, seen in 5.187's tests).
+fn reshape<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+    let here = std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == home);
+    if !here {
+        return f();
+    }
+    let shape = || ["anchor_gap", "margin", "border_radius_override", "expand_to_edges"].map(|k| read(&cosmic(home).join(PANEL_DIR).join(k)).trim().to_string());
+    let before = shape();
+    let held = crate::icons::HeldPanel::hold();
+    let done = f();
+    if shape() != before {
+        held.start_again();
+    }
+    done
+}
+
 fn files_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().into_string().ok()).collect())
@@ -200,7 +220,7 @@ fn put(home: &Path, share: &Path, rel: &str, name: &str) -> Result<()> {
 pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>> {
     let mut done = Vec::new();
     if !share.join(THEME_DIRS[1]).join("bg_color").exists() {
-        return Err("the look's theme files are not on this computer".into());
+        return Err("the look's theme files are not on this computer. The next DiscoveryOS upgrade brings them back".into());
     }
     // COSMIC's default font, or the one a DiscoveryOS look shipped, follows
     // the look; a font the person chose stays.
@@ -218,9 +238,7 @@ pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>
     }
     done.push("theme");
     if panel {
-        for k in PANEL_KEYS {
-            put(home, share, PANEL_DIR, k)?;
-        }
+        reshape(home, || PANEL_KEYS.iter().try_for_each(|k| put(home, share, PANEL_DIR, k)))?;
         done.push("panel");
     }
     Ok(done)
@@ -400,8 +418,8 @@ const DOCK_1_1: [&str; 6] = ["true", "14", "Some(14)", "0.0", "0.7", "false"];
 
 /// Once per account, after the upgrade to 5.121: an account that has Duskfall
 /// 1.1 as 5.120 shipped it (its colours and corners untouched) gets 2.0's
-/// corners (`share`), and the dock its corners and outline while it is still
-/// 1.1's. Returns true when anything changed.
+/// corners (`share`), and the panel today's shape and outline while it is
+/// still 1.1's. Returns true when anything changed.
 pub fn duskfall_2_once(home: &Path, share: &Path) -> bool {
     let (b, sb) = (cosmic(home).join(THEME_DIRS[1]), share.join(THEME_DIRS[1]));
     let same = ["accent", "window_hint", "bg_color", "primary_container_bg"].iter().all(|k| {
@@ -416,6 +434,19 @@ pub fn duskfall_2_once(home: &Path, share: &Path) -> bool {
     let p = cosmic(home).join(PANEL_DIR);
     let dock = PANEL_KEYS.iter().zip(DOCK_1_1).all(|(k, v)| read(&p.join(k)).trim() == v);
     apply(home, share, dock).is_ok()
+}
+
+/// The shape of Duskfall 2.0's floating dock, as 5.121 to 5.186 shipped it.
+const DOCK_2: [(&str, &str); 4] = [("anchor_gap", "true"), ("margin", "14"), ("border_radius_override", "Some(22)"), ("expand_to_edges", "false")];
+
+/// Once per account, after the upgrade to 5.187: a panel that still has the
+/// floating dock's shape as shipped reaches the screen's edges like a new
+/// account's (`share`). Whatever else the person changed (colours, how
+/// see-through it is, where it sits, what it holds) stays. Returns true when
+/// anything changed.
+pub fn panel_edges_once(home: &Path, share: &Path) -> bool {
+    let p = cosmic(home).join(PANEL_DIR);
+    DOCK_2.iter().all(|(k, v)| read(&p.join(k)).trim() == *v) && reshape(home, || DOCK_2.iter().all(|(k, _)| put(home, share, PANEL_DIR, k).is_ok()))
 }
 
 /// Once per account: the light theme had COSMIC's own font while the dark one
@@ -501,6 +532,10 @@ const SETTLE_KEYS: [&str; 5] = ["accent", "background", "window_hint", "icon_the
 /// Puts back the theme and panel the account had before Frostline.
 /// Returns false when there is nothing to put back.
 pub fn restore(home: &Path) -> Result<bool> {
+    reshape(home, || restore_files(home))
+}
+
+fn restore_files(home: &Path) -> Result<bool> {
     let b = backup_dir(home);
     if !b.exists() {
         return Ok(false);
@@ -650,10 +685,10 @@ mod tests {
         assert!(upgrade_once(&home, &share));
         assert!(is_duskfall(&home) && !is_moonglass(&home));
         let c = home.join(".config/cosmic");
-        // Icons are kept; the default font moves to Jost; the panel floats.
+        // Icons are kept; the default font moves to Jost; the panel reaches the edges.
         assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
         assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Jost"));
-        assert_eq!(read(&c.join(PANEL_DIR).join("margin")).trim(), "14");
+        assert_eq!(read(&c.join(PANEL_DIR).join("expand_to_edges")), "true");
         // A second time does nothing.
         assert!(!upgrade_once(&home, &share));
         // Classic puts every file back as it was, and removes what was not there.
@@ -683,16 +718,16 @@ mod tests {
         assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Duskfall\""));
         assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Duskfall\"");
         // Duskfall 2.0: Jost, 22 corners on cards and 12 on buttons, the accent
-        // periwinkle, the lilac edge on the focused window, a floating dock
-        // with 22 corners and an outline, 14 above the edge.
+        // periwinkle, the lilac edge on the focused window, a panel
+        // with an outline that reaches the screen's edges (5.187).
         let b = share.join(THEME_DIRS[1]);
         assert!(read(&b.join("font")).contains("\"Jost\""));
         assert!(read(&b.join("corner_radii")).contains("radius_s: (12.0") && read(&b.join("corner_radii")).contains("radius_m: (22.0"));
         assert!(read(&b.join("accent")).contains("#B4C0FF") && read(&b.join("window_hint")).contains("#E4C0F4"));
         assert!(read(&b.join("primary_container_bg")).contains(DUSKFALL_BOX));
-        assert_eq!(read(&share.join(PANEL_DIR).join("border_radius_override")), "Some(22)");
-        assert_eq!(read(&share.join(PANEL_DIR).join("border_width")), "1.0");
-        assert_eq!(read(&share.join(PANEL_DIR).join("margin")), "14");
+        for (k, v) in PANEL_KEYS.iter().zip(["false", "0", "None", "1.0", "0.72", "true"]) {
+            assert_eq!(read(&share.join(PANEL_DIR).join(k)), v, "{k}");
+        }
         assert!(share.join(THEME_DIRS[0]).join("accent_button").exists());
         // Moonglass's files stay as 5.115 shipped them, for 'discovery look
         // selenite|moonstone|holo': each its own accent, the same dock, Bai
@@ -1009,7 +1044,7 @@ mod tests {
             let b = c.join(THEME_DIRS[1]);
             assert!(read(&b.join("font")).contains("Jost"), "{id}");
             assert!(read(&b.join("window_hint")).contains("#E4C0F4"), "{id}");
-            assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(22)", "{id}");
+            assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "None", "{id}");
             assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Duskfall\"", "{id}");
             assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Duskfall"), "{id}");
             assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
@@ -1077,7 +1112,7 @@ mod tests {
         for d in THEME_DIRS {
             assert_eq!(read(&c.join(d).join("corner_radii")), read(&share.join(d).join("corner_radii")));
         }
-        assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(22)");
+        assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "None");
         assert!(!duskfall_2_once(&home, &share), "only once");
         // A dock the person changed stays; the corners still move.
         let (home2, c2) = old("d2-dock");
@@ -1089,6 +1124,40 @@ mod tests {
         w(c3.join(THEME_DIRS[1]).join("accent"), "Some(\"#FF8800FF\")");
         assert!(!duskfall_2_once(&home3, &share));
         for d in [home, home2, home3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_floating_dock_as_shipped_reaches_the_edges_once_and_own_changes_stay() {
+        let Some(share) = shipped() else { return };
+        let old = |tag: &str| {
+            let home = scratch(tag);
+            apply(&home, &share, true).unwrap();
+            let p = home.join(".config/cosmic").join(PANEL_DIR);
+            for (k, v) in DOCK_2 {
+                w(p.join(k), v);
+            }
+            (home, p)
+        };
+        // Colours and see-through of their own don't hold it back, and stay.
+        let (home, p) = old("edges");
+        w(p.join("opacity"), "0.9");
+        assert!(panel_edges_once(&home, &share));
+        for (k, v) in [("anchor_gap", "false"), ("margin", "0"), ("border_radius_override", "None"), ("expand_to_edges", "true"), ("opacity", "0.9")] {
+            assert_eq!(read(&p.join(k)), v, "{k}");
+        }
+        assert!(!panel_edges_once(&home, &share), "only once");
+        // A shape of their own stays whole.
+        let (home2, p2) = old("edges-own");
+        for (k, v) in [("margin", "4"), ("expand_to_edges", "true"), ("border_radius_override", "Some(8)")] {
+            let was = read(&p2.join(k));
+            w(p2.join(k), v);
+            assert!(!panel_edges_once(&home2, &share), "{k}");
+            assert_eq!((read(&p2.join(k)).as_str(), read(&p2.join("anchor_gap")).as_str()), (v, "true"));
+            w(p2.join(k), &was);
+        }
+        for d in [home, home2] {
             let _ = std::fs::remove_dir_all(d);
         }
     }

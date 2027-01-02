@@ -103,22 +103,43 @@ pub fn refresh_desktop() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return;
     }
-    let mine: Vec<Proc> = processes(Path::new("/proc"), unsafe { libc::getuid() });
-    let send = |pid: i32, signal: i32| {
-        // SAFETY: a plain call; the number is one process of this account.
-        unsafe { libc::kill(pid, signal) };
-    };
-    for (panel, parts) in panels(&mine) {
-        // The buttons in the panel first, while it is held still so it can't
-        // start them again. Left behind by their panel, all fifteen or so
-        // crashed, and each crash was written to the drive (5.164).
-        send(panel, libc::SIGSTOP);
-        parts.iter().for_each(|p| send(*p, libc::SIGTERM));
-        send(panel, libc::SIGTERM);
-        send(panel, libc::SIGCONT);
-    }
+    HeldPanel::hold().start_again();
+    let mine = processes(Path::new("/proc"), unsafe { libc::getuid() });
     for p in mine.iter().filter(|p| ["cosmic-app-library", "cosmic-launcher"].iter().any(|n| p.is(n))) {
-        send(p.pid, libc::SIGTERM);
+        signal(p.pid, libc::SIGTERM);
+    }
+}
+
+fn signal(pid: i32, signal: i32) {
+    // SAFETY: a plain call; the number is one process of this account.
+    unsafe { libc::kill(pid, signal) };
+}
+
+/// This account's panels, held still until this is dropped.
+pub(crate) struct HeldPanel(Vec<(i32, Vec<i32>)>);
+
+impl HeldPanel {
+    pub(crate) fn hold() -> Self {
+        let held = panels(&processes(Path::new("/proc"), unsafe { libc::getuid() }));
+        held.iter().for_each(|(panel, _)| signal(*panel, libc::SIGSTOP));
+        Self(held)
+    }
+
+    /// COSMIC's session starts them anew, with the settings as they are now.
+    pub(crate) fn start_again(self) {
+        for (panel, parts) in &self.0 {
+            // The buttons in the panel first, while it is held still so it can't
+            // start them again. Left behind by their panel, all fifteen or so
+            // crashed, and each crash was written to the drive (5.164).
+            parts.iter().for_each(|p| signal(*p, libc::SIGTERM));
+            signal(*panel, libc::SIGTERM);
+        }
+    }
+}
+
+impl Drop for HeldPanel {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|(panel, _)| signal(*panel, libc::SIGCONT));
     }
 }
 

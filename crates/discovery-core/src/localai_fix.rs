@@ -427,7 +427,7 @@ fn printer(e: &Eyes, f: &mut Found) {
     let Some((_, p)) = (e.ask)(&["lpstat", "-p"]) else { return };
     let printers: Vec<(&str, &str)> = p.lines().filter_map(|l| l.strip_prefix("printer ")?.split_once(' ')).filter(|(n, _)| queue_name(n)).collect();
     if printers.is_empty() {
-        return f.wrong("No printer is set up on this computer", "Turn the printer on, on the same network or by cable. DiscoveryOS offers to add it, or add it in Settings \u{203a} Printers.", None);
+        return f.wrong("No printer is set up on this computer", "Turn the printer on, on the same network or by cable. DiscoveryOS offers to add it, or open Print Settings and press Add.", None);
     }
     let takes = (e.ask)(&["lpstat", "-a"]).map(|o| o.1).unwrap_or_default();
     let jobs = (e.ask)(&["lpstat", "-o"]).map(|o| o.1).unwrap_or_default();
@@ -1025,7 +1025,7 @@ fn check_with(ctx: &Ctx, args: &Value, e: &Eyes, report: &dyn Fn() -> Option<Rep
     } else if !found.causes.is_empty() {
         "There is no fix to press for this. Say the cause in plain words and what the person can do about it themselves."
     } else {
-        "The checks found no cause. Say so honestly in a sentence, name what is in order, and ask one short question or suggest one simple thing to try. Don't make up a cause."
+        "The checks found no cause. Say so honestly in a sentence, name what is in order, and ask one short question or suggest one simple thing to try. Don't make up a cause. If they asked how to do something, still tell them how: for room on the drive, Ground Control \u{203a} Fix a problem \u{203a} Free up space."
     };
     out["next"] = json!(next);
     let words = match found.causes.first().filter(|c| c.sure) {

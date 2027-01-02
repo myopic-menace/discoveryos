@@ -84,17 +84,18 @@ rm -rf "$share"
 mkdir -p "$share/com.system76.CosmicTheme.Dark" "$share/com.system76.CosmicTheme.Dark.Builder" "$share/com.system76.CosmicPanel.Panel/v1"
 cp -r "$t" "$share/com.system76.CosmicTheme.Dark/"
 cp -r "$b" "$share/com.system76.CosmicTheme.Dark.Builder/"
-# The dock: a floating dock, only as wide as what it holds, raised 14
-# above the bottom edge. Duskfall 2.0's bottom bar is Outline Glass: 22
-# corners, a thin clean outline, and the panel at 72% over COSMIC's own blur.
+# The panel reaches the screen's edges (5.187; a floating dock before that):
+# no gap, and no corners of its own, so COSMIC squares it at the edge and
+# rounds it again for whoever switches the gap back on. Duskfall 2.0's Outline
+# Glass stays: a thin clean outline, 72% over COSMIC's own blur.
 # (COSMIC draws the outline in one colour and has no left-to-right tint.)
 p="$share/com.system76.CosmicPanel.Panel/v1"
-printf 'true' >"$p/anchor_gap"
-printf '14' >"$p/margin"
-printf 'Some(22)' >"$p/border_radius_override"
+printf 'false' >"$p/anchor_gap"
+printf '0' >"$p/margin"
+printf 'None' >"$p/border_radius_override"
 printf '1.0' >"$p/border_width"
 printf '0.72' >"$p/opacity"
-printf 'false' >"$p/expand_to_edges"
+printf 'true' >"$p/expand_to_edges"
 
 # COSMIC Terminal: Duskfall's colours.
 term="$share/config/cosmic/com.system76.CosmicTerm/v1"

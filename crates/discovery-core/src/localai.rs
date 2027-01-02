@@ -142,6 +142,13 @@ pub struct Msg {
     pub error: String,
     #[serde(default)]
     pub stopped: bool,
+    /// Not by the person: Local AI or the computer went off in the middle.
+    /// Only ever so on the drive, where an answer still being written has it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut_off: bool,
+    /// The answer that stood here before Try again, until the new one is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Box<Msg>>,
     /// It ran out of room before it was done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
@@ -162,6 +169,25 @@ impl Msg {
     /// A question, asked now.
     pub fn ask(text: impl Into<String>) -> Msg {
         Msg { user: true, text: text.into(), at: util::now_unix(), ..Default::default() }
+    }
+
+    /// Has it anything to show?
+    pub fn blank(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
+
+    /// The new try is over. One that came to nothing, or that the person
+    /// stopped, gives the place back to the whole answer that was there.
+    /// True when it did.
+    pub fn settle(&mut self) -> bool {
+        let Some(old) = self.earlier.take() else { return false };
+        let whole = !old.stopped && !old.cut && old.error.is_empty();
+        let failed = self.blank() && (self.stopped || self.cut_off || !self.error.is_empty());
+        let back = failed || whole && self.stopped && !self.cut_off;
+        if back {
+            *self = *old;
+        }
+        back
     }
 
     /// Without the end of it, which was taken back.
@@ -436,6 +462,7 @@ pub fn delete_chat(home: &Path, id: &str) -> Result<()> {
     let _ = fs::remove_dir_all(attachments_dir(home, id));
     let _ = fs::remove_dir_all(outputs_dir(home, id));
     forget_waiting(home, id);
+    crate::localai_research::forget(home, id);
     Ok(())
 }
 
@@ -888,7 +915,7 @@ pub fn remember(home: &Path, text: &str) -> Result<()> {
         // Every chat begins by reading them all, so they can't go on for ever.
         // None is dropped unasked (5.159).
         if m.len() >= NOTES_MOST {
-            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
+            return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory and taste.")));
         }
         m.push(Note { text: t, when: util::now_unix() });
         Ok(())
@@ -1819,8 +1846,52 @@ fn stream_curl(url: &str) -> Command {
         .is_some_and(|port| port.parse::<u16>().is_ok()) {
         ollama_curl()
     } else {
-        Command::new("curl")
+        // While an answer comes, a line that went dead (the computer slept,
+        // the Wi-Fi changed) says nothing at all: asked every ten seconds, it
+        // is known after half a minute instead of eleven.
+        let mut c = Command::new("curl");
+        c.args(["--keepalive-time", "10"]);
+        if curl_counts() {
+            c.args(["--keepalive-cnt", "3"]);
+        }
+        c
     }
+}
+
+/// Since curl 8.9 the number of unanswered tries can be set.
+fn curl_counts() -> bool {
+    static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEW.get_or_init(|| {
+        let out = Command::new("curl").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut n = out.split_whitespace().nth(1).unwrap_or("").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= (8, 9)
+    })
+}
+
+const BROKE_OFF: &str = "The connection broke off part way. Check the internet, then carry on.";
+
+/// What `stream_online` hands over, instead of a line, while it waits.
+const NO_LINE: &str = ": waiting for the internet";
+
+/// `stream_lines` for a service on the internet. Gone before the first word
+/// (just awake, or the Wi-Fi changes), it is asked once more when the
+/// internet is back; after that it is told of, so nothing comes twice.
+fn stream_online(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<(), String> {
+    let mut came = false;
+    let gone = |e: &str| ["The connection broke off", "Couldn't reach the internet", "Couldn't connect", "No answer in time"].iter().any(|w| e.starts_with(w));
+    let mut r = stream_lines(url, headers, body, stop, &mut |l| {
+        came = true;
+        each(l)
+    });
+    if r.as_ref().is_err_and(|e| gone(e)) && !came && !stop.load(Ordering::Relaxed) {
+        each(NO_LINE);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+        while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < end && !(cfg!(test) || crate::setup::online()) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        r = stream_lines(url, headers, body, stop, each);
+    }
+    r.map(|_| ()).map_err(|e| if e.starts_with("The connection broke off") { BROKE_OFF.into() } else { e })
 }
 
 #[test]
@@ -1870,8 +1941,10 @@ fn local_engine_requests_do_not_follow_proxy_settings() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "direct");
     assert!(reached_engine && !reached_proxy);
     assert_eq!(ollama_curl().get_args().collect::<Vec<_>>(), ["-q", "--noproxy", "*"]);
-    assert_eq!(stream_curl("https://example.invalid/api/chat").get_args().len(), 0);
-    assert_eq!(stream_curl("http://127.0.0.1:1234@example.invalid/api/chat").get_args().len(), 0);
+    // Online, the person's own proxy and curl settings count.
+    let own_proxy = |u: &str| !stream_curl(u).get_args().any(|a| a == "-q" || a == "--noproxy");
+    assert!(own_proxy("https://example.invalid/api/chat"));
+    assert!(own_proxy("http://127.0.0.1:1234@example.invalid/api/chat"));
 }
 
 /// Ollama can list an upstream/cloud model under an ordinary local alias.
@@ -3050,6 +3123,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         if let Some(s) = crate::localai_manual::beside(&c.msgs[i].text).filter(|_| !req.model.online) {
             t.push_str(&format!("\n\n{s}"));
         }
+        if let Some(s) = crate::localai_help::beside(&c.msgs[i].text).filter(|_| c.msgs[i].attachments.is_empty()) {
+            t.push_str(&format!("\n\n{s}"));
+        }
         t.push_str(&said_before(&c.msgs[..from.min(i)], &c.msgs[i].text, (room / 3).clamp(1_200, 4_000)));
     }
     let mut left = (room / 3).clamp(1_500, 8_000);
@@ -3256,7 +3332,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                     t.push_str(&format!("\n{s}"));
                 }
             }
-            Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
+            Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
         }
     }
@@ -3386,8 +3462,16 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         crate::localai_sound::Ready::AsItIs => {}
         crate::localai_sound::Ready::Ends(why) => return emit(Event::Done(why)),
         crate::localai_sound::Ready::Instead(chat) => {
-            let again = Request { home: req.home.clone(), chat: *chat, model: req.model.clone(), carry_on: false };
-            return answer(&again, stop, prefs, images, emit);
+            let again = Request { home: req.home.clone(), chat: *chat, model: req.model.clone(), carry_on: req.carry_on };
+            let mut whole = true;
+            answer(&again, stop, prefs, images, &mut |e| {
+                whole &= !matches!(e, Event::CutShort | Event::Done(Some(_)));
+                emit(e)
+            });
+            if whole && !stop.load(Ordering::Relaxed) {
+                crate::localai_sound::parts_done(&req.chat);
+            }
+            return;
         }
     }
     answer(req, stop, prefs, images, emit)
@@ -3442,10 +3526,17 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     // Research mode: plan, search and read first, then answer from what was
     // read, as a report (only the save and calculator tools stay at hand).
-    if req.chat.research && !req.carry_on && !req.chat.spoken {
-        let question = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
-        if !question.trim().is_empty() {
-            let gathered = crate::localai_research::gather(&req.home, &prefs, &req.model, &question, stop, emit);
+    // Carried on, a report goes by the same pages: they are kept until it is
+    // whole. From memory it made up what page [3] said.
+    if req.chat.research && !req.chat.spoken {
+        let (question, asked) = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| (m.text.clone(), m.at)).unwrap_or_default();
+        let kept = req.carry_on.then(|| crate::localai_research::kept(&req.home, &req.chat.id, asked)).flatten();
+        if !question.trim().is_empty() && (!req.carry_on || kept.is_some()) {
+            let gathered = kept.or_else(|| {
+                let b = crate::localai_research::gather(&req.home, &prefs, &req.model, &question, stop, emit)?;
+                crate::localai_research::keep(&req.home, &req.chat, asked, &b);
+                Some(b)
+            });
             if stop.load(Ordering::Relaxed) {
                 emit(Event::Done(None));
                 return;
@@ -3462,25 +3553,33 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                     }
                 }
             }
-            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: req.carry_on };
             // That question may now contain outside research; do not look for
             // private chat excerpts using words harvested from it.
             prefs.recall_chats = false;
-            return answer(&again, stop, prefs, images, emit);
+            let mut whole = true;
+            answer(&again, stop, prefs, images, &mut |e| {
+                whole &= !matches!(e, Event::CutShort | Event::Done(Some(_)));
+                emit(e)
+            });
+            if whole && !stop.load(Ordering::Relaxed) {
+                crate::localai_research::forget(&req.home, &req.chat.id);
+            }
+            return;
         }
     }
     // Lesson mode: lessons made from the offline library, or a question asked
     // during one, which gets the page the lesson came from.
-    if !req.carry_on && !req.chat.spoken && !req.chat.phone {
+    if !req.chat.spoken && !req.chat.phone {
         let asked = req.chat.msgs.iter().rev().find(|m| m.user);
         let learn = asked.map(|m| m.learn).unwrap_or_default();
-        if let Some(m) = asked.filter(|_| learn != Learn::No) {
+        if let Some(m) = asked.filter(|_| learn != Learn::No && !req.carry_on) {
             match crate::localai_lesson::make(&req.home, &prefs, &req.model, learn, &m.text, req.chat.lesson.as_deref(), stop, emit) {
                 crate::localai_lesson::Came::Done => return emit(Event::Done(None)),
                 crate::localai_lesson::Came::Failed(why) => return emit(Event::Done((!stop.load(Ordering::Relaxed)).then_some(why))),
                 crate::localai_lesson::Came::Ordinary => {}
             }
-        } else if let (Some(m), Some(l)) = (asked, req.chat.lesson.as_deref().filter(|l| l.open.is_some())) {
+        } else if let (Some(m), Some(l)) = (asked.filter(|m| m.learn == Learn::No), req.chat.lesson.as_deref().filter(|l| l.open.is_some())) {
             let mut chat = req.chat.clone();
             let words = crate::localai_lesson::with_page(l, &m.text, (room_for(&req.model) * 4 / 5).clamp(2_000, 9_000));
             chat.lesson = None;
@@ -3496,7 +3595,7 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
                     chat.tools_off.push(g.to_string());
                 }
             }
-            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: req.carry_on };
             return answer(&again, stop, prefs, images, emit);
         }
     }
@@ -3510,6 +3609,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     if let Some(k) = crate::localai_playbook::with(req).filter(|_| !req.carry_on) {
         emit(Event::Tool(crate::localai_playbook::note(&k)));
+    }
+    if !req.carry_on && !req.chat.exact && req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| !m.not_theirs && m.attachments.is_empty() && crate::localai_help::beside(&m.text).is_some()) {
+        emit(Event::Tool(crate::localai_help::note()));
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
@@ -3695,6 +3797,24 @@ fn newest_part(t: &str, room: usize) -> &str {
     &t[from..]
 }
 
+/// A step that only looked, listened or worked something out: doing it again
+/// changes nothing.
+pub fn only_looks(tool: &str) -> bool {
+    ["read_", "find_", "search_", "check_", "look_", "list_"].iter().any(|w| tool.starts_with(w))
+        || matches!(tool, "research" | "lesson" | "recording" | "guide" | "calculate" | "dates" | "get_weather" | "open_web_page" | "web_search" | "run_python" | "scheduled_jobs" | "shared_folders" | "use_skill" | "more_tools")
+        || tool == recall::MARKER
+}
+
+/// What was done before the answer was cut off, so it isn't done twice: the
+/// steps themselves are in no chat the model reads.
+fn done_before(req: &Request) -> Option<String> {
+    let m = req.chat.msgs.last().filter(|m| !m.user)?;
+    let did: Vec<&str> = m.tools.iter().filter(|t| !t.failed && !only_looks(&t.name)).map(|t| t.words.as_str()).collect();
+    (!did.is_empty()).then(|| format!("(From the app, not the person.) You were cut off in the middle of your answer. These steps are done already, so don't do them again: {}.", did.join("; ")))
+}
+
+const SAY_WHAT: &str = " If the person asked for more than that, do the rest now. Then tell them in a sentence or two what was done.";
+
 /// The last words of an answer, for finding the place again.
 fn last_words(t: &str) -> &str {
     let mut from = t.len().saturating_sub(60);
@@ -3707,7 +3827,7 @@ fn last_words(t: &str) -> &str {
 }
 
 fn carry_on_words(req: &Request) -> String {
-    format!("Your last answer was cut off. Carry on exactly where it stopped, without repeating anything before that and without a word about it. So that the place is found, begin with these last words of it, then go straight on: {}", last_words(carried(req).unwrap_or_default()))
+    format!("Your last answer was cut off. Carry on exactly where it stopped, without repeating anything before that and without a word about it. So that the place is found, begin with these last words of it, then go straight on: {}{}", last_words(carried(req).unwrap_or_default()), done_before(req).map(|w| format!("\n\n{w}")).unwrap_or_default())
 }
 
 /// Puts the rest of an answer onto what was there: words said twice are left
@@ -4433,12 +4553,19 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if let Some(last) = msgs.last_mut().filter(|m| m["role"] == "assistant") {
                 last["content"] = json!(rest);
             }
+            // Its own words have to stay last: the note goes with the question.
+            if let (Some(w), Some(q)) = (done_before(req), msgs.iter_mut().rfind(|m| m["role"] == "user")) {
+                q["content"] = json!(format!("{}\n\n{w}", q["content"].as_str().unwrap_or_default()));
+            }
             effort = 0;
         } else if carried(req).is_some() {
             msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
         } else {
             // It had only been thinking: straight to the answer this time.
             effort = 0;
+            if let Some(w) = done_before(req) {
+                msgs.push(json!({ "role": "user", "content": w + SAY_WHAT }));
+            }
         }
     }
     if ctx.trail.borrow().keep_prompt {
@@ -5775,6 +5902,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     if req.carry_on && carried(req).is_some() {
         msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
+    } else if let Some(w) = done_before(req).filter(|_| req.carry_on) {
+        msgs.push(json!({ "role": "user", "content": w + SAY_WHAT }));
     }
     let effort = ["low", "medium", "high"][req.chat.effort.min(2) as usize];
     let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
@@ -5796,7 +5925,10 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut partial_json: Vec<String> = Vec::new();
         let (mut err, mut stop_reason) = (None::<String>, String::new());
         let mut status_body = String::new();
-        let sent = stream_lines(&url, &headers, &body, stop, &mut |line| {
+        let sent = stream_online(&url, &headers, &body, stop, &mut |line| {
+            if line == NO_LINE {
+                return emit(Event::Status("Waiting for the internet\u{2026}".into()));
+            }
             let Some(data) = line.strip_prefix("data: ") else {
                 if !line.starts_with("event:") && !line.trim().is_empty() {
                     status_body.push_str(line);
@@ -5855,6 +5987,11 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if let Some(e) = err {
             result = Err(format!("Claude said: {e}"));
+            break;
+        }
+        // Closed politely in the middle of a sentence: it isn't the whole answer.
+        if stop_reason.is_empty() && !blocks.is_empty() && !stop.load(Ordering::Relaxed) {
+            result = Err(BROKE_OFF.into());
             break;
         }
         for (i, b) in blocks.iter_mut().enumerate() {
@@ -5935,6 +6072,8 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     if req.carry_on && carried(req).is_some() {
         msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
+    } else if let Some(w) = done_before(req).filter(|_| req.carry_on) {
+        msgs.push(json!({ "role": "user", "content": w + SAY_WHAT }));
     }
     let (mut used_in, mut used_out) = (0u64, 0u64);
     let mut answered = false;
@@ -5956,7 +6095,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let (mut notes, mut thinking) = (Vec::<Value>::new(), String::new());
         let (mut finish, mut err, mut other) = (String::new(), None::<String>, String::new());
         let (mut round_in, mut round_out) = (0u64, 0u64);
-        let sent = stream_lines(&url, &headers, &body, stop, &mut |line| {
+        let mut ended = false;
+        let sent = stream_online(&url, &headers, &body, stop, &mut |line| {
+            if line == NO_LINE {
+                return emit(Event::Status("Waiting for the internet\u{2026}".into()));
+            }
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 if !line.trim().is_empty() && !line.starts_with(':') && !line.starts_with("event:") {
                     other.push_str(line);
@@ -5964,6 +6107,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 return;
             };
             if data == "[DONE]" {
+                ended = true;
                 return;
             }
             let v: Value = serde_json::from_str(data).unwrap_or(Value::Null);
@@ -6028,6 +6172,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             // Not a stream at all: an error answer (a bad key, no credit).
             let code = if other.contains("401") || other.to_lowercase().contains("invalid api key") || other.to_lowercase().contains("incorrect api key") { 401 } else if other.contains("insufficient") || other.contains("402") { 402 } else if other.contains("429") || other.to_lowercase().contains("rate limit") { 429 } else { 400 };
             result = Err(crate::localai_online::error_words(&name, code, &other));
+            break;
+        }
+        // Closed politely in the middle of a sentence: it isn't the whole answer.
+        if !ended && finish.is_empty() && !stop.load(Ordering::Relaxed) && (!text.is_empty() || !calls.is_empty()) {
+            result = Err(BROKE_OFF.into());
             break;
         }
         if finish == "length" {
@@ -6121,6 +6270,9 @@ pub const STOOD_STILL: &str = "The model stood still.";
 /// still after its first words, or a second time, is freed and told of.
 fn stream_looking(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str), look: crate::localai_jam::Look) -> std::result::Result<i32, String> {
     let model = crate::localai_jam::base(url).and_then(|b| Some((b.to_string(), serde_json::to_value(body).ok()?["model"].as_str()?.to_string())));
+    if model.is_some() {
+        crate::games::watch_the_room();
+    }
     let mut jammed = false;
     let r = stream_once(url, headers, body, stop, halt, each, model.as_ref().map(|m| (m, look)), &mut jammed);
     let Some((base, id)) = model.filter(|_| jammed) else { return r };
@@ -7907,6 +8059,148 @@ mod tests {
             let (text, seen) = ask(vec![wrong.clone(), right.clone()], q, private);
             assert!(text.contains("Celsius") && seen.len() == 1 && !seen[0].to_string().contains("Fahrenheit"), "{q}");
         }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// Stopped halfway, a report goes on from the pages it was written from,
+    /// and one cut off after its file says what the file is.
+    #[test]
+    fn what_was_cut_off_goes_on_with_what_it_had() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = std::env::temp_dir().join(new_id("cut-off"));
+        fs::create_dir_all(&h).unwrap();
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let go = |chat: &Chat, answer: &str| {
+            let seen = stand_in(vec![json!({ "content": answer })]);
+            let mut a = chat.msgs.last().unwrap().clone();
+            run(&Request { home: h.clone(), chat: chat.clone(), model: model.clone(), carry_on: true }, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                Event::Text(t) => a.text.push_str(&t),
+                Event::TakeBack(t) => a.take_back(&t),
+                Event::Done(e) => a.error = e.unwrap_or_default(),
+                _ => {}
+            });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let seen = seen.lock().unwrap().clone();
+            (a, seen)
+        };
+        let q = Msg { at: 77, ..Msg::ask("Is a heat pump worth it?") };
+        let chat = Chat { id: "r1".into(), research: true, msgs: vec![q, Msg { text: "Short version: it saves".into(), ..Default::default() }], ..Default::default() };
+        crate::localai_research::keep(&h, &chat, 77, "Is a heat pump worth it?\n[1] PAGE-WORDS");
+        let (a, seen) = go(&chat, " about 400 dollars a year [1], and it lasts for some fifteen years.");
+        assert!(a.error.is_empty() && a.text.starts_with("Short version: it saves about 400"), "{a:?}");
+        let sent = seen[0]["messages"].as_array().unwrap();
+        assert!(sent[sent.len() - 2]["content"].as_str().unwrap().contains("PAGE-WORDS") && sent.last().unwrap()["role"] == "assistant");
+        // Whole now: the pages go.
+        assert!(crate::localai_research::kept(&h, "r1", 77).is_none());
+
+        let f = outputs_dir(&h, "f1").join("list.txt");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, "milk").unwrap();
+        let chat = Chat { id: "f1".into(), msgs: vec![Msg::ask("Make a shopping list file"), Msg { files: vec![f.display().to_string()], tools: vec![ToolNote { name: "save_file".into(), words: "Saved list.txt".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        let (a, seen) = go(&chat, "The list has milk on it.");
+        let last = seen[0]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert!(a.text == "The list has milk on it." && last["role"] == "user" && last["content"].as_str().unwrap().contains("don't do them again: Saved list.txt."), "{a:?}");
+        // A timer that was set isn't set twice.
+        let chat = Chat { id: "f2".into(), msgs: vec![Msg::ask("Set a 5 minute timer and tell me about tea"), Msg { text: "Your timer is set. Tea".into(), tools: vec![ToolNote { name: "set_timer".into(), words: "Set a timer".into(), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        let (_, seen) = go(&chat, " is made from the leaves of a shrub that grows in warm and rainy hills.");
+        let sent = seen[0]["messages"].as_array().unwrap();
+        assert!(sent.last().unwrap()["role"] == "assistant" && sent[sent.len() - 2]["content"].as_str().unwrap().contains("Set a timer."));
+        // Notes on a recording go on from its words, with the same ask.
+        let wav = h.join("talk.wav");
+        fs::write(&wav, "x").unwrap();
+        fs::write(crate::localai_sound::words_file(&wav), "[0:01] You: The boiler man comes on Tuesday.").unwrap();
+        let sound = Attachment { name: "talk.wav".into(), path: wav.display().to_string(), image: false };
+        let ask = Msg { attachments: vec![sound], ..Msg::ask(crate::localai_sound::SUM_UP) };
+        let chat = Chat { id: "s1".into(), msgs: vec![ask.clone(), Msg { text: "## In short\nThe boiler".into(), ..Default::default() }], ..Default::default() };
+        let (a, seen) = go(&chat, " man comes on Tuesday, and somebody has to be at home to let him in.");
+        let sent = seen[0]["messages"].as_array().unwrap();
+        let q = sent[sent.len() - 2]["content"].as_str().unwrap();
+        assert!(a.text.contains("The boiler man comes") && q.contains("## Decided") && q.contains("You: The boiler man"), "{a:?} {q}");
+        // A long one is read in parts: those that were read aren't read again.
+        let long: String = (0..room_for(&model) / 8).map(|i| format!("[{}:{:02}] You: The boiler man comes on Tuesday.\n", i / 60, i % 60)).collect();
+        fs::write(crate::localai_sound::words_file(&wav), long).unwrap();
+        let chat = Chat { msgs: vec![ask], ..chat };
+        let parts = |answers: Vec<Value>| {
+            let seen = stand_in(answers);
+            let mut err = None;
+            run(&Request { home: h.clone(), chat: chat.clone(), model: model.clone(), carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Done(e) = e { err = e });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let n = seen.lock().unwrap().iter().filter(|b| b.to_string().contains("Below is part ")).count();
+            (n, err)
+        };
+        let note = json!({ "content": "- [0:01] The boiler man comes." });
+        let (_, err) = parts(vec![note.clone(), note.clone(), json!({ "error": "gone" })]);
+        assert!(err.is_some());
+        let (left, err) = parts(vec![note.clone()]);
+        assert!(err.is_none(), "{err:?}");
+        // Whole: another try reads all of it.
+        let (all, _) = parts(vec![note]);
+        assert!(left > 0 && all == left + 2, "{left} of {all}");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_try_that_came_to_nothing_gives_the_answer_back() {
+        let old = Msg { text: "The good one.".into(), ..Default::default() };
+        let new = |text: &str, stopped: bool, error: &str, old: &Msg| Msg { text: text.into(), stopped, error: error.into(), earlier: Some(Box::new(old.clone())), ..Default::default() };
+        let after = |mut m: Msg| {
+            let back = m.settle();
+            assert!(m.earlier.is_none());
+            (back, m.text)
+        };
+        assert_eq!(after(new("Another.", false, "", &old)), (false, "Another.".into()));
+        assert_eq!(after(new("", false, "no memory", &old)), (true, "The good one.".into()));
+        assert_eq!(after(new("Ano", true, "", &old)), (true, "The good one.".into()));
+        // Half of a new one is worth more than half of the old one.
+        assert_eq!(after(new("Ano", true, "", &Msg { stopped: true, ..old.clone() })), (false, "Ano".into()));
+        assert_eq!(after(Msg { cut_off: true, ..new("Ano", true, "", &old) }), (false, "Ano".into()));
+    }
+
+    /// Gone before the first word it is asked again; gone in the middle, or
+    /// closed as if that were the end, it is told and not taken for whole.
+    #[test]
+    fn an_online_answer_that_breaks_off_is_told() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            for out in ["", "data: {\"choices\":[{\"delta\":{\"content\":\"Half of\"}}]}\n\n"] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                std::io::Read::read_exact(&mut r, &mut vec![0; len]).unwrap();
+                if !out.is_empty() {
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                }
+            }
+        });
+        let h = std::env::temp_dir().join(new_id("online-broke"));
+        fs::create_dir_all(h.join(".config/discovery/keys")).unwrap();
+        fs::write(h.join(".config/discovery/keys/test.key"), "sk-test-1234567890abcdef").unwrap();
+        let o = crate::localai_online::Online { services: vec![crate::localai_online::Service { id: "test".into(), name: "Test".into(), url: format!("http://127.0.0.1:{port}/v1"), models: vec!["big-1".into()] }] };
+        crate::localai_online::save(&h, &o).unwrap();
+        let model = Model { id: "online:test/big-1".into(), name: "Big".into(), online: true, ..Default::default() };
+        let chat = Chat { id: "t".into(), msgs: vec![Msg::ask("Tell me a story")], ..Default::default() };
+        let req = Request { home: h.clone(), chat, model, carry_on: false };
+        let (mut text, mut said, mut err) = (String::new(), Vec::new(), None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(t) => text.push_str(&t),
+            Event::Status(w) => said.push(w),
+            Event::Done(e) => err = e,
+            _ => {}
+        });
+        srv.join().unwrap();
+        assert_eq!((text.as_str(), err.as_deref()), ("Half of", Some(BROKE_OFF)));
+        assert!(said.iter().any(|w| w.starts_with("Waiting for the internet")), "{said:?}");
         let _ = fs::remove_dir_all(&h);
     }
 

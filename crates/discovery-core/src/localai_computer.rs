@@ -2446,6 +2446,15 @@ fn takes_it_along(s: &Session, step: &Step) -> Option<&'static str> {
     Some(keys)
 }
 
+/// Two clicks on the file it is to copy or move would open it ("Select
+/// invoice.txt to copy it", and a double click; Qwen3 VL 8B): one chooses it.
+fn only_chooses(s: &Session, step: &Step) -> bool {
+    step.action == "double_click"
+        && !contains_word(&step.why.to_lowercase(), "open")
+        && !s.done.iter().any(|d| d.starts_with("Press Ctrl + V"))
+        && takes_it_along(s, &Step { action: "click".into(), ..step.clone() }).is_some()
+}
+
 fn saves(s: &Step) -> bool {
     matches!(key_codes(&s.keys).as_deref(), Some([29, 31]))
 }
@@ -2729,7 +2738,8 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
 fn moved(files: &[String]) -> Option<String> {
     const GONE: &str = "\u{201d} (no longer there)";
     let path = |f: &str| f.strip_prefix('\u{201c}').and_then(|f| f.rsplit_once('\u{201d}')).map(|f| f.0.to_string());
-    let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| f.ends_with(GONE));
+    // The folder it made for the file, just before, isn't the file.
+    let (gone, new): (Vec<&String>, Vec<&String>) = files.iter().filter(|f| !f.ends_with("(a folder)")).partition(|f| f.ends_with(GONE));
     let ([gone], [new]) = (gone.as_slice(), new.as_slice()) else { return None };
     let (gone, new) = (path(gone)?, path(new)?);
     let parts = |p: &str| p.rsplit_once('/').map_or(("Home".to_string(), p.to_string()), |(d, n)| (d.to_string(), n.to_string()));
@@ -3235,6 +3245,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if let (Some((old, last)), Some(new)) = (&before, &seen) {
             // Saving mostly shows nothing: the file says that it worked.
             let saved = s.done.last().is_some_and(|d| d.contains(SAVED) || d.ends_with(AT_THE_END));
+            // Nor does copying, and it was told to try another way.
+            let saved = saved || last.action == "key" && matches!(key_codes(&last.keys).as_deref(), Some([29, 46]));
             if last.action != "wait" && last.action != "other_screen" && !saved && same_screen(old, new) {
                 idle += 1;
                 if took.as_ref().is_some_and(|t| t.action == "type") {
@@ -3371,16 +3383,25 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             // in the search.
             Ok(x) if !box_up && names_a_new_folder(&x) => {
                 let first = Step { action: "key".into(), keys: "ctrl+shift+n".into(), text: String::new(), x: None, y: None, number: None, target: String::new(), ..x.clone() };
-                second = Some((s.steps, Step { keys: String::new(), x: None, y: None, number: None, ..x }));
+                // A name the person gave needs no look at the box before Save.
+                let named = s.said.iter().chain([&s.task]).any(|a| contains_word(&a.to_lowercase(), &x.text.trim().to_lowercase()));
+                let text = if named { format!("{}\n", x.text.trim()) } else { x.text.clone() };
+                second = Some((s.steps, Step { keys: String::new(), text, x: None, y: None, number: None, ..x }));
                 first
             }
             Ok(x) if goes_to_the_end(&x) => Step { action: "key".into(), keys: "ctrl+end".into(), target: "the end of the text".into(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) if x.action == "type" && two_in_one(&x).is_some() => {
-                let (now, then) = two_in_one(&x).unwrap_or((x, Step::default()));
+                let (now, mut then) = two_in_one(&x).unwrap_or((x.clone(), Step::default()));
+                // A folder's name that the person gave needs no look at the
+                // box before Save.
+                if names_a_new_folder(&then) && s.said.iter().chain([&s.task]).any(|a| contains_word(&a.to_lowercase(), &then.text.trim().to_lowercase())) {
+                    then.text = format!("{}\n", then.text.trim());
+                }
                 second = Some((s.steps, then));
                 now
             }
             Ok(x) if opens_in_files(&x) || front.as_ref().is_some_and(|w| w.app == FILE_DIALOG) && a_folder(&x) => Step { action: "double_click".into(), ..x },
+            Ok(x) if only_chooses(s, &x) => Step { action: "click".into(), undoable: Some(true), ..x },
             Ok(x) if from_the_dock(&x, desk).is_some() => Step { action: "open".into(), app: from_the_dock(&x, desk).unwrap_or_default(), undoable: Some(true), x: None, y: None, number: None, ..x },
             Ok(x) => x,
             Err(e) => {
@@ -3883,6 +3904,18 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 }
                 None => w,
             }
+        } else if let (Some((what, _, _)), Some([29, 47])) = (held.as_ref().filter(|_| in_files(&step.app)), key_codes(&step.keys).as_deref()) {
+            desk.settle();
+            // It set off once more with the file there already.
+            let name = what.trim().trim_start_matches("the ").trim_end_matches(" file").to_string();
+            // What was moved keeps its old time: it is new by its place.
+            match desk.files_since(s.started, &s.there).into_iter().find(|f| f.contains(&format!("{name}\u{201d}")) && !f.contains("no longer")) {
+                Some(f) => {
+                    s.pad.file_went(&name);
+                    format!("{w}{MADE}{f} is there now)")
+                }
+                None => w,
+            }
         } else if step.action == "type" && step.text.ends_with('\n') && a_file_name(&step.text) {
             // Its name, typed where a file is saved.
             desk.settle();
@@ -4289,7 +4322,7 @@ pub fn missing(home: &Path) -> Vec<String> {
         m.push("COSMIC's screenshot tool".to_string());
     }
     if !crate::util::have("ydotool") {
-        m.push("the key and mouse helper (it comes with Dictation, in Ground Control \u{203a} Change your apps)".to_string());
+        m.push("the key and mouse helper (it comes with Dictation, in Ground Control \u{203a} Your apps)".to_string());
     }
     if eyes_model(home).is_none() {
         m.push(format!("a model that sees pictures: get {} in Settings \u{203a} Tools \u{203a} Use the computer", suited_here().0));
@@ -5741,20 +5774,31 @@ mod tests {
         struct Home(Vec<String>);
         impl Desk for Home {
             fn look(&mut self) -> Result<Shot, String> {
-                FakeDesk { did: vec![] }.look()
+                // Copying is the one thing that doesn't show.
+                let shown = self.0.iter().filter(|w| !w.contains("Ctrl + C")).count() as u8;
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 500, image::Rgb([shown * 30; 3]))).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: out.into_inner(), w: 1000, h: 500 })
             }
             fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
                 self.0.push(words(s));
                 Ok(())
             }
+            fn files_since(&self, _: i64, _: &[String]) -> Vec<String> {
+                self.0.iter().filter(|w| w.contains("Ctrl + V")).map(|_| "\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)".to_string()).collect()
+            }
             fn path_of(&self, f: &str) -> Option<String> {
                 (f == "Pictures").then(|| "/home/ev/Pictures".into())
             }
         }
-        let (mut d, mut s) = (Home(vec![]), Session { task: "copy holiday.jpg to Pictures".into(), front: "Files".into(), ..Default::default() });
+        let mut pad = crate::localai_pad::Pad::default();
+        pad.take(vec![crate::localai_pad::Part { what: "Copy holiday.jpg to Pictures".into(), ..Default::default() }, crate::localai_pad::Part { what: "Copy sea.jpg".into(), ..Default::default() }], 0);
+        let (mut d, mut s) = (Home(vec![]), Session { pad, task: "copy holiday.jpg to Pictures".into(), front: "Files".into(), ..Default::default() });
         run(&mut s, Rules::default(), None, &mut d, &mut Script(vec![r#"{"action":"click","app":"Files","target":"holiday.jpg","x":200,"y":300,"undoable":true}"#, r#"{"action":"key","app":"Files","keys":"ctrl+v","undoable":true}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
         let did: Vec<&String> = d.0.iter().filter(|w| !w.contains("Esc") && !w.contains("Ctrl + A")).collect();
         assert!(did.len() == 5 && did[1].contains("Ctrl + C") && did[2].contains("Ctrl + L") && did[3].contains("/home/ev/Pictures") && did[4].contains("Ctrl + V"), "{did:?} {:?}", s.done);
+        assert!(s.done.iter().any(|d| d.contains("Ctrl + V") && d.contains(MADE) && d.contains("Pictures/holiday.jpg")), "{:?}", s.done);
+        assert_eq!(s.pad.parts.iter().map(|p| p.done).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]
@@ -5786,6 +5830,14 @@ mod tests {
         ] {
             assert_eq!(takes_it_along(&s(task), &step), None, "{task} {step:?}");
         }
+        // Two clicks would open it, and ask for an OK on the way.
+        let twice = |why: &str, target: &str| Step { action: "double_click".into(), why: why.into(), ..click(target) };
+        let copy = s("Copy invoice.txt from Downloads into Documents with the Files app");
+        assert!(only_chooses(&copy, &twice("Select invoice.txt to copy it", "invoice.txt")));
+        assert!(!only_chooses(&copy, &twice("Open invoice.txt to look at it", "invoice.txt")));
+        assert!(!only_chooses(&copy, &twice("Go to Documents", "Documents")));
+        let went = Session { done: vec!["Press Ctrl + V in COSMIC Files".into()], ..copy };
+        assert!(!only_chooses(&went, &twice("Look at invoice.txt", "invoice.txt")));
     }
 
     /// A double-click on the space beside the 9 chose "at 9", and "dentist at
@@ -6192,6 +6244,7 @@ mod tests {
         let f = |a: &[&str]| moved(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         let gone = "\u{201c}Downloads/holiday.jpg\u{201d} (no longer there)";
         assert!(f(&["\u{201c}Pictures/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().starts_with("\u{201c}holiday.jpg\u{201d} was moved: it is in Pictures now and no longer in Downloads."));
+        assert!(f(&["\u{201c}Documents/Trips\u{201d} (a folder)", "\u{201c}Documents/Trips/holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("it is in Documents/Trips now"));
         assert!(f(&["\u{201c}Downloads/sea.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("is called \u{201c}sea.jpg\u{201d} now"));
         assert!(f(&["\u{201c}Pictures/sea.jpg\u{201d} (174 bytes)", gone]).is_none() && f(&[gone]).is_none() && f(&[gone, gone]).is_none());
         assert!(f(&["\u{201c}holiday.jpg\u{201d} (174 bytes)", gone]).unwrap().contains("it is in Home now and no longer in Downloads. If it belongs in another folder"));

@@ -145,7 +145,7 @@ impl App {
     pub(super) fn lesson_card(&self) -> Option<Element<'_, Msg>> {
         let l = self.chat.lesson.as_deref().filter(|_| !self.making_lesson())?;
         let inside = if self.lesson_list || l.open.is_none() || l.steps.is_empty() { self.lesson_stops(l) } else if let Some(s) = l.step() { self.lesson_step(l, s) } else { self.lesson_end(l) };
-        Some(card(inside).max_width(680).into())
+        Some(card(inside).max_width(ui::room(680.0)).into())
     }
 
     fn lesson_stops<'a>(&'a self, l: &'a Lesson) -> Element<'a, Msg> {
@@ -162,11 +162,8 @@ impl App {
     /// Where in the lessons this is, and the way back to them.
     fn lesson_top<'a>(&'a self, l: &'a Lesson) -> Element<'a, Msg> {
         let title = l.stop().map(|s| s.title.clone()).unwrap_or_default();
-        let mut r = row![small(title).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
-        if l.stops.len() > 1 {
-            r = r.push(quiet("All lessons", Some(Msg::Lesson(Do::List))));
-        }
-        column![r, meter(l.part())].spacing(6).into()
+        let all = (l.stops.len() > 1).then(|| quiet("All lessons", Some(Msg::Lesson(Do::List))));
+        column![ui::beside(self.tight(), small(title).width(Length::Fill).into(), all), meter(l.part())].spacing(6).into()
     }
 
     fn lesson_step<'a>(&'a self, l: &'a Lesson, s: &'a Step) -> Element<'a, Msg> {
@@ -191,7 +188,7 @@ impl App {
                 if l.given.is_none() {
                     let ready = !self.lesson_typed.trim().is_empty();
                     let f = field("The missing word", &self.lesson_typed).on_input(|t| Msg::Lesson(Do::Type(t))).on_submit(|_| Msg::Lesson(Do::Check));
-                    c = c.push(row![container(ui::named(GAP, f)).max_width(300), go("Check", ready.then_some(Msg::Lesson(Do::Check)))].spacing(8).align_y(Alignment::Center));
+                    c = c.push(row![container(ui::named(GAP, f)).max_width(ui::room(300.0)), go("Check", ready.then_some(Msg::Lesson(Do::Check)))].spacing(8).align_y(Alignment::Center));
                 }
             }
             Kind::Order => {

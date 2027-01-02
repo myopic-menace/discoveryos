@@ -3,7 +3,8 @@
 
 use super::{fold_body, App, Msg, Step};
 use crate::style::{self, AMBER, BOLD, MUTED, TEXT2, VOID};
-use iced::widget::{button, column, container, row, text, Column, Row, Space};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, text, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 
 /// Lines in one card, with a hairline between them.
@@ -175,7 +176,7 @@ impl App {
         let on = self.extras.contains(&e.id);
         let open = self.shows(&e.id);
         let n = e.parts.iter().filter(|p| p.fixed || self.parts.contains(&format!("{}/{}", e.id, p.id))).count();
-        let (say, color) = if self.have_parts.iter().any(|k| k.starts_with(&format!("{}/", e.id))) {
+        let (say, color) = if self.has_case(&e.id) {
             ("Set up".to_string(), style::GREEN)
         } else if on && n == 0 {
             ("Nothing picked yet".into(), AMBER)
@@ -187,8 +188,13 @@ impl App {
             (String::new(), MUTED)
         };
         let id = e.id.clone();
-        let flip = iced::widget::toggler(on).on_toggle(move |v| Msg::Extra(id.clone(), v)).size(24).style(style::switch);
-        let head = self.press(e.name.as_str(), say, color, vec![plus(open), flip.into()], Msg::Open(e.id.clone()));
+        // What is set up stays: no switch for it, only its parts.
+        let flip: Element<'a, Msg> = if self.has_case(&e.id) {
+            Space::new(48, 24).into()
+        } else {
+            keys::press(iced::widget::toggler(on).on_toggle(move |v| Msg::Extra(id.clone(), v)).size(24).style(style::switch))
+        };
+        let head = self.press(e.name.as_str(), say, color, vec![plus(open), flip], Msg::Open(e.id.clone()));
         if !open {
             return head;
         }
@@ -232,13 +238,49 @@ mod tests {
                     (a.checks_open, a.xp_open, a.show_picks, a.show_setup, a.hw_open) = (true, true, true, true, true);
                     let keys: Vec<String> = a.catalog.extras.iter().map(|e| e.id.clone()).chain(a.catalog.apps().map(|x| format!("i:{}", x.id))).collect();
                     a.open.extend(keys);
-                    a.open.extend(["lock", "once", "boot", "pin", "drive", "else", "remove"].map(|k| format!("i:{k}")));
+                    a.open.extend(["lock", "once", "boot", "pin", "drive", "else"].map(|k| format!("i:{k}")));
                 }
                 for (x, y) in [(1900.0, 1000.0), (1366.0, 700.0), (910.0, 480.0), (683.0, 700.0), (400.0, 620.0)] {
                     a.narrow = x < 680.0;
                     // Tall enough for all of the page.
                     out.extend(looks::faults(&format!("Installer {name}{}", if open { " open" } else { "" }), Size::new(x, f32::max(y, if open { 5200.0 } else { 1500.0 })), a.view()));
                 }
+            }
+        }
+        looks::none(out);
+    }
+
+    /// Change your apps adds and never removes: what is set up can't be
+    /// switched off there, as if it would go.
+    #[test]
+    fn what_is_set_up_stays_switched_on() {
+        let mut a = App::new();
+        (a.demo, a.apps_only) = (true, true);
+        a.mark_set_up(["ai/local".to_string()].into());
+        let _ = a.update(Msg::Extra("ai".into(), false));
+        let _ = a.update(Msg::Part("ai/local".into(), false));
+        assert!(a.extras.contains("ai") && a.parts.contains("ai/local"));
+        let _ = a.update(Msg::Extra("games".into(), true));
+        let _ = a.update(Msg::Extra("games".into(), false));
+        assert!(!a.extras.contains("games"));
+    }
+
+    /// With only the keyboard: Tab goes through every page and comes round
+    /// again, and what it is on always shows.
+    #[test]
+    fn the_keyboard_gets_everywhere() {
+        let mut out = Vec::new();
+        for want in ["welcome-checks", "region", "keyboard", "keyboard-more", "account", "apps-picked", "drive", "drive-windows", "drive-replace", "drive-manual", "review-windows", "restore", "restore-locked"] {
+            let mut a = App::new();
+            a.drives = crate::probe::demo_drives();
+            a.demo = true;
+            a.jump_to(want);
+            for (x, y) in [(1366.0, 700.0), (683.0, 384.0)] {
+                a.narrow = x < 680.0;
+                let (n, bad) = crate::keys::stops(want, Size::new(x, y), a.view());
+                println!("{want} {x}: {n}");
+                assert!(n >= 3, "{want}: Tab reaches only {n}");
+                out.extend(bad);
             }
         }
         looks::none(out);
