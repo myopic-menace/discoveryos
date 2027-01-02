@@ -76,6 +76,12 @@
   let pressed = 0; const fresh = () => { const k = window.KEPT; if (k && k.saves > pressed && k.drawn < k.saves && top() === D.body && D.getElementById('screen') && !D.querySelector('#screen :is(input:not([type=checkbox]),select,textarea)')) redraw(); };
   // Not there, but behind a line that opens: the test is over anyway, so the first line is pressed to see, and the model is told the way.
   const behindLine = async (what, no) => {
+    if (typeof what === 'string' && top() === D.body) {
+      const tabs = [...D.querySelectorAll('#nav button')], on = []; let was = tabs.find(b => b.getAttribute('aria-current'));
+      for (const b of tabs) if (b !== was) { b.click(); await wait(60); try { find(what); on.push(words(b)); } catch { /* not on this one */ } }
+      if (on.length === 1) { no.message = quote(what) + ' is on the screen ' + quote(on[0]) + ': the test needs await t.tap(' + quote(on[0]) + ') before it, nothing else.'; return no; }
+      if (was) { was.click(); await wait(60); }
+    }
     const line = top().querySelector('#screen .item.tap'), name = line && words(line.querySelector('.words > div') || line).split('\n')[0].slice(0, 40); if (!line || typeof what !== 'string') return no;
     try { line.click(); await wait(80); find(what); no.message = quote(what) + ' comes up only once the line ' + quote(name) + ' is pressed: the test needs await t.tap(' + quote(name) + ') before it, nothing else.'; } catch { /* not there either */ } return no;
   };

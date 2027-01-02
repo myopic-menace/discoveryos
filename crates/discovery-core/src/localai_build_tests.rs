@@ -593,6 +593,35 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn a_new_screen_that_no_test_opens_is_noticed() {
+    let f = |t: &[(&str, &str)]| t.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Files>();
+    let base = f(&[("a.js", "addScreen({ id: 'a', name: 'List', icon: 'list', draw: () => [] });\n")]);
+    let mut now = base.clone();
+    now.insert("b.js".into(), "addScreen({\n  id: 'b',\n  name: 'Always',\n  draw() {}\n});\n".into());
+    now.insert("tests-02.js".into(), "test('x', async t => {\n  await t.tap('Add');\n});\n".into());
+    assert!(unopened(&base, &now, "tests-02.js").unwrap().contains("opens its screen \u{201c}Always\u{201d}: each starts on \u{201c}List\u{201d}"));
+    assert_eq!(unopened(&base, &base, "tests-02.js"), None);
+    now.insert("tests-02.js".into(), "test('x', async t => {\n  await t.tap('Always');\n});\n".into());
+    assert_eq!(unopened(&base, &now, "tests-02.js"), None);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_button_on_another_screen_is_found() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list([{ title: 'Hat' }]) });\naddScreen({ id: 'b', name: 'Always', icon: 'heart', title: 'Always', draw: () => list([{ title: 'Keys' }]), actions: () => button('Sync', () => toast('Done')) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Hat');\n  await t.tap('Sync');\n  await t.see('Done');\n});\ntest('not there', async t => {\n  await t.tap('Shoes');\n});\n".into());
+    let (home, stop) = (std::env::temp_dir().join("forge-screen"), AtomicBool::new(false));
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.failed.len() == 2 && t.failed[0].1.contains("is on the screen \u{201c}Always\u{201d}") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    let all: Vec<&str> = t.failed.iter().map(|x| x.1.as_str()).collect();
+    f.insert("tests-01.js".into(), steps_righted(&f["tests-01.js"], &all).unwrap());
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.passed == 1 && t.failed.len() == 1, "{t:?}");
+}
+
+#[test]
 fn a_picture_is_asked_only_what_nothing_measures() {
     // As the 9B said it of a screen without a fault.
     for no in ["The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable", "The 'Unchecked' label has no visual indicator (e.g., checkbox or icon) to show its state.", "The 'Check' button is plain text with no icon or visual cue to indicate it's an interactive action button."] {

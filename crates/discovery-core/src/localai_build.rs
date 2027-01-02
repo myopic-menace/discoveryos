@@ -1535,6 +1535,25 @@ fn only_seen(what: &str) -> bool {
     ["undefined", "nan", "null", "html", "code", "chart", "graph", "axis", "picture", "diagram", "drawing", "map", "negative", "impossible", "number", "numbers", "total", "date"].iter().any(|w| word(w))
 }
 
+/// A screen that this piece brings and none of its tests opens: what they
+/// press is then on the screen the app starts with, which works already.
+fn unopened(base: &Files, now: &Files, own: &str) -> Option<String> {
+    let names = |f: &Files| -> Vec<String> {
+        f.iter().filter(|(n, _)| n.ends_with(".js") && !is_test(n)).flat_map(|(_, t)| t.split("addScreen({").skip(1)).filter_map(|t| {
+            let t = t.split("draw").next()?.split_once("name:")?.1.trim_start();
+            let q = t.chars().next().filter(|c| "'\"`".contains(*c))?;
+            t[1..].split(q).next().map(String::from)
+        }).collect()
+    };
+    let old = names(base);
+    let new: Vec<String> = names(now).into_iter().filter(|n| !old.contains(n)).collect();
+    let [one] = &new[..] else { return None };
+    if old.is_empty() || ['\'', '"', '`'].iter().any(|q| now.get(own).is_some_and(|t| t.contains(&format!("t.tap({q}{one}{q}")))) {
+        return None;
+    }
+    Some(format!("None of this piece's tests opens its screen \u{201c}{one}\u{201d}: each starts on \u{201c}{}\u{201d}, and what it presses there isn't this piece. Where it is about \u{201c}{one}\u{201d}, the first step is await t.tap('{one}'), and that screen needs the buttons the test presses.\n", old[0]))
+}
+
 /// What the browser saw speaks for the app and against the test.
 fn likely_the_test(said: &str) -> bool {
     [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| said.contains(w))
@@ -1591,7 +1610,7 @@ fn steps_righted(tests: &str, failed: &[&str]) -> Option<String> {
         let to = lines[from + 1..].iter().position(|l| l.starts_with("test(") || l.starts_with("});")).map_or(lines.len(), |n| from + 1 + n);
         let Some(what) = between(said, "\u{201c}", "\u{201d}") else { continue };
         let at = |w: &str, with: &str, lines: &[String]| (from + 1..to).filter(|&n| does(&lines[n], w, with)).collect::<Vec<_>>();
-        if let Some(line) = between(said, "comes up only once the line \u{201c}", "\u{201d} is pressed") {
+        if let Some(line) = between(said, "comes up only once the line \u{201c}", "\u{201d} is pressed").or_else(|| between(said, "\u{201d} is on the screen \u{201c}", "\u{201d}: the test needs")) {
             // Which of two it was isn't said.
             if let ([n], false) = (at("tap", &what, &lines)[..].as_ref(), line.contains(['\'', '\\'])) {
                 let pad: String = lines[*n].chars().take_while(|c| c.is_whitespace()).collect();
@@ -2571,6 +2590,9 @@ impl Work<'_> {
                     if t.broken.is_empty() {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
+                }
+                if let Some(x) = tried.as_ref().filter(|t| p.kind.web() && !t.failed.is_empty()).and_then(|_| unopened(base, &now, &own)) {
+                    said.push_str(&x);
                 }
                 let was = still.clone();
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
