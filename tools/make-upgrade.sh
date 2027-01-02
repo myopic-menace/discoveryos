@@ -23,7 +23,7 @@ NAME="discovery-upgrade-build$BUILD"
 for b in discovery discovery-installer ground-control local-ai; do
     [ -x "$BIN/$b" ] || { echo "Compile first: cargo build --release ($BIN/$b is missing)"; exit 1; }
 done
-[ -f "$HERE/data/guide.html" ] || { echo "data/guide.html is missing (bash tools/make-guide-html.sh GUIDE.md)"; exit 1; }
+[ -f "$HERE/data/guide.html" ] || { echo "data/guide.html is missing"; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

@@ -38,7 +38,7 @@ while :; do
             fi
         done < <(left)
         if [ -z "$(left)" ]; then
-            notify-send -a "DiscoveryOS" "Android app stores are ready" "The app stores you picked are in Android. Add them to your own app list in Ground Control › Android." 2>/dev/null || true
+            notify-send -a "DiscoveryOS" "Android app stores are ready" "The app stores you picked are in Android. Add them to your own app list in Ground Control › Your apps › Android." 2>/dev/null || true
             exit 0
         fi
         flock -u 9 || exit 1

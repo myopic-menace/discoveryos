@@ -197,7 +197,7 @@ fn open(dev: &str) -> Result<Opened> {
             return Ok(Opened { home: b.join("home").display().to_string(), ..Opened::default() });
         };
         if !l.sys_dir().is_dir() {
-            bail!("This drive does not hold a DiscoveryOS installation.");
+            bail!("This drive does not hold a DiscoveryOS installation. Pick another drive.");
         }
         util::run_ok(&["mount", "-o", "ro,noatime,subvol=@home", &fs_dev, util::path_str(&b.join("home"))]).ctx("your files could not be read")?;
         let st = State::load(&l);
@@ -252,7 +252,7 @@ fn open_drive(dev: &str, top: &Path) -> Result<Option<&'static str>> {
     open("ro,noatime,rescue=usebackuproot,rescue=all").map_err(|_| why).ctx("the drive could not be read")?;
     util::log("repair: the drive can only be read");
     if !top.join("@home").is_dir() {
-        bail!("This drive does not hold a DiscoveryOS installation.");
+        bail!("This drive does not hold a DiscoveryOS installation. Pick another drive.");
     }
     Ok(None)
 }
@@ -344,7 +344,7 @@ fn start(id: &str) -> Result<Opened> {
     let l = layout_here();
     need_open(&l)?;
     if !deploy::valid_id(id) || !l.version_root(id).is_dir() || !deploy::entries(&l).iter().any(|e| e.id == id && !e.staged) {
-        bail!("That build is no longer on the drive.");
+        bail!("That build is no longer on the drive. Pick another one.");
     }
     if !layout::no_efi_vars() {
         util::run_ok(&["bootctl", &format!("--esp-path={}", l.esp.display()), "set-default", &format!("{ENTRY_PREFIX}{id}.efi")])
@@ -411,7 +411,7 @@ fn fix_boot() -> Result<String> {
                 util::run_ok(&[&chroot, &tgt, "mkinitcpio", "-P"]).ctx("the startup image could not be rebuilt")?;
             }
             if !uki.is_file() {
-                bail!("The startup image could not be rebuilt.");
+                bail!("The startup image could not be rebuilt. Start an earlier build instead.");
             }
             fs::create_dir_all(l.entries_dir())?;
             let was_there = there.is_some();
@@ -535,11 +535,11 @@ pub fn ask<T: for<'a> Deserialize<'a>>(helper: &str, args: &[&str], input: Optio
     let mut argv: Vec<&str> = if util::is_root() { vec![&exe, helper] } else { vec!["sudo", "-n", &exe, helper] };
     argv.extend_from_slice(args);
     let o = util::run_env(&argv, &[], input.map(|s| s.as_bytes())).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(o.out.trim()).map_err(|_| "The helper program could not be started.".to_string())?;
+    let v: Value = serde_json::from_str(o.out.trim()).map_err(|_| "The helper program could not be started. Restart from the USB stick and try again.".to_string())?;
     if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
         return Err(e.to_string());
     }
-    serde_json::from_value(v.get("ok").cloned().unwrap_or(Value::Null)).map_err(|_| "The helper program gave an answer that could not be read.".to_string())
+    serde_json::from_value(v.get("ok").cloned().unwrap_or(Value::Null)).map_err(|_| "The helper program gave an answer that could not be read. Restart from the USB stick and try again.".to_string())
 }
 
 #[cfg(test)]

@@ -200,7 +200,7 @@ fn put(home: &Path, share: &Path, rel: &str, name: &str) -> Result<()> {
 pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>> {
     let mut done = Vec::new();
     if !share.join(THEME_DIRS[1]).join("bg_color").exists() {
-        return Err("the look's theme files are not on this computer".into());
+        return Err("the look's theme files are not on this computer. The next DiscoveryOS upgrade brings them back".into());
     }
     // COSMIC's default font, or the one a DiscoveryOS look shipped, follows
     // the look; a font the person chose stays.

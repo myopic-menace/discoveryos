@@ -233,7 +233,7 @@ fn program_session(command: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> 
         });
     }
     let deadline = Instant::now() + Duration::from_secs(CALL_SECS);
-    let mut send = |v: Value| writeln!(input, "{v}").and_then(|_| input.flush()).map_err(|_| "It stopped while starting.".to_string());
+    let mut send = |v: Value| writeln!(input, "{v}").and_then(|_| input.flush()).map_err(|_| "It stopped while starting. Check the command, and try it in a terminal to see what it says.".to_string());
     let wait = |id: u64| -> std::result::Result<Value, String> {
         loop {
             if stop.load(Ordering::Relaxed) {

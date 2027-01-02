@@ -212,7 +212,7 @@ fn run(args: &[String]) -> Result<u8> {
             Some("--setup") => as_root(args, || {
                 let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "podman", "distrobox"])?;
                 if code != 0 {
-                    bail!("podman and distrobox could not be installed (pacman returned {code})");
+                    bail!("podman and distrobox could not be installed. Check the internet connection and try again (pacman returned {code})");
                 }
                 Ok(0)
             }),
@@ -278,7 +278,7 @@ fn run(args: &[String]) -> Result<u8> {
                     }
                 }
             } else if r.earlier().next().is_some() {
-                println!("\nEarlier builds: discovery about --all  (or Ground Control's change log)");
+                println!("\nEarlier builds: discovery about --all  (or Ground Control \u{203a} Help and guide)");
             }
             Ok(0)
         }
@@ -382,25 +382,25 @@ fn run(args: &[String]) -> Result<u8> {
                     look::set_palette(&home, id)?;
                     discovery_core::zen::follow_palette(&home, id);
                     let name = look::PALETTES.iter().find(|x| x.0 == id).map(|x| x.1).unwrap_or("Selenite");
-                    println!("Moonglass {name} is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
+                    println!("Moonglass {name} is on. The desktop redraws in a moment; apps already open follow when reopened. The window that changes your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("skyglass") => {
                     look::apply(&home, Path::new(look::SKYGLASS), true)?;
                     look::apply_apps(&home, Path::new(look::SKYGLASS))?;
-                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
+                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened. The window that changes your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("northlight") => {
                     look::apply(&home, Path::new(look::NORTHLIGHT), true)?;
                     look::apply_apps(&home, Path::new(look::NORTHLIGHT))?;
-                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
+                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. The window that changes your apps keeps Duskfall.");
                     Ok(0)
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::FROSTLINE), true)?;
                     look::apply_apps(&home, Path::new(look::FROSTLINE))?;
-                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Change your apps keeps Duskfall.");
+                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. The window that changes your apps keeps Duskfall.");
                     Ok(0)
                 }
                 // For discovery-theme-follow.service only.
@@ -1101,7 +1101,7 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
                 i += 1;
                 let p = rest.get(i).map(PathBuf::from).ok_or("--add needs a file")?;
                 if !p.is_file() {
-                    bail!("{} was not found", p.display());
+                    bail!("{} was not found. Check the name and the folder", p.display());
                 }
                 o.overlay = Some(p);
             }
@@ -2230,7 +2230,7 @@ fn scrub_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             true,
             "drive-harddisk",
             "Damaged files were found on the drive",
-            "Ground Control \u{203a} health check says what to do. Copy what matters to another drive soon.",
+            "Ground Control \u{203a} Home says what to do. Copy what matters to another drive soon.",
         );
     }
     if let Some(c) = drivehealth::scrub_check(&s) {
@@ -2516,7 +2516,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
             let mut packages: Vec<String> = Vec::new();
             for line in text.lines() {
                 if let Some(code) = line.strip_prefix("apps:") {
-                    app_ids = c.read_setup_code(code.trim()).ok_or("the apps code in that file is not valid")?;
+                    app_ids = c.read_setup_code(code.trim()).ok_or("the apps code in that file is not valid. Save the list again on the other computer: discovery added --export FILE")?;
                 } else if let Some(list) = line.strip_prefix("packages:") {
                     packages = list.split_whitespace().map(|s| s.to_string()).collect();
                 }
@@ -2543,7 +2543,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
                 argv.extend(packages.iter().map(|s| s.as_str()));
                 let code = discovery_core::pkg::run_tty(&argv)?;
                 if code != 0 {
-                    bail!("the package manager did not finish (it returned {code})");
+                    bail!("the package manager did not finish (it returned {code}). Its last lines above say why");
                 }
             }
             Ok(0)
@@ -2591,7 +2591,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
 
 fn reset(l: &Layout) -> Result<u8> {
     let _lock = Lock::take_wait(&l.lock_file(), WAIT)?;
-    let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so it cannot be reset this way")?;
+    let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so it cannot be reset this way. To start over, back up your files and install again from the USB stick")?;
     hint!("DiscoveryOS reset\n");
     println!("This prepares a new system version without the {} packages added since installation,", packages.len());
     println!("including their settings. Your home folder and app-store apps are not touched, and the");
@@ -2933,7 +2933,7 @@ fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
     if on && !util::is_root() {
         // Recording the finger is done as the person, before asking for administrator rights.
         if !util::have("fprintd-enroll") {
-            bail!("fingerprint support is not installed on this computer");
+            bail!("fingerprint support is not installed on this computer. Add it with: sudo pacman -S fprintd");
         }
         let have = util::run(&["fprintd-list", &std::env::var("USER").unwrap_or_default()]).map(|o| o.out.contains("#")).unwrap_or(false);
         if !have {
@@ -3046,7 +3046,7 @@ fn sign_in_once(args: &[String], rest: &[String]) -> Result<u8> {
 fn secureboot(l: &Layout) -> Result<u8> {
     hint!("DiscoveryOS Secure Boot\n");
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
-        bail!("this computer did not start in UEFI mode, so Secure Boot is not available");
+        bail!("this computer did not start in UEFI mode, so Secure Boot is not available. Turn on UEFI mode in its firmware settings (often F2 or Del while it starts)");
     }
     if !util::have("sbctl") {
         bail!("the Secure Boot tool is missing. Install it with: sudo pacman -S sbctl");
@@ -3161,7 +3161,7 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     if on {
         if !secure::tpm_present() {
-            bail!("this computer has no security chip (TPM 2.0), so PIN unlock is not available");
+            bail!("this computer has no security chip (TPM 2.0), or it is off in the firmware settings, so PIN unlock is not available. The drive password works as before");
         }
         if secure::secure_boot_on() != Some(true) {
             bail!("PIN unlock relies on Secure Boot, which is off. Turn it on first in Ground Control \u{203a} Settings (or with 'discovery secureboot'), restart, then do this again.");
@@ -3188,7 +3188,7 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
         // Put the settings back; the drive keeps both ways of unlocking, which is harmless.
         util::write_atomic(cl_path, cmdline.as_bytes(), 0o644)?;
-        bail!("the startup image could not be rebuilt, so startup was left as it was");
+        bail!("the startup image could not be rebuilt, so startup was left as it was. Try again after a restart; if it comes back, use Report a bug in Ground Control \u{203a} Help and guide");
     }
     let _ = std::fs::remove_file(l.state.join("wish-pin"));
     window::result();
@@ -3616,10 +3616,10 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
             std::io::stdout().flush()?;
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
-            line.trim().parse::<usize>().map_err(|_| "that was not a number; nothing was changed")?
+            line.trim().parse::<usize>().map_err(|_| "that was not a number; nothing was changed. Run it again and pick a number from the list")?
         }
     };
-    let Some((t, src)) = versions.get(pick.wrapping_sub(1)) else { bail!("there is no copy number {pick}") };
+    let Some((t, src)) = versions.get(pick.wrapping_sub(1)) else { bail!("there is no copy number {pick}; nothing was restored. Run it again and pick a number from the list") };
     // Never overwrite: the restored copy gets its own name next to the original.
     let stamp = util::fmt_time(*t, "%Y-%m-%d %H%M", true);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -3738,7 +3738,7 @@ fn unlock_screen(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if let Some(old) = before.as_deref().and_then(unlock::short_for) {
                 let _ = unlock::set(root, old);
             }
-            bail!("the startup image could not be rebuilt, so the unlock screen was left as it was");
+            bail!("the startup image could not be rebuilt, so the unlock screen was left as it was. Try again after a restart; if it comes back, use Report a bug in Ground Control \u{203a} Help and guide");
         }
         // A file left from a quicker switch would otherwise override this choice.
         let _ = unlock::pick_at_startup(&l.esp, want);
@@ -4817,7 +4817,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                     println!("Removed {}. Rebuilding the startup image", f.display());
                     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
                         util::write_atomic(&f, before.as_bytes(), 0o644)?;
-                        bail!("the startup image could not be rebuilt, so the setting was left as it was");
+                        bail!("the startup image could not be rebuilt, so the setting was left as it was. Try again after a restart; if it comes back, use Report a bug in Ground Control \u{203a} Help and guide");
                     }
                     flair::shine("\nUndone. It takes effect at the next restart.");
                 } else {
@@ -4907,7 +4907,7 @@ fn fix_sleep(undo: bool) -> Result<u8> {
 
     let mut fetched = false;
     if !util::have("fwupdmgr") {
-        println!("Firmware updates: the firmware updater (fwupd) is not installed, so this step was skipped.");
+        println!("Firmware updates: the firmware updater is not installed. Add it with: sudo pacman -S fwupd, so this step was skipped.");
     } else if policy::on_battery() {
         println!("Firmware updates: plug in the charger, then do this again to look for one.");
     } else {
@@ -5057,7 +5057,7 @@ fn fix_usb_wait(l: &Layout) -> Result<u8> {
             Some(b) => util::write_atomic(&file, b.as_bytes(), 0o644)?,
             None => std::fs::remove_file(&file)?,
         }
-        bail!("the startup image could not be rebuilt, so the setting was taken back out");
+        bail!("the startup image could not be rebuilt, so the setting was taken back out. Try again after a restart; if it comes back, use Report a bug in Ground Control \u{203a} Help and guide");
     }
     window::result();
     flair::shine("\nDone. At the next restart the unlock screen should answer within a few seconds.");
@@ -5219,7 +5219,7 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     0
                 };
                 if code != 0 {
-                    bail!("the change could not be made (pacman returned {code})");
+                    bail!("the change could not be made. Check the internet connection and try again (pacman returned {code})");
                 }
                 setup::stop_android();
                 println!("{} It takes effect the next time Android starts.", if on { "Copy and paste between Android and the desktop is on." } else { "Copy and paste between Android and the desktop is off." });
@@ -5413,7 +5413,7 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 fn fix_app_store(l: &Layout) -> Result<u8> {
     hint!("Checking the app store's downloaded files (this can take a few minutes)");
     if util::run_tty(&["flatpak", "repair", "--system"], &[])? != 0 {
-        bail!("the app store's files could not be repaired ('flatpak repair --system' failed)");
+        bail!("the app store's files could not be repaired. Check the internet connection and try again ('flatpak repair --system' failed)");
     }
     hint!("\nDownloading again anything that was thrown away");
     fix_step("app-store", 2);
@@ -5536,7 +5536,7 @@ fn fix_steam_twice(undo: bool) -> Result<u8> {
         return Ok(0);
     }
     if system && util::run_tty(&["flatpak", "uninstall", "-y", "--noninteractive", "--system", id], &[])? != 0 {
-        bail!("the store copy of Steam could not be removed");
+        bail!("the store copy of Steam could not be removed. Remove it in the COSMIC Store");
     }
     for u in &users {
         if util::run_tty(&["runuser", "-u", u, "--", "flatpak", "uninstall", "-y", "--noninteractive", "--user", id], &[])? != 0 {
@@ -5581,7 +5581,7 @@ fn in_firmware_menu(l: &Layout, efibootmgr_out: &str) -> bool {
 
 fn fix_boot_entry(l: &Layout) -> Result<u8> {
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
-        bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here");
+        bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here. Turn on UEFI mode in its firmware settings (often F2 or Del while it starts)");
     }
     let recovery = recovery::write_entry(l);
     match &recovery {
@@ -6015,7 +6015,7 @@ fn next_version_misses_it(l: &Layout) {
 /// their files there and finish during the next restart).
 fn firmware_update() -> Result<u8> {
     if !util::have("fwupdmgr") {
-        bail!("the firmware updater (fwupd) is not installed");
+        bail!("the firmware updater is not installed. Add it with: sudo pacman -S fwupd");
     }
     if policy::on_battery() {
         bail!("Plug in the charger first: firmware is only updated on mains power.");
@@ -6038,7 +6038,7 @@ fn firmware_update() -> Result<u8> {
             println!("No firmware updates: this computer's firmware is up to date.");
             Ok(0)
         }
-        code => bail!("The firmware update did not finish (fwupdmgr returned {code}). Nothing was changed. 'fwupdmgr get-updates' shows what is waiting."),
+        code => bail!("The firmware update did not finish. Nothing was changed; try again later (fwupdmgr returned {code}). 'fwupdmgr get-updates' shows what is waiting."),
     }
 }
 
@@ -6249,7 +6249,7 @@ fn upgrade_in_window(rest: &[String]) -> Result<u8> {
 /// only the administrator can reach them.
 fn take_in(file: &Path) -> Result<(PathBuf, PathBuf)> {
     if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file()) {
-        bail!("{} was not found", file.display());
+        bail!("{} was not found. Check the name and the folder", file.display());
     }
     let dir = scratch("upgrade")?;
     let copy = dir.join(file.file_name().ok_or("odd file name")?);
@@ -6332,7 +6332,7 @@ fn script_in(work: &Path) -> Option<PathBuf> {
 /// (a file from Downloads; a file from GitHub sits in a folder that goes anyway).
 fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Trust) -> Result<u8> {
     if !file.is_file() {
-        bail!("{} was not found", file.display());
+        bail!("{} was not found. Check the name and the folder", file.display());
     }
     // A build fetched a moment ago sits in a scratch folder nobody needs to know.
     if remove_after {
@@ -6527,7 +6527,7 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
         let hits = if hits.is_empty() { all.iter().filter(|a| a.name.to_lowercase().contains(&n) || a.id.to_lowercase().contains(&n)).cloned().collect() } else { hits };
         match hits.as_slice() {
             [one] => Ok(one.clone()),
-            [] => bail!("no App Store app called '{name}' asks for anything ('discovery permissions' lists them)"),
+            [] => bail!("no store app called '{name}' asks for anything ('discovery permissions' lists them)"),
             many => bail!("'{name}' could be {}: use its full name", many.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")),
         }
     };
@@ -6536,10 +6536,10 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
             let _ = perms::refresh(root, &home);
             let all = perms::list(root, &home);
             if all.is_empty() {
-                println!("No App Store app asks for the internet, camera, microphone or your files.");
+                println!("No store app asks for the internet, camera, microphone or your files.");
                 return Ok(0);
             }
-            println!("What App Store apps may use (change: discovery permissions APP camera off):\n");
+            println!("What store apps may use (change: discovery permissions APP camera off):\n");
             for a in &all {
                 println!("  {:<24} {}", a.name, perms::summary(a));
             }
@@ -7813,7 +7813,7 @@ fn models_drive_at_startup(dir: &Path) -> Result<PathBuf> {
     if !dir.starts_with("/run/media") && !dir.starts_with("/media") {
         return Ok(dir);
     }
-    let Some(d) = place::drive_of(&dir).filter(|d| !d.uuid.is_empty()) else { bail!("that folder's drive couldn't be read") };
+    let Some(d) = place::drive_of(&dir).filter(|d| !d.uuid.is_empty()) else { bail!("that folder's drive couldn't be read. Open it once in Files, then try again") };
     let rel = dir.strip_prefix(&d.at).unwrap_or(Path::new("")).to_path_buf();
     let tab = std::fs::read_to_string("/etc/fstab").map_err(|e| util::Error(format!("/etc/fstab could not be read ({e}), so nothing was changed")))?;
     let size = util::avail_and_total(&d.at).map(|x| x.1).unwrap_or(0);
@@ -7840,7 +7840,7 @@ fn models_drive_at_startup(dir: &Path) -> Result<PathBuf> {
     }
     let there = Path::new(&at).join(rel);
     if !there.is_dir() {
-        bail!("the drive couldn't be opened at {at}");
+        bail!("the drive couldn't be opened at {at}. Unplug it, plug it in again and try once more");
     }
     Ok(there)
 }
@@ -7878,7 +7878,7 @@ fn ai_kit(home: &Path, rest: &[String]) -> Result<u8> {
             if let Some(t) = a.terms.filter(|_| addons::left(home, &a) > 0) {
                 println!("{t}\n");
                 if !yes_no("Do you agree?", "Agree", "Not now")? {
-                    bail!("nothing was downloaded");
+                    bail!("nothing was downloaded. Check the internet connection and try again");
                 }
             }
             let mut said = u64::MAX;
@@ -7990,7 +7990,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         return as_root(args, || {
             let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", pkg])?;
             if code != 0 {
-                bail!("{pkg} could not be installed (pacman returned {code})");
+                bail!("{pkg} could not be installed. Check the internet connection and try again (pacman returned {code})");
             }
             if pkg == "protonmail-bridge" {
                 println!("Proton Mail Bridge is installed. Open it from your apps, sign in with your Proton account, then copy its Bridge password into Local AI \u{203a} Settings \u{203a} Check-ins.");
@@ -8005,7 +8005,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         return as_root(args, || {
             let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "tesseract", "tesseract-data-eng"])?;
             if code != 0 {
-                bail!("the reader for scans could not be installed (pacman returned {code})");
+                bail!("the reader for scans could not be installed. Check the internet connection and try again (pacman returned {code})");
             }
             println!("Local AI can now read scans and photos of pages in your shared folders. They are read at its next update.");
             Ok(0)
@@ -8316,7 +8316,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         }
         "on" | "off" => {
             if !installed {
-                bail!("the Local AI extra is not installed");
+                bail!("Local AI isn't on this computer yet. Add it in Ground Control \u{203a} Your apps, under AI assistants");
             }
             let verb = if word == "on" { "enable" } else { "disable" };
             // The older chat page stays as it is when Local AI is switched on
@@ -8454,11 +8454,11 @@ fn windows_entry(efibootmgr: &str) -> Option<String> {
 }
 
 fn windows() -> Result<u8> {
-    let list = util::run_ok(&["efibootmgr"]).map_err(|_| "this computer's startup entries could not be read")?;
+    let list = util::run_ok(&["efibootmgr"]).map_err(|_| "this computer's startup entries could not be read. Pick Windows from the firmware's own startup menu instead (often F12, F11 or Esc while the computer starts).")?;
     let Some(num) = windows_entry(&list) else {
         bail!("Windows was not found in this computer's startup menu. Pick it from the firmware's own startup menu instead (often F12, F11 or Esc while the computer starts).");
     };
-    util::run_ok(&["efibootmgr", "--bootnext", &num]).map_err(|_| "the firmware would not take the change")?;
+    util::run_ok(&["efibootmgr", "--bootnext", &num]).map_err(|_| "the firmware would not take the change. Pick Windows from its own startup menu instead (often F12, F11 or Esc while the computer starts).")?;
     println!("Restarting into Windows. The next start after that goes back to DiscoveryOS.");
     util::run_ok(&["systemctl", "reboot"])?;
     Ok(0)

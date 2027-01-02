@@ -44,6 +44,7 @@ pub mod layout;
 pub mod library;
 pub mod localai;
 pub mod localai_letters;
+pub mod localai_help;
 pub mod localai_manual;
 pub mod localai_math;
 pub mod localai_meaning;
@@ -223,7 +224,7 @@ Extras:
   discovery ask --local \"...\"     Ask Local AI; nothing leaves the laptop
   discovery ask more \"...\"        A follow-up to the last answer
   discovery ask setup            Add or remove your Claude key, the monthly limit, who answers
-  discovery ai                   Show how the Local AI extra is set up
+  discovery ai                   Show how Local AI is set up
   discovery ai on|off            Start or stop the chat page for your account
   discovery ai folders           Show which folders the assistant may look in
   discovery ai share FOLDER      Let it look in a folder (unshare takes it back, never keeps one off limits)
@@ -234,7 +235,7 @@ Extras:
   discovery ai models move FOLDER  Move the models to another folder; new ones go there too
   discovery ai kit [rust|android|guide-web|guide-cosmic|guide-android] [get|remove]
                                  Forge's kits and guides, for building apps without internet
-  discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
+  discovery dictate              Start or stop dictation (also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model
   discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
@@ -244,7 +245,7 @@ Extras:
   discovery tv name|password TEXT    Change that Wi-Fi's name or password; 'discovery tv band older' for a TV that can't see it
   discovery keyring              Whether signing in opens the keyring apps keep passwords in
   discovery keyring reset        Start a new keyring that opens with your password (the old one is kept aside)
-  discovery permissions          What App Store apps may use: internet, camera, microphone, files
+  discovery permissions          What store apps may use: internet, camera, microphone, files
   discovery permissions APP camera off   Change one (allow or deny; files deny = only files you pick)
   discovery android              Folders Android (Waydroid) can see
   discovery android share FOLDER Let Android apps open a folder (in Android's Files, under Computer)
