@@ -639,7 +639,8 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         return Err(format!("A calendar can't open that. Call save_file again with the name {} and this as the content, filled in with what the person said (date and time as in 20270119T153000, one VEVENT for each event, no times that they didn't give):\n{ICS}", name_of(&Path::new(&name).with_extension("ics"))));
     }
     let event = if ext_of(&name) == "ics" { Some(calendar(&unfenced(content))?) } else { None };
-    let content = event.as_deref().unwrap_or(content);
+    let cards = if ext_of(&name) == "vcf" { Some(cards(&unfenced(content))?) } else { None };
+    let content = event.as_deref().or(cards.as_deref()).unwrap_or(content);
     // "A spreadsheet" is one that opens as one, with sums that work.
     if ext_of(&name) == "csv" && ["spreadsheet", "excel"].iter().any(|w| asked.contains(w)) && !asked.contains("csv") {
         name = name_of(&Path::new(&name).with_extension("xlsx"));
@@ -676,7 +677,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         _ => None,
     });
     let gone = notes.filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")).and_then(|n| left_out(&asked, &n, content));
-    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).or_else(|| wrong_shares(&slides::read_csv(content), crate::localai_read::asks_for_shares(&asked))).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match gone.or_else(|| page_as_sheet(content).or_else(|| wider_rows(content)).or_else(|| on_one_line(content)).filter(|_| sheet)).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).or_else(|| wrong_shares(&slides::read_csv(content), crate::localai_read::asks_for_shares(&asked))).filter(|_| sheet)).or_else(|| if sheet { wrong_bill(&slides::read_csv(content)) } else { wrong_bill_in(content).filter(|_| matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt")) }).or_else(|| crate::localai_days::weeks_missing(&asked, content, crate::localai_days::today()).filter(|_| sheet || matches!(ext_of(&name).as_str(), "docx" | "pdf" | "md" | "odt"))).or_else(|| other_address(&given(ctx), content)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -686,6 +687,91 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         Some(l) => Made { now: format!("The app put the last row under it: {l}"), ..m },
         None => m,
     })
+}
+
+/// Contact cards as phones take them: the lines they insist on are put in
+/// where the model left them out.
+fn cards(text: &str) -> Result<String, String> {
+    let (mut out, mut card): (String, Option<Vec<String>>) = (String::new(), None);
+    for l in text.lines().map(|l| l.trim_end()).filter(|l| !l.trim().is_empty()) {
+        let up = l.trim().to_uppercase();
+        if up == "BEGIN:VCARD" {
+            if card.is_some() {
+                return Err("A contact card isn't closed: write END:VCARD under each one.".into());
+            }
+            card = Some(Vec::new());
+        } else if up == "END:VCARD" {
+            let Some(mut c) = card.take() else { continue };
+            let is = |l: &String, w: &str| l.to_uppercase().strip_prefix(w).is_some_and(|r| r.starts_with([':', ';']));
+            let value = |w: &str| c.iter().find(|l| is(l, w)).and_then(|l| l.split_once(':')).map(|x| x.1.trim().to_string()).filter(|v| !v.trim_matches([';', ' ']).is_empty());
+            let Some(name) = value("FN").or_else(|| value("N").map(|n| { let p: Vec<&str> = n.split(';').map(str::trim).collect(); format!("{} {}", p.get(1).unwrap_or(&""), p[0]).trim().to_string() })).or_else(|| value("ORG")) else {
+                return Err("Every contact card needs the person's name, as FN:Lena Park. Save the whole file again.".into());
+            };
+            let (has_n, has_fn) = (value("N").is_some(), value("FN").is_some());
+            let version = c.iter().find(|l| is(l, "VERSION")).cloned().unwrap_or("VERSION:3.0".into());
+            // Nothing behind the colon: "EMAIL:" shows an empty line.
+            c.retain(|l| !is(l, "VERSION") && (l.starts_with([' ', '\t']) || l.split_once(':').is_none_or(|x| !x.1.trim_matches([';', ' ']).is_empty())));
+            if !has_n {
+                let (first, last) = name.rsplit_once(' ').unwrap_or((name.as_str(), ""));
+                c.insert(0, format!("N:{last};{first};;;"));
+            }
+            if !has_fn {
+                c.insert(0, format!("FN:{name}"));
+            }
+            out += &format!("BEGIN:VCARD\r\n{version}\r\n{}END:VCARD\r\n", c.iter().map(|l| format!("{l}\r\n")).collect::<String>());
+        } else if let Some(c) = &mut card {
+            c.push(l.to_string());
+        }
+    }
+    if out.is_empty() || card.is_some() {
+        return Err("That isn't a contacts file. Write one card for each person:\nBEGIN:VCARD\nVERSION:3.0\nFN:Lena Park\nTEL;TYPE=CELL:555-0102\nEMAIL:lena@example.com\nEND:VCARD".into());
+    }
+    Ok(out)
+}
+
+#[test]
+fn contact_cards_open_on_a_phone() {
+    let t = cards("BEGIN:VCARD\nFN:Lena Park\nTEL:555-0102\nEMAIL:\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nN:Aziz;Omar;;;\nEND:VCARD\n").unwrap();
+    assert_eq!(t, "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Park;Lena;;;\r\nFN:Lena Park\r\nTEL:555-0102\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:Omar Aziz\r\nN:Aziz;Omar;;;\r\nEND:VCARD\r\n");
+    assert_eq!(cards(&t).unwrap(), t);
+    for no in ["Lena, 555", "BEGIN:VCARD\nTEL:1\nEND:VCARD", "BEGIN:VCARD\nFN:A\n"] {
+        assert!(cards(no).is_err(), "{no}");
+    }
+}
+
+/// What the person wrote and dropped in, as text.
+fn given(ctx: &Ctx) -> String {
+    ctx.chat.msgs.iter().filter(|m| m.user).flat_map(|m| std::iter::once(m.text.clone()).chain(m.attachments.iter().filter(|a| !a.image).filter_map(|a| localai::file_text(Path::new(&a.path))))).collect::<Vec<_>>().join("\n")
+}
+
+/// Email addresses, each once and in small letters.
+fn addresses(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split(|c: char| !(c.is_alphanumeric() || "@._+-%".contains(c))) {
+        let w = w.trim_matches(['.', '-', '_']).to_lowercase();
+        if w.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.contains('@')) && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// lena@example.com became lenapark@example.com on the way into the file. An
+/// address nobody gave, at a place whose addresses they did give.
+fn other_address(given: &str, content: &str) -> Option<String> {
+    let theirs = addresses(given);
+    let place = |a: &str| a.split_once('@').map(|x| x.1.to_string());
+    let off: Vec<String> = addresses(content).into_iter().filter(|a| !theirs.contains(a) && theirs.iter().any(|t| place(t) == place(a))).collect();
+    (!off.is_empty()).then(|| format!("The person never gave {}. What they gave: {}. Use edit_file to put each address as they gave it.", off.join(", "), theirs.iter().take(40).cloned().collect::<Vec<_>>().join(", ")))
+}
+
+#[test]
+fn addresses_stay_as_they_were_given() {
+    let g = "Name,Email\nLena Park,lena@example.com\nOmar,Omar@Example.com\n";
+    assert!(other_address(g, "EMAIL:LENAPARK@EXAMPLE.COM\nEMAIL:omar@example.com").unwrap().contains("never gave lenapark@example.com. What they gave: lena@example.com, omar@example.com."));
+    for fine in ["mailto:lena@example.com.", "write to info@city.gov", "no address", "@lena, 5 @ 3.50"] {
+        assert!(other_address(g, fine).is_none(), "{fine}");
+    }
 }
 
 /// "1,Ana,floors, dusting, kitchen" under Week, Who and Tasks: commas with a
@@ -2616,6 +2702,36 @@ pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
         None => their_sheet(ctx, &p).ok_or_else(|| format!("{} can't be read.", name_of(&p)))?,
     };
     Ok((p, text))
+}
+
+/// A file of this chat, or one in their shared folders by its path, byte for
+/// byte. `is` says which names will do; without a name the newest of them.
+pub fn file_bytes(ctx: &Ctx, name: &str, is: &dyn Fn(&str) -> bool) -> Result<(PathBuf, Vec<u8>), String> {
+    let p = match files(ctx).into_iter().filter(|p| is(&name_of(p))).find(|p| name.trim().is_empty() || name_of(p).eq_ignore_ascii_case(name.rsplit('/').next().unwrap_or("").trim())) {
+        Some(p) => p,
+        None if name.contains('/') || name.starts_with('~') => crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home).existing(name, ctx.home)?,
+        None => return Err(format!("There is no file called {name} in this chat.")),
+    };
+    if !is(&name_of(&p)) || fs::metadata(&p).map_or(true, |m| !m.is_file() || m.len() > 20_000_000) {
+        return Err(format!("{} can't be used for this.", name_of(&p)));
+    }
+    let b = fs::read(&p).map_err(|e| e.to_string())?;
+    Ok((p, b))
+}
+
+/// A changed copy the app made itself, under the same name with a number.
+pub fn save_bytes(ctx: &Ctx, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = safe_name(name);
+    let taken = |p: &Path| p.exists() || ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| a.name == name_of(p)));
+    let mut free = dir.join(&name);
+    while taken(&free) {
+        free = dir.join(next_version(&name_of(&free)));
+    }
+    util::write_atomic(&free, bytes, 0o644).map_err(|e| e.0)?;
+    ctx.trail.borrow_mut().made.push((free.clone(), 1));
+    Ok(free)
 }
 
 /// A table the app itself worked out, saved as it is.
