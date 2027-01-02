@@ -788,6 +788,41 @@ pub fn tool(ctx: &Ctx, v: &Value) -> Outcome {
     }
 }
 
+/// "And the grand total at the bottom": a row under the others.
+fn total_asked(ask: &str) -> bool {
+    let q = ask.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
+    has(&["total row", "row with the total", "row for the total", "grand total"]) || has(&["total", "sum", "add up", "added up"]) && has(&["at the bottom", "at the end", "underneath", "last row", "in the bottom"])
+}
+
+/// The sums under the columns where a sum says something: not under what one
+/// piece costs, a year or a percentage. Under the new column alone when there
+/// is one.
+fn add_total(t: &mut Table, new: &str) -> bool {
+    if t.total.is_some() || t.rows.is_empty() {
+        return false;
+    }
+    let only = (1..t.head.len()).find(|c| !new.is_empty() && t.head[*c].trim().eq_ignore_ascii_case(new));
+    let mut row = vec![String::new(); t.head.len()];
+    for c in 1..t.head.len() {
+        let low = t.head[c].to_lowercase();
+        let of_one = low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "each" | "per" | "price" | "rate" | "unit" | "year" | "age" | "percent" | "rating" | "score" | "average" | "month" | "week" | "day" | "date"));
+        let cells: Vec<&str> = t.rows.iter().map(|r| r[c].as_str()).collect();
+        let n: Vec<f64> = cells.iter().filter_map(|x| number(x)).collect();
+        if n.is_empty() || cells.iter().any(|x| !x.trim().is_empty() && (number(x).is_none() || x.contains('%'))) || only.map_or(of_one || is_id(&t.head[c]), |o| o != c) {
+            continue;
+        }
+        let sum: f64 = n.iter().sum();
+        row[c] = looks(&cells).map_or_else(|| fmt_num((sum * 100.0).round() / 100.0), |(sign, d)| format!("{sign}{sum:.d$}"));
+    }
+    if row.iter().all(String::is_empty) {
+        return false;
+    }
+    row[0] = "Total".into();
+    t.total = Some(row);
+    true
+}
+
 /// Only what was asked for: a small model fills in "no doubles" by itself,
 /// and two people with the same shirt became one.
 fn asked_only(v: &Value, asked: &str) -> Value {
@@ -842,6 +877,13 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
         Err(e) if e.starts_with("Nothing was asked") && (kind_of(&wanted).is_some_and(|k| k != here) || here == "json" || here == "pdf") => (vec![(String::new(), t)], "the same rows as another kind of file".into()),
         r => r?,
     };
+    let (mut parts, mut did) = (parts, did);
+    if asked.first().is_some_and(|a| total_asked(a)) {
+        let new = v["new_column"]["name"].as_str().unwrap_or("").trim().to_string();
+        if parts.iter_mut().map(|p| add_total(&mut p.1, &new)).filter(|x| *x).count() > 0 {
+            did = format!("{did}{}a total row at the bottom", if did.is_empty() { "" } else { "; " });
+        }
+    }
     let did = if several { format!("put {} files together{}{did}", names.len(), if did.is_empty() { "" } else { "; " }) } else { did };
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "table".into());
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "csv").unwrap_or_else(|| "xlsx".into());
@@ -897,6 +939,19 @@ mod tests {
         for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
             assert_eq!(other_kind(name, ask), kind, "{ask}");
         }
+    }
+
+    #[test]
+    fn a_total_at_the_bottom() {
+        let t = || read("Item,Quantity,Price each,Total\nPens,24,1.15,27.60\nStapler,1,14.5,14.50\n", "").unwrap();
+        let mut a = t();
+        assert!(add_total(&mut a, "Total") && words(&a).ends_with("\nTotal,,,42.10\n"), "{}", words(&a));
+        let mut a = t();
+        assert!(add_total(&mut a, "") && words(&a).ends_with("\nTotal,25,,42.10\n"), "{}", words(&a));
+        assert!(!add_total(&mut a, ""));
+        assert!(!add_total(&mut read("Name,Year\nAna,1990\n", "").unwrap(), ""));
+        assert!(total_asked("Add a column with the total for each line, and the grand total at the bottom."));
+        assert!(!total_asked("What is the total for each town?"));
     }
 
     #[test]
