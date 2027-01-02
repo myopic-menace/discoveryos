@@ -198,7 +198,7 @@ KINDS = {
 def s_drives(r):
     """USB sticks and drives of every kind: opened, filled, taken out properly and not, and put in again; a phone on a cable."""
     at_home(r)
-    desk(r, "mkdir -p ~/Pictures/trip; head -c 60000000 /dev/urandom > ~/Pictures/trip/film.mp4; for n in 1 2 3; do head -c 300000 /dev/urandom > ~/Pictures/trip/$n.jpg; done; echo hi > '~/Pictures/trip/Caf\u00e9 \u2013 day 1.txt'; echo hi > ~/Pictures/trip/Caf\u00e9.txt")
+    desk(r, "mkdir -p ~/Pictures/trip; head -c 60000000 /dev/urandom > ~/Pictures/trip/film.mp4; for n in 1 2 3; do head -c 300000 /dev/urandom > ~/Pictures/trip/$n.jpg; done; echo hi > ~/'Pictures/trip/Caf\u00e9 \u2013 day 1.txt'; echo hi > ~/Pictures/trip/Caf\u00e9.txt")
     for name, make in KINDS.items():
         print(f"\n===== {name}", flush=True)
         r.m.make_stick(name, 2)
@@ -431,4 +431,104 @@ def s_apps(r):
     r.healthy("after apps came and went")
 
 
-SCENARIOS = {"week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps}
+# ------------------------------------------------------------------ sound and Bluetooth
+
+WHEELS = "bumble==0.0.236 pyee typing_extensions cryptography cffi pycparser platformdirs prompt_toolkit wcwidth click".split()
+
+
+def s_blue(r):
+    """Sound: the volume keys, which output plays. Bluetooth: a keyboard and headphones are paired, used, out of reach and back."""
+    import os
+    import shutil
+    import subprocess
+    web, here = os.path.join(r.a.work, "web"), os.path.dirname(os.path.abspath(__file__))
+    r.m.sound = True
+    at_home(r)
+    sinks = "wpctl status | sed -n '/Audio/,/Video/p'; wpctl get-volume @DEFAULT_AUDIO_SINK@; wpctl inspect @DEFAULT_AUDIO_SINK@ | grep -E 'node.name|node.description'"
+    got, first = say(r, "sound", sinks)
+    r.expect("alsa_output" in first and "MUTED" not in first, "the speakers play after installing, and aren't muted")
+    volume = lambda: desk(r, "wpctl get-volume @DEFAULT_AUDIO_SINK@; wpctl get-volume @DEFAULT_AUDIO_SOURCE@")[1].strip()
+    was = volume()
+    r.m.key("volumeup")
+    time.sleep(1)
+    r.m.shot("volume-up")
+    r.expect(volume() != was, f"the volume key works: {was} then {volume()}")
+    r.m.key("audiomute")
+    time.sleep(1)
+    r.expect("MUTED" in volume(), "the mute key works")
+    r.m.key("audiomute")
+    time.sleep(1)
+    r.expect("MUTED" not in volume(), "and again")
+    window(r, "cosmic-settings sound", "settings-sound")
+    # A notification and a sound from an app.
+    desk(r, "(setsid sh -c 'gst-launch-1.0 audiotestsrc num-buffers=3000 ! audioconvert ! audioresample ! pipewiresink' > /tmp/tone.log 2>&1 &); sleep 3")
+    say(r, "playing", "wpctl status | grep -A12 Streams; cat /tmp/tone.log")
+
+    # ---- Bluetooth
+    version = r.m.ok("python3 -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'").strip()
+    shutil.rmtree("/tmp/wheels", ignore_errors=True)
+    subprocess.run(["python3", "-m", "pip", "download", "-q", "-d", "/tmp/wheels", "--only-binary=:all:", "--no-deps", "--python-version", version,
+                    "--platform", "manylinux2014_x86_64", "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux_2_34_x86_64", *WHEELS], check=True)
+    subprocess.run(["tar", "-cf", os.path.join(web, "wheels.tar"), "-C", "/tmp/wheels", "."], check=True)
+    shutil.copy(os.path.join(here, "bluetooth_things.py"), web)
+    say(r, "without an adapter", "bluetoothctl show; systemctl is-active bluetooth; systemctl status bluetooth --no-pager | tail -5", person=False)
+    r.m.ok(f"mkdir -p /run/bt/py /run/bt/w && cd /run/bt/w && {CURL} {WEB}/wheels.tar | tar x && for f in *.whl; do python3 -m zipfile -e $f /run/bt/py; done; {CURL} -o /run/bt/things.py {WEB}/bluetooth_things.py; "
+           "modprobe hci_vhci && systemd-run -q --collect -u things -E PYTHONPATH=/run/bt/py python3 /run/bt/things.py; sleep 6", wait=90)
+    got, said = say(r, "adapter", "bluetoothctl show; journalctl -u things --no-pager | tail -20; cat /run/bt/log; journalctl -b -k --no-pager | grep -i blue | tail; rfkill", person=False)
+    r.expect("Powered: yes" in said, "Bluetooth is on by itself")
+    desk(r, "(setsid cosmic-settings bluetooth > /tmp/s.log 2>&1 &); sleep 15")
+    r.m.shot("settings-bluetooth")
+    desk(r, "pkill -u test -x cosmic-settings; sleep 1")
+    KEYS, EARS = "C2:12:34:56:78:91", "A4:12:34:56:78:92"
+    say(r, "found", "timeout 20 bluetoothctl --timeout 12 scan on; bluetoothctl devices", wait=40)
+    for what, at in (("keyboard", KEYS), ("headphones", EARS)):
+        say(r, f"{what} paired", f"(echo 'agent NoInputNoOutput'; echo default-agent; sleep 1; echo 'scan on'; sleep 6; echo 'pair {at}'; sleep 8; echo 'trust {at}'; sleep 1; echo 'connect {at}'; sleep 6; echo quit) | timeout 40 bluetoothctl | tail -30", wait=60)
+        got, said = say(r, what, f"bluetoothctl info {at}; tail -5 /run/bt/log")
+        r.expect("Paired: yes" in said and "Connected: yes" in said, f"the {what} are paired and connected")
+    say(r, "logs", "journalctl -b -u bluetooth --no-pager | tail -30; journalctl -u things --no-pager | tail -20", person=False)
+    # Typed on it, where Colemak's letters are.
+    positions = lambda text: "".join(COLEMAK.get(c, c) for c in text)
+
+    def typed(name):
+        r.m.with_super("t")
+        time.sleep(6)
+        r.m.run("echo " + shlex.quote("type " + positions(f"echo soft key > {name}.txt") + "\\n") + " >> /run/bt/do")
+        time.sleep(6)
+        r.m.shot(name)
+        desk(r, "pkill -u test -x cosmic-term")
+        return desk(r, f"cat ~/{name}.txt")[1].strip() == "soft key"
+    r.expect(typed("bluetooth"), "the Bluetooth keyboard types Colemak")
+    got, said = say(r, "outputs", sinks + "; tail -4 /run/bt/log")
+    r.expect("bluez_output" in said.split("node.name", 1)[-1], "sound goes to the headphones by itself")
+    say(r, "the tone", "pgrep gst-launch-1.0 || (setsid sh -c 'gst-launch-1.0 audiotestsrc num-buffers=3000 ! audioconvert ! audioresample ! pipewiresink' > /tmp/tone.log 2>&1 &); sleep 4; wpctl status | grep -A8 Streams; tail -3 /run/bt/log")
+    r.expect("have heard" in r.m.run("cat /run/bt/log")[1], "and they play it")
+    r.m.key("volumeup")
+    time.sleep(1)
+    say(r, "volume of the headphones", "wpctl get-volume @DEFAULT_AUDIO_SINK@")
+    r.m.run("echo 'headphones off' >> /run/bt/do; sleep 6")
+    got, said = say(r, "headphones off", sinks)
+    r.expect("alsa_output" in said.split("node.name", 1)[-1], "without them, the speakers play again")
+    r.m.run("echo 'headphones on' >> /run/bt/do; sleep 2")
+    say(r, "headphones back", f"timeout 20 bluetoothctl connect {EARS}; sleep 5; " + sinks, wait=40)
+    # The keyboard goes out of reach and comes back by itself.
+    r.m.run("echo 'keyboard off' >> /run/bt/do; sleep 8; echo 'keyboard on' >> /run/bt/do; sleep 12")
+    r.expect("Connected: yes" in say(r, "keyboard back", f"bluetoothctl info {KEYS}")[1] and typed("again"), "the keyboard comes back by itself")
+    # And sleep.
+    r.m.run("echo s2idle > /sys/power/mem_sleep")
+    r.m.tell("rtcwake -m no -s 20 > /dev/null; systemctl suspend")
+    time.sleep(32)
+    r.m.key("shift")
+    r.m.ok("true", wait=60)
+    time.sleep(4)
+    r.m.type(PW + "\n")
+    time.sleep(12)
+    say(r, "after sleep", f"bluetoothctl info {KEYS}; bluetoothctl show | grep Powered; tail -5 /run/bt/log; " + sinks)
+    r.expect(typed("slept"), "the keyboard types after sleep")
+    # Switched off, and off it stays.
+    say(r, "off", "bluetoothctl power off; sleep 2; bluetoothctl show | grep Powered; rfkill")
+    window(r, "cosmic-settings bluetooth", "settings-bluetooth-off")
+    logs(r)
+    r.healthy("with Bluetooth")
+
+
+SCENARIOS = {"week-blue": s_blue, "week-desk": s_desk, "week-drives": s_drives, "week-print": s_print, "week-apps": s_apps}

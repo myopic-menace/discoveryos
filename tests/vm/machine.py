@@ -78,6 +78,8 @@ class Machine:
         self.keys = {}
         # Screens that can be connected (plug_in_screen), the first one always is.
         self.screens = 1
+        # Speakers and a microphone, as a sound card on the board has them (silent).
+        self.sound = False
         self.kvm = os.access("/dev/kvm", os.W_OK)
         self.slow = 1 if self.kvm else 8
         if not os.path.exists(self.disk):
@@ -116,6 +118,8 @@ class Machine:
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
              "-nic", "user,id=net0,model=virtio-net-pci" if network else "none"]
+        if self.sound:
+            a += ["-audiodev", "none,id=a0", "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=a0"]
         if self.secure:
             state = os.path.join(self.dir, "tpm")
             os.makedirs(state, exist_ok=True)
