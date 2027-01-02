@@ -466,6 +466,22 @@ fn the_right_place_goes_with_the_question() {
     assert!(wrong.len() <= 6, "{} of {}: {wrong:#?}", wrong.len(), PLACES.len());
 }
 
+/// Written after the search was finished, and run once then.
+const PLACES_TOO: &[(&str, &str)] = &[
+    ("Would a budgie be a problem?", "Birds and fish"),
+    ("We're thinking of getting a puppy. Who has to agree?", "written consent"),
+    ("My sister is driving over for the weekend, where does she leave it?", "bays 40 to 46"),
+    ("Is it OK to drill a hole at eleven at night?", "22:00 to 07:00"),
+    ("Can we have friends round with music on Christmas evening?", "21:00 on Sundays"),
+    ("Where does an old newspaper belong?", "paper in the blue one"),
+    ("I locked myself out and the key is gone for good, how long until I get another?", "three working days"),
+    ("How do I pay for the tumble dryer?", "Tokens are 1.50"),
+    ("Are briquettes fine for cooking outside?", "charcoal is not"),
+    ("What color do the rooms have to be when I hand the place back?", "white again"),
+    ("Wann wird der M\u{fc}ll abgeholt?", "Collection is on Wednesdays"),
+    ("Who checks the electricity when I go?", "the meter is read"),
+];
+
 /// By meaning too. DISCOVERY_TEST_MEANING=1, with embeddinggemma in Ollama.
 #[test]
 #[ignore = "needs the small search model"]
@@ -481,5 +497,7 @@ fn the_right_place_by_meaning() {
     let wrong: Vec<&str> = PLACES.iter().filter(|(q, p)| !crate::localai_read::fitting(&h, q, 8_192, Some("handbook.txt")).contains(p)).map(|q| q.0).collect();
     let later: Vec<&str> = PLACES.iter().filter(|(q, p)| !crate::localai_read::about(&h, q, 4_000).contains(p)).map(|q| q.0).collect();
     println!("wrong {wrong:?}; {:.2} s a question; later on not found: {later:#?}", one.elapsed().as_secs_f64() / PLACES.len() as f64);
-    assert!(wrong.len() <= 1, "{} of {}: {wrong:#?}", wrong.len(), PLACES.len());
+    let too: Vec<&str> = PLACES_TOO.iter().filter(|(q, p)| !crate::localai_read::fitting(&h, q, 8_192, Some("handbook.txt")).contains(p)).map(|q| q.0).collect();
+    println!("the second set, wrong: {} of {}: {too:#?}", too.len(), PLACES_TOO.len());
+    assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), PLACES.len());
 }

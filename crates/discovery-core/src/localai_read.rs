@@ -99,8 +99,10 @@ fn passages(t: &str) -> Vec<(usize, usize)> {
 /// The passages that go best with `ask`, in the order they stand in the text
 /// and at most `most` bytes in all; ones that touch become one. Rare words
 /// count for more than ones that are everywhere. `near`: how close each
-/// passage is in meaning, where that is known.
-fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>) -> Vec<(usize, usize)> {
+/// passage is in meaning, where that is known. `always`: so many of the
+/// closest count even when none is close. "A parrot" came first under
+/// "Birds", and was dropped for not being near enough.
+fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>, always: usize) -> Vec<(usize, usize)> {
     let want = telling(ask);
     if want.is_empty() {
         return Vec::new();
@@ -138,9 +140,12 @@ fn best(t: &str, ask: &str, from: usize, most: usize, near: &HashMap<usize, f32>
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     // Places in the two lists are added up, not scores, which don't compare:
     // what leads either list comes early.
-    let mut by_meaning: Vec<(f32, (usize, usize))> = all.iter().filter_map(|(p, _)| Some((*near.get(&p.0)?, *p))).filter(|n| n.0 >= NEAR).collect();
+    let mut by_meaning: Vec<(f32, (usize, usize))> = all.iter().filter_map(|(p, _)| Some((*near.get(&p.0)?, *p))).collect();
+    by_meaning.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let close = by_meaning.iter().take_while(|n| n.0 >= NEAR).count();
+    by_meaning.truncate(close.max(always));
+    by_meaning.retain(|n| n.0 >= NEAR / 2.0);
     if !by_meaning.is_empty() {
-        by_meaning.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut both: HashMap<(usize, usize), f64> = HashMap::new();
         for (i, p) in scored.iter().map(|s| s.1).enumerate().chain(by_meaning.iter().map(|s| s.1).enumerate()) {
             *both.entry(p).or_default() += 1.0 / (4.0 + i as f64);
@@ -224,7 +229,7 @@ fn cut_to_fit(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     end = passages(t).iter().map(|p| p.0).find(|a| t.len() - a <= (most / 6).max(PASSAGE)).unwrap_or(end);
     let (mut head, mut upto) = start(letters(most / 3));
     let near = if telling(ask).is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
-    let picked = best(&t[..end], ask, upto, most / 2, &near);
+    let picked = best(&t[..end], ask, upto, most / 2, &near, 3);
     if picked.is_empty() {
         (head, upto) = start(letters(most * 5 / 6));
     }
@@ -270,7 +275,7 @@ pub fn about(t: &str, ask: &str, most: usize) -> String {
     };
     let near = if want.is_empty() { HashMap::new() } else { meaning::near(t, &passages(t), ask) };
     let close = |p: &(usize, usize)| near.iter().any(|(at, n)| (p.0..p.1).contains(at) && *n >= NEAR + 0.08);
-    let parts: Vec<String> = best(t, ask, 0, most, &near).into_iter().filter(|p| hits(p) >= enough || close(p)).map(|(a, b)| t[a..b].trim().to_string()).collect();
+    let parts: Vec<String> = best(t, ask, 0, most, &near, 0).into_iter().filter(|p| hits(p) >= enough || close(p)).map(|(a, b)| t[a..b].trim().to_string()).collect();
     parts.join("\n[\u{2026}]\n")
 }
 
@@ -284,7 +289,7 @@ pub fn taste(t: &str, ask: &str, most: usize) -> String {
     let head = crate::library::clip(t, most / 4).0;
     let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
     let mut out = head;
-    let picked = best(t, ask, upto, most * 3 / 4, &HashMap::new());
+    let picked = best(t, ask, upto, most * 3 / 4, &HashMap::new(), 0);
     if picked.is_empty() {
         return crate::library::clip(t, most).0;
     }
@@ -305,7 +310,7 @@ pub fn part(t: &str, looking_for: &str, from: usize, most: usize) -> Value {
         // Exactly these words first, wherever they are.
         let (hay, needle) = (plain(t), plain(looking_for.trim()));
         let exact = hay.matches(&needle).count();
-        let found = best(t, looking_for, 0, most, &if t.len() > most { meaning::near(t, &passages(t), looking_for) } else { HashMap::new() });
+        let found = best(t, looking_for, 0, most, &if t.len() > most { meaning::near(t, &passages(t), looking_for) } else { HashMap::new() }, 0);
         if found.is_empty() {
             return json!({ "characters_in_all": total, "found": false, "note": format!("Nothing about \u{201c}{}\u{201d} was found. Try other words, or read on with from_character.", looking_for.trim()) });
         }
