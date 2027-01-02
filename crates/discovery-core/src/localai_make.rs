@@ -403,11 +403,14 @@ fn calendar(text: &str) -> Result<String, String> {
     let mut lines: Vec<String> = Vec::new();
     for l in text.lines().map(|l| l.trim_end_matches('\r')) {
         match l.strip_prefix([' ', '\t']).filter(|_| lines.last().is_some_and(|p| !p.to_uppercase().starts_with("BEGIN:") && !p.to_uppercase().starts_with("END:"))) {
-            Some(rest) if !rest.trim_start().split([':', ';']).next().is_some_and(|k| k.len() > 1 && k.chars().all(|c| c.is_ascii_uppercase() || c == '-')) => lines.last_mut().unwrap().push_str(rest),
+            // A model indents its lines now and then: those begin with a property's name.
+            Some(rest) if !rest.trim_start().split_once([':', ';']).is_some_and(|(k, _)| k.len() > 1 && k.chars().all(|c| c.is_ascii_uppercase() || c == '-')) => lines.last_mut().unwrap().push_str(rest),
             _ if l.trim().is_empty() => {}
-            _ => lines.push(l.trim().to_string()),
+            // A space at the end may stand between two words of a folded line.
+            _ => lines.push(l.trim_start().to_string()),
         }
     }
+    lines.iter_mut().for_each(|l| l.truncate(l.trim_end().len()));
     let key = |l: &str| l.split([':', ';']).next().unwrap_or("").to_uppercase();
     let when = |v: &str| -> bool {
         let v = v.trim_end_matches('Z');
@@ -430,7 +433,9 @@ fn calendar(text: &str) -> Result<String, String> {
             if !when(&from) { return wrong(&format!("\u{201c}{from}\u{201d} isn't a date and time a calendar can read.")); }
             if let Some(to) = value("DTEND") {
                 if !when(&to) { return wrong(&format!("\u{201c}{to}\u{201d} isn't a date and time a calendar can read.")); }
-                if to < from { return wrong("An event ends before it begins."); }
+                // By the clocks of two places a flight can land before it left.
+                let place = |k: &str| event.iter().find(|l| key(l) == k).map(|l| (l.to_uppercase().split(':').next().unwrap_or("").split_once("TZID=").map(|x| x.1.to_string()), l.ends_with('Z')));
+                if to < from && place("DTSTART") == place("DTEND") { return wrong("An event ends before it begins."); }
             }
             if value("SUMMARY").is_none_or(|s| s.is_empty()) { return wrong("An event has no SUMMARY, which is its name."); }
             out.push("BEGIN:VEVENT".into());
@@ -479,6 +484,21 @@ fn a_calendar_file_is_one_a_calendar_opens() {
     for bad in ["Vet, January 19", "BEGIN:VEVENT\nSUMMARY:Vet\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:January 19\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000\nDTEND:20270119T143000\nEND:VEVENT", "BEGIN:VEVENT\nSUMMARY:Vet\nDTSTART:20270119T153000"] {
         assert!(calendar(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_calendar_file_keeps_its_words_and_times() {
+    let of = |x: &str| format!("BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:1\nDTSTAMP:20270101T000000Z\n{x}\nEND:VEVENT\nEND:VCALENDAR\n");
+    let flat = |s: &str| s.replace("\r\n ", "");
+    // Folded at a space, and a line that goes on with capitals.
+    let s = calendar(&of("DTSTART:20270119T153000\nSUMMARY:Lunch with \r\n Ana and the \r\n BOARD")).unwrap();
+    assert!(flat(&s).contains("SUMMARY:Lunch with Ana and the BOARD\r\n"), "{s}");
+    let long = of(&format!("DTSTART:20270119T153000\nSUMMARY:{}end", "a few words ".repeat(20)));
+    let once = calendar(&long).unwrap();
+    assert_eq!(calendar(&once).unwrap(), once, "saved again it is the same");
+    // A flight over the date line lands before it left, by the clocks there.
+    assert!(calendar(&of("DTSTART;TZID=Asia/Tokyo:20270119T170000\nDTEND;TZID=America/Los_Angeles:20270119T100000\nSUMMARY:Flight")).is_ok());
+    assert!(calendar(&of("DTSTART;TZID=Asia/Tokyo:20270119T170000\nDTEND;TZID=Asia/Tokyo:20270119T100000\nSUMMARY:Flight")).is_err());
 }
 
 /// Save a file the model wrote. The same name again in the same answer

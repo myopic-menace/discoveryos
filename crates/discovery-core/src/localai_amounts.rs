@@ -30,11 +30,20 @@ fn amount(t: &str) -> Option<(f64, usize)> {
     if let Some(p) = part(t) {
         return Some(p);
     }
-    let end = t.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(t.len());
-    let digits = t[..end].trim_end_matches('.');
-    let n: f64 = digits.parse().ok()?;
+    let end = t.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',')).unwrap_or(t.len());
+    let mut digits = t[..end].trim_end_matches(['.', ',']);
+    // "1,000 g" and "1,5 dl"; anything else with a comma ends before it.
+    let n: f64 = match digits.split_once(',') {
+        Some((a, b)) if b.len() == 3 && a != "0" && !b.contains('.') => format!("{a}{b}").parse().ok()?,
+        Some((a, b)) if b.len() < 3 && !b.contains([',', '.']) => format!("{a}.{b}").parse().ok()?,
+        Some((a, _)) => {
+            digits = a;
+            a.parse().ok()?
+        }
+        None => digits.parse().ok()?,
+    };
     let rest = &t[digits.len()..];
-    let whole = !digits.contains('.');
+    let whole = !digits.contains(['.', ',']);
     let over = |r: &str| -> Option<(f64, usize)> {
         let r = r.strip_prefix('/')?;
         let e = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
@@ -103,6 +112,8 @@ fn times(ask: &str, body: &str) -> Option<(f64, String)> {
     }
 }
 
+const UNITS: [&str; 22] = ["g", "gram", "grams", "kg", "ml", "l", "dl", "liter", "liters", "oz", "ounce", "ounces", "lb", "lbs", "pound", "pounds", "cup", "cups", "tbsp", "tsp", "stick", "sticks"];
+
 /// The lines of a recipe in `body` for as many as `ask` wants it for.
 pub fn recipe(ask: &str, body: &str) -> Option<String> {
     let low = ask.to_lowercase();
@@ -125,11 +136,16 @@ pub fn recipe(ask: &str, body: &str) -> Option<String> {
         }
         let mut now = short(n * by);
         // "2-3 cloves"
-        let to = rest.trim_start().strip_prefix(['-', '\u{2013}']).map(str::trim_start).and_then(|r| amount(r).map(|(n, e)| (n, &r[e..])));
+        let to = rest.trim_start().strip_prefix(['-', '\u{2013}']).or_else(|| rest.strip_prefix(" to ")).map(str::trim_start).and_then(|r| amount(r).map(|(n, e)| (n, &r[e..])));
         if let Some((m, r)) = to {
             now = format!("{now} to {}", short(m * by));
             rest = r;
         }
+        // "400 g (14 oz)": the same once more, and it wouldn't be.
+        let rest = match rest.split_once('(').and_then(|(a, b)| Some((a, b, b.split_once(')')?))) {
+            Some((unit, twice, (_, end))) if UNITS.contains(&unit.trim().to_lowercase().trim_end_matches('.')) && twice.trim_start().starts_with(|c: char| c.is_ascii_digit()) => format!("{}{end}", unit.trim_end()),
+            _ => rest.to_string(),
+        };
         out.push(format!("{now}{rest}"));
     }
     if !(2..=60).contains(&out.len()) {
@@ -290,5 +306,14 @@ mod tests {
             let t: String = (0..9).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); format!("{} ", bits[(x >> 33) % bits.len()]) }).collect();
             let _ = (recipe(&format!("recipe {t}"), &t), till(&t), earlier(&t));
         }
+    }
+}
+
+#[test]
+fn amounts_written_other_ways_are_scaled_too() {
+    let r = "Pancakes, serves 2\n\n1 to 2 cups milk\n1,5 dl cream\n1,000 g flour\n400 g (14 oz) tomatoes\n1 (14 oz) can beans\n2 eggs";
+    let s = recipe("Scale this recipe for 3 people", r).unwrap();
+    for w in ["1.5 to 3 cups milk", "2.25 dl cream", "1500 g flour", "600 g tomatoes", "1.5 (14 oz) can beans", "3 eggs"] {
+        assert!(s.contains(w), "{w} in {s}");
     }
 }
