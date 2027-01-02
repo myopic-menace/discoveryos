@@ -593,6 +593,12 @@ fn a_function_in_two_files_is_there_once() {
 }
 
 #[test]
+fn a_fault_that_is_measured_is_not_taken_from_a_picture() {
+    assert!(measured("Screen: My Packing List; Issue: The word 'Hat' is cut off at the end of the item name, making it incomplete and unreadable"));
+    assert!(!measured("The labels under the chart are cut off.") && !measured("The price says \u{201c}NaN\u{201d}."));
+}
+
+#[test]
 fn a_failure_finds_its_test() {
     let t = "test('one', async t => {\n  await t.see('a');\n});\ntest(\"two\", async t => {\n  await t.see('b');\n});\n";
     let (name, text) = test_of(t, "Test \u{201c}two\u{201d}: \u{201c}b\u{201d} should be on the screen").unwrap();

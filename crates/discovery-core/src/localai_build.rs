@@ -1526,6 +1526,14 @@ fn without_kit_parts(js: &str) -> String {
     if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
 }
 
+/// A fault in a picture that the page's own check measures to the pixel, and
+/// had nothing to say about: small models see words cut off that aren't. The
+/// words in a chart aren't measured.
+fn measured(seen: &str) -> bool {
+    let t = seen.to_lowercase();
+    ["cut off", "cut-off", "cropped", "truncated", "overlap", "on top of each other", "off the edge", "outside its box", "hard to read", "unreadable", "contrast"].iter().any(|w| t.contains(w)) && !["chart", "graph", "axis", "picture", "diagram", "drawing"].iter().any(|w| t.contains(w))
+}
+
 /// What the browser saw speaks for the app and against the test.
 fn likely_the_test(said: &str) -> bool {
     [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| said.contains(w))
@@ -2319,13 +2327,13 @@ impl Work<'_> {
             return Ok(Vec::new());
         }
         self.seen.extend(new.iter().map(|b| (*b).clone()));
-        let q = format!("These are pictures of the app \u{201c}{}\u{201d} ({}), taken after a test filled something in. The newest piece is \u{201c}{}\u{201d}. Look at each closely, as a picky person would. List only what is plainly wrong to see: words cut off or on top of each other, something outside its box or off the edge, unreadable colors, \u{201c}undefined\u{201d}, \u{201c}NaN\u{201d} or code on the screen, a chart that shows nothing though there are entries, numbers that can't be right, a button with no words or sign{}. Not a matter of taste, and nothing about missing features. For each: which screen, what is wrong, where. If nothing is, the list is empty. Answer with JSON only.", p.name, p.summary, it.title, if p.kind.web() { "" } else { ", several bright buttons on one screen, sentences that explain how the app works, the same words twice" });
+        let q = format!("These are pictures of the app \u{201c}{}\u{201d} ({}), taken after a test filled something in. The newest piece is \u{201c}{}\u{201d}. Look at each closely, as a picky person would. List only what is plainly wrong to see: {}\u{201c}undefined\u{201d}, \u{201c}NaN\u{201d} or code on the screen, a chart that shows nothing though there are entries, numbers that can't be right, a button with no words or sign{}. Not a matter of taste, and nothing about missing features. For each: which screen, what is wrong, where. If nothing is, the list is empty. Answer with JSON only.", p.name, p.summary, it.title, if p.kind.web() { "a chart whose words are cut off or on top of each other, " } else { "words cut off or on top of each other, something outside its box or off the edge, unreadable colors, " }, if p.kind.web() { "" } else { ", several bright buttons on one screen, sentences that explain how the app works, the same words twice" });
         let shape = json!({ "type": "object", "properties": { "problems": { "type": "array", "maxItems": 4, "items": { "type": "string", "maxLength": 240 } } }, "required": ["problems"] });
         let mut m = msg("user", q);
         m["images"] = new.iter().map(|b| json!(localai::base64_pub(b))).collect();
         let (t, _) = self.ask(&[m], false, Some(&shape), doing)?;
         let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
-        Ok(v["problems"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| format!("Seen in a picture of the app: {}", clean(x, 240))).filter(|x| x.len() > 40).collect())
+        Ok(v["problems"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !(p.kind.web() && measured(x))).map(|x| format!("Seen in a picture of the app: {}", clean(x, 240))).filter(|x| x.len() > 40).collect())
     }
 
     /// Make one piece. The files with it in, or None when it couldn't be made.
