@@ -948,6 +948,10 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         if !before.trim_end().lines().any(|l| l.trim().is_empty()) {
             text = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
         }
+        let twice = ["again", "another", "copy", "duplicate", "twice", "repeat"].iter().any(|w| asked.to_lowercase().contains(w));
+        if let Some(t) = put_in_twice(&before, &text).filter(|_| !twice) {
+            text = t;
+        }
         if let Some(row) = broken_row(&before, &text) {
             return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed: send all the changes again."));
         }
@@ -1038,6 +1042,29 @@ fn without_row(text: &str, start: &str) -> Option<String> {
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
 }
 
+/// A list whose rows were put in anew, sorted or with one more among them,
+/// while the old ones stayed below: without the old ones. Two rows at least,
+/// for one alone may be meant.
+fn put_in_twice(before: &str, after: &str) -> Option<String> {
+    let count = |t: &str| {
+        let mut n: std::collections::HashMap<String, usize> = Default::default();
+        t.lines().map(str::trim).filter(|l| l.contains(|c: char| c.is_alphanumeric())).for_each(|l| *n.entry(l.to_string()).or_default() += 1);
+        n
+    };
+    let (old, new) = (count(before), count(after));
+    let many: std::collections::HashMap<&str, usize> = new.iter().filter_map(|(l, n)| old.get(l).filter(|o| n > o).map(|o| (l.as_str(), *o))).collect();
+    if many.len() < 2 {
+        return None;
+    }
+    let mut had: std::collections::HashMap<&str, usize> = Default::default();
+    Some(after.lines().filter(|l| {
+        let Some(most) = many.get(l.trim()) else { return true };
+        let n = had.entry(l.trim()).or_default();
+        *n += 1;
+        *n <= *most
+    }).map(|l| format!("{l}\n")).collect())
+}
+
 /// Rows that a change put in beside the same ones that were there.
 fn more_often(before: &str, after: &str) -> Option<String> {
     let count = |t: &str, l: &str| t.lines().filter(|x| x.trim() == l).count();
@@ -1087,6 +1114,10 @@ fn notes_left_out_are_noticed() {
 fn half_a_row_is_noticed() {
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\na,1\nb,2\n").unwrap().starts_with("2 rows are now"));
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\nc,3\nc,3\n").is_none());
+    // The list was typed in again with one row more, and a sorted one.
+    assert_eq!(put_in_twice("Item,Amount\nRent,1340\nPower,86\nPhone,25\nTotal,1451\n", "Item,Amount\nRent,1340\nPower,86\nPhone,25\nInternet,45\nPower,86\nPhone,25\nTotal,1496\n").unwrap(), "Item,Amount\nRent,1340\nPower,86\nPhone,25\nInternet,45\nTotal,1496\n");
+    assert_eq!(put_in_twice("n,e\na,1\nb,2\nc,3\n", "n,e\nc,3\nb,2\na,1\na,1\nb,2\nc,3\n").unwrap(), "n,e\nc,3\nb,2\na,1\n");
+    assert!(put_in_twice("n,e\na,1\nb,2\n", "n,e\na,1\na,1\nb,2\n").is_none());
     assert!(wider_rows("Name,Phone\nAziz, Omar, 555-0121\nHolm, Pia, 555-0132\n").unwrap().contains("2 cells and the rows have 3"));
     assert!(wider_rows("Name,Phone\n\"Aziz, Omar\",555-0121\nPia,555-0132\n").is_none() && wider_rows("a,b\n1,2,\n3,4,\n").is_none());
     assert_eq!(without_doubles("n,e\na,1\nb,2\na,1\n", "a,1").as_deref(), Some("n,e\na,1\nb,2\n"));

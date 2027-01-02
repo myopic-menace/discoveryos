@@ -1036,7 +1036,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 v["worked_out"] = json!(s);
             }
             // A file dropped into the chat, looked for in their folders.
-            let n = Path::new(&a("path")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let n = Path::new(&if a("path").is_empty() { a("name") } else { a("path") }).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let made_here = || ctx.chat.msgs.iter().flat_map(|m| m.files.iter()).cloned().chain(ctx.trail.borrow().made.iter().map(|m| m.0.display().to_string())).any(|f| Path::new(&f).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&n)));
+            if name == "read_file" && v.get("error").is_some() && !dropped_in(ctx, &n) && made_here() {
+                v = json!({ "error": format!("{n} was made in this chat, it isn't in the person's folders. To see it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
+            }
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
             }
