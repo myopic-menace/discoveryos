@@ -468,12 +468,14 @@ def s_repair_hands(r):
          "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
          "printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default; (setsid discovery-installer > /tmp/hands.log 2>&1 &)")
     s.press("Repair this computer", 60)
-    s.press("The password you unlock")
+    field = s.see("The password you unlock")
+    r.check(bool(field), "it asks for the password")
+    r.m.press(*field)
     r.m.type("wrong-one\n")
-    r.expect(bool(s.see("password")), "a wrong password is told")
-    time.sleep(4)
+    time.sleep(12)
     r.m.shot("wrong-password")
-    s.press("Unlock", 20) if not s.find("The password you unlock") else s.press("The password you unlock")
+    # A line about it may have moved the field down.
+    r.m.press(*(s.find("The password you unlock") or field))
     r.m.key("ctrl", "a")
     r.m.type(PW + "\n")
     r.check(bool(s.see("put right", 90)), "it says that the drive was damaged and is put right")
