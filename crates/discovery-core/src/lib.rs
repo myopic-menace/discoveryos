@@ -80,6 +80,7 @@ pub mod localai_build;
 mod localai_build_native;
 pub mod localai_code;
 pub mod localai_check;
+pub mod localai_review;
 pub mod localai_page;
 pub mod localai_poster;
 pub mod localai_drop;

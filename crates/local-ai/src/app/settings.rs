@@ -20,10 +20,21 @@ impl App {
                 let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
                 let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
                 let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
-                c = c.push(section("", vec![
+                let mut rows = vec![
                     self.item("Model for new chats", "With two or more, Auto picks one for each question", Some(ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())))),
                     self.item("Models", format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(btn("Models\u{2026}", Some(Msg::SettingsTab(Tab::Models))))),
-                ]));
+                ];
+                // Who reads over what a quicker model wrote, where there is someone who can.
+                let readers = discovery_core::localai_review::readers(&self.models);
+                if !readers.is_empty() && self.models.iter().filter(|m| !m.online).count() > 1 {
+                    let mut who: Vec<(String, String)> = readers.iter().map(|m| (m.id.clone(), m.label())).collect();
+                    let cur = who.iter().position(|w| w.0 == self.prefs.reviewer).unwrap_or(0);
+                    who.push((discovery_core::localai_review::NOBODY.into(), "Nobody".into()));
+                    let cur = if self.prefs.reviewer == discovery_core::localai_review::NOBODY { who.len() - 1 } else { cur };
+                    let names: Vec<String> = who.iter().map(|w| w.1.clone()).collect();
+                    rows.insert(1, self.item("Reads answers over", "", Some(ui::choose(names, Some(cur), move |i| Msg::PrefReviewer(who[i].0.clone())))));
+                }
+                c = c.push(section("", rows));
                 c = c.push(section("", vec![column![
                     body("How it answers"),
                     small("About you and the answers you like: \u{201c}I garden in Colorado. Keep it short.\u{201d}"),
