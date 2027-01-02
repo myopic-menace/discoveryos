@@ -2421,12 +2421,11 @@ def main():
     p.add_argument("--cuts", type=int, default=8)
     p.add_argument("--seed", type=int, default=int(time.time()))
     p.add_argument("--minutes", type=int, default=40, help="how long the ones in stress.py go on (or NAME@MINUTES)")
-    import stress  # it uses this file
+    import comeback  # these use this file
     import first_day
-    SCENARIOS.update(stress.SCENARIOS)
-    import week  # so does this one
-    SCENARIOS.update(week.SCENARIOS)
-    SCENARIOS.update(first_day.SCENARIOS)
+    import stress
+    import week
+    SCENARIOS.update({**stress.SCENARIOS, **comeback.SCENARIOS, **week.SCENARIOS, **first_day.SCENARIOS})
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     a = p.parse_args()
     web = os.path.join(a.work, "web")
@@ -2438,6 +2437,7 @@ def main():
             shutil.copyfileobj(src, dst)
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
     shutil.copy(a.upgrade, f"{web}/upgrade.tar.gz")
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../damage-btrfs.py"), web)
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
     if a.latest:

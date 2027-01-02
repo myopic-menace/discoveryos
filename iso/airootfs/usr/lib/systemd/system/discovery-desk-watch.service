@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: notice a new version whose desktop falls shut
+ConditionPathExists=/etc/discovery/version
+After=discovery-startup-lock.service
+
+[Service]
+ExecStart=/usr/bin/discovery desk-watch
+
+[Install]
+WantedBy=multi-user.target

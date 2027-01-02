@@ -478,6 +478,7 @@ fn run(args: &[String]) -> Result<u8> {
         // Run by the system, not by people.
         "finalize" => internal(&l, || finalize(&l)),
         "health" => health(&l),
+        "desk-watch" => desk_watch(&l),
         "publish-startup-image" => internal(&l, || publish(&l)),
         "guard" => guard(&l, rest),
         "home-snapshot" => internal(&l, || {
@@ -3216,6 +3217,9 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
         let versions: Vec<String> = std::fs::read_dir(l.sys_dir()).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
         settings::start_was_good(l, &booted, &versions);
         discovery_core::appdrive::clear_leftovers(l);
+        if let Err(e) = deploy::mend_images(l) {
+            util::log(&format!("a damaged startup image could not be put back: {e}"));
+        }
         // Recovery in the startup menu starts the version that just proved itself.
         if let Err(e) = recovery::write_entry(l) {
             util::log(&format!("could not write the recovery entry: {e}"));
@@ -3382,6 +3386,102 @@ fn restart_helps(entries: &[deploy::Entry], booted: &str) -> bool {
     entries.iter().any(|e| e.id == booted && e.tries_left.is_some()) && entries.iter().any(|e| e.id != booted && !e.staged && e.tries_left.is_none())
 }
 
+/// The open sessions of people who signed in on the screen: their names here
+/// and when they began. Not those of a terminal or from another computer.
+fn desktops_open(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|f| {
+            let t = util::read_opt(&f.path())?;
+            let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim_matches('"').to_string();
+            // (The sign-in screen's own place, whatever name it signs people in
+            // under: Arch's says "login", as a text screen's does.)
+            let screen = get("SEAT=") == "seat0" && get("VTNR=") == "1" && get("REMOTE=") != "1";
+            (person_session(&t) && screen && get("STATE=") != "closing").then(|| format!("{} {}", f.file_name().to_string_lossy(), get("REALTIME=")))
+        })
+        .collect()
+}
+
+/// What the sign-ins on a version nobody has worked in yet say about it.
+#[derive(Default)]
+struct Desks {
+    /// Open now, and since which second.
+    open: std::collections::BTreeMap<String, u64>,
+    /// When a desktop was gone again within a minute.
+    short: Vec<u64>,
+}
+
+impl Desks {
+    /// True: a desktop stayed, this version is good. False: three in a row
+    /// were gone within a minute, all of them in the last ten.
+    fn look(&mut self, now: u64, open: &[String]) -> Option<bool> {
+        let gone: Vec<String> = self.open.keys().filter(|k| !open.contains(k)).cloned().collect();
+        for k in gone {
+            if now - self.open.remove(&k).unwrap_or(now) < 60 {
+                self.short.push(now);
+            } else {
+                self.short.clear();
+            }
+        }
+        for k in open {
+            self.open.entry(k.clone()).or_insert(now);
+        }
+        if self.open.values().any(|since| now - since >= 180) {
+            return Some(true);
+        }
+        self.short.retain(|t| now - t < 600);
+        (self.short.len() >= 3).then_some(false)
+    }
+}
+
+/// An update whose sign-in screen works but whose desktop is gone the moment
+/// someone signs in counted as good, and nothing led out of it but the menu
+/// at the start of the computer, which nobody knows about (5.179). Until a
+/// desktop has stayed for three minutes in this version, this watches; after
+/// three that fell shut it writes the version off, as the boot loader does
+/// with one that does not start, and restarts into the one before.
+fn desk_watch(l: &Layout) -> Result<u8> {
+    let booted = deploy::booted_id()?;
+    let good = l.state_file().with_file_name("desk-good");
+    let mut known: Vec<String> = util::read_opt(&good).unwrap_or_default().lines().map(String::from).collect();
+    if known.contains(&booted) {
+        return Ok(0);
+    }
+    let mut desks = Desks::default();
+    let begun = std::time::Instant::now();
+    loop {
+        match desks.look(begun.elapsed().as_secs(), &desktops_open(Path::new("/run/systemd/sessions"))) {
+            Some(true) => {
+                known.push(booted);
+                let from = known.len().saturating_sub(20);
+                util::write_atomic(&good, (known[from..].join("\n") + "\n").as_bytes(), 0o644)?;
+                return Ok(0);
+            }
+            Some(false) => break,
+            None => std::thread::sleep(Duration::from_secs(2)),
+        }
+    }
+    // Switching off also ends desktops.
+    if util::run(&["systemctl", "is-system-running"]).is_ok_and(|o| o.out.trim() == "stopping") {
+        return Ok(0);
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    deploy::ensure_top(l)?;
+    deploy::ensure_esp(l)?;
+    let _rw = readonly::Unlocked::take();
+    if !deploy::write_off(l, &booted)? {
+        util::log("desktop: it fell shut three times in a row, but there is no earlier version to go back to");
+        return Ok(0);
+    }
+    util::log("desktop: it fell shut three times in a row in a new version; restarting into the one before");
+    util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+    Ok(0)
+}
+
+/// Seconds a new version's sign-in screen may take to appear, on the slowest
+/// of computers (the unit's own limit is longer).
+const SIGN_IN_WAIT: u64 = 180;
+
 fn started_well() -> Result<u8> {
     let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
     let dm = "display-manager.service";
@@ -3394,14 +3494,20 @@ fn started_well() -> Result<u8> {
         eprintln!("discovery health: a desktop is expected but there is no sign-in screen");
         return Ok(1);
     }
-    let mut waited = 0;
-    while unit_prop(dm, "ActiveState") != "active" {
-        if waited >= 120 || unit_prop(dm, "ActiveState") == "failed" {
+    // This begins early and does not wait for the sign-in screen's turn to
+    // come (5.179): with something before it that never ends, its turn never
+    // came, this check never ran, and the screen went on saying "Starting".
+    let begun = std::time::Instant::now();
+    loop {
+        let now = unit_prop(dm, "ActiveState");
+        if now == "active" {
+            break;
+        }
+        if now == "failed" || begun.elapsed() >= Duration::from_secs(SIGN_IN_WAIT) {
             eprintln!("discovery health: the sign-in screen did not start");
             return Ok(1);
         }
         std::thread::sleep(Duration::from_secs(2));
-        waited += 2;
     }
     let restarts = unit_prop(dm, "NRestarts");
     std::thread::sleep(Duration::from_secs(20));
@@ -5566,6 +5672,23 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if !names.is_empty() {
                 println!("  What stopped: {}", names.join(", "));
             }
+            // An update on its first starts: with nobody there, or nobody who
+            // knows what to pick, its tries run out by themselves and the
+            // version before comes back (5.179).
+            if let (Ok(booted), Ok(())) = (deploy::booted_id(), deploy::ensure_esp(l)) {
+                if restart_helps(&deploy::entries(l), &booted) {
+                    use std::io::Write;
+                    print!("  This version is new: the computer restarts by itself in a minute, and after\n  three tries the version you had before comes back. Press Enter for a menu: ");
+                    std::io::stdout().flush()?;
+                    if !a_key_within(60) {
+                        util::log("nobody answered: restarting");
+                        util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+                        // Ending here would start the menu's stand-in meanwhile.
+                        std::thread::sleep(Duration::from_secs(60));
+                        return Ok(0);
+                    }
+                }
+            }
             println!("  Try 1 first. If it keeps stopping here, 2 goes back to the version before.");
             recovery_menu(l)
         }),
@@ -5596,6 +5719,25 @@ fn yes_no(question: &str, yes: &str, no: &str) -> Result<bool> {
 /// `ends`-th time in a row.
 fn recovery_menu_ends(nothing_behind: bool, ends: u32) -> bool {
     !nothing_behind || ends >= 20
+}
+
+/// Enter was pressed within so many seconds (and is taken). A keyboard that
+/// is not there is one that nobody presses.
+fn a_key_within(secs: u64) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        // SAFETY: one pollfd that lives on the stack.
+        let n = unsafe { libc::poll(&mut p, 1, left.as_millis() as i32) };
+        if n > 0 && p.revents & libc::POLLIN != 0 {
+            let mut a = String::new();
+            return std::io::stdin().read_line(&mut a).is_ok_and(|n| n > 0);
+        }
+        if n != 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    false
 }
 
 fn recovery_menu(_l: &Layout) -> Result<u8> {
@@ -8356,6 +8498,40 @@ mod exit_code_tests {
         assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
         assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
         assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
+    }
+
+    #[test]
+    fn three_desktops_that_fall_shut_speak_against_a_version() {
+        let (none, a, b): (&[String], _, _) = (&[], ["1 5".to_string()], ["2 9".to_string()]);
+        let mut d = Desks::default();
+        for t in [10, 40, 70] {
+            assert_eq!(d.look(t, &a), None);
+            assert_eq!(d.look(t + 8, none), (t == 70).then_some(false), "{t}");
+        }
+        // One that stays a while in between starts the count again.
+        let mut d = Desks::default();
+        for (t, open) in [(0, &a[..]), (9, none), (10, &b[..]), (19, none), (20, &a[..]), (100, none), (110, &b[..]), (115, none), (120, &a[..]), (122, none)] {
+            assert_eq!(d.look(t, open), None, "{t}");
+        }
+        assert_eq!(d.look(130, &b), None);
+        assert_eq!(d.look(310, &b), Some(true));
+        // Spread over an evening they mean nothing.
+        let mut d = Desks::default();
+        for t in [0, 400, 800, 1200] {
+            d.look(t, &a);
+            assert_eq!(d.look(t + 5, none), None);
+        }
+    }
+
+    #[test]
+    fn only_desktops_of_people_are_watched() {
+        let dir = std::env::temp_dir().join(format!("desks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, class, place, state) in [("1", "greeter", "SEAT=seat0\nVTNR=1", "active"), ("2", "user", "SEAT=seat0\nVTNR=2", "active"), ("3", "user", "SEAT=seat0\nVTNR=1", "active"), ("4", "user", "SEAT=seat0\nVTNR=1", "closing"), ("5", "manager", "", "active"), ("6", "user", "REMOTE=1", "active")] {
+            std::fs::write(dir.join(n), format!("UID=1000\nSTATE={state}\nCLASS={class}\n{place}\nSERVICE=login\nREALTIME=77\n")).unwrap();
+        }
+        assert_eq!(desktops_open(&dir), ["3 77"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
