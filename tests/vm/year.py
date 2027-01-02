@@ -77,7 +77,7 @@ def s_year(r):
     r.say("downloads: " + r.m.run("du -sm /var/cache/pacman/pkg; ls /var/cache/pacman/pkg | wc -l; systemctl start paccache; systemctl is-failed paccache; du -sm /var/cache/pacman/pkg; ls /var/cache/pacman/pkg | wc -l", wait=300)[1].replace("\n", " "))
     twice = r.m.ok(r"ls /var/cache/pacman/pkg | grep -E '\.pkg\.tar\.[a-z]+$' | sed -E 's/-[^-]+-[^-]+-[^-]+$//' | sort | uniq -d | wc -l").strip()
     r.expect(twice == "0", f"one of each downloaded package is kept ({twice} twice)")
-    r.m.run("timeout -s KILL 12 pacman -Sw --noconfirm libreoffice-fresh blender >/dev/null 2>&1; rm -f /usr/lib/discovery/pacman/db.lck", wait=60)
+    r.m.run("(pacman -Sw --noconfirm libreoffice-fresh blender cuda >/dev/null 2>&1 &); sleep 12; pkill -KILL pacman; sleep 1; rm -f /usr/lib/discovery/pacman/db.lck", wait=60)
     r.say("cut off: " + r.m.run("du -sm /var/cache/pacman/pkg/download-* 2>&1")[1].strip())
 
     # The drive fills up with a film, which is then deleted.

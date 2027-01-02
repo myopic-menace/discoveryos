@@ -13,6 +13,15 @@ const KEEP_DAILY_DAYS: i64 = 7;
 const MIN_FREE_FRACTION: f64 = 0.08;
 const MIN_FREE_MOST: u64 = 16 << 30;
 
+/// Less free than this, and older copies make room. On a drive of 40 GB and
+/// more always above what an update needs: with 8 % alone, a deleted film
+/// stayed held at 4.5 GB free, where updates no longer come (seen by the
+/// virtual computer `year`).
+fn min_free(total: u64) -> u64 {
+    let least = (crate::health::UPDATE_ROOM + (1 << 30)).min(total / 20 * 3);
+    ((total as f64 * MIN_FREE_FRACTION) as u64).min(MIN_FREE_MOST).max(least)
+}
+
 pub fn snapshot_name(unix: i64) -> String {
     util::fmt_time(unix, "%Y%m%d-%H%M%S", false)
 }
@@ -106,7 +115,7 @@ enum Room {
 fn room(measured: Option<(u64, u64)>) -> Room {
     match measured {
         None => Room::Unknown,
-        Some((free, total)) if free < ((total as f64 * MIN_FREE_FRACTION) as u64).min(MIN_FREE_MOST) => Room::Short,
+        Some((free, total)) if free < min_free(total) => Room::Short,
         Some(_) => Room::Plenty,
     }
 }
@@ -297,6 +306,11 @@ mod tests {
         // A large drive keeps its history while there is room in plain numbers.
         assert_eq!(room(Some((60 * GB, 2000 * GB))), Room::Plenty);
         assert_eq!(room(Some((15 * GB, 2000 * GB))), Room::Short);
+        // While a deleted file is held, updates must not be what waits for it.
+        for total in [40, 64, 256] {
+            assert_eq!(room(Some((crate::health::UPDATE_ROOM, total * GB))), Room::Short, "{total}");
+        }
+        assert_eq!(room(Some((7 * GB, 64 * GB))), Room::Plenty);
         // It gives way before the "getting full" notice comes (space::level).
         for total in [64, 128, 500, 2000, 8000] {
             let low = (0..200 * 4).map(|q| q * GB / 4).find(|f| room(Some((*f, total * GB))) == Room::Plenty).unwrap();
