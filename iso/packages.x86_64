@@ -109,6 +109,8 @@ gst-plugins-good
 gst-plugins-bad
 gst-plugins-ugly
 gst-libav
+# Films are worked out by the graphics chip, not the processor (5.187)
+gst-plugin-va
 gst-plugin-pipewire
 fwupd
 smartmontools
