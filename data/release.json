@@ -1,6 +1,16 @@
 {
-  "version": "5.184",
+  "version": "5.185",
   "history": [
+    {
+      "version": "5.185",
+      "date": "2027-01-02",
+      "changes": [
+        "Local AI at the computer knows how to take a chosen file along, instead of choosing it again and again",
+        "A new word goes in right after the old one is chosen, so changing a note is quicker",
+        "Forge: a form written as a screen of its own is shown there, no longer as a window in front of everything",
+        "Forge: a form without first values saves"
+      ]
+    },
     {
       "version": "5.184",
       "date": "2027-01-02",

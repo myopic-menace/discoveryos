@@ -620,6 +620,33 @@ fn a_new_screen_that_no_test_opens_is_noticed() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn a_form_without_its_first_values_saves() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list(load('l', []).map(x => ({ title: x.name }))), actions: () => button('Add', () => form('New', [{ name: 'name', label: 'Name' }], v => { save('l', [...load('l', []), v]); redraw(); })) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Hat');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // One in draw() is the screen, not a window in front of all of it.
+    f.insert("a.js".into(), "addScreen({ id: 'b', name: 'New', icon: 'add', title: 'Add one', draw() { form('New one', [{ name: 'name', label: 'Name', required: true }], v => { save('l', [...load('l', []), v]); redraw(); }); } });\naddScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw: () => list(load('l', []).map(x => ({ title: x.name }))) });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  t.check(!document.querySelector('dialog') && !document.querySelector('#screen h2'), 'a window');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Saved');\n  t.same(document.querySelector('#screen input').value, '');\n  await t.tap('List');\n  await t.see('Hat');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_list_saved_over_everything_is_named() {
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("a.js".into(), "const all = () => load('car', { cars: [{ id: 'a', name: 'Van' }], logs: [] });\naddScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw(el, data) { el.append(list(all().cars.map(c => ({ title: c.name, right: button('Drop', () => { save('car', all().cars.filter(x => x.id !== c.id)); redraw(); }) })))); } });\n".into());
+    f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Drop');\n  await t.gone('Van');\n});\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-lost"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(format!("{t:?}").contains("what is kept there is an object with cars, logs") && !format!("{t:?}").contains("opened from the menu"), "{t:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_button_behind_an_open_window_is_found() {
     let (p, mut f) = plants();
     f.clear();
