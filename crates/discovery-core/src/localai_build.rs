@@ -2483,7 +2483,10 @@ impl Work<'_> {
                 }
                 let was = still.clone();
                 let head = goes_on(tried.is_some(), &mut said, &mut still);
-                let helps = guide::help(self.home, p, &said);
+                // What the browser found out by itself is more than a general
+                // word about it, which only sets a small model wondering.
+                let known_cause = tried.as_ref().is_some_and(|t| t.broken.is_empty() && !t.failed.is_empty() && t.failed.iter().all(|f| [", nothing else.", "The test is wrong.", "should look for the new ones."].iter().any(|w| f.1.contains(w))));
+                let helps = if known_cause { String::new() } else { guide::help(self.home, p, &said) };
                 said.push_str(&helps);
                 // What didn't get in comes first: the tests below mostly fail over it.
                 if !told.is_empty() {

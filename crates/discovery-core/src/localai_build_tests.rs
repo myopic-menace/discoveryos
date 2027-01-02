@@ -1321,7 +1321,7 @@ fn what_a_press_took_away_is_said() {
     f.insert("bag.js".into(), "addScreen({ id: 'bag', name: 'Bag', icon: 'list', title: 'Bag', draw: () => list([{ title: 'Hat', value: load('on', false) ? 'Checked' : 'Unchecked', right: button(load('on', false) ? 'Uncheck' : 'Check', () => { save('on', !load('on', false)); redraw(); }, 'quiet') }]) });\n".into());
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.see('Unchecked');\n  await t.tap('Check');\n  await t.see('Unchecked');\n});\ntest('never there', async t => {\n  await t.tap('Check');\n  await t.see('Shoes');\n});\n".into());
     let t = try_page(&std::env::temp_dir().join("forge-press"), &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(t.failed.len() == 2 && t.failed[0].1.contains("It stood there until \u{201c}Check\u{201d} was pressed") && !t.failed[1].1.contains("stood there"), "{t:?}");
+    assert!(t.failed.len() == 2 && t.failed[0].1.contains("was there just before \u{201c}Check\u{201d} was pressed") && !t.failed[1].1.contains("just before"), "{t:?}");
 }
 
 #[test]
