@@ -534,12 +534,12 @@ def s_files(r):
     desk(r, "pkill -u test -x cosmic-files; sleep 1")
     for n in names:
         before = set(desk(r, "ps -u test -o pid=")[1].split())
-        said = desk(r, f"cd ~/got; k=$(xdg-mime query filetype {n}); echo \"$k: $(xdg-mime query default $k)\"; (setsid gio open {n} > /tmp/open.log 2>&1 &); sleep 7; head -c 400 /tmp/open.log")[1]
+        said = desk(r, f"cd ~/got; k=$(xdg-mime query filetype {n}); echo \"$k: $(xdg-mime query default $k)\"; (setsid gio open {n} > /tmp/open.log 2>&1 &); sleep {2 if n.startswith('locked') else 7}; head -c 400 /tmp/open.log")[1]
         r.m.shot(f"got-{n.replace('.', '-')}")
         own = [i.split(None, 1) for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines()]
         own = [i for i in own if len(i) > 1 and i[0] not in before and i[1] not in ("ps", "bash", "runuser", "sleep", "gio", "systemd-userwor")]
         r.expect(own or n.startswith("locked"), f"{n} opens: {sorted({i[1] for i in own})} {said.strip()}")
-        want = {"heic": "cosmic-viewer", "jxl": "cosmic-viewer", "tiff": "cosmic-viewer", "avif": "cosmic-viewer", "docx": "discovery-insta", "epub": "discovery-insta"}.get(n.rsplit(".", 1)[-1])
+        want = {"heic": "cosmic-viewer", "jxl": "cosmic-viewer", "tiff": "cosmic-viewer", "avif": "zen", "docx": "discovery-insta", "epub": "discovery-insta"}.get(n.rsplit(".", 1)[-1])
         if want:
             r.expect(any(want == i[1] for i in own), f"{n} opens with {want}")
         desk(r, "pkill -u test -f '^/app/zen'; " + "".join(f"kill {i[0]} 2>/dev/null; " for i in own) + "sleep 1")

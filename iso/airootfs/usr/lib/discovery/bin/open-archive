@@ -26,9 +26,21 @@ trap 'kill "$say" 2>/dev/null; rm -rf "$part"' EXIT
 mkdir "$part/all"
 if ! why=$(bsdtar -xf "$file" -C "$part/all" </dev/null 2>&1); then
     case "$why" in
-        *assphrase* | *ncrypted*) note "$base needs a password" "Right-click it in Files and choose Extract to type it." ;;
+        # Files asks for a zip's password, and can't open the other kinds (5.181).
+        *assphrase* | *ncrypt*)
+            case "${base,,}" in
+                *.zip) note "$base needs a password" "Right-click it in Files and choose Extract to type it." ;;
+                *) note "$base needs a password" "Get File Roller from the store, and open it again." ;;
+            esac
+            ;;
         *"No space left"*) note "$base could not be unpacked" "The drive is full." ;;
-        *) note "$base could not be unpacked" "It may be damaged, or not downloaded to the end." ;;
+        *)
+            case "${base,,}" in
+                # A rar with a password looks like a damaged one.
+                *.rar) note "$base could not be unpacked" "It is damaged or has a password. File Roller, from the store, can ask for one." ;;
+                *) note "$base could not be unpacked" "It may be damaged, or not downloaded to the end." ;;
+            esac
+            ;;
     esac
     echo "$why" >&2
     exit 1

@@ -70,5 +70,5 @@ application/vnd.comicbook+zip=com.github.johnfactotum.Foliate.desktop;com.calibr
 image/tiff=com.system76.CosmicViewer.desktop;org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.gnome.eog.desktop;org.kde.gwenview.desktop;org.xfce.ristretto.desktop;
 image/heif=com.system76.CosmicViewer.desktop;org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.gnome.eog.desktop;org.kde.gwenview.desktop;org.xfce.ristretto.desktop;
 image/heic=com.system76.CosmicViewer.desktop;org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.gnome.eog.desktop;org.kde.gwenview.desktop;org.xfce.ristretto.desktop;
-image/avif=com.system76.CosmicViewer.desktop;org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.gnome.eog.desktop;org.kde.gwenview.desktop;org.xfce.ristretto.desktop;app.zen_browser.zen.desktop;firefox.desktop;
+image/avif=org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.kde.gwenview.desktop;app.zen_browser.zen.desktop;firefox.desktop;com.system76.CosmicViewer.desktop;
 image/jxl=com.system76.CosmicViewer.desktop;org.gnome.Loupe.desktop;org.gnome.gThumb.desktop;org.gnome.eog.desktop;org.kde.gwenview.desktop;org.xfce.ristretto.desktop;
