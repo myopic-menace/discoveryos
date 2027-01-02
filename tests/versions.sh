@@ -335,7 +335,7 @@ X=$(staged)
 mkdir -p "$E/discovery-$X+3.efi/in-the-way"
 check "a failed switch keeps the update waiting" '! "$BIN" finalize 2>/dev/null && [ "$(staged)" = "$X" ]'
 check "also at the next shutdown" '! "$BIN" finalize 2>/dev/null && [ "$(staged)" = "$X" ] && grep -qx 2 <(head -n1 "$T/state/switch-failed")'
-check "after three shutdowns it is set aside, with the reason kept" '! "$BIN" finalize 2>/dev/null && [ -z "$(staged)" ] && [ ! -d "$T/top/@sys/$X" ] && grep -qx "set aside" <(head -n1 "$T/state/switch-failed") && grep -q "startup partition" "$T/state/switch-failed"'
+check "after three shutdowns it is set aside, with the reason kept" '! "$BIN" finalize 2>/dev/null && [ -z "$(staged)" ] && [ ! -d "$T/top/@sys/$X" ] && grep -qx "set aside" <(head -n1 "$T/state/switch-failed") && grep -q "boot partition" "$T/state/switch-failed"'
 rm -rf "$E/discovery-$X+3.efi"
 sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update after the stuck switch"
 X=$(staged); "$BIN" finalize

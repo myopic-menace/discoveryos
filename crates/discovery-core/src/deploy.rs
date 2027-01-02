@@ -419,6 +419,8 @@ fn remove_entries(l: &Layout, id: &str) -> Result<()> {
         match fs::remove_file(&e.file) {
             Ok(()) => util::step(&format!("startup entry removed: {}", e.file.display())),
             Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            // A folder in the way starts nothing.
+            Err(_) if e.file.is_dir() => {}
             Err(why) => bail!("the startup entry of the version from {} could not be removed: {why}", id_when(id)),
         }
     }
