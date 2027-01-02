@@ -236,6 +236,28 @@ pub fn header(path: &Path) -> Result<Header> {
     Ok(Header { uuid, checksum_pos })
 }
 
+/// Can Kiwix open it? One that it can't (still being copied, or cut short)
+/// ends it, and with it every other book.
+fn opens(path: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    // The Kiwix app's own download, not done yet.
+    if PathBuf::from(format!("{}.aria2", path.display())).exists() {
+        return false;
+    }
+    let Ok(h) = header(path) else { return false };
+    let mut at = [0u8; 8];
+    let Ok(len) = fs::File::open(path).and_then(|f| f.read_exact_at(&mut at, 56).and_then(|()| f.metadata())).map(|m| m.len()) else { return false };
+    // Very old ones carry no checksum: the list of kinds begins where it would be told.
+    u64::from_le_bytes(at) < 80 || h.checksum_pos.checked_add(16) == Some(len)
+}
+
+/// The books to serve: an update that isn't whole yet leaves the edition
+/// before it in use.
+fn to_serve(places: &[(PathBuf, usize)]) -> Vec<PathBuf> {
+    let found: Vec<Zim> = find_in(places).into_iter().filter(|z| opens(&z.path)).collect();
+    newest_only(&found).into_iter().map(|z| z.path).collect()
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -1384,7 +1406,12 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", TOOL_PORT))?;
     let tok = token.to_string();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in listener.incoming() {
+            // Too many callers at once: wait a moment rather than spin.
+            let Ok(stream) = stream else {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            };
             let tok = tok.clone();
             crate::ai::spawn_limited(stream, move |stream| {
                 crate::ai::serve_request(stream, &tok, &|| openapi(&books().iter().map(|b| b.title.clone()).collect::<Vec<_>>()), &handle)
@@ -1402,7 +1429,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
         let now_mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
         let gone = zims.iter().any(|p| !p.exists());
         if now_mounts != mounts || gone || util::now_unix() - scanned >= 3600 {
-            zims = newest_only(&find_in(&ai_places(home))).into_iter().map(|z| z.path).filter(|p| fs::File::open(p).is_ok()).collect();
+            zims = to_serve(&ai_places(home));
             mounts = now_mounts;
             scanned = util::now_unix();
         }
@@ -1455,8 +1482,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
 pub fn share(home: &Path, address: &str, port: u16) {
     use std::process::{Command, Stdio};
     loop {
-        // One that can't be read would keep all the others from being served.
-        let zims: Vec<PathBuf> = newest_only(&find_in(&ai_places(home))).into_iter().map(|z| z.path).filter(|p| header(p).is_ok()).collect();
+        let zims = to_serve(&ai_places(home));
         let mut child = None;
         if !zims.is_empty() && Path::new(KIWIX_SERVE).exists() {
             let mut cmd = Command::new(KIWIX_SERVE);
@@ -1496,6 +1522,32 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_book_still_being_copied_does_not_take_the_others_along() {
+        let d = scratch("whole");
+        let zim = |kinds: u64, len: usize| {
+            let mut b = vec![0u8; len];
+            b[..4].copy_from_slice(&0x044D_495Au32.to_le_bytes());
+            b[4] = 6;
+            b[56..64].copy_from_slice(&kinds.to_le_bytes());
+            b[72..80].copy_from_slice(&1000u64.to_le_bytes());
+            b
+        };
+        let docs = d.join("Kiwix");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("wikipedia_en_all_2024-01.zim"), zim(80, 1016)).unwrap();
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim"), zim(80, 700)).unwrap();
+        fs::write(docs.join("ifixit_en_all_2025-01.zim"), "nothing of the kind").unwrap();
+        fs::write(docs.join("old_en_all_2012-01.zim"), zim(72, 90)).unwrap();
+        let names = || to_serve(&[(docs.clone(), 3)]).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2024-01.zim"]);
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim"), zim(80, 1016)).unwrap();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2026-01.zim"]);
+        fs::write(docs.join("wikipedia_en_all_2026-01.zim.aria2"), "").unwrap();
+        assert_eq!(names(), ["old_en_all_2012-01.zim", "wikipedia_en_all_2024-01.zim"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
