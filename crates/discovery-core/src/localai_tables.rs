@@ -271,6 +271,34 @@ fn list(v: &Value) -> Vec<Value> {
 }
 
 /// Everything that was asked for, in the one order that makes sense.
+/// A column of numbers that nobody adds up.
+fn is_id(head: &str) -> bool {
+    let h = head.trim().to_lowercase();
+    matches!(h.as_str(), "id" | "no" | "no." | "nr" | "#" | "number" | "order" | "invoice" | "year" | "zip" | "phone" | "month" | "day" | "age" | "code") || [" id", "_id", " number", " no", " no.", " code"].iter().any(|e| h.ends_with(e))
+}
+
+/// What the new file is called after: "orders Oakdale", "orders sorted".
+fn called(v: &Value) -> String {
+    let has = |k: &str| !v[k].is_null() && v[k] != "" && v[k] != json!([]) && v[k] != false;
+    let keep = list(&v["keep"]);
+    let value = match &keep[..] { [k] if k["test"].as_str().is_none_or(|t| matches!(t, "is" | "=" | "==" | "contains")) => k["value"].as_str().map(|s| s.trim().replace(['/', '\\', ':'], "-")).filter(|s| !s.is_empty() && s.chars().count() < 30), _ => None };
+    if let Some(s) = value {
+        s
+    } else if has("one_row_for_each") {
+        format!("by {}", v["one_row_for_each"].as_str().unwrap_or("kind").trim().replace('/', "-"))
+    } else if has("keep") {
+        "picked".into()
+    } else if has("tidy") {
+        "clean".into()
+    } else if has("no_doubles_by") && !has("new_column") {
+        "without doubles".into()
+    } else if has("sort_by") && !has("new_column") {
+        "sorted".into()
+    } else {
+        "new".into()
+    }
+}
+
 fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), String> {
     let mut did = Vec::new();
     for n in list(&v["tidy"]) {
@@ -326,7 +354,7 @@ fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), Str
     if let Some(by) = v["one_row_for_each"].as_str().filter(|s| !s.trim().is_empty()) {
         let by = column(&t, by)?;
         let asked = list(&v["add_up"]);
-        let add: Vec<usize> = if asked.is_empty() { (0..t.head.len()).filter(|c| *c != by && t.rows.iter().all(|r| number(&r[*c]).is_some())).filter(|c| !matches!(t.head[*c].trim().to_lowercase().as_str(), "id" | "no" | "number" | "order" | "year" | "zip")).collect() } else { asked.iter().map(|c| column(&t, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()? };
+        let add: Vec<usize> = if asked.is_empty() { (0..t.head.len()).filter(|c| *c != by && t.rows.iter().all(|r| number(&r[*c]).is_some())).filter(|c| !is_id(&t.head[*c])).collect() } else { asked.iter().map(|c| column(&t, c.as_str().unwrap_or(""))).collect::<Result<_, _>>()? };
         did.push(format!("one row for each {}", t.head[by]));
         t = gather(&t, by, &add);
     } else if t.total.is_some() && (!keep.is_empty() || !same.is_empty() || !v["new_column"].is_null()) {
@@ -722,7 +750,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let src = all[0].0.clone();
     let from = v["column_with_file_name"].as_str().unwrap_or("").trim();
     let several = all.len() > 1;
-    let t = if several || !from.is_empty() {
+    let t = if several {
         together(all.into_iter().map(|(p, t)| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), t)).collect(), from)
     } else {
         all.remove(0).1
@@ -742,6 +770,8 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
         Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx" | "json") => (s.to_string(), e.to_lowercase()),
         _ if !wanted.is_empty() => (wanted, ext),
         _ if several => ("together".into(), ext),
+        // Under its old name nobody can tell the two apart.
+        _ if v["file_for_each"].as_str().is_none_or(str::is_empty) && here == ext => (format!("{stem} {}", called(v)), ext),
         _ => (stem, ext),
     };
     let mut made = Vec::new();
@@ -750,13 +780,16 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     for (key, t) in parts {
         let name = if single { format!("{stem}.{ext}") } else { format!("{stem}-{}.{ext}", if key.is_empty() { "none".into() } else { key.replace(['/', '\\', ':'], "-") }) };
         made.push(if ext == "json" { make::save_table(ctx, &name, &as_json(&t))? } else { make::save_table(ctx, &name, &words(&t))? });
-        let sums: Vec<String> = (0..t.head.len()).filter_map(|c| {
+        let plain = t.rows.iter().flatten().all(|c| !c.contains(['$', '\u{20ac}', '\u{a3}', '\u{a5}']));
+        let sums: Vec<String> = (0..t.head.len()).filter(|c| !is_id(&t.head[*c])).filter_map(|c| {
             let n: Vec<f64> = t.rows.iter().map(|r| number(&r[c])).collect::<Option<_>>()?;
             Some(format!("{} {}", t.head[c], fmt_num((n.iter().sum::<f64>() * 100.0).round() / 100.0)))
         }).take(4).collect();
         let mut one = json!({ "rows": t.rows.len(), "heading": t.head.join(","), "first_rows": t.rows.iter().take(if single { 4 } else { 1 }).map(|r| r.join(",")).collect::<Vec<_>>(), "adds_up_to": sums.join("; ") });
         if !single {
             one["for"] = json!(key);
+        } else if plain && !sums.is_empty() {
+            one["money"] = json!("The file has no currency sign: say the numbers as they are, without one.");
         }
         rows.push(one);
     }
