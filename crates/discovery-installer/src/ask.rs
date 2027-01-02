@@ -10,7 +10,8 @@
 
 use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
 use discovery_core::perms::{self, Kind, Wants};
-use iced::widget::{button, column, container, row, scrollable, text, Column};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -20,6 +21,7 @@ static CODE: AtomicU8 = AtomicU8::new(3);
 
 #[derive(Debug, Clone)]
 enum Msg {
+    Tab(bool),
     Pick(Kind, bool),
     Open,
 }
@@ -59,6 +61,7 @@ fn no_word(k: Kind) -> &'static str {
 
 fn update(a: &mut Ask, m: Msg) -> Task<Msg> {
     match m {
+        Msg::Tab(back) => return keys::go(back),
         Msg::Pick(k, v) => {
             if let Some(r) = a.rows.iter_mut().find(|r| r.0 == k) {
                 r.1 = Some(v);
@@ -160,6 +163,7 @@ pub fn run(id: &str) -> u8 {
     let height = 246.0 + 124.0 * rows.len() as f32;
     let ask = Ask { id: id.to_string(), name: name.clone(), wants, rows, error: None };
     let r = iced::application(|a: &Ask| format!("{}: permissions", a.name), update, view)
+        .subscription(|_| keys::tabs(Msg::Tab))
         .theme(|_| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])

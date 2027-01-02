@@ -3,7 +3,8 @@
 
 use super::{fold_body, App, Msg, Step};
 use crate::style::{self, AMBER, BOLD, MUTED, TEXT2, VOID};
-use iced::widget::{button, column, container, row, text, Column, Row, Space};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, text, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 
 /// Lines in one card, with a hairline between them.
@@ -187,7 +188,7 @@ impl App {
             (String::new(), MUTED)
         };
         let id = e.id.clone();
-        let flip = iced::widget::toggler(on).on_toggle(move |v| Msg::Extra(id.clone(), v)).size(24).style(style::switch);
+        let flip = keys::press(iced::widget::toggler(on).on_toggle(move |v| Msg::Extra(id.clone(), v)).size(24).style(style::switch));
         let head = self.press(e.name.as_str(), say, color, vec![plus(open), flip.into()], Msg::Open(e.id.clone()));
         if !open {
             return head;
@@ -239,6 +240,27 @@ mod tests {
                     // Tall enough for all of the page.
                     out.extend(looks::faults(&format!("Installer {name}{}", if open { " open" } else { "" }), Size::new(x, f32::max(y, if open { 5200.0 } else { 1500.0 })), a.view()));
                 }
+            }
+        }
+        looks::none(out);
+    }
+
+    /// With only the keyboard: Tab goes through every page and comes round
+    /// again, and what it is on always shows.
+    #[test]
+    fn the_keyboard_gets_everywhere() {
+        let mut out = Vec::new();
+        for want in ["welcome-checks", "region", "keyboard", "keyboard-more", "account", "apps-picked", "drive", "drive-windows", "drive-replace", "drive-manual", "review-windows", "restore", "restore-locked"] {
+            let mut a = App::new();
+            a.drives = crate::probe::demo_drives();
+            a.demo = true;
+            a.jump_to(want);
+            for (x, y) in [(1366.0, 700.0), (683.0, 384.0)] {
+                a.narrow = x < 680.0;
+                let (n, bad) = crate::keys::stops(want, Size::new(x, y), a.view());
+                println!("{want} {x}: {n}");
+                assert!(n >= 3, "{want}: Tab reaches only {n}");
+                out.extend(bad);
             }
         }
         looks::none(out);

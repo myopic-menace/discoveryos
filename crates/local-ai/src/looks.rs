@@ -296,9 +296,9 @@ pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f
 #[cfg(test)]
 pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Box<dyn Operation>>) -> (Cache, Option<(Rectangle, bool)>) {
     use cosmic::iced::advanced::widget::operation::{Focusable, Outcome};
-    /// Where the keyboard is, and whether that is in sight.
+    /// Where the keyboard is, where that shows by now, and whether it does.
     #[derive(Default)]
-    struct Where(Option<(Rectangle, bool)>, Vec<Option<(Rectangle, bool)>>);
+    struct Where(Option<(Rectangle, Rectangle, bool)>, Vec<Option<(Rectangle, Rectangle, bool)>>);
     impl Operation for Where {
         fn traverse(&mut self, go: &mut dyn FnMut(&mut dyn Operation)) {
             go(self);
@@ -308,12 +308,17 @@ pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Bo
         }
         fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
             if state.is_focused() {
-                self.0 = Some((bounds, true));
+                self.0 = Some((bounds, bounds, true));
             }
         }
         fn scrollable(&mut self, _: Option<&Id>, bounds: Rectangle, _: Rectangle, moved: Vector, _: &mut dyn Scrollable) {
             let before = self.1.pop().flatten();
-            self.0 = self.0.map(|(b, _)| (b, b.y - moved.y >= bounds.y - 1.0 && (b.y + b.height.min(bounds.height) - moved.y) <= bounds.y + bounds.height + 1.0)).or(before);
+            self.0 = self.0.map(|(first, b, shown)| {
+                // Something taller than the view starts in it.
+                let low = if b.height + 50.0 > bounds.height { b.y + 32.0 } else { b.y + b.height };
+                let b = b - moved;
+                (first, b, shown && b.y >= bounds.y - 1.0 && low - moved.y <= bounds.y + bounds.height + 1.0)
+            }).or(before);
         }
     }
     let mut r = renderer();
@@ -327,7 +332,7 @@ pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Bo
     }
     let mut w = Where::default();
     ui.operate(&r, &mut w);
-    (ui.into_cache(), w.0)
+    (ui.into_cache(), w.0.map(|(b, _, shown)| (b, shown)))
 }
 
 /// A window that remembers what its parts were told, to point at, press and
@@ -378,4 +383,112 @@ impl Seen {
         let first = dots.next().expect("a part inside the window");
         dots.any(|d| d != first)
     }
+}
+
+/// How well one colour reads on another: 1 (not at all) to 21.
+#[cfg(test)]
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let lum = |c: [u8; 3]| {
+        let f = |v: u8| { let v = v as f32 / 255.0; if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Words that are hard to read in this theme: drawn, and read back.
+#[cfg(test)]
+pub fn faint<A: Application>(name: &str, a: A, then: Option<A::Message>, size: Size, light: bool) -> Vec<String> {
+    const SCALE: f32 = 2.0;
+    let theme = if light { cosmic::theme::system_light() } else { cosmic::theme::system_dark() };
+    let mut c = in_window(a, size);
+    let _ = c.update(cosmic::Action::Cosmic(Action::AppThemeChange(theme.clone())));
+    if let Some(m) = then {
+        let _ = c.update(cosmic::Action::App(m));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let mut r = renderer();
+    let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
+    let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let _ = ui.update(&[now], mouse::Cursor::Unavailable, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
+    let k = theme.cosmic();
+    let (back, text): (Color, Color) = (k.background(false).base.into(), k.background(false).on.into());
+    ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: SCALE.into() }, mouse::Cursor::Unavailable);
+    let (w, h) = ((size.width * SCALE) as u32, (size.height * SCALE) as u32);
+    let px = r.screenshot(Size::new(w, h), SCALE, back);
+    let mut words = Words::default();
+    ui.operate(&r, &mut words);
+    let mut out = Vec::new();
+    for (t, b) in words.all {
+        let (x0, y0) = ((b.x * SCALE).max(0.0) as u32, (b.y * SCALE).max(0.0) as u32);
+        let (x1, y1) = ((((b.x + b.width) * SCALE).max(0.0) as u32).min(w), (((b.y + b.height) * SCALE).max(0.0) as u32).min(h));
+        if t.trim().is_empty() || x1 <= x0 + 4 || y1 <= y0 + 4 {
+            continue;
+        }
+        let mut seen = std::collections::HashMap::<[u8; 3], usize>::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * w + x) * 4) as usize;
+                *seen.entry([px[i], px[i + 1], px[i + 2]]).or_default() += 1;
+            }
+        }
+        let ground = *seen.iter().max_by_key(|s| s.1).unwrap().0;
+        // The letters' own colour is in the middle of their strokes.
+        let best = seen.iter().filter(|s| *s.1 >= 3).map(|s| contrast(*s.0, ground)).fold(1.0, f32::max);
+        if best < 4.5 && best > 1.02 {
+            out.push(format!("{name} {}: {best:.1} to 1: {:?}", if light { "light" } else { "dark" }, t.chars().take(70).collect::<String>()));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What can be pressed with the mouse and not be reached with Tab, in a
+/// window tall enough for the whole page.
+#[cfg(test)]
+pub fn only_mouse<A: Application>(name: &str, a: A, then: Option<A::Message>, size: Size) -> Vec<String> {
+    use cosmic::iced::advanced::widget::operation::Focusable;
+    #[derive(Default)]
+    struct Stops(Vec<Rectangle>);
+    impl Operation for Stops {
+        fn traverse(&mut self, go: &mut dyn FnMut(&mut dyn Operation)) {
+            go(self);
+        }
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+            self.0.push(bounds);
+        }
+    }
+    let mut c = in_window(a, size);
+    if let Some(m) = then {
+        let _ = c.update(cosmic::Action::App(m));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let mut r = renderer();
+    let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
+    let mut clip = cosmic::iced::advanced::clipboard::Null;
+    let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let _ = ui.update(&[now], mouse::Cursor::Unavailable, &mut r, &mut clip, &mut Vec::new());
+    let (mut stops, mut words) = (Stops::default(), Words::default());
+    ui.operate(&r, &mut stops);
+    ui.operate(&r, &mut words);
+    let near = |p: Point| words.all.iter().filter(|w| !w.0.trim().is_empty()).min_by_key(|w| {
+        let (dx, dy) = ((w.1.x - p.x).max(p.x - w.1.x - w.1.width).max(0.0), (w.1.y - p.y).max(p.y - w.1.y - w.1.height).max(0.0));
+        (dx + 3.0 * dy) as i32
+    }).map_or(String::new(), |w| w.0.chars().take(50).collect());
+    let (mut out, mut missed) = (Vec::new(), Vec::<Rectangle>::new());
+    for y in (4..size.height as u32).step_by(12) {
+        for x in (4..size.width as u32).step_by(12) {
+            let p = Point::new(x as f32, y as f32);
+            if stops.0.iter().any(|s| s.contains(p)) || missed.iter().any(|m| m.contains(p)) {
+                continue;
+            }
+            let (state, _) = ui.update(&[Event::Mouse(mouse::Event::CursorMoved { position: p })], mouse::Cursor::Available(p), &mut r, &mut clip, &mut Vec::new());
+            if matches!(state, State::Updated { mouse_interaction: mouse::Interaction::Pointer, .. }) {
+                out.push(format!("{name}: only the mouse gets to what is at {x}, {y}, near {:?}", near(p)));
+                missed.push(Rectangle::new(Point::new(p.x - 20.0, p.y - 20.0), Size::new(140.0, 40.0)));
+            }
+        }
+    }
+    out
 }

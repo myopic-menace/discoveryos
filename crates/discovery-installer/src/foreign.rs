@@ -10,7 +10,8 @@
 use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
 use discovery_core::catalog::{App, Catalog};
 use discovery_core::util;
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, scrollable, text, Space};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -97,6 +98,7 @@ pub fn same_app<'a>(c: &'a Catalog, file: &str) -> Option<(&'a App, bool)> {
 
 #[derive(Debug, Clone)]
 enum Msg {
+    Tab(bool),
     Close,
     Get,
     Got(Result<(), String>),
@@ -126,6 +128,7 @@ fn quiet(program: &str, args: &[&str]) -> std::io::Result<()> {
 fn update(w: &mut Win, m: Msg) -> Task<Msg> {
     let id = w.app.as_ref().map(|a| a.flatpak.clone()).unwrap_or_default();
     let started = match m {
+        Msg::Tab(back) => return keys::go(back),
         Msg::Close => return iced::exit(),
         Msg::Get => {
             let Some(a) = w.app.as_ref().filter(|_| !w.busy) else { return Task::none() };
@@ -282,6 +285,7 @@ pub fn run(file: &str) -> Result<(), String> {
     let have = app.as_ref().is_some_and(|a| has(&a.flatpak));
     let bottles = has(BOTTLES);
     iced::application(if kind.opener().is_some() { "Open this file" } else { "Program for another system" }, update, view)
+        .subscription(|_| keys::tabs(Msg::Tab))
         .theme(|_| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])

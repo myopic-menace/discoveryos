@@ -91,7 +91,7 @@ impl App {
         let line = mouse_area(line).on_enter(Msg::HoverChat(Some(ch.id.clone()))).on_exit(Msg::HoverChat(None)).on_right_press(Msg::ChatMenu(Some(ch.id.clone())));
         let mut pop = popover(line).position(popover::Position::Bottom).on_close(Msg::ChatMenu(None));
         if let Some(part) = menu {
-            pop = pop.popup(ui::floating(id_container(self.chat_menu_view(ch, part), Id::new(keys::MENU))).width(264));
+            pop = pop.popup(ui::floating(id_container(self.chat_menu_view(ch, part), Id::new(keys::MENU))).width(ui::room(264.0)));
         }
         pop.into()
     }
@@ -522,11 +522,11 @@ impl App {
         let words = body(n.clone());
         let words = if n.chars().count() > 30 { words.width(Length::Fill) } else { words };
         let note = row![words, icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
-        Some(container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into())
+        Some(container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(ui::room(640.0))).center_x(Length::Fill).padding([4, 14]).into())
     }
 
     fn empty_view(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(12).align_x(Alignment::Center).max_width(560);
+        let mut c = Column::new().spacing(12).align_x(Alignment::Center).max_width(ui::room(560.0));
         let line = |s: String| body(s).align_x(Alignment::Center).width(Length::Fill);
         if let Some(p) = self.in_project.as_ref().and_then(|id| self.projects.iter().find(|p| &p.id == id)) {
             c = c.push(project_dot(p.color, 16.0));
@@ -606,7 +606,7 @@ impl App {
     }
 
     pub(super) fn messages_view(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(18).padding(ui::sides(16.0, 18.0, 20.0, 18.0)).max_width(820);
+        let mut c = Column::new().spacing(18).padding(ui::sides(16.0, 18.0, 20.0, 18.0)).max_width(ui::room(820.0));
         let n = self.chat.msgs.len();
         // Measure wrapped rows once. Keep exact space for distant messages so
         // scrolling and text selection near the viewport remain stable.
@@ -668,17 +668,18 @@ impl App {
                 _ => b = b.push(rich::rich::<String, Msg>(vec![cosmic::iced::advanced::text::Span::new(m.text.clone())]).size(ui::px(READ))),
             }
         }
-        let bubble = container(b).padding([10, 14]).max_width(560).class(theme::Container::Card);
+        let bubble = container(b).padding([10, 14]).max_width(ui::room(560.0)).class(theme::Container::Card);
         let acts = ui::ending(vec![quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))), quiet("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))]);
         let row = near(container(bubble).width(Length::Fill).align_x(Alignment::End), Some(acts), 2.0, false);
         let Some(j) = self.tonight.iter().find(|j| j.is_for(m)) else { return row };
         // It waits for the night: where its answer will be.
-        let mut wait = row![symbol("weather-clear-night-symbolic", 16, Tone::Accent), body(if j.started > 0 { "Working on it" } else { "Tonight" }).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        let when = row![symbol("weather-clear-night-symbolic", 16, Tone::Accent), body(if j.started > 0 { "Working on it" } else { "Tonight" }).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        let mut acts = Vec::new();
         if j.started == 0 {
-            wait = wait.push(quiet("Start now", Some(Msg::RunJobsNow)));
+            acts.push(quiet("Start now", Some(Msg::RunJobsNow)));
         }
-        wait = wait.push(quiet("Cancel", Some(Msg::CancelJob(j.id.clone()))));
-        column![row, wait].spacing(18).into()
+        acts.push(quiet("Cancel", Some(Msg::CancelJob(j.id.clone()))));
+        column![row, ui::beside(self.tight(), when.into(), Some(ui::buttons(acts)))].spacing(18).into()
     }
 
     fn answer_view<'a>(&'a self, i: usize, m: &'a Turn, last: bool) -> Element<'a, Msg> {
@@ -774,7 +775,7 @@ impl App {
         let what = if ready { "The steps are written down. They're kept when you press Save." } else { "Local AI writes the steps down as a skill. You see them before they're saved." };
         let yes = if ready { go("Look it over", Some(Msg::SkillLook)) } else { go(if writing { "Writing it down\u{2026}" } else { "Write it down" }, self.skill_writing.is_none().then_some(Msg::SkillWrite)) };
         let col = column![bold("Remember how this was done?"), small(what), ui::ending(vec![quiet("Not now", (!writing).then_some(Msg::SkillNotNow)), yes])].spacing(8);
-        Some(card(col).max_width(620).into())
+        Some(card(col).max_width(ui::room(620.0)).into())
     }
 
     /// A plan waiting for one OK (5.131): its steps in plain words, Do it and Not now.
@@ -800,7 +801,7 @@ impl App {
         }
         let free = !self.plan_running;
         col = col.push(ui::ending(vec![quiet("Not now", free.then_some(Msg::PlanSkip)), go(if free { "Do it" } else { "Doing it\u{2026}" }, free.then_some(Msg::PlanDo))]));
-        Some(card(col).max_width(620).into())
+        Some(card(col).max_width(ui::room(620.0)).into())
     }
 
     /// A computer job waiting for the person: to start (outside text was
@@ -828,7 +829,7 @@ impl App {
         let free = !self.computer_running;
         col = col.push(small("Super + Escape stops it any time"));
         col = col.push(ui::ending(vec![quiet("Stop", free.then_some(Msg::Computer(false))), go(if free { "Go ahead" } else { "Working\u{2026}" }, free.then_some(Msg::Computer(true)))]));
-        Some(card(col).max_width(620).into())
+        Some(card(col).max_width(ui::room(620.0)).into())
     }
 
     /// Asked for something in an app while using the computer is off.
@@ -841,7 +842,7 @@ impl App {
             small("It looks at your screen and clicks and types in your apps when you ask. It checks with you before anything that can't be undone."),
             ui::ending(vec![quiet("Not now", Some(Msg::ComputerNotNow)), go("Turn it on", Some(Msg::ComputerOn))]),
         ].spacing(8);
-        Some(card(col).max_width(620).into())
+        Some(card(col).max_width(ui::room(620.0)).into())
     }
 
     /// The helper threads this chat handed out: name, where each stands, Open.
@@ -860,9 +861,10 @@ impl App {
         for j in mine {
             let state = extras::job_state(j);
             let tone = match state { "Done" => Tone::Good, "Working" => Tone::Accent, "Didn't finish" => Tone::Warn, _ => Tone::Plain };
-            col = col.push(row![body(j.title.clone()).width(Length::Fill), small(state).tone(tone), quiet("Open", Some(Msg::OpenChat(j.chat.clone())))].spacing(10).align_y(Alignment::Center));
+            let how = row![small(state).tone(tone), quiet("Open", Some(Msg::OpenChat(j.chat.clone())))].spacing(10).align_y(Alignment::Center);
+            col = col.push(ui::beside(self.tight(), body(j.title.clone()).width(Length::Fill).into(), Some(how.into())));
         }
-        Some(card(col).max_width(620).into())
+        Some(card(col).max_width(ui::room(620.0)).into())
     }
 
     /// The person's own files an answer came from (5.122): name, page, Open.
@@ -922,7 +924,7 @@ impl App {
         if ai::is_image(path) {
             col = col.push(container(cosmic::widget::image(f).content_fit(cosmic::iced::ContentFit::Contain)).max_width(520).max_height(520));
         }
-        card(col.push(r)).max_width(620).into()
+        card(col.push(r)).max_width(ui::room(620.0)).into()
     }
 
     /// The morning brief: the day, the weather, what finished overnight.
@@ -983,7 +985,7 @@ impl App {
 
     /// A bar over the question box, as wide as it.
     fn bar<'a>(&self, inside: impl Into<Element<'a, Msg>>, below: f32) -> Element<'a, Msg> {
-        container(card(inside).max_width(820)).center_x(Length::Fill).padding(ui::sides(4.0, 14.0, below, 14.0)).into()
+        container(card(inside).max_width(ui::room(820.0))).center_x(Length::Fill).padding(ui::sides(4.0, 14.0, below, 14.0)).into()
     }
 
     /// Voice mode: a disc that grows with the sound, what it is doing, and End.
@@ -1006,7 +1008,8 @@ impl App {
             let c = if speaking { &c.success } else { &c.accent };
             container::Style { background: Some(Color::from(c.base).into()), icon_color: Some(c.on.into()), text_color: Some(c.on.into()), border: cosmic::iced::border::rounded(size / 2.0), ..Default::default() }
         }));
-        let r = row![container(disc).center(84), column![bold(words), small("Just talk. It answers when you stop.")].spacing(4).width(Length::Fill), btn("End", Some(Msg::VoiceMode))];
+        let say = column![bold(words)].push_maybe((!self.tight()).then(|| small("Just talk. It answers when you stop."))).spacing(4).width(Length::Fill);
+        let r = row![container(disc).center(84), say, btn("End", Some(Msg::VoiceMode))];
         self.bar(r.spacing(16).align_y(Alignment::Center), 14.0)
     }
 
@@ -1023,7 +1026,7 @@ impl App {
             };
             r.push(ui::closable("appointment-soon-symbolic", words, Msg::CancelTimer(t.id.clone())));
         }
-        (!r.is_empty()).then(|| container(ui::buttons(r)).width(Length::Fill).max_width(820).padding([4, 18]).into())
+        (!r.is_empty()).then(|| container(ui::buttons(r)).width(Length::Fill).max_width(ui::room(820.0)).padding([4, 18]).into())
     }
 
     /// What is being recorded, for how long, and that it is heard.
@@ -1141,7 +1144,7 @@ impl App {
     // ------------------------------------------------------------ settings
 
     fn settings_page(&self) -> Element<'_, Msg> {
-        let c = container(self.settings_part()).max_width(720).padding(ui::sides(8.0, 20.0, 40.0, 20.0));
+        let c = container(self.settings_part()).max_width(ui::room(720.0)).padding(ui::sides(8.0, 20.0, 40.0, 20.0));
         let page = scrollable(container(c).center_x(Length::Fill)).id(Id::new("settings")).height(Length::Fill);
         column![page, container(self.note().unwrap_or_else(|| Space::new().into()))].into()
     }

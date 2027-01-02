@@ -117,6 +117,42 @@ pub fn mark<'a>(tone: Tone, size: u16) -> El<'a> {
     symbol(name, size, tone)
 }
 
+/// What the keyboard can stop at without a look of its own, until it does.
+fn still() -> theme::Button {
+    use button::Style;
+    fn look(focused: bool, t: &Theme) -> Style {
+        let c = t.cosmic();
+        let mut s = Style::new();
+        s.border_radius = c.corner_radii.radius_s.into();
+        if focused {
+            (s.outline_width, s.outline_color) = (2.0, c.accent.base.into());
+        }
+        s
+    }
+    theme::Button::Custom { active: Box::new(look), disabled: Box::new(|t| look(false, t)), hovered: Box::new(look), pressed: Box::new(look) }
+}
+
+/// A switch by itself, with its name beside it if it is to be seen. COSMIC's
+/// can't be reached with Tab, so a button that can stands around it; the
+/// pointer still finds the switch.
+pub fn flip<'a>(name: impl Into<String>, seen: bool, on: bool, set: impl Fn(bool) -> Msg + 'static) -> El<'a> {
+    let (name, press) = (name.into(), set(!on));
+    let mut t = widget::toggler(on).width(Length::Shrink).on_toggle(set);
+    if seen {
+        t = t.label(name.clone()).spacing(theme::spacing().space_xxs);
+    }
+    button::custom(t).class(still()).padding(4).name(name).on_press(press).into()
+}
+
+/// A list to pick one from, reached with Tab in the same way: Enter goes on
+/// to the next one.
+pub fn choose<'a, S: AsRef<str> + Clone + Send + Sync + 'static>(name: impl Into<String>, names: Vec<S>, on: Option<usize>, set: impl Fn(usize) -> Msg + Send + Sync + 'static) -> El<'a> {
+    let next = (!names.is_empty()).then(|| set(on.map_or(0, |i| (i + 1) % names.len())));
+    let now = on.and_then(|i| names.get(i)).map_or("", |n| n.as_ref());
+    let name = format!("{}: {now}", name.into());
+    button::custom(widget::dropdown(names, on, set)).class(still()).padding(0).name(name).on_press_maybe(next).into()
+}
+
 /// A title and the line under it.
 pub fn label<'a>(title: impl Into<String>, about: impl Into<String>) -> El<'a> {
     let about = about.into();
