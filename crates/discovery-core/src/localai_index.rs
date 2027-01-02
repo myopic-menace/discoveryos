@@ -842,8 +842,8 @@ fn words(s: &str) -> Vec<String> {
 
 /// The best passages for a question, at most `per_file` from one file and
 /// `k` in all. `query` is the question's numbers; `allowed` says whether a
-/// file may still be used (still shared, still there).
-pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: usize, allowed: &dyn Fn(&str) -> bool) -> Vec<Hit> {
+/// file may still be used (still shared, still there, still current).
+pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: usize, allowed: &dyn Fn(&FileEntry) -> bool) -> Vec<Hit> {
     let qw = words(question);
     let mut scored: Vec<(f32, usize)> = (0..store.meta.chunks.len())
         .map(|i| {
@@ -868,7 +868,7 @@ pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: us
         }
         let Some(f) = store.file_of(i) else { continue };
         let n = per.entry(f.path.clone()).or_insert(0);
-        if *n >= per_file || !allowed(&f.path) {
+        if *n >= per_file || !allowed(f) {
             continue;
         }
         *n += 1;
@@ -883,10 +883,31 @@ pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: us
 pub fn search(home: &Path, question: &str, k: usize, stop: &AtomicBool) -> std::result::Result<Vec<Hit>, String> {
     let store = cached(home).ok_or("Your files haven't been read for the search yet.")?;
     let q = embed(&[query_prompt(question)], stop)?.pop().ok_or("No answer from the search model.")?;
+    rank_current(home, &store, question, &q, k)
+}
+
+fn rank_current(home: &Path, store: &Store, question: &str, q: &[f32], k: usize) -> std::result::Result<Vec<Hit>, String> {
     let settings = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&settings, home);
-    let allowed = |p: &str| g.existing(p, home).is_ok();
-    Ok(close_to_best(rank(&store, question, &q, k, 2, &allowed)))
+    // The index is refreshed only every few hours. A passage from a file
+    // edited since then is no longer evidence of what that file says.
+    // Use the same length and modification-time check as the updater.
+    // If a candidate is stale, let the caller search the live files instead.
+    let stale = std::cell::Cell::new(false);
+    let allowed = |f: &FileEntry| {
+        let Ok(path) = g.existing(&f.path, home) else { return false };
+        let current = fs::metadata(path).is_ok_and(|m| m.is_file() && f.len == m.len() && f.mtime == mtime_of(&m));
+        if !current {
+            stale.set(true);
+        }
+        current
+    };
+    let hits = close_to_best(rank(store, question, q, k, 2, &allowed));
+    if stale.get() {
+        Err("Some matching files have changed since the folders were read for the search. Their saved passages may be out of date.".into())
+    } else {
+        Ok(hits)
+    }
 }
 
 /// Leave out what is only there to fill the list: with few files shared,
@@ -1120,7 +1141,7 @@ mod tests {
     #[test]
     fn unshared_files_never_come_back_and_words_help() {
         let s = store();
-        let hits = rank(&s, "deposit", &unit(&[0.1, 1.0]), 4, 2, &|p| !p.contains("lease"));
+        let hits = rank(&s, "deposit", &unit(&[0.1, 1.0]), 4, 2, &|f| !f.path.contains("lease"));
         assert!(hits.iter().all(|h| !h.path.contains("lease")));
         // Same numbers for both passages of the recipe; the word decides.
         let hits = rank(&s, "beans", &unit(&[0.0, 0.05, 1.0]), 1, 2, &|_| true);
@@ -1156,6 +1177,41 @@ mod tests {
         let fresh = cached(&home).unwrap();
         assert_eq!(fresh.meta.chunks[0].text, "Rent is due on the fifth.");
         assert!(std::sync::Arc::ptr_eq(&fresh, &cached(&home).unwrap()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn changed_shared_file_is_not_quoted_from_the_old_index() {
+        let home = std::env::temp_dir().join(format!("localai-index-current-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let docs = home.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        let file = docs.join("lease.txt");
+        fs::write(&file, "Rent is due on the first.").unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let m = fs::metadata(&file).unwrap();
+        let mut s = store();
+        s.meta.files.truncate(1);
+        s.meta.chunks.truncate(1);
+        s.vectors.truncate(DIMS);
+        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), len: m.len(), mtime: mtime_of(&m), count: 1, ..Default::default() };
+        let q = unit(&[1.0, 0.2]);
+        let asked = "When is rent due?";
+        let hits = rank_current(&home, &s, asked, &q, 6).unwrap();
+        assert_eq!(hits[0].text, "Rent is due on the first.");
+        // The next edit is newer than the index. Don't cite the outdated
+        // passage: use the live word search instead until re-indexed.
+        fs::write(&file, "Rent is now due on the fifteenth of each month.").unwrap();
+        assert!(rank_current(&home, &s, asked, &q, 6).is_err(), "changed file was still quoted from the index");
+        // A new index for that same file can be used normally again.
+        let m = fs::metadata(&file).unwrap();
+        s.meta.files[0].len = m.len();
+        s.meta.files[0].mtime = mtime_of(&m);
+        s.meta.chunks[0].text = fs::read_to_string(&file).unwrap();
+        assert!(rank_current(&home, &s, asked, &q, 6).unwrap()[0].text.contains("fifteenth"));
+        // Unsharing the folder still keeps even its former passages out.
+        crate::ai::Settings::default().save(&home.join(".config/discovery/ai.json")).unwrap();
+        assert!(rank_current(&home, &s, asked, &q, 6).unwrap().is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 
