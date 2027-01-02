@@ -288,7 +288,14 @@ pub fn look(drive: &Path) -> Vec<Someone> {
         // The newest whole one; one moved aside for a newer copy that never
         // got its name counts when there is no other.
         let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back().or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back()).or_else(|| all.iter().find(|n| *n == "latest")).cloned();
-        let Some(snapshot) = newest else { continue };
+        let Some(mut snapshot) = newest else { continue };
+        // One named by a clock that was far ahead stays the newest by name for
+        // years: then the one the drive's own link calls the latest.
+        let tomorrow = backup::stamp(util::now_unix() + 86_400);
+        if snapshot > tomorrow && backup::is_stamp(&snapshot) {
+            let linked = fs::read_link(dir.join("latest")).ok().and_then(|p| p.to_str().map(str::to_string));
+            snapshot = linked.filter(|n| *n < tomorrow && all.contains(n) && backup::is_stamp(n)).unwrap_or(snapshot);
+        }
         let info = about::read(&dir);
         // Someone who isn't in the newest one any more (their account was
         // removed) still has the last backup with their files: it is kept
@@ -1387,6 +1394,19 @@ mod tests {
         fs::create_dir_all(dir.join("usb/latest/bea/Music")).unwrap();
         fs::create_dir_all(dir.join("usb/changed/2026-12-01_0100/bea")).unwrap();
         assert!(look(&r.base.join("drive")).iter().any(|s| s.snapshot == "latest" && s.person == "bea"));
+    }
+
+    #[test]
+    fn a_backup_named_by_a_clock_far_ahead_is_not_the_newest_for_years() {
+        let r = Rig::new("ahead");
+        let dir = r.base.join("drive").join(backup::FOLDER).join("study");
+        for n in ["2026-12-05_0100", "2026-12-07_2145", "2039-01-01_0100"] {
+            fs::create_dir_all(dir.join(n).join("al/Documents")).unwrap();
+        }
+        let newest = || look(&r.base.join("drive")).into_iter().find(|s| s.computer == "study").unwrap().snapshot;
+        assert_eq!(newest(), "2039-01-01_0100");
+        std::os::unix::fs::symlink("2026-12-07_2145", dir.join("latest")).unwrap();
+        assert_eq!(newest(), "2026-12-07_2145");
     }
 
     #[test]

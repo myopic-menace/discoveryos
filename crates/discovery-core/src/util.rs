@@ -448,6 +448,27 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Was the time fetched from the internet since the computer started?
+pub fn clock_checked() -> bool {
+    Path::new("/run/systemd/timesync/synchronized").exists()
+}
+
+/// May things be thrown away for their age? A clock that woke up years ahead
+/// (an empty clock battery) finds everything too old. `times` are those of
+/// the things themselves.
+pub fn may_age(now: i64, times: &[i64]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Touched only when the time was fetched.
+    let known = fs::metadata("/var/lib/systemd/timesync/clock").ok().map(|m| m.mtime());
+    may_age_when(now, times, clock_checked(), known)
+}
+
+/// `known`: when the time was last known to be right.
+pub fn may_age_when(now: i64, times: &[i64], checked: bool, known: Option<i64>) -> bool {
+    let near = |t: &i64| (now - t).abs() < 60 * 86_400;
+    checked || known.as_ref().map_or_else(|| times.iter().any(near), near)
+}
+
 /// Milliseconds since 1970, for names that must not clash within a second.
 pub fn now_unix_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)

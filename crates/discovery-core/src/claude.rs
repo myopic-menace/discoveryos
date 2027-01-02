@@ -900,19 +900,27 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
 
 /// The newest chats first. Chats older than CHAT_DAYS are deleted on the way.
 pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
-    let now = util::now_unix();
-    let mut out = Vec::new();
+    chats_at(home, util::now_unix(), util::may_age)
+}
+
+fn chats_at(home: &Path, now: i64, may: impl Fn(i64, &[i64]) -> bool) -> Vec<ChatInfo> {
+    let (mut out, mut old) = (Vec::new(), Vec::new());
     for e in fs::read_dir(chats_dir(home)).into_iter().flatten().flatten() {
         let p = e.path();
         let Some(v) = util::read_opt(&p).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
         let when = v["when"].as_i64().unwrap_or(0);
         if now - when > CHAT_DAYS * 86_400 {
-            let _ = fs::remove_file(&p);
-            continue;
+            old.push(p);
         }
         let id = v["id"].as_str().unwrap_or("").to_string();
         if chat_ok(&id) {
             out.push(ChatInfo { id, title: v["title"].as_str().unwrap_or("").to_string(), when });
+        }
+    }
+    if !old.is_empty() && may(now, &out.iter().map(|c| c.when).collect::<Vec<_>>()) {
+        out.retain(|c| now - c.when <= CHAT_DAYS * 86_400);
+        for p in old {
+            let _ = fs::remove_file(p);
         }
     }
     out.sort_by(|a, b| b.when.cmp(&a.when));
@@ -1146,6 +1154,17 @@ mod tests {
         assert_eq!(load_chat(&home, "c1"), Some(c.clone()));
         assert_eq!(list_chats(&home).len(), 1);
         assert_eq!(load_chat(&home, "../x"), None, "ids never name other files");
+        // A clock years ahead: shown, and not thrown away.
+        let now = util::now_unix();
+        let ahead = now + 5 * 365 * 86_400;
+        let unsure = |n: i64, t: &[i64]| util::may_age_when(n, t, false, Some(now));
+        assert_eq!(chats_at(&home, ahead, unsure).len(), 1);
+        save_chat(&home, &Chat { id: "c2".into(), ..c.clone() }).unwrap();
+        assert!(!util::may_age_when(ahead, &[ahead], false, Some(now)), "one made under the wrong clock proves nothing");
+        assert!(util::may_age_when(ahead, &[now], true, None));
+        assert_eq!(chats_at(&home, now, unsure).len(), 2);
+        assert!(chats_at(&home, now + 40 * 86_400, unsure).is_empty(), "the clock is right and they are old");
+        save_chat(&home, &c).unwrap();
         forget_chat(&home, "c1");
         assert!(list_chats(&home).is_empty());
         let _ = std::fs::remove_dir_all(&home);

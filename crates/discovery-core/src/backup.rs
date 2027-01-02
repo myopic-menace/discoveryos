@@ -1082,7 +1082,8 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
         Ok(note) => {
             // Earlier versions are kept for about two months.
             let old = stamp(now - 60 * 86_400);
-            if let Ok(rd) = fs::read_dir(root.join("changed")) {
+            let sets: Vec<i64> = dated(&root.join("changed")).iter().filter(|n| **n != name).filter_map(|n| Some(util::Day::parse(&n[..10])?.to_days() * 86_400)).collect();
+            if let Some(rd) = util::may_age(now, &sets).then(|| fs::read_dir(root.join("changed")).ok()).flatten() {
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().to_string();
                     if is_stamp(&n) && n < old {
