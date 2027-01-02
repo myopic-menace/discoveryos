@@ -1454,6 +1454,41 @@ fn without_kit_parts(js: &str) -> String {
 /// same name. Fewer than before means that only these change; none of a known
 /// name means that they are all new.
 fn tests_joined(was: &str, new: &str) -> String {
+    // Written as a change, which was only asked for in the app's files.
+    let changed;
+    let new = if new.lines().any(|l| l.starts_with("<<<<<<<")) {
+        let mut puts = String::new();
+        let (mut all, mut find, mut put, mut at) = (was.to_string(), String::new(), String::new(), 0);
+        for l in new.lines() {
+            match l {
+                _ if l.starts_with("<<<<<<<") => (find, put, at) = (String::new(), String::new(), 1),
+                _ if l.starts_with("=======") && at == 1 => at = 2,
+                _ if l.starts_with(">>>>>>>") && at == 2 => {
+                    at = 0;
+                    if put.contains("test(") {
+                        puts.push_str(&put);
+                    } else if let Ok(x) = crate::localai_make::replace_one(&all, &find, &put) {
+                        all = x;
+                    }
+                }
+                _ if at == 0 && l.trim().is_empty() => {}
+                _ => {
+                    let to = match at { 1 => &mut find, 2 => &mut put, _ => &mut puts };
+                    to.push_str(l);
+                    to.push('\n');
+                }
+            }
+        }
+        if puts.trim().is_empty() {
+            return all;
+        }
+        changed = (all, puts);
+        &changed.1
+    } else {
+        changed = (was.to_string(), String::new());
+        new
+    };
+    let was = changed.0.as_str();
     let split = |t: &str| {
         let mut l = vec![(String::new(), String::new())];
         for line in t.lines() {
@@ -2322,7 +2357,10 @@ impl Work<'_> {
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
-                if round >= looked + 1 || code.is_some() || long > room * 55 / 100 {
+                // Put in otherwise than written (a bracket, a name): what it
+                // has in mind isn't what is there.
+                let mended = p.kind.web() && w.whole.iter().any(|(n, b)| !is_test(n) && now.get(n).is_some_and(|t| t.trim_end() != b.trim_end()));
+                if round >= looked + 1 || mended || code.is_some() || long > room * 55 / 100 {
                     let tests = now.get(&own).map(|t| format!("### TESTS (this piece's, as they are now)\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
                     msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}{example}\nPiece {} is being made: {}\n{does}\n{q}", about(p), all(&now, &spots), it.n, it.title))];
                 } else {

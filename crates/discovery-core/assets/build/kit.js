@@ -175,6 +175,8 @@
   }, true);
   let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); then(undo); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
+  // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
+  const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
   const form = (title, fields, values, onsave, more) => {
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
@@ -237,7 +239,7 @@
     };
     const rest = later.length ? h('div', { class: 'later', hidden: true }, later.map(make)) : null, opener = rest ? h('button', { type: 'button', class: 'item tap opener', onclick: () => unfold(rest.hidden) }, h('div', { class: 'words' }, 'More details'), h('div', { class: 'value' }, later.map(f => f.label).join(', ')), icon('down')) : null;
     const unfold = on => { rest.hidden = !on; opener.setAttribute('aria-expanded', String(on)); };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
     sort(); return d;
   };
 

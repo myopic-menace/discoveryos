@@ -77,7 +77,7 @@
   // Not there, but behind a line that opens: the test is over anyway, so the first line is pressed to see, and the model is told the way.
   const behindLine = async (what, no) => {
     const line = top().querySelector('#screen .item.tap'), name = line && words(line.querySelector('.words > div') || line).split('\n')[0].slice(0, 40); if (!line || typeof what !== 'string') return no;
-    try { line.click(); await wait(80); find(what); no.message += ' It comes up when the line ' + quote(name) + ' is pressed: the test presses that first.'; } catch { /* not there either */ } return no;
+    try { line.click(); await wait(80); find(what); no.message = quote(what) + ' comes up only once the line ' + quote(name) + ' is pressed: the test needs await t.tap(' + quote(name) + ') before it, nothing else.'; } catch { /* not there either */ } return no;
   };
   const T = {
     async tap(what, n) { fresh(); let e; try { e = await soon(() => find(what, n)); } catch (x) { throw n === undefined ? await behindLine(what, x) : x; } if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); pressed = window.KEPT?.saves || 0; },

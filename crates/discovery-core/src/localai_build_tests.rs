@@ -559,6 +559,8 @@ fn only_the_tests_that_change_are_written_again() {
     for new in ["test('x', async t => {});\n", &was.replace("'a'", "'z'")] {
         assert_eq!(tests_joined(was, new), new);
     }
+    let edits = "<<<<<<< SEARCH\ntest('b', async t => { await t.see('1'); });\n=======\ntest('b', async t => { await t.see('2'); });\n>>>>>>> REPLACE\n\n<<<<<<< SEARCH\n  await add(t);\n=======\n  await add(t); await add(t);\n>>>>>>> REPLACE\n";
+    assert_eq!(tests_joined(was, edits), was.replace("'1'", "'2'").replace("  await add(t);", "  await add(t); await add(t);"));
     let both = tests_joined(was, "const one = 1;\ntest('c', async t => { one; });\ntest('d', async t => {});");
     assert!(both.starts_with("const add = ") && both.contains("\nconst one = 1;\ntest('a'") && both.ends_with("one; });\ntest('d', async t => {});\n"), "{both}");
 }
@@ -624,10 +626,15 @@ fn small_things_go_as_a_person_means_them() {
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
     // What only comes up behind a line is told with the way to it.
-    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Hat'], i => ({ title: i, right: button('Pack', () => {}), onclick: () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() {} }) })) });\n".into());
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Hat'], i => ({ title: i, right: button('Pack', () => {}), onclick: () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() { toast('Gone'); } }) })) });\n".into());
     f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Pack'); await t.tap('Delete'); });\ntest('b', async t => { await t.tap('Fold'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
-    assert!(t.failed[0].1.contains("when the line \u{201c}Hat\u{201d} is pressed") && !t.failed[0].1.contains("Mind:") && !t.failed[1].1.contains("comes up"), "{t:?}");
+    assert!(t.failed[0].1.contains("once the line \u{201c}Hat\u{201d} is pressed") && !t.failed[0].1.contains("Mind:") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    // Delete with nothing behind it isn't shown.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => [button('Add', () => form('Add', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() { /* none yet */ } })), button('Change', () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove: () => toast('Gone') }))] });\n".into());
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add'); await t.see('Cancel'); await t.gone('Delete'); await t.tap('Cancel'); await t.tap('Change'); await t.tap('Delete'); await t.see('Gone'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Several of a kind in one form: a new line comes by itself, empty ones aren't kept.
     f.insert("a-screen.js".into(), "const add = r => form('Recipe', [{ name: 'name', label: 'Name', required: true }, { name: 'parts', label: 'Ingredients', type: 'rows', required: true, fields: [{ name: 'what', label: 'Ingredient', required: true }, { name: 'amount', label: 'Amount', type: 'number', min: 0 }, { name: 'unit', label: 'Unit', options: ['g', 'ml'] }] }], r, v => { save('r', v); redraw(); });\naddScreen({ id: 'a', name: 'A', icon: 'food', draw: () => [button('Add', () => add()), button('Change', () => add(load('r'))), h('p', null, JSON.stringify(load('r', {}).parts || []))] });\n".into());
     f.insert("tests-01.js".into(), "test('lines', async t => { await t.tap('Add'); await t.fill('Name', 'Pancakes'); await t.tap('Save'); await t.see('Ingredients: add at least one.'); await t.fill('Ingredient 1', 'Flour'); await t.fill('Amount 1', 200); await t.fill('Ingredient 2', 'Milk'); await t.fill('Unit 2', 'ml'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Flour', amount: 200, unit: 'g' }, { what: 'Milk', amount: null, unit: 'ml' }]); await t.tap('Change'); await t.fill('Amount 2', -1); await t.tap('Save'); await t.see('Amount must be at least 0.'); await t.fill('Amount 2', 300); await t.tap('Remove line 1'); await t.fill('Amount 2', 5); await t.tap('Save'); await t.see('Ingredient is missing.'); await t.fill('Ingredient 2', 'Egg'); await t.tap('Save'); t.same(load('r').parts, [{ what: 'Milk', amount: 300, unit: 'ml' }, { what: 'Egg', amount: 5, unit: 'g' }]); });\n".into());
