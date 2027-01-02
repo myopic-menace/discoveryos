@@ -132,7 +132,7 @@ pub fn latest() -> Result<Latest> {
         if o.code == 22 {
             crate::bail!("GitHub is not answering questions about new builds right now. Try again in an hour");
         }
-        crate::bail!("GitHub could not be reached (no internet connection?)");
+        crate::bail!("{}", crate::net::why_or("GitHub could not be reached (no internet connection?)"));
     }
     parse_latest(&o.out)
 }
@@ -172,7 +172,7 @@ fn fetch(url: &str, dest: &Path, progress: bool) -> Result<()> {
         util::run(&["curl", "-fsSL", "--retry", "3", "--max-time", "60", "-o", d, url])?.code == 0
     };
     if !ok {
-        crate::bail!("the download from GitHub stopped (internet connection?). Nothing was changed; try again");
+        crate::bail!("the download from GitHub stopped. {}. Nothing was changed; try again", crate::net::why_or("The internet may have dropped"));
     }
     Ok(())
 }
@@ -221,7 +221,7 @@ fn fetch_watched(url: &str, dest: &Path, total: u64) -> Result<()> {
         }
     })?;
     if code != 0 {
-        crate::bail!("the download from GitHub stopped (internet connection?). Nothing was changed; try again");
+        crate::bail!("the download from GitHub stopped. {}. Nothing was changed; try again", crate::net::why_or("The internet may have dropped"));
     }
     crate::progress::within(1.0, "");
     Ok(())

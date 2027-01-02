@@ -1,0 +1,2 @@
+# DiscoveryOS: the Wi-Fi learns its country from the time zone (5.187).
+ACTION=="add", SUBSYSTEM=="module", DEVPATH=="/module/cfg80211", RUN+="/usr/lib/discovery/bin/wifi-country"

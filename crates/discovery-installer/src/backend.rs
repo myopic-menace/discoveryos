@@ -1102,6 +1102,40 @@ fn write(ctx: &Ctx, rel: &str, text: &str, mode: u32) -> Result<()> {
     util::write_atomic(&ctx.t(rel), text.as_bytes(), mode).ctx(format!("could not write /{rel}"))
 }
 
+/// A Wi-Fi joined on the USB stick, as the new system keeps it: for everyone
+/// on the computer, and on whichever Wi-Fi chip it has. None for anything
+/// else, and for one whose password is not in the file.
+fn wifi_to_keep(profile: &str) -> Option<String> {
+    let has = |l: &str| profile.lines().any(|x| x.trim() == l);
+    let asks = profile.lines().any(|l| l.trim().strip_prefix("psk-flags=").is_some_and(|f| f != "0"));
+    // Work and school networks name certificate files that stay on the stick.
+    if !has("type=wifi") || has("mode=ap") || has("[802-1x]") || asks {
+        return None;
+    }
+    let keep = |l: &&str| !["permissions=", "interface-name=", "timestamp="].iter().any(|k| l.starts_with(k));
+    Some(profile.lines().filter(keep).map(|l| format!("{l}\n")).collect())
+}
+
+/// The Wi-Fi the installer was online with is joined again after restarting
+/// (5.187): the apps then download without the password being typed again.
+fn keep_wifi(ctx: &Ctx) {
+    let files: Vec<PathBuf> = match &ctx.cfg.test {
+        Some(t) => fs::read_dir(format!("{}-networks", t.work)).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+        None => util::run(&["nmcli", "-t", "-e", "no", "-f", "TYPE,FILENAME", "connection", "show", "--active"])
+            .map(|o| o.out.lines().filter_map(|l| l.strip_prefix("802-11-wireless:")).map(PathBuf::from).collect())
+            .unwrap_or_default(),
+    };
+    for from in files {
+        let (Some(name), Ok(text)) = (from.file_name().and_then(|n| n.to_str()), fs::read_to_string(&from)) else { continue };
+        let Some(text) = wifi_to_keep(&text) else { continue };
+        // The name of a network says where someone is: it stays out of the log.
+        match write(ctx, &format!("etc/NetworkManager/system-connections/{name}"), &text, 0o600) {
+            Ok(()) => util::log("the Wi-Fi in use now is kept for the new system"),
+            Err(e) => util::log(&format!("the Wi-Fi could not be kept for the new system: {e}")),
+        }
+    }
+}
+
 fn configure(ctx: &Ctx) -> Result<()> {
     let c = &ctx.cfg;
     // Files that belong only on an installed system (not the USB session).
@@ -1157,6 +1191,8 @@ fn configure(ctx: &Ctx) -> Result<()> {
     let _ = fs::remove_file(ctx.t("etc/machine-id"));
     util::run_ok(&["systemd-machine-id-setup", &format!("--root={}", ctx.target.display())])
         .ctx("could not give the computer an identity")?;
+
+    keep_wifi(ctx);
 
     write(ctx, "etc/hostname", &format!("{}\n", c.hostname), 0o644)?;
     write(ctx, "etc/hosts", &format!("127.0.0.1  localhost\n::1        localhost\n127.0.1.1  {0}.localdomain {0}\n", c.hostname), 0o644)?;

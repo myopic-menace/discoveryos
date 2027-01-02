@@ -1,0 +1,24 @@
+#!/bin/sh
+# DiscoveryOS (5.187): tell the Wi-Fi which country it is in, by the time
+# zone. Each country allows other channels, and a chip that doesn't know the
+# country leaves the faster ones out: it can't start a 5 GHz hotspot on them.
+# Run when the Wi-Fi driver is loaded (96-discovery-wifi-country.rules).
+# Your own choice wins: WIRELESS_REGDOM="US" in /etc/conf.d/wireless-regdom.
+# (R is only set when this script is tested.)
+R="${DISCOVERY_ROOT:-}"
+grep -qs '^[[:space:]]*WIRELESS_REGDOM=' "$R/etc/conf.d/wireless-regdom" && exit 0
+zone=$(readlink "$R/etc/localtime") || exit 0
+zone=${zone##*/zoneinfo/}
+Z="$R/usr/share/zoneinfo"
+country() { awk -F '\t' -v z="$1" '$3 == z { print $1; exit }' "$Z/zone.tab" 2>/dev/null; }
+cc=$(country "$zone")
+if [ -z "$cc" ]; then
+    # An older name ("US/Pacific").
+    now=$(awk -v z="$zone" '$1 == "L" && $3 == z { print $2; exit }' "$Z/tzdata.zi" 2>/dev/null)
+    [ -z "$now" ] || cc=$(country "$now")
+fi
+# A zone that is no place (UTC) says nothing.
+case "$cc" in
+    [A-Z][A-Z]) exec iw reg set "$cc" ;;
+esac
+exit 0

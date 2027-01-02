@@ -1319,7 +1319,10 @@ impl App {
             let line = match now.as_slice() {
                 [j] if !j.detail.is_empty() => format!("Setting up {} ({}). {done} of {total} ready.", j.name, j.detail),
                 [j] => format!("Setting up {}. {done} of {total} ready.", j.name),
-                [] => format!("{done} of {total} ready. The rest set themselves up while the computer is online."),
+                [] => match waiting.iter().find(|j| !j.detail.is_empty()) {
+                    Some(j) => format!("{done} of {total} ready. {}.", j.detail),
+                    None => format!("{done} of {total} ready. The rest set themselves up while the computer is online."),
+                },
                 many => format!("Setting up {} smaller apps together. {done} of {total} ready.", many.len()),
             };
             let mut col = column![words(line), meter(done as f32 / total as f32)].spacing(gap());

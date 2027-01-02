@@ -582,17 +582,20 @@ pub fn online() -> bool {
     util::run(&["nmcli", "-t", "-f", "CONNECTIVITY", "general"]).map(|o| o.out.trim() == "full").unwrap_or(false)
 }
 
-/// Join a Wi-Fi network. Returns a plain sentence when it does not work.
-pub fn connect(ssid: &str, password: &str) -> std::result::Result<(), String> {
+/// Join a Wi-Fi network. Returns a plain sentence when it does not work, and
+/// one for a network that is joined and still has no internet.
+pub fn connect(ssid: &str, password: &str) -> std::result::Result<String, String> {
     let mut argv = vec!["nmcli", "--wait", "30", "device", "wifi", "connect", ssid];
     if !password.is_empty() {
         argv.extend_from_slice(&["password", password]);
     }
     match util::run(&argv) {
-        Ok(o) if o.code == 0 => Ok(()),
+        Ok(o) if o.code == 0 => Ok(util::run(&["nmcli", "networking", "connectivity", "check"]).map(|o| joined_note(&o.out)).unwrap_or_default().into()),
         Ok(o) => {
             let all = format!("{} {}", o.out, o.err).to_lowercase();
-            Err(if all.contains("secrets were required") || all.contains("password") || all.contains("802-11-wireless-security") {
+            Err(if all.contains("802.1x") || all.contains("802-1x") {
+                "That is a work or school network. Join it from the network icon in the panel.".to_string()
+            } else if all.contains("secrets were required") || all.contains("password") || all.contains("802-11-wireless-security") {
                 "That password didn't work. Check it and try again.".to_string()
             } else if all.contains("no network with ssid") {
                 "That network is no longer in range.".to_string()
@@ -601,6 +604,15 @@ pub fn connect(ssid: &str, password: &str) -> std::result::Result<(), String> {
             })
         }
         Err(_) => Err("Wi-Fi is not available on this computer.".to_string()),
+    }
+}
+
+/// What to say about a network that was just joined, by NetworkManager's word.
+fn joined_note(connectivity: &str) -> &'static str {
+    match connectivity.trim() {
+        "portal" => "Connected. This network wants you to sign in on its web page first: open Firefox, or do it after installing.",
+        "limited" | "none" => "Connected, but this network has no internet right now.",
+        _ => "",
     }
 }
 
@@ -795,6 +807,13 @@ mod tests {
         assert_eq!(graphics_at(&t), vec![(0x10de, 0x2684), (0x8086, 0x46a6)]);
         assert!(nvidia_is_new(0x2684) && nvidia_is_new(0x1f82) && !nvidia_is_new(0x1c03) && !nvidia_is_new(0x13c2));
         let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_joined_network_without_internet_says_so() {
+        assert_eq!(joined_note("full\n"), "");
+        assert!(joined_note("portal\n").contains("sign in"));
+        assert!(joined_note("limited\n").contains("no internet"));
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub enum Msg {
     WifiPick(String),
     WifiPw(String),
     WifiJoin,
-    WifiJoined(Result<(), String>),
+    WifiJoined(Result<String, String>),
     BigText,
     Clock(bool),
     // Extras.
@@ -1154,7 +1154,8 @@ impl App {
             Msg::WifiJoined(r) => {
                 self.wifi_busy = false;
                 match r {
-                    Ok(()) => {
+                    Ok(note) => {
+                        self.wifi_note = note;
                         self.wifi_pick.clear();
                         return self.scan_wifi();
                     }

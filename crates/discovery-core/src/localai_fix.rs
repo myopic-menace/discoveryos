@@ -18,6 +18,7 @@ use crate::layout::Layout;
 use crate::localai;
 use crate::localai_actions::{self as act, Step};
 use crate::localai_tools::{Ctx, Outcome};
+use crate::net::{self, fields};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -192,24 +193,6 @@ impl Eyes<'_> {
     }
 }
 
-/// One line of `nmcli -t`: a ":" inside a name is written "\:".
-fn fields(line: &str) -> Vec<String> {
-    let (mut out, mut now, mut after) = (Vec::new(), String::new(), false);
-    for c in line.chars() {
-        match c {
-            _ if after => {
-                now.push(c);
-                after = false;
-            }
-            '\\' => after = true,
-            ':' => out.push(std::mem::take(&mut now)),
-            c => now.push(c),
-        }
-    }
-    out.push(now);
-    out
-}
-
 fn word(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or("").to_string()
 }
@@ -323,7 +306,13 @@ fn internet(e: &Eyes, f: &mut Found) {
     };
     // Not by its name, which tells where they are when the model is online.
     let name = if up[1] == "wifi" { "Wi-Fi" } else { "the network cable" };
-    for c in e.say(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show", "--active"]).unwrap_or_default().lines().map(fields).filter(|c| c.len() == 3 && (c[1] == "vpn" || c[1] == "wireguard")) {
+    let active = e.say(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show", "--active"]).unwrap_or_default();
+    // The router may be fine, and NetworkManager may call it that (it asks
+    // through each device by itself): this blocks everything on purpose.
+    if let Some((uuid, name)) = net::kill_switch(&active) {
+        return f.wrong("A VPN's kill switch is blocking the internet, and its VPN isn't connected", "It does that when the VPN app closes or is removed with the switch still on. The fix lets the internet through again, without the VPN. To stay private, connect the VPN instead.", fix("kill-switch-off", &uuid, &name));
+    }
+    for c in active.lines().map(fields).filter(|c| c.len() == 3 && (c[1] == "vpn" || c[1] == "wireguard")) {
         f.maybe(format!("The VPN {} is on", c[2]), "Everything goes through it, so when it has trouble, so does everything else.", fix("vpn-off", &c[0], &c[2]));
     }
     let again = fix("reconnect", &up[0], if up[1] == "wifi" { "Wi-Fi" } else { "the network" });
@@ -1080,6 +1069,7 @@ pub fn about(f: &Fix) -> About {
         "wifi-connect" => easy("Connect to a Wi-Fi network this computer knows".into(), ""),
         "reconnect" => easy(format!("Disconnect {on} and connect it again"), "The internet is gone for a few seconds."),
         "vpn-off" => easy(format!("Turn off the VPN {on}"), "Turn it on again where you did before."),
+        "kill-switch-off" => easy("Let the internet through again without the VPN".into(), "Websites then see this connection's own address, until the VPN is connected again."),
         "bluetooth-on" => easy("Turn Bluetooth on".into(), ""),
         "bluetooth-connect" => easy(format!("Connect {on}"), "Make sure it is switched on and close by."),
         "printer-on" => easy(format!("Let the printer {on} print again"), "What was waiting is printed."),
@@ -1196,6 +1186,13 @@ fn mend(e: &Eyes, f: &Fix) -> Result<(), String> {
             does(&["nmcli", "--wait", "45", "connection", "up", "uuid", &uuid, "ifname", on], 60)
         }
         "vpn-off" => does(&["nmcli", "connection", "down", "uuid", on], 30),
+        "kill-switch-off" => {
+            // Left behind by an app that is gone, it would be back at the next start.
+            if !util::flatpak_app_installed(&e.root, Some(&e.home), "com.protonvpn.www") && !util::have("protonvpn-app") {
+                return does(&["nmcli", "connection", "delete", "uuid", on], 30);
+            }
+            does(&["nmcli", "connection", "down", "uuid", on], 30)
+        }
         "bluetooth-on" => {
             let _ = does(&["rfkill", "unblock", "bluetooth"], 10);
             std::thread::sleep(Duration::from_millis(800));
@@ -1427,6 +1424,10 @@ mod tests {
         let f = see(on("weak", "full").says("getent", "x").says("nmcli -t -f IN-USE", " :90\n*:22\n").says("nmcli -t -f UUID", "u-1:vpn:Work\n"));
         assert_eq!(fixes(&f), [(false, "vpn-off u-1".into()), (false, String::new())]);
         assert!(f.causes[1].title.contains("22%") && f.fine[0].contains("online through Wi-Fi"));
+        // A kill switch whose VPN is gone, not the router.
+        let held = "u-1:802-11-wireless:My\\:Net\nu-9:dummy:pvpn-killswitch\n";
+        assert_eq!(fixes(&see(on("held", "limited").fails("ping", "").says("nmcli -t -f UUID", held))), [(true, "kill-switch-off u-9".into())]);
+        assert_eq!(fixes(&see(on("held2", "full").says("getent", "x").says("nmcli -t -f UUID", held))), [(true, "kill-switch-off u-9".into())]);
     }
 
     #[test]

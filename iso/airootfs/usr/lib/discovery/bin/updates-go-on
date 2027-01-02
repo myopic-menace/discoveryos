@@ -1,0 +1,24 @@
+#!/bin/sh
+# DiscoveryOS (5.187): updates that were put off go on now. Run when the
+# computer gets online (NetworkManager/dispatcher.d/50-discovery-setup) and,
+# with the word "charger", when one is plugged in (90-discovery-power.rules).
+# Each of them looks by itself whether this is the moment.
+# (R is only set when this script is tested.)
+R="${DISCOVERY_ROOT:-}"
+# One that waits hours for its next try takes a restart: a start would wait along.
+waits() { [ "$(systemctl show -P SubState "$1" 2>/dev/null)" = auto-restart ]; }
+go() { if waits "$1"; then systemctl restart --no-block "$1"; else systemctl start --no-block "$1"; fi; }
+
+if [ "${1:-}" = charger ]; then
+    go discovery-flatpak-update.service # at most once a day
+else
+    for u in discovery-flathub.service discovery-flatpak-update.service; do
+        if waits "$u"; then systemctl restart --no-block "$u"; fi
+    done
+fi
+# The weekly one also after the computer was restarted in between, which ends
+# its wait: 'discovery update --background' leaves this note while it is owed.
+if [ -e "$R/var/lib/discovery/weekly-update-waits" ] && systemctl is-enabled --quiet discovery-auto-update.timer; then
+    go discovery-auto-update.service
+fi
+exit 0

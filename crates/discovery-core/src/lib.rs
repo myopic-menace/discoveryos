@@ -35,6 +35,7 @@ pub mod look;
 pub mod mic;
 pub mod mouse;
 pub mod names;
+pub mod net;
 pub mod news;
 pub mod notice;
 pub mod office;

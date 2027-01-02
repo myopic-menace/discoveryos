@@ -87,6 +87,10 @@ echo "1. A full install onto scratch devices"
 mkdir -p "$T/apps/app/app.zen_browser.zen/bin" "$S/usr/share/discovery" "$S/var/lib/flatpak"
 printf '#!/bin/sh\n' > "$T/apps/app/app.zen_browser.zen/bin/zen"; chmod 755 "$T/apps/app/app.zen_browser.zen/bin/zen"
 mksquashfs "$T/apps" "$S/usr/share/discovery/flatpak.sfs" -comp zstd -noappend -quiet -no-progress
+# The Wi-Fi joined on the stick, and a work network, which stays behind.
+mkdir -p "$T/work-networks"
+printf '[connection]\nid=Home: up\nuuid=u-1\ntype=wifi\ninterface-name=wlan0\npermissions=user:live:;\n\n[wifi]\nmode=infrastructure\nssid=Home: up\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=cedar-lamp-44\n' > "$T/work-networks/Home: up.nmconnection"
+printf '[connection]\nid=Work\ntype=wifi\n\n[802-1x]\nidentity=al\n' > "$T/work-networks/Work.nmconnection"
 cfg true | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events" || { cat "$T/events" | tail -3; fail "the installer finished"; }
 check "it reported completion" 'tail -1 "$T/events" | grep -q "\"t\":\"done\""'
 check "progress went up without going backwards" 'python3 -c "
@@ -107,6 +111,8 @@ FSU=$(blkid -s UUID -o value "$ROOT"); ESU=$(blkid -s UUID -o value "$ESP")
 check "fstab uses the real drive identifiers" 'grep -q "^UUID=$FSU  /home " "$R/etc/fstab" && grep -q "^UUID=$ESU  /efi " "$R/etc/fstab" && grep -q "root=UUID=$FSU " "$R/etc/kernel/cmdline"'
 check "package date carried over from the stick" '[ "$(cat $R/etc/discovery/pin)" = "2026/11/30" ] && grep -q "repos/2026/11/30/" "$R/etc/pacman.d/mirrorlist"'
 check "a new machine identity was made" '[ "$(wc -c < $R/etc/machine-id)" = 33 ]'
+W="$R/etc/NetworkManager/system-connections"
+check "the Wi-Fi of the installer is kept, for everyone and only readable by the system" '[ "$(ls "$W")" = "Home: up.nmconnection" ] && [ "$(stat -c "%a %u" "$W/Home: up.nmconnection")" = "600 0" ] && grep -qx "psk=cedar-lamp-44" "$W/Home: up.nmconnection" && ! grep -q "^permissions\|^interface-name" "$W/Home: up.nmconnection"'
 check "name, language, time zone" '[ "$(cat $R/etc/hostname)" = ALLT ] && grep -q "^LANG=fr_FR.UTF-8" "$R/etc/locale.conf" && grep -q "^fr_FR.UTF-8 UTF-8" "$R/etc/locale.gen" && grep -q "^en_US.UTF-8 UTF-8" "$R/etc/locale.gen" && [ "$(readlink $R/etc/localtime)" = /usr/share/zoneinfo/America/Denver ]'
 check "keyboard for console, unlock screen and desktop" 'grep -q "^KEYMAP=colemak" "$R/etc/vconsole.conf" && grep -q "^XKBVARIANT=colemak" "$R/etc/vconsole.conf" && grep -q "variant: \"colemak\"" "$R/usr/local/share/cosmic/com.system76.CosmicComp/v1/xkb_config" && grep -q colemak "$T/look/@home/al/.config/cosmic/com.system76.CosmicComp/v1/xkb_config"'
 check "the keyboard label was drawn for every unlock screen design, and only those" 'file "$R/usr/share/plymouth/themes/discovery/keyboard.png" | grep -q "PNG image" && file "$R/usr/share/plymouth/themes/discovery-orbit/keyboard.png" | grep -q "PNG image" && [ ! -e "$R/usr/share/plymouth/themes/other/keyboard.png" ]'
