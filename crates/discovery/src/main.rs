@@ -673,7 +673,7 @@ fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 /// offers exactly these, and a mistyped word is matched against them.
 const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "app-drive", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
-    "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
+    "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver", "charge-limit",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
     "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring", "tv",
 ];
@@ -2684,8 +2684,14 @@ fn charge_limits() -> Option<discovery_core::charge::Limits> {
 /// The same for somebody who may not speak to the battery's chip: through the
 /// service COSMIC's battery menu asks. It says "yy 70 80".
 fn charge_limits_asked() -> Option<discovery_core::charge::Limits> {
-    let o = util::run(&["busctl", "--system", "--timeout=5", "call", "com.system76.PowerDaemon", "/com/system76/PowerDaemon", "com.system76.PowerDaemon", "GetChargeThresholds"]).ok().filter(|o| o.code == 0)?;
-    let mut n = o.out.split_whitespace().filter_map(|w| w.parse::<u8>().ok());
+    // Not through util::run: a computer without a limit says so, and that is no failure to tell anybody about.
+    let o = std::process::Command::new("busctl")
+        .args(["--system", "--timeout=5", "call", "com.system76.PowerDaemon", "/com/system76/PowerDaemon", "com.system76.PowerDaemon", "GetChargeThresholds"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let out = String::from_utf8_lossy(&o.stdout);
+    let mut n = out.split_whitespace().filter_map(|w| w.parse::<u8>().ok());
     Some((n.next()?, n.next()?))
 }
 
@@ -2829,7 +2835,7 @@ fn power_report() -> Result<u8> {
     } else if on_battery && unit_is("is-enabled", "scx_loader.service", "enabled") {
         println!("  CPU scheduler: the kernel's own (LAVD wakes the processor more often, so it rests on battery)");
     }
-    if let Some(l) = charge_limits_asked().filter(|l| bat.is_some() && l.1 < 100) {
+    if let Some(l) = bat.as_ref().and_then(|_| charge_limits_asked()).filter(|l| l.1 < 100) {
         println!("  Charging stops at {}%", l.1);
     }
 

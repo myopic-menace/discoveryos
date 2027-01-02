@@ -45,45 +45,21 @@ def sleeps(r):
     return int(r.m.ok("cat /sys/power/suspend_stats/success").split()[0])
 
 
-def s_laptop(r):
-    """On battery and on the charger, a lid, a nearly empty battery, and the limit on charging."""
-    r.m.light_sleep = True
-    r.m.memory = 6144
-    at_home(r)
-    r.m.ok(f"modprobe test_power; echo 64 > {G}/battery_capacity; sleep 5")
-    plug(r, True)
-    say(r, "what there is", "ls /sys/class/power_supply /sys/class/power_supply/test_battery; upower -d | grep -vi history; cat /sys/power/mem_sleep; grep -H . /sys/bus/usb/devices/*/power/wakeup /sys/bus/serio/devices/*/power/wakeup; systemd-inhibit --list --no-pager", person=False)
-
-    # ---- left alone: what wakes the processor
-    say(r, "scheduler", "cat /sys/kernel/sched_ext/state /sys/kernel/sched_ext/root/ops; systemctl is-active scx_loader", person=False)
-    time.sleep(60)
-    charger = ticks(r, "on the charger")
-    a = weigh(r, "snap")
-    time.sleep(60)
-    weighed(r, "on the charger, left alone", a, weigh(r, "snap"), rows=12)
-    plug(r, False)
-    r.expect("power-saver" in r.m.ok("powerprofilesctl get"), "unplugged: Power Saver")
-    time.sleep(15)
-    say(r, "scheduler on battery", "cat /sys/kernel/sched_ext/state; systemctl status scx_loader --no-pager | head -12", person=False)
-    battery = ticks(r, "on battery")
-    r.expect(battery < charger * 0.7, f"on battery the processor is woken much less often ({battery} a second, {charger} on the charger)")
-    a = weigh(r, "snap")
-    time.sleep(60)
-    weighed(r, "on battery, left alone", a, weigh(r, "snap"), rows=12)
-    say(r, "discovery power", "discovery power")
-
-    # ---- the limit, as COSMIC's battery menu asks for it
+def limit(r):
+    """The limit on charging, as COSMIC's battery menu asks for it."""
     # The pretend battery has no such thing: a folder stands in for one that has.
     bus = "busctl --system call com.system76.PowerDaemon /com/system76/PowerDaemon com.system76.PowerDaemon"
-    limit = "/var/lib/test-supply/BAT1/charge_control_end_threshold"
+    end = "/var/lib/test-supply/BAT1/charge_control_end_threshold"
     r.expect(r.m.run(f"{bus} GetChargeThresholds")[0] != 0, "a battery without a limit: COSMIC is told so, and shows no switch")
     r.m.ok("mkdir -p /var/lib/test-supply/BAT1 /etc/systemd/system/discovery-charge-bus.service.d /etc/systemd/system/discovery-charge-limit.service.d; cd /var/lib/test-supply/BAT1; echo Battery > type; echo System > scope; echo 0 > charge_control_start_threshold; echo 100 > charge_control_end_threshold;"
            " for u in bus limit; do printf '[Service]\\nEnvironment=DISCOVERY_POWER_SUPPLY=/var/lib/test-supply\\n' > /etc/systemd/system/discovery-charge-$u.service.d/test.conf; done; systemctl daemon-reload; systemctl stop discovery-charge-bus; pkill -x cosmic-panel; sleep 12")
     say(r, "limit", f"{bus} GetChargeThresholds; {bus} GetProfile; systemctl status discovery-charge-bus --no-pager | tail -6", person=False)
     eyes = first_day.Screen(r)
     eyes.words()
-    for x in range(int(eyes.size[0]) - 20, int(eyes.size[0]) - 480, -28):
-        eyes.press(x, 14)
+    # Its picture is in the row at the bottom, left of the clock: from the right, one after the other.
+    w, h = map(int, eyes.size)
+    for x in range(w - 30, int(w * 0.4), -34):
+        eyes.press(x, h - int(h * 0.043))
         time.sleep(1.5)
         if eyes.find("lifespan") or eyes.find("maximum charge"):
             break
@@ -95,15 +71,17 @@ def s_laptop(r):
         for dx in (0, 60, 100, 140, 180):
             eyes.press(seen[0] + dx, seen[1])
             time.sleep(1)
-            if r.m.ok(f"cat {limit}").strip() == "80":
+            if r.m.ok(f"cat {end}").strip() == "80":
                 break
         r.m.shot("battery-menu-80")
-        r.expect(r.m.ok(f"cat {limit}").strip() == "80", "pressing it limits charging to 80%")
+        r.expect(r.m.ok(f"cat {end}").strip() == "80", "pressing it limits charging to 80%")
         r.m.key("esc")
-    r.m.ok(f"discovery charge-limit on; echo 100 > {limit}; systemctl start discovery-charge-limit")
-    r.expect(r.m.ok(f"cat {limit}").strip() == "80", "the limit is set again at a start, after the BIOS")
+    r.m.ok(f"discovery charge-limit on; echo 100 > {end}; systemctl start discovery-charge-limit")
+    r.expect(r.m.ok(f"cat {end}").strip() == "80", "the limit is set again at a start, after the BIOS")
 
-    # ---- the lid
+
+def lid(r):
+    """Closed, open again."""
     r.m.ok(f"modprobe uinput; echo 0 > /run/lid; echo {base64.b64encode(LID.encode()).decode()} | base64 -d > /run/lid.py; systemd-run --unit=test-lid --quiet python3 /run/lid.py; sleep 3; systemctl is-active test-lid")
     before = sleeps(r)
     # Wakes by itself after a while with the lid still closed, as a bump in a bag does.
@@ -129,6 +107,41 @@ def s_laptop(r):
     r.m.type(PW + "\n")
     time.sleep(6)
     r.m.shot("lid-open-again")
+
+
+def s_laptop(r):
+    """On battery and on the charger, a lid, a nearly empty battery, and the limit on charging."""
+    r.m.light_sleep = True
+    r.m.tablet = True
+    r.m.memory = 6144
+    at_home(r)
+    r.m.ok(f"modprobe test_power; echo 64 > {G}/battery_capacity; sleep 5")
+    plug(r, True)
+    say(r, "what there is", "ls /sys/class/power_supply /sys/class/power_supply/test_battery; upower -d | grep -vi history; cat /sys/power/mem_sleep; grep -H . /sys/bus/usb/devices/*/power/wakeup /sys/bus/serio/devices/*/power/wakeup; systemd-inhibit --list --no-pager", person=False)
+
+    # ---- left alone: what wakes the processor
+    say(r, "scheduler", "cat /sys/kernel/sched_ext/state /sys/kernel/sched_ext/root/ops; systemctl is-active scx_loader", person=False)
+    time.sleep(60)
+    charger = ticks(r, "on the charger")
+    a = weigh(r, "snap")
+    time.sleep(60)
+    weighed(r, "on the charger, left alone", a, weigh(r, "snap"), rows=12)
+    plug(r, False)
+    r.expect("power-saver" in r.m.ok("powerprofilesctl get"), "unplugged: Power Saver")
+    time.sleep(15)
+    say(r, "scheduler on battery", "cat /sys/kernel/sched_ext/state; systemctl status scx_loader --no-pager | head -12", person=False)
+    battery = ticks(r, "on battery")
+    r.expect(battery < charger * 0.7, f"on battery the processor is woken much less often ({battery} a second, {charger} on the charger)")
+    a = weigh(r, "snap")
+    time.sleep(60)
+    weighed(r, "on battery, left alone", a, weigh(r, "snap"), rows=12)
+    say(r, "discovery power", "discovery power")
+
+    for part in (limit, lid):
+        try:
+            part(r)
+        except Exception as e:  # the next part is worth knowing all the same
+            r.expect(False, f"{part.__name__}: {e}")
 
     # ---- nearly empty
     for p in (19, 9):
