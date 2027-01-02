@@ -4070,7 +4070,8 @@ impl App {
                         let no = || (voice::aside(&t) == Some(voice::Aside::Stop) && !t.to_lowercase().contains("thank")).then_some(false);
                         if let Some(yes) = pc::yes_or_no(&t).or_else(no).filter(|_| alone && !(over_voice && voice::aside(&t).is_some()) && self.busy.is_none()) {
                             let answer = if self.computer.is_some() && !self.computer_running {
-                                Some(Msg::Computer(yes))
+                                // It asks only before what can't be taken back.
+                                Some(if yes { Msg::SpeechFailed("This one needs a press on \u{201c}Go ahead\u{201d}.".into()) } else { Msg::Computer(false) })
                             } else if let Some(p) = self.plan.as_ref().filter(|_| !self.plan_running) {
                                 Some(match yes {
                                     true if act::by_word(p) => Msg::PlanDo,

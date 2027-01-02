@@ -1594,6 +1594,14 @@ fn words_to_it_while_it_talks_are_not_asked() {
     let _ = a.update(Msg::HeardText(Ok("Yes, go ahead.".into())));
     assert!(a.plan_running);
     a.plan = None;
+    a.plan_running = false;
+    // At the computer it asks only before what can't be undone: a press.
+    a.computer = Some(pc::Session { task: "Send the letter".into(), ..Default::default() });
+    a.notice = None;
+    talking(&mut a, false);
+    let _ = a.update(Msg::HeardText(Ok("Yes, go ahead.".into())));
+    assert!(!a.computer_running && a.computer.is_some() && a.notice.as_deref().unwrap().contains("press"));
+    a.computer = None;
     let _ = a.update(Msg::HeardText(Ok("Goodbye.".into())));
     assert!(a.voice.is_none());
     let _ = std::fs::remove_dir_all(&a.home);
