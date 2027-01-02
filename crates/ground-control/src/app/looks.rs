@@ -312,10 +312,45 @@ fn every_page_looks_right() {
 fn resetting_android_is_asked_first() {
     let mut w = at(Page::Android);
     assert!(w.dialog_view().is_none());
-    let _ = w.update(Msg::AndroidResetAsk(true));
+    let _ = w.update(Msg::Ask(Sure::AndroidReset));
     assert!(w.dialog_view().is_some());
-    let _ = w.update(Msg::AndroidResetAsk(false));
+    let _ = w.update(Msg::Asked(false));
     assert!(w.dialog_view().is_none());
+}
+
+/// What can't be taken back is asked first, and nothing happens on a no.
+#[test]
+fn what_cannot_be_undone_is_asked_first() {
+    let all = [
+        Sure::Restart,
+        Sure::AndroidApp("org.example".into(), "Example".into()),
+        Sure::Box("ubuntu".into()),
+        Sure::Chat,
+        Sure::Key,
+        Sure::Icons("sam".into(), "Sam".into()),
+    ];
+    let mut w = at(Page::Home);
+    for what in all {
+        let _ = w.update(Msg::Ask(what));
+        assert!(w.dialog_view().is_some());
+        let _ = w.update(Msg::Asked(false));
+        assert!(w.dialog_view().is_none() && w.busy.is_none() && w.note.is_none());
+    }
+    // It doesn't wait on another page either.
+    let _ = w.update(Msg::Ask(Sure::Key));
+    let _ = w.update(Msg::Go(Page::Help));
+    assert!(w.ask.is_none());
+}
+
+/// Opened again with a page: this window goes there, out of the tour too.
+#[test]
+fn opened_again_it_goes_to_the_page_asked_for() {
+    let mut w = blank();
+    let again = |action: &str| Message { activation_token: None, desktop_startup_id: None, msg: Details::ActivateAction { action: action.into(), args: vec![] } };
+    let _ = cosmic::Application::dbus_activation(&mut w, again("nowhere"));
+    assert!(w.tour.is_some() && w.page == Page::Home);
+    let _ = cosmic::Application::dbus_activation(&mut w, again("tv"));
+    assert!(w.tour.is_none() && w.page == Page::Settings && w.tv.open);
 }
 
 /// Presses every button and switch there is, where it is drawn, and gives
@@ -374,7 +409,7 @@ fn the_dots_open_over_the_page() {
         for x in (20..890).step_by(12) {
             match press(&w, cosmic::iced::Point::new(x as f32, y as f32)).as_slice() {
                 [] => {}
-                [Msg::Picked(m)] if matches!(**m, Msg::AndroidResetAsk(true)) => inside += 1,
+                [Msg::Picked(m)] if matches!(**m, Msg::Ask(Sure::AndroidReset)) => inside += 1,
                 [Msg::Dots(None)] => beside += 1,
                 other => panic!("at {x}, {y}: {other:?}"),
             }
@@ -390,8 +425,8 @@ fn what_is_open_closes_with_its_page() {
     let _ = w.update(Msg::Dots(Some("android".into())));
     assert!(w.open.contains("how") && w.dots.is_some());
     // Something picked in the dots closes them, and does it.
-    let _ = w.update(Msg::Picked(Box::new(Msg::AndroidResetAsk(true))));
-    assert!(w.dots.is_none() && w.android_reset_ask);
+    let _ = w.update(Msg::Picked(Box::new(Msg::Ask(Sure::AndroidReset))));
+    assert!(w.dots.is_none() && w.ask == Some(Sure::AndroidReset));
     let _ = w.update(Msg::Go(Page::Apps));
     assert!(w.open.is_empty());
 }

@@ -12,6 +12,7 @@
 //! terminal (asking for the password with pkexec), so the two never disagree.
 
 mod app;
+mod front;
 mod svgpath;
 mod tour_art;
 mod ui;

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Back Up Your Files
+Comment=Copy your files to a drive, and bring earlier ones back
+Exec=ground-control --page backup
+Icon=org.discoveryos.Welcome
+Terminal=false
+# Kept out of the app drawer. The launcher finds it by its name, which it
+# only does for such an entry with OnlyShowIn (as COSMIC Settings' pages have).
+NoDisplay=true
+OnlyShowIn=COSMIC;
+Categories=System;
+Keywords=backup;back up;restore;history;files;copy;

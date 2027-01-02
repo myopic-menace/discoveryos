@@ -213,19 +213,18 @@ impl App {
         both.into()
     }
 
-    /// Asked on top of the page, for the one thing that throws work away.
+    /// Asked on top of the page, for what can't be taken back.
     pub(super) fn dialog_view(&self) -> Option<El<'_>> {
-        if !self.android_reset_ask || self.page != Page::Android {
-            return None;
-        }
-        let go = Msg::AndroidRun(["android", "reset", "--yes"].map(String::from).to_vec());
+        let ask = self.ask.as_ref()?;
+        let (title, about, yes) = ask.words();
+        let go = Some(Msg::Asked(true));
         Some(
             widget::dialog()
                 .icon(symbol("dialog-warning-symbolic", 48, Tone::Warn))
-                .title("Remove every Android app and its data?")
-                .body("Android starts over, and the app stores you picked go back in. Your own files and shared folders are not touched.")
-                .primary_action(danger("Reset Android", self.free().then_some(go)))
-                .secondary_action(plain("Cancel", Some(Msg::AndroidResetAsk(false))))
+                .title(title)
+                .body(about)
+                .primary_action(if *ask == Sure::Restart { primary(yes, go) } else { danger(yes, go) })
+                .secondary_action(plain("Cancel", Some(Msg::Asked(false))))
                 .into(),
         )
     }
@@ -243,8 +242,14 @@ impl App {
         let free = self.free();
         let mut sorted: Vec<_> = self.report.iter().flat_map(|r| &r.checks).filter(|c| c.level != Level::Good).collect();
         sorted.sort_by_key(|c| c.level != Level::Problem);
+        // Home lists apps that could not be set up by themselves, with the reason.
+        let home = self.page == Page::Home;
+        if home && self.jobs.iter().any(|j| j.failed) {
+            sorted.retain(|c| c.fix.as_deref() != Some("apps"));
+        }
         let mut rows = Vec::new();
-        let mut first = true;
+        // One main button on the page: Restart when an update waits for it.
+        let mut first = !home || self.updates.waiting.is_none();
         for c in sorted {
             let mut col = column![words(c.title.clone())].spacing(4).width(Length::Fill);
             if !c.detail.is_empty() {
@@ -263,7 +268,6 @@ impl App {
                 } else if undo.starts_with("Nothing to undo") { "It asks for your password." } else { "It asks for your password and can be undone." };
                 more = more.push(small(format!("{what} {tail}").trim().to_string()));
                 any = true;
-                // One main button on the page: the first fix.
                 let b = if std::mem::take(&mut first) { primary } else { plain };
                 acts.push(b("Fix".to_string(), free.then(|| Msg::Fix(f.clone()))));
             }
@@ -340,7 +344,7 @@ impl App {
                 Some(b) => format!("Build {b} is ready"),
                 None => "An update is ready".to_string(),
             };
-            page = page.push(section("Up next", vec![self.item(what, "Restart when it suits you.", Some(primary("Restart", Some(Msg::UpdRestart))))]));
+            page = page.push(section("Up next", vec![self.item(what, "Restart when it suits you.", Some(primary("Restart", Some(Msg::Ask(Sure::Restart)))))]));
         }
 
         let looks = self.needs_look();
@@ -453,7 +457,7 @@ impl App {
             UpdState::Checking => primary("Checking\u{2026}", None),
             UpdState::Preparing => small("You can keep working, and close this window: it finishes first.").into(),
             UpdState::Ready => {
-                buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), self.dots("update", vec![("Later".into(), Some(Msg::UpdLater)), ("Don't use it".into(), free.then_some(Msg::UpdDrop))])])
+                buttons(vec![primary("Restart now", Some(Msg::Ask(Sure::Restart))), self.dots("update", vec![("Later".into(), Some(Msg::UpdLater)), ("Don't use it".into(), free.then_some(Msg::UpdDrop))])])
             },
             UpdState::Failed => buttons(vec![primary("Try again", free.then_some(Msg::UpdCheck)), self.dots("update", vec![("Fix a problem".into(), Some(Msg::Go(Page::Tools)))])]),
         };
@@ -986,7 +990,7 @@ impl App {
         let free = self.free();
         let a = &self.android;
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
-        let reset = self.dots("android", vec![("Reset Android\u{2026}".into(), free.then_some(Msg::AndroidResetAsk(true)))]);
+        let reset = self.dots("android", vec![("Reset Android\u{2026}".into(), free.then_some(Msg::Ask(Sure::AndroidReset)))]);
         let (state, acts) = if a.running {
             ("Android is running", vec![plain("Open Android", free.then_some(Msg::AndroidUser("open", None))), plain("Stop", free.then_some(Msg::AndroidUser("stop", None))), reset])
         } else {
@@ -1029,8 +1033,8 @@ impl App {
             let f = file.clone();
             let mut right = Vec::new();
             if let Some(pkg) = file.strip_prefix("waydroid.").and_then(|x| x.strip_suffix(".desktop")) {
-                let what = if a.running { "Remove the app" } else { "Remove (start Android first)" };
-                right.push(self.dots(file, vec![(what.into(), (free && a.running).then(|| Msg::AndroidUser("remove", Some(pkg.to_string()))))]));
+                let what = if a.running { "Remove the app\u{2026}" } else { "Remove (start Android first)" };
+                right.push(self.dots(file, vec![(what.into(), (free && a.running).then(|| Msg::Ask(Sure::AndroidApp(pkg.to_string(), name.clone()))))]));
             }
             right.push(toggler(*shown).width(Length::Shrink).on_toggle(move |on| Msg::AndroidShow(f.clone(), on)).into());
             apps.push(Item::Row(line(self.narrow(), name.clone(), "", Tone::Plain, right)));
@@ -1126,7 +1130,7 @@ impl App {
             let shown = pictures.into_iter().fold(Row::new().spacing(gap()), |r, f| r.push(picture(f)));
             let mut right = Row::new().spacing(gap()).align_y(Alignment::Center).push(shown);
             if own {
-                right = right.push(quiet("Remove", Some(Msg::IconsRemove(theme.clone()))));
+                right = right.push(quiet("Remove", Some(Msg::Ask(Sure::Icons(theme.clone(), title.clone())))));
             }
             right = right.push(if in_use { container(small("In use").class(Tone::Good.class())).center_x(56).into() } else { plain("Use", Some(Msg::Icons(theme))) });
             self.item(title, about, Some(right.into()))
@@ -1266,7 +1270,7 @@ impl App {
             };
             let mut b = Vec::new();
             if matches!(found, Some((_, _, true))) {
-                b.push(self.dots(name, vec![("Remove this box".into(), self.free().then(|| Msg::BoxRemove(name.to_string())))]));
+                b.push(self.dots(name, vec![("Remove this box\u{2026}".into(), self.free().then(|| Msg::Ask(Sure::Box(name.to_string()))))]));
             }
             b.push(plain(if self.narrow() { "Open" } else { "Open terminal" }, Some(Msg::BoxOpen(cmd))));
             rows.push(Item::Row(line(self.narrow(), box_title(name), about, Tone::Plain, b)));
@@ -1370,7 +1374,7 @@ impl App {
                 vec![
                     (if c.show_chats { "Hide past chats" } else { "Past chats" }.into(), Some(Msg::ChatsToggle)),
                     ("Copy this chat".into(), (!c.turns.is_empty()).then_some(Msg::ChatCopy)),
-                    ("Delete this chat".into(), (!c.turns.is_empty() && !c.asking).then_some(Msg::ChatForget)),
+                    ("Delete this chat\u{2026}".into(), (!c.turns.is_empty() && !c.asking).then_some(Msg::Ask(Sure::Chat))),
                 ]
             ),
         ]
@@ -1540,7 +1544,7 @@ impl App {
             let about = format!("{} this month. Claude stops answering at this amount and says so. Empty or 0 means no limit.", plural(c.asked as usize, "question", "questions"));
             rows.push(Item::Row(beside(self.narrow(), small(about).width(Length::Fill).into(), Some(limit.into()))));
         }
-        let key = self.dots("key", vec![("Remove key".into(), Some(Msg::KeyRemove))]);
+        let key = self.dots("key", vec![("Remove key\u{2026}".into(), Some(Msg::Ask(Sure::Key)))]);
         rows.push(Item::Row(self.about_line("Your key", "Saved", "Kept on this computer, readable only by you, and sent only to Anthropic.", Some(key))));
         rows
     }
@@ -1585,7 +1589,7 @@ impl App {
     fn apps_page(&self) -> Col<'_> {
         let n = self.narrow();
         let first = vec![
-            Item::Row(line(n, "Apps and use cases", "", Tone::Plain, vec![primary("Change", Some(Msg::Apps))])),
+            Item::Row(line(n, "Change your apps", "", Tone::Plain, vec![primary("Open", Some(Msg::Apps))])),
             self.goes("COSMIC Store", "Thousands more", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))),
         ];
         // Pages of their own, reached from here.
@@ -1743,7 +1747,7 @@ impl App {
                 rows.push(self.item("Another folder", format!("Only the folders picked here are copied. {other}"), Some(plain("Add a folder\u{2026}", Some(Msg::BackupPick)))));
             }
         }
-        rows.push(Item::Row(self.about_line("Get a file back", "", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None)));
+        rows.push(Item::Row(self.about_line("Get a file from the drive", "", format!("Open the drive in Files and look in \u{201c}{}\u{201d}. Unplug it once the \u{201c}Backup finished\u{201d} note shows.", discovery_core::backup::FOLDER), None)));
         rows
     }
 

@@ -467,6 +467,10 @@ def s_newcomer_update(r):
     s.show("upgraded")
     r.say(f"the upgrade took {int(time.time() - t)} s")
     s.click("Restart now")
+    # Ground Control asks first from 5.187 on.
+    time.sleep(3)
+    if s.find("Save your work first"):
+        s.click("Cancel", dx=80)
     got = r.m.wait_for("@ASK", wait=200)
     r.check(bool(got), "it restarts")
     unlock(r, s, "unlock-after-upgrade")
