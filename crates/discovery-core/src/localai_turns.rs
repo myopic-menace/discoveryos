@@ -156,6 +156,12 @@ pub struct Turns {
     beats: u32,
     /// How loud the one who is talking is.
     speech: f32,
+    /// How loud each frame of `said` was.
+    levels: Vec<f32>,
+    /// How loud the person who talks with it has been.
+    them: f32,
+    /// How loud the room has been lately: a café falls quiet for a moment.
+    room: f32,
     /// What has been said so far, with a little from before it started.
     said: Vec<i16>,
     before: VecDeque<i16>,
@@ -176,7 +182,7 @@ pub struct Turns {
 
 impl Turns {
     pub fn new(end_after_ms: u32, echo_cancelled: bool) -> Turns {
-        Turns { floor: 300.0, hum: Hum::default(), ear: Ear::default(), talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, beats: 0, speech: 0.0, said: Vec::new(), before: VecDeque::new(), end_after_ms, echo_cancelled, echo: 0.0, echo_most: 0.0, spoken_before: false, since_spoke: 1000, spoke_for: 0 }
+        Turns { floor: 300.0, hum: Hum::default(), ear: Ear::default(), talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, beats: 0, speech: 0.0, levels: Vec::new(), them: 0.0, room: 0.0, said: Vec::new(), before: VecDeque::new(), end_after_ms, echo_cancelled, echo: 0.0, echo_most: 0.0, spoken_before: false, since_spoke: 1000, spoke_for: 0 }
     }
 
     /// Take one frame. `speaking`: it is speaking now, so only clearly
@@ -185,6 +191,8 @@ impl Turns {
         let level = ac_rms(frame);
         let hum = self.hum.take(level);
         self.ear.hear(frame);
+        // Not while they talk: then it's their own voice between the words.
+        self.room = (self.room * 0.999).max(if self.talking { 0.0 } else { hum });
         self.since_spoke = if speaking { 0 } else { self.since_spoke.saturating_add(1) };
         // Its voice still rings in the room for most of a second after it stops.
         let over_speech = self.since_spoke * 20 < 800;
@@ -246,11 +254,13 @@ impl Turns {
                 self.speech = level;
                 self.beats = 0;
                 self.said = self.before.drain(..).collect();
+                self.levels = self.said.chunks_exact(FRAME).map(ac_rms).collect();
                 return Some(Turn::Started);
             }
             return None;
         }
         self.said.extend_from_slice(frame);
+        self.levels.push(level);
         let floor = self.floor.max(hum);
         let voice = self.ear.lately(4) >= 2;
         let over = level > (floor * 1.3).max(90.0).max((self.speech * FAINT).min(floor * LOW));
@@ -285,7 +295,21 @@ impl Turns {
             self.said.clear();
             return Some(Turn::Nothing);
         }
-        let said = std::mem::take(&mut self.said);
+        let mut said = std::mem::take(&mut self.said);
+        self.room = self.room.max(self.hum.now());
+        let (loud, from, to) = nearest(&std::mem::take(&mut self.levels), self.room);
+        // In a café the next table is heard too, and became a question of
+        // its own (5.180): much fainter than the one it talks with.
+        if loud < self.them * LOW_VOICE && self.room > self.them * NOISY {
+            // Unless they stay away: then they are heard after a few tries.
+            self.them *= 0.95;
+            return Some(Turn::Nothing);
+        }
+        if self.voiced * 20 >= 300 {
+            self.them = if loud > self.them { loud } else { self.them * 0.8 + loud * 0.2 };
+        }
+        said.truncate(to * FRAME);
+        said.drain(..from * FRAME);
         // Too short to be words (a cough, a click).
         Some(if self.voiced * 20 < 300 { Turn::Nothing } else { Turn::Done(said) })
     }
@@ -293,6 +317,31 @@ impl Turns {
     pub fn talking(&self) -> bool {
         self.talking
     }
+}
+
+/// Who talks this much fainter than the one it talks with is somebody else,
+/// where it is so loud that the room can be heard beside them.
+const LOW_VOICE: f32 = 0.22;
+const NOISY: f32 = 0.015;
+
+/// How loud the nearest voice in a turn is, and the frames from its first
+/// word to its last: those of others, before and after it, are left out.
+fn nearest(levels: &[f32], floor: f32) -> (f32, usize, usize) {
+    let n = levels.len();
+    // Loudness over a fifth of a second: words, not clicks.
+    let words: Vec<f32> = (0..n).map(|i| { let w = &levels[i.saturating_sub(5)..(i + 5).min(n)]; (w.iter().map(|l| l * l).sum::<f32>() / w.len() as f32).sqrt() }).collect();
+    let mut sorted = words.clone();
+    sorted.sort_by(f32::total_cmp);
+    let Some(loud) = sorted.get(n * 9 / 10).copied() else { return (0.0, 0, n) };
+    if floor < loud * NOISY {
+        return (loud, 0, n);
+    }
+    let near = |w: &f32| *w > loud * LOW_VOICE;
+    let first = words.iter().position(near).unwrap_or(0);
+    let last = words.iter().rposition(near).unwrap_or(n);
+    // Half a second is left before it, for a word can begin faintly, and more
+    // after it: last words fade.
+    (loud, if first > 40 { first - 25 } else { 0 }, if last + 100 < n { last + 60 } else { n })
 }
 
 /// How much quiet one frame of talking takes back.
@@ -336,6 +385,29 @@ mod tests {
             let got = feed(&mut t, &tone(2800, 700), true);
             assert_eq!(got.first(), Some(&Turn::Started), "{earlier} {left}");
         }
+    }
+
+    #[test]
+    fn the_next_table_is_not_taken_for_them() {
+        let mut t = Turns::new(700, true);
+        // The room murmurs, and so it isn't quiet between words.
+        let talk = |level: i16, n: usize| -> Vec<i16> { (0..n).flat_map(|_| [tone(level, 300), tone(150, 120)].concat()).collect() };
+        feed(&mut t, &tone(150, 2500), false);
+        let got = feed(&mut t, &[talk(3000, 6), tone(150, 1500)].concat(), false);
+        assert!(matches!(got.last(), Some(Turn::Done(_))), "{got:?}");
+        let got = feed(&mut t, &[talk(500, 6), tone(150, 1500)].concat(), false);
+        assert!(!got.iter().any(|g| matches!(g, Turn::Done(_))), "the next table");
+        // First they, then you: only your words are left.
+        let got = feed(&mut t, &[talk(500, 6), talk(3000, 6), tone(150, 1500)].concat(), false);
+        let Some(Turn::Done(said)) = got.last() else { panic!("{} turns", got.len()) };
+        assert!(said.len() < RATE * 42 / 10, "{}", said.len());
+        // In a quiet room, somebody who sits back is still heard.
+        let mut t = Turns::new(700, true);
+        feed(&mut t, &tone(20, 1000), false);
+        feed(&mut t, &[talk(3000, 6), tone(20, 1500)].concat(), false);
+        let quiet: Vec<i16> = (0..6).flat_map(|_| [tone(500, 300), tone(20, 120)].concat()).collect();
+        let got = feed(&mut t, &[quiet, tone(20, 1500)].concat(), false);
+        assert!(matches!(got.last(), Some(Turn::Done(_))), "sat back");
     }
 
     #[test]
