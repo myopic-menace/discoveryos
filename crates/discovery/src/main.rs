@@ -3386,7 +3386,7 @@ fn started_well() -> Result<u8> {
         return Ok(1);
     }
     // This begins early and does not wait for the sign-in screen's turn to
-    // come (5.178): with something before it that never ends, its turn never
+    // come (5.179): with something before it that never ends, its turn never
     // came, this check never ran, and the screen went on saying "Starting".
     let begun = std::time::Instant::now();
     loop {
@@ -5543,7 +5543,7 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             }
             // An update on its first starts: with nobody there, or nobody who
             // knows what to pick, its tries run out by themselves and the
-            // version before comes back (5.178).
+            // version before comes back (5.179).
             if let (Ok(booted), Ok(())) = (deploy::booted_id(), deploy::ensure_esp(l)) {
                 if restart_helps(&deploy::entries(l), &booted) {
                     use std::io::Write;

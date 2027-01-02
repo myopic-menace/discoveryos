@@ -29,7 +29,7 @@ system_drive() {
 # A power cut can damage the drive's list of its very last writes (Btrfs: the
 # log tree). Nothing else is wrong then, yet the drive does not open, at no
 # start, in no version. Without that list it opens, as it was a few seconds
-# before the power went (5.178). Only when exactly this is the matter: it
+# before the power went (5.179). Only when exactly this is the matter: it
 # opens without the list, and not with it.
 mend_drive() {
     [ ! -e "$RUN/discovery-mended" ] || return 1
@@ -74,7 +74,7 @@ cat <<'END'
 END
 if on_trial; then
     # Nobody has to know what to do: after its three tries the boot loader
-    # starts the version from before the update (5.178).
+    # starts the version from before the update (5.179).
     printf '  This version is new. The computer restarts by itself in a minute, and\n'
     printf '  after three tries the version you had before comes back.\n\n  > '
     if ! read -r -t 60 answer; then

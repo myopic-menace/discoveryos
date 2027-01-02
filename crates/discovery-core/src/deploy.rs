@@ -101,7 +101,7 @@ impl State {
     /// existed counts as empty: an empty one would make pinned versions look
     /// disposable. One that is damaged (a power cut, a bad spot on the drive)
     /// is read from its copy, and with that gone too it is made again from
-    /// what is on the drive. Until 5.178 it stopped the work instead, and the
+    /// what is on the drive. Until 5.179 it stopped the work instead, and the
     /// computer never got another update.
     pub fn read(l: &Layout) -> Result<State> {
         let path = l.state_file();

@@ -40,7 +40,7 @@ build() {
     if [[ -f /usr/lib/discovery/initrd/start-problem ]]; then
         add_file /usr/lib/discovery/initrd/start-problem
         chmod 755 "$BUILDROOT/usr/lib/discovery/initrd/start-problem"
-        # 5.178: it can also put right what a power cut left on the drive.
+        # 5.179: it can also put right what a power cut left on the drive.
         [[ -x /usr/bin/btrfs ]] && add_binary /usr/bin/btrfs
         mkdir -p "$BUILDROOT/etc/systemd/system/emergency.service.d"
         printf '%s\n' '# DiscoveryOS (5.87): plain choices instead of a locked emergency shell.' \

@@ -35,7 +35,7 @@ pub fn cmdline(luks_uuid: Option<&str>, fs_uuid: &str, id: &str) -> String {
 /// A version whose kernel or first program stops for good restarts the
 /// computer after half a minute. That uses up one of the three tries of an
 /// update that does not start, so the version before comes back by itself;
-/// until 5.178 the screen stayed dark until someone held the power button,
+/// until 5.179 the screen stayed dark until someone held the power button,
 /// three times over.
 fn come_back(text: &str) -> String {
     let mut out = text.trim_end().to_string();

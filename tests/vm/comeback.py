@@ -3,13 +3,16 @@ builds, updates cut off by the power, the internet or a full drive, versions
 that do not start in ways that say nothing, and a damaged drive put right
 from the USB stick.
 """
+import difflib
 import json
 import random
 import re
+import subprocess
 import time
+from types import SimpleNamespace
 
 from machine import Trouble
-from run import CURL, PW, WEB, fixes
+from run import CURL, PW, WEB, desk, fixes
 
 
 def bad_lines(out, n=1500):
@@ -369,20 +372,97 @@ def s_damaged_record(r):
 OPEN = f"printf %s '{PW}' | cryptsetup open --key-file - /dev/nvme0n1p2 harm"
 
 
-def stick(r):
-    r.off_for_usb() if r.m.proc else None
-    r.live()
-
-
 def repair(r, what, wait=300):
     code, out = r.m.run(f"printf %s '{PW}' | {r.installer} --repair {what}", wait=wait)
     r.say(f"Repair, {what}: {code} {bad_lines(out, 900)}")
     return code, out
 
 
-def s_damaged_drive(r):
-    """A power cut leaves the drive's last writes unreadable, so nothing opens it: the USB stick's Repair gets the files and the computer back."""
+class Look:
+    """Reads the words on the screen and presses them, as a person would."""
+
+    def __init__(self, r):
+        self.r, self.m = r, r.m
+
+    def find(self, phrase):
+        path = self.m.shot("look")
+        want = [re.sub(r"\W", "", w.lower()) for w in phrase.split()]
+        for invert in ([], ["-negate"]):
+            subprocess.run(["convert", path, "-colorspace", "Gray", *invert, "-resize", "300%", "-normalize", "/tmp/look.png"], check=True)
+            tsv = subprocess.run(["tesseract", "/tmp/look.png", "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+            words = [w for w in (line.split("\t") for line in tsv.splitlines()[1:]) if len(w) == 12 and w[11].strip()]
+            for i in range(len(words) - len(want) + 1):
+                part = words[i:i + len(want)]
+                near = all(abs(int(w[7]) - int(part[0][7])) < 40 for w in part)
+                if near and all(difflib.SequenceMatcher(None, a, re.sub(r"\W", "", w[11].lower())).ratio() > 0.8 for a, w in zip(want, part)):
+                    left, right = int(part[0][6]), int(part[-1][6]) + int(part[-1][8])
+                    return (left + right) // 6, (int(part[0][7]) * 2 + int(part[0][9])) // 6
+        return None
+
+    def see(self, phrase, wait=40):
+        end = time.time() + wait
+        while True:
+            at = self.find(phrase)
+            if at or time.time() > end:
+                return at
+            time.sleep(2)
+
+    def press(self, phrase, wait=40):
+        at = self.see(phrase, wait)
+        self.r.check(bool(at), f"'{phrase}' can be seen")
+        self.m.press(*at)
+        time.sleep(1)
+
+
+def s_repair_hands(r):
+    """The startup partition is emptied and the drive damaged; someone puts it right with the stick and the mouse alone."""
+    s = Look(r)
     on_this_build(r)
+    r.m.ok("mountpoint -q /efi || mount /efi; mount -o remount,rw /efi 2>/dev/null; rm -rf /efi/*; sync")
+    harm(r)
+    # This branch's installer in the place of the stick's.
+    r.m.ok("mount --bind /run/discovery-installer /usr/bin/discovery-installer; pkill -x discovery-insta; sleep 1; true")
+    who = r.m.ok("ps -o user= -C cosmic-panel | head -1").strip()
+    desk(SimpleNamespace(m=r.m, person=(who, int(r.m.ok(f"id -u {who}")))),
+         "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
+         "printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default; (setsid discovery-installer > /tmp/hands.log 2>&1 &)")
+    s.press("Repair this computer", 60)
+    s.press("The password you unlock")
+    r.m.type("wrong-one\n")
+    r.expect(bool(s.see("password")), "a wrong password is told")
+    time.sleep(4)
+    r.m.shot("wrong-password")
+    s.press("Unlock", 20) if not s.find("The password you unlock") else s.press("The password you unlock")
+    r.m.key("ctrl", "a")
+    r.m.type(PW + "\n")
+    r.check(bool(s.see("put right", 90)), "it says that the drive was damaged and is put right")
+    r.m.shot("put-right")
+    for _ in range(6):
+        if s.find("Fix it"):
+            break
+        r.m.key("pgdn")
+        r.m.qmp("input-send-event", events=[{"type": "btn", "data": {"down": d, "button": "wheel-down"}} for d in (True, False)] * 4)
+        time.sleep(1)
+    s.press("Fix it")
+    time.sleep(60)
+    r.m.shot("fixed")
+    for _ in range(8):
+        if s.find("Lock it again"):
+            break
+        r.m.qmp("input-send-event", events=[{"type": "btn", "data": {"down": d, "button": "wheel-down"}} for d in (True, False)] * 6)
+        time.sleep(1)
+    s.press("Lock it again")
+    time.sleep(8)
+    r.m.shot("closed")
+    print(r.m.run("tail -n 40 /var/log/discovery-install.log")[1])
+    r.m.off()
+    r.boot()
+    r.files_ok("after Repair by mouse")
+    r.healthy("after Repair by mouse")
+
+
+def harm(r):
+    """The power goes while files are saved, and what was written last can't be read. Leaves the stick's system running."""
     r.m.ok("mount -o remount,rw /efi 2>/dev/null; efibootmgr | grep -v DiscoveryOS | sed -nE 's/^Boot([0-9A-F]{4}).*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b; sync")
     r.m.tell("for n in $(seq 400); do echo $n > /home/test/Documents/n; sync /home/test/Documents/n; done & sleep 2.5; for n in $(seq 4000); do echo $n > /home/test/Documents/m; sync /home/test/Documents/m; done")
     time.sleep(8)
@@ -392,6 +472,13 @@ def s_damaged_drive(r):
     r.m.ok(OPEN.replace("/dev/nvme0n1p2", dev))
     r.say(r.m.ok(f"{CURL} {WEB}/damage-btrfs.py -o /run/damage.py && python3 /run/damage.py log /dev/mapper/harm").strip())
     r.m.ok("cryptsetup close harm; sync")
+    return dev
+
+
+def s_damaged_drive(r):
+    """A power cut leaves the drive's last writes unreadable, so nothing opens it: the USB stick's Repair gets the files and the computer back."""
+    on_this_build(r)
+    dev = harm(r)
     r.m.off()
     r.say("starting from the damaged drive")
     r.m.start()
@@ -426,5 +513,5 @@ def s_damaged_drive(r):
 SCENARIOS = {
     "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages,
     **{f"silent-{k}": silent(k) for k in SILENT},
-    "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive,
+    "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive, "repair-hands": s_repair_hands,
 }
