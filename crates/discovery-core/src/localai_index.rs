@@ -359,10 +359,12 @@ pub fn query_numbers(ask: &str, stop: &AtomicBool) -> std::result::Result<Vec<f3
 pub fn shorten(v: &[f32]) -> Vec<f32> {
     let mut out: Vec<f32> = v.iter().take(DIMS).copied().collect();
     out.resize(DIMS, 0.0);
-    let n = out.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if n > 0.0 {
+    // Accumulating in f64 avoids overflowing/underflowing while normalizing
+    // finite f32 values.
+    let n = out.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+    if n > 0.0 && n.is_finite() {
         for x in &mut out {
-            *x /= n;
+            *x = (f64::from(*x) / n) as f32;
         }
     }
     out
@@ -398,7 +400,25 @@ pub fn embed(texts: &[String], stop: &AtomicBool) -> std::result::Result<Vec<Vec
     if list.len() != texts.len() {
         return Err("Local AI's engine gave a short answer.".into());
     }
-    Ok(list.iter().map(|e| shorten(&e.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect::<Vec<_>>()).unwrap_or_default())).collect())
+    decode_embeddings(list)
+}
+
+fn decode_embeddings(list: &[Value]) -> std::result::Result<Vec<Vec<f32>>, String> {
+    list.iter().map(|e| {
+        let bad = || "Local AI's search model gave an unusable embedding.".to_string();
+        let a = e.as_array().filter(|a| !a.is_empty()).ok_or_else(bad)?;
+        let values = a.iter().map(|v| {
+            v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or_else(bad)
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        // A zero direction says nothing about meaning. Do not keep it in
+        // the index or use it as a query: the ordinary error path can retry
+        // failed files or fall back to a live word search.
+        let normalized = shorten(&values);
+        if !normalized.iter().any(|&x| x != 0.0) {
+            return Err(bad());
+        }
+        Ok(normalized)
+    }).collect()
 }
 
 // ---------------------------------------------------------------- which files
@@ -872,6 +892,28 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_embeddings_must_not_be_saved_as_valid_passages() {
+        for bad in [json!([null]), json!([[]]), json!([[1, "oops"]]), json!([[0, 0]]),
+            json!([[1e100, 2]]), json!([[1e-100]])] {
+            assert!(decode_embeddings(bad.as_array().unwrap()).is_err(), "{bad}");
+        }
+        let valid = decode_embeddings(&[json!([3, 4, 0]), json!([0, 1, 0])]).unwrap();
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].len(), DIMS);
+        assert!((valid[0][0] - 0.6).abs() < 1e-6);
+        assert!((valid[0][1] - 0.8).abs() < 1e-6);
+        assert_eq!(valid[1][1], 1.0);
+        let scale = decode_embeddings(&[json!([3e30, 4e30]), json!([3e-30, 4e-30])]).unwrap();
+        assert!(scale.iter().all(|v| (v[0] - 0.6).abs() < 1e-6 && (v[1] - 0.8).abs() < 1e-6));
+    }
+
+    #[test]
+    #[ignore = "requires a local stand-in Ollama returning malformed embeddings"]
+    fn embedding_http_rejects_unusable_search_vectors() {
+        assert!(embed(&["synthetic search".into()], &AtomicBool::new(false)).is_err());
+    }
 
     #[test]
     fn files_that_could_not_be_read_get_another_try() {
