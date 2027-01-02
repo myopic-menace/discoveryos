@@ -602,6 +602,8 @@ pub fn route(text: &str) -> Vec<&'static str> {
         || has(&["right now", "come out", "comes out", "coming out", "should i buy", "worth buying", "traffic", "who is the president", "who is the prime minister", "who is the ceo", "who's the president", "how much is a", "how much are ", "how much does a", "is it open", "closing time", "what time does", "best place", "good place", "places to eat", "restaurant", "tickets", "flights", "on sale", "showtimes", "find me a", "playing near", "nearby", "what time is the", "are there any new", "happening in", "this weekend"])
         || ["open on ", "open late", "open until", "still open"].iter().any(|w| t.contains(w)) && [" is ", " are ", " when "].iter().any(|w| t.contains(w))
         || t.contains(" good ") && t.contains(" places")
+        || changes_with_time(&t)
+        || asks_about_a_name(text)
     {
         g.push("search");
         g.push("web");
@@ -673,6 +675,54 @@ fn tidy_movies(ctx: &Ctx, folder: &str) -> std::result::Result<Outcome, String> 
     let n = steps.len();
     act::propose(ctx.home, ctx.chat_id, &act::Plan { summary: "Give your movies clear names".into(), steps, made: util::now_unix() }).map_err(|e| e.to_string())?;
     Ok(Outcome { result: json!({ "waiting_for_ok": true, "renames": n, "more_after_this": more, "movies_not_sure": unsure, "note": format!("The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop. {rest}") }), words: format!("Laid out {n} new name{} for your OK", if n == 1 { "" } else { "s" }), file: None })
+}
+
+/// The world moves on after a model is made: who holds an office, records,
+/// prices, dates of what comes next, what to buy. Asked without these tools
+/// at hand, a small model answers from what it learned years ago (5.177).
+fn changes_with_time(t: &str) -> bool {
+    let t = format!(" {} ", t.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '$' && c != '\u{2019}').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").replace('\u{2019}', "'"));
+    let has = |all: &[&str]| all.iter().any(|w| t.contains(&format!(" {w} ")));
+    let asks = has(&["who", "who's", "what", "what's", "when", "when's", "where", "where's", "which", "how", "is", "are", "did", "does", "do", "has", "have", "any", "will", "can"]);
+    asks && (
+        // Who it is now.
+        has(&["president", "prime minister", "mayor", "governor", "senator", "ceo", "champion", "champions", "record holder", "pope", "king of", "queen of", "in charge of", "leader of", "head of", "coach of", "owner of", "who owns", "who runs", "who leads", "still alive", "these days", "nowadays", "at the moment", "lately", "so far", "anymore"])
+        // The most there is, and what is new or next.
+        || has(&["tallest", "richest", "fastest", "largest", "biggest", "longest", "most expensive", "most popular", "best selling", "highest paid"]) && has(&["world", "us", "country", "europe", "now", "ever", "america", "phone", "car", "laptop"])
+        || has(&["newest", "new version", "latest version", "new season", "next season", "new episode", "new model", "new album", "new book by", "is the next", "'s the next", "when's the next", "what's the next", "is out yet", "out yet", "been released", "supposed to come out"])
+        // Figures that are set again and again.
+        || has(&["exchange rate", "minimum wage", "interest rates", "interest rate", "mortgage rates", "inflation", "population", "salary of", "average salary", "gas prices", "prices", "fee", "fees", "fare", "deadline for", "tax bracket", "tax brackets", "how much is", "how much are", "how much does"]) && !has(&["my", "our", "this", "these", "attached", "the lease", "the letter", "the document", "the receipt", "the invoice"])
+        // Games, shows and days.
+        || has(&["did the"]) && has(&["win", "lose", "play"]) || has(&["who plays", "who won", "who's playing", "super bowl", "world cup", "world series", "olympics", "standings", "playoffs", "box office", "in theaters", "in theatres", "in cinemas", "on netflix", "on hulu", "on tv", "streaming", "eclipse", "clocks change", "clocks go", "meteor shower", "road closed", "roads closed", "strike"])
+        || t.trim_start().starts_with("is ") && has(&["open", "closed", "down", "discontinued", "recalled"]) && !has(&["my", "file", "window", "door", "app"])
+        // What to buy, and what others think of it.
+        || has(&["where can i buy", "where can i get", "where do i buy", "where do they sell", "best budget", "best cheap", "which phone", "which laptop", "which tv", "which car", "should i get", "reviews", "review of", "any good", "worth it", "worth the money", "recall on", "coupon"]) && !has(&["my draft", "my essay"])
+        || t.contains("$") && has(&["under", "below", "for less than"]) && has(&["which", "best", "good"])
+        // What one shouldn't be told from memory.
+        || has(&["can i take", "speed limit", "side effects", "side effect", "interact with", "interactions", "safe to take", "phone number of", "phone number for", "address of", "visa for", "entry requirements"])
+    )
+}
+
+/// "Has Artemis III launched?", "How many people live in Denver?": a question
+/// about somebody or something with a name of its own, and not about what is
+/// the person's. No list of words has them all.
+fn asks_about_a_name(text: &str) -> bool {
+    let text = text.trim();
+    if text.len() > 300 || text.contains('\n') {
+        return false;
+    }
+    let w: Vec<&str> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    let low: Vec<String> = w.iter().map(|w| w.to_lowercase().replace('\u{2019}', "'")).collect();
+    let is = |i: usize, all: &[&str]| low.get(i).is_some_and(|x| all.contains(&x.as_str()));
+    const ASKS: [&str; 24] = ["who", "who's", "what", "what's", "when", "when's", "where", "where's", "which", "how", "is", "are", "was", "were", "did", "does", "do", "has", "have", "can", "will", "tell", "why", "any"];
+    // After a greeting too: "Hi! When is ...".
+    if !(0..3).any(|i| is(i, &ASKS)) || low.iter().any(|x| ["my", "our", "mine", "ours", "i've", "translate", "word", "spell", "synonym"].contains(&x.as_str())) {
+        return false;
+    }
+    const NOT_NAMES: [&str; 33] = ["i", "i'm", "i'd", "i'll", "i've", "ok", "pm", "am", "tv", "pdf", "pdfs", "csv", "id", "a", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    // The word after a full stop or a question mark is big for that alone.
+    let begins: Vec<bool> = std::iter::once(true).chain(text.split_whitespace().filter(|w| w.contains(char::is_alphanumeric)).map(|w| w.ends_with(['.', '?', '!', ':']))).collect();
+    w.iter().enumerate().any(|(i, x)| !begins[i] && x.starts_with(char::is_uppercase) && !NOT_NAMES.contains(&low[i].as_str()))
 }
 
 /// "When 10 min are up", "in 2 hours".

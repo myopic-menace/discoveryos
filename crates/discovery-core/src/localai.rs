@@ -2130,7 +2130,9 @@ pub fn default_model(models: &[Model], prefs: &Prefs, room: u64) -> Option<Model
 }
 
 /// Is this a question for the bigger, slower model? Long or careful
-/// questions, code, plans and comparisons are; a quick fact or a chat isn't.
+/// questions, code, plans, decisions, sums told as a story and things to
+/// write are; a quick fact or a chat isn't. Whole words only: "an apple" was
+/// taken for an app, and "zip code" for code (5.177).
 pub fn looks_hard(text: &str, effort: u8) -> bool {
     if effort == 2 {
         return true;
@@ -2138,11 +2140,36 @@ pub fn looks_hard(text: &str, effort: u8) -> bool {
     if effort == 0 {
         return false;
     }
-    let t = text.to_lowercase();
-    let words = t.split_whitespace().count();
-    words > 80
-        || t.contains("```")
-        || ["why ", "explain", "prove", "plan ", "analy", "compare", "debug", "code", "program", "script", "step by step", "strategy", "essay", "write a", "draft", "review", "pros and cons", "difference between", "calculate", "summar", "translate", "infographic", "slide", "powerpoint", "presentation", " deck", "web page", "webpage", "website", "html", " app", "game", "calculator", "tracker", "poster", "flyer", "document", "letter", "resume", "report"].iter().any(|k| t.contains(k))
+    let t = text.to_lowercase().replace('\u{2019}', "'");
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    if w.len() > 60 || t.contains("```") {
+        return true;
+    }
+    let one = |all: &[&str]| w.iter().any(|x| all.contains(x));
+    let line = format!(" {} ", w.join(" "));
+    let said = |all: &[&str]| all.iter().any(|x| line.contains(&format!(" {x} ")));
+    // Work to be done with words, numbers or code.
+    if one(&["write", "rewrite", "draft", "compose", "explain", "compare", "analyze", "analyse", "analysis", "debug", "summarize", "summarise", "summary", "translate", "review", "proofread", "design", "brainstorm", "outline", "prove", "solve", "calculate", "decide", "essay", "strategy", "infographic", "slides", "powerpoint", "presentation", "webpage", "python", "javascript", "rust", "regex", "refactor", "algorithm", "traceback", "exception"])
+        || said(&["a plan", "plan a", "plan my", "plan our", "plan the", "help me plan", "my code", "this code", "the code says", "some code", "a script", "this script", "my script", "a program", "my program", "web page", "a website", "my website", "an app", "a game that", "slide deck", "turn this", "turn these", "make this", "make me a", "make me an", "make a", "make an", "create a", "create an", "build a", "build me", "build an", "a letter to", "a report on", "a report about", "my resume", "my essay"])
+        // Advice, and weighing one thing against another.
+        || said(&["should i", "should we", "worth", "what can i do", "what do i do", "what should", "how should", "how would you", "how do i get better", "best way", "pros and cons", "for and against", "difference between", "differences between", "step by step", "better for me", "which of these", "which one should", "help me", "what if", "advice"])
+    {
+        // A quick "make it shorter" or a job for a tool stays quick.
+        return !(w.len() < 12 && ["set", "put", "add", "remind", "open", "turn"].contains(&w[0]) && !line.starts_with(" turn th"));
+    }
+    if ["set", "put", "add", "remind", "open", "play"].contains(&w.first().copied().unwrap_or("")) {
+        return false;
+    }
+    // "How do I get a raise? I've never asked.": a story, not a quick fact.
+    let fact = ["what's", "what", "when", "where", "who", "who's", "which", "is", "are", "how"].contains(&w.first().copied().unwrap_or(""));
+    let why = w.first() == Some(&"why");
+    // Two numbers and some words around them: something to work out.
+    const COUNTS: [&str; 17] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twelve", "twenty", "thirty", "fifty", "hundred", "half", "twice", "dozen"];
+    let numbers = t.split(|c: char| c.is_whitespace()).filter(|x| x.contains(|c: char| c.is_ascii_digit()) || COUNTS.contains(&x.trim_matches(|c: char| !c.is_alphanumeric()))).count();
+    numbers >= 2 && w.len() >= 9
+        || t.contains('=') && numbers >= 1
+        || w.len() > if why { 12 } else if fact { 22 } else { 30 }
+        || (line.starts_with(" how do i ") || line.starts_with(" how can i ") || line.starts_with(" how do we ") || line.starts_with(" how can we ")) && w.len() > 10
 }
 
 /// Auto: the quick model for quick questions and the most capable one for
