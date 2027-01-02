@@ -6,7 +6,7 @@
 use crate::localai_make as make;
 use crate::localai_tools::{Ctx, Outcome};
 use crate::util;
-use image::{DynamicImage, GenericImageView};
+use image::DynamicImage;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ pub fn hint(names: &[&str], ask: &str) -> Option<String> {
         "change_pictures" => ", and only what they said: kind, longest_side, under_kb or turn",
         _ => "",
     };
-    Some(format!("(From the app, not the person: call {TOOL} with \"do\": \"{what}\"{more}. The app does it with the files they dropped in and gives the new file.)"))
+    Some(format!("(From the app, not the person: call {TOOL} with \"do\": \"{what}\"{more}. The app does it with the files they dropped in, which are {}, and gives the new file.)", names.iter().take(MOST_FILES).cloned().collect::<Vec<_>>().join(", ")))
 }
 
 pub fn describe() -> (&'static str, Value) {
@@ -321,7 +321,9 @@ fn work(ctx: &Ctx, v: &Value, room: &Path) -> Result<(Vec<PathBuf>, Value), Stri
     let mut names: Vec<String> = match &v["files"] { Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| vec![s.clone()]), f => f.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
     names.retain(|n| !n.trim().is_empty());
     let dropped: Vec<String> = ctx.chat.msgs.iter().rev().filter(|m| m.user && !m.attachments.is_empty()).map(|m| m.attachments.iter().map(|a| a.name.clone()).filter(|n| fits(n)).collect::<Vec<_>>()).find(|l| !l.is_empty()).unwrap_or_default();
-    if names.is_empty() {
+    // A photo comes to the model without its name, so it made names up.
+    let there = |n: &String| dropped.iter().any(|d| d.eq_ignore_ascii_case(n.rsplit('/').next().unwrap_or(n)));
+    if names.is_empty() || !dropped.is_empty() && !names.iter().any(there) && names.iter().all(|n| make::file_bytes(ctx, n, &fits).is_err()) {
         names = dropped.clone();
     }
     if names.is_empty() || names.len() > MOST_FILES {
@@ -431,6 +433,7 @@ fn work(ctx: &Ctx, v: &Value, room: &Path) -> Result<(Vec<PathBuf>, Value), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::GenericImageView;
 
     fn photo(w: u32, h: u32) -> DynamicImage {
         DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7 % 256) as u8, (y * 5 % 256) as u8, ((x * y) % 251) as u8])))
