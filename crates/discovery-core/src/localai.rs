@@ -3505,6 +3505,34 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
+    // For two simple text quotations, exact arithmetic is more dependable
+    // than asking a small model to infer totals from repeated dollar amounts.
+    if !req.carry_on && !req.chat.research && !req.chat.exact && !req.chat.spoken && !req.chat.phone && !req.chat.outside
+        && !req.model.online && req.model.tools && prefs.tool_on("skills") && prefs.tool_on("project")
+        && prefs.tool_on(crate::localai_workflows::LOCAL_ONLY) && req.chat.project.is_empty()
+        && !req.chat.learning && req.chat.lesson.is_none()
+        && room_for(&req.model) <= 8_192 && !stop.load(Ordering::Relaxed) {
+        if let [msg] = req.chat.msgs.as_slice() {
+            if msg.user && !msg.not_theirs && crate::localai_read::wants_quote_totals(&msg.text) {
+                if let [a,b] = msg.attachments.as_slice() {
+                    if [a,b].iter().all(|a| !a.image && Path::new(&a.name).extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("txt"))) {
+                        if let (Ok(at),Ok(bt)) = (
+                            cache.managed(&req.home, &attachments_dir(&req.home, &req.chat.id), Path::new(&a.path), stop),
+                            cache.managed(&req.home, &attachments_dir(&req.home, &req.chat.id), Path::new(&b.path), stop)) {
+                            if let Some(words) = crate::localai_read::quote_totals((&a.name, &at), (&b.name, &bt)) {
+                                if let Err(e) = cache.validate(&req.home, stop) { return emit(Event::Done(Some(e))); }
+                                if stop.load(Ordering::Relaxed) { return emit(Event::Done(None)); }
+                                emit(Event::Tool(ToolNote { name: "quote_totals".into(), words: "Added the listed prices in both quotations".into(), links: vec![], failed: false }));
+                                for path in [&a.path, &b.path] { emit(Event::Source(Source { path: path.clone(), page: 0 })); }
+                                emit(Event::Text(words));
+                                return emit(Event::Done(None));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Half read, a document's answer is missed as if it weren't there, and the
     // model then looks for it far longer than these seconds.
     for (name, t) in long_ones(req, &cache, stop).iter().take(2) {
@@ -7418,6 +7446,43 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sum_two_plain_quotes_answers_before_model_inference() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = tmp_home("quote-totals-direct");
+        let a = h.join("acorn.txt");
+        let b = h.join("birch.txt");
+        fs::write(&a, "Repair: $40.25\nDelivery: $15.50\nTotal: $55.75").unwrap();
+        fs::write(&b, "Repair: $51\n").unwrap();
+        let mut chat = Chat::new("", "small", 0);
+        let mut msg = Msg::ask("Which of these two quotes is cheaper in total, and by how much?");
+        for p in [&a,&b] { msg.attachments.push(attach(&h, &chat.id, p).unwrap()); }
+        chat.msgs.push(msg);
+        let mut req = Request { home: h.clone(), chat, model: Model { id: "small".into(), tools: true, ..Default::default() }, carry_on: false };
+        let seen = stand_in(vec![json!({"content":"Ignored."})]);
+        let (mut answer, mut sources, mut error) = (String::new(), 0, None);
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| match e {
+            Event::Text(w) => answer.push_str(&w),
+            Event::Source(_) => sources += 1,
+            Event::Done(e) => error = e,
+            _ => {}
+        });
+        STAND_IN.with(|s| s.borrow_mut().clear());
+        assert!(error.is_none(), "{error:?}");
+        assert!(answer.contains("$4.75") && answer.contains("birch.txt has the lower listed total"), "{answer}");
+        assert_eq!((sources, seen.lock().unwrap().len()), (2, 0));
+        for group in ["skills", "project", crate::localai_workflows::LOCAL_ONLY] {
+            req.chat.tools_off = vec![group.into()];
+            let seen = stand_in(vec![json!({"content":"Ordinary answer."})]);
+            let mut answer = String::new();
+            run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| if let Event::Text(t) = e { answer.push_str(&t) });
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            assert_eq!(answer, "Ordinary answer.", "{group}");
+            assert!(!seen.lock().unwrap().is_empty());
+        }
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

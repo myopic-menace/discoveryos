@@ -453,7 +453,19 @@ const JOBS: &[Job] = &[
         let a = s.put("quote-hartley.txt", "Hartley Roofing, quote 2291\nNew roof on the shed: $4,180\nTaking away the old roof: $320\nPermit: $95\nValid until 15 January 2027.");
         let b = s.put("quote-moss.txt", "Moss & Daughters\nShed roof, everything included (removal, permit, cleanup): $4,490\nStart within three weeks.");
         let g = s.ask_with("Which of these two quotes is cheaper in total, and by how much?", &[a, b]);
-        must(&g.text, &["moss", "4595", "105"])
+        [must(&g.text, &["moss", "4595", "4490", "105"]), mustnt(&g.text, &["hartley roofing is cheaper", "hartley is cheaper", "hartley has the lower"]), if g.files.is_empty() { vec![] } else { vec!["made a file without being asked".into()] }].concat()
+    }),
+    ("quote-total-checked", |s| {
+        let a = s.put("quote-rowan.txt", "Rowan Repair\nParts: $1,265.50\nLabour: $318.75\nTotal: $1,584.25\n");
+        let b = s.put("quote-pine.txt", "Pine Repair\nParts: $1,100.00\nLabour: $409.90\nTotal: $1,509.90\n");
+        let g = s.ask_with("Which of these two quotes is cheaper in total, and by how much?", &[a,b]);
+        [must(&g.text, &["pine", "1584.25", "1509.90|1509.9", "74.35"]), mustnt(&g.text, &["rowan repair is cheaper", "rowan is cheaper"]), if g.files.is_empty() { vec![] } else { vec!["made a file without being asked".into()] }].concat()
+    }),
+    ("quote-total-tie", |s| {
+        let a = s.put("quote-hill.txt", "Hill Services\nRepair: $850.25\nDelivery: $49.75\n");
+        let b = s.put("quote-brook.txt", "Brook Services\nRepair including delivery: $900.00\n");
+        let g = s.ask_with("Which of these two quotes is cheaper in total, and by how much?", &[a,b]);
+        [must(&g.text, &["900", "same|equal|tie|neither"]),mustnt(&g.text, &["hill is cheaper", "brook is cheaper"])].concat()
     }),
     ("sales-sum", |s| {
         let (t, best, sum) = sales();

@@ -178,6 +178,141 @@ fn place(t: &str, byte: usize) -> usize {
     t[..byte].chars().count()
 }
 
+/// A standalone request for an arithmetic comparison, not a purchasing
+/// decision, negotiation or evaluation of the scope of work.
+pub(crate) fn wants_quote_totals(ask: &str) -> bool {
+    let q = ask.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = q.strip_prefix("please ").unwrap_or(&q);
+    [
+        "which of these two quotes is cheaper in total, and by how much",
+        "which of these two quotes is cheaper in total and by how much",
+        "which quote is cheaper in total, and by how much",
+        "which quote is cheaper in total and by how much",
+        "compare the total prices of these two quotes",
+        "compare the totals of these two quotes",
+    ].contains(&q)
+}
+
+#[derive(Debug)]
+struct QuoteTotal {
+    currency: char,
+    cents: i128,
+    items: Vec<(usize, i128)>,
+    stated: Option<usize>,
+}
+
+/// Exact, nonnegative prices with optional thousands commas and at most
+/// two decimal digits. No floats, ranges, multipliers or currency guessing.
+fn quote_price(s: &str) -> Option<(char, i128)> {
+    let mut chars = s.trim().chars();
+    let symbol = chars.next()?;
+    if !matches!(symbol, '$' | '£' | '€') { return None; }
+    let rest = chars.as_str().trim();
+    let (whole, fractional) = rest.split_once('.').unwrap_or((rest, ""));
+    let groups: Vec<&str> = whole.split(',').collect();
+    if groups.is_empty() || groups.iter().any(|g| g.is_empty() || !g.bytes().all(|c| c.is_ascii_digit()))
+        || groups.len() > 1 && (groups[0].len() > 3 || groups[1..].iter().any(|g| g.len() != 3))
+        || fractional.len() > 2 || (rest.contains('.') && fractional.is_empty())
+        || !fractional.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    let whole = groups.join("");
+    if whole.len() > 12 { return None; }
+    let cents = if fractional.is_empty() { 0 } else { fractional.parse::<i128>().ok()? * if fractional.len() == 1 { 10 } else { 1 } };
+    Some((symbol, whole.parse::<i128>().ok()?.checked_mul(100)?.checked_add(cents)?))
+}
+
+fn listed_quote_total(text: &str) -> Option<QuoteTotal> {
+    if text.len() > 16_000 || text.contains('\0') { return None; }
+    let mut items = Vec::new();
+    let mut stated = None;
+    let mut currency = None;
+    let mut sum = 0i128;
+    for (i, line) in text.lines().enumerate() {
+        if i >= 100 { return None; }
+        let low = line.to_lowercase();
+        let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        // Don't silently calculate uncertain, rate-based, conditional,
+        // optional, or differently denominated charges. Let the normal
+        // workflow interpret those documents instead.
+        if words.iter().any(|w| ["subtotal", "subtotals", "optional", "estimate", "estimated", "approximately", "approx", "tbd", "pending", "unknown", "excluding", "excludes", "excluded", "additional", "extra", "plus", "less", "discount", "rebate", "deposit", "balance", "per", "each", "rate", "if", "unless", "exclusive", "excl", "tbc", "usd", "cad", "aud", "nzd", "gbp", "eur", "jpy", "chf"].contains(w))
+            || ["not included", "subject to", "may apply", "to be confirmed", "to be determined", "if needed", "depending on", "not priced", "taxes vary", "before tax", "to be added", "not yet known", "to follow"].iter().any(|s| low.contains(s))
+            || line.contains(['%', '¥', '₹', '₽', '₩']) { return None; }
+        let count = line.chars().filter(|c| matches!(c, '$' | '£' | '€')).count();
+        if count == 0 {
+            // A numeric cost line without a recognized currency is not a
+            // free item. Refuse to add only the conveniently marked lines.
+            if line.bytes().any(|b| b.is_ascii_digit()) && words.iter().any(|w| ["price", "cost", "fee", "labour", "labor", "parts", "delivery", "permit", "shipping", "tax", "vat", "total", "charge", "payment"].contains(w)) {
+                return None;
+            }
+            continue;
+        }
+        if count != 1 { return None; }
+        let (label, price) = line.rsplit_once(':')?;
+        if label.trim().is_empty() { return None; }
+        let (symbol, value) = quote_price(price)?;
+        if currency.is_some_and(|c| c != symbol) { return None; }
+        currency = Some(symbol);
+        if ["total", "grand total", "quote total", "total price"].contains(&label.trim().to_lowercase().as_str()) {
+            if stated.replace((i+1, value)).is_some() { return None; }
+        } else {
+            // A new priced item after a declared total is ambiguous.
+            if stated.is_some() || label.to_lowercase().contains("total") || items.len() >= 50 { return None; }
+            sum = sum.checked_add(value)?;
+            items.push((i+1, value));
+        }
+    }
+    let currency = currency?;
+    let cents = match stated {
+        Some((_, value)) if !items.is_empty() && sum != value => return None,
+        Some((_, value)) => value,
+        None if !items.is_empty() => sum,
+        None => return None,
+    };
+    Some(QuoteTotal { currency, cents, items, stated: stated.map(|s| s.0) })
+}
+
+pub(crate) fn quote_totals(a: (&str, &str), b: (&str, &str)) -> Option<String> {
+    if a.0 == b.0 { return None; } // Two indistinguishable labels would obscure the result.
+    let left = listed_quote_total(a.1)?;
+    let right = listed_quote_total(b.1)?;
+    if left.currency != right.currency { return None; }
+    let money = |n: i128| format!("{}{}.{:02}", left.currency, n / 100, n % 100);
+    let label = |s: &str| s.chars().flat_map(|c| if matches!(c, '[' | ']' | '<' | '>' | '*' | '_' | '#' | '~') || c == char::from(96) || c == char::from(92) { vec![char::from(92), c] } else { vec![c] }).collect::<String>();
+    let mut out = String::from("Comparing the listed prices, without counting a stated total twice:\n\n");
+    for (name, total) in [(a.0, &left), (b.0, &right)] {
+        let lines: Vec<String> = total.items.iter().map(|(i, n)| format!("line {i}: {}", money(*n))).collect();
+        out.push_str(&format!("- **{}: {}**", label(name), money(total.cents)));
+        if !lines.is_empty() { out.push_str(&format!(" ({})", lines.join(" + "))); }
+        if let Some(line) = total.stated { out.push_str(&format!("; stated total on line {line}")); }
+        out.push('\n');
+    }
+    let difference = (left.cents - right.cents).abs();
+    if difference == 0 {
+        out.push_str("\nBoth quotes have the **same listed total**.");
+    } else {
+        out.push_str(&format!("\n**{} has the lower listed total by {}.**", label(if left.cents < right.cents { a.0 } else { b.0 }), money(difference)));
+    }
+    out.push_str("\nThis compares the displayed prices only; check that both quotes cover the same work, currency, tax and any unpriced costs before deciding.");
+    Some(out)
+}
+
+#[test]
+fn quote_totals_add_exact_cents_and_never_double_count() {
+    assert!(wants_quote_totals("Which of these two quotes is cheaper in total, and by how much?"));
+    assert!(!wants_quote_totals("Which quote should I accept?"));
+    assert!(!wants_quote_totals("Which quote is cheaper in total and by how much? Send an email."));
+    let a = "Rowan Repair\nParts: $1,265.50\nLabour: $318.75\nTotal: $1,584.25";
+    let b = "Pine Repair\nParts: $1,100.00\nLabour: $409.90\nTotal: $1,509.90";
+    let got = quote_totals(("rowan.txt",a),("pine.txt",b)).unwrap();
+    assert!(got.contains("$1584.25") && got.contains("$1509.90") && got.contains("$74.35") && got.contains("pine.txt has the lower listed total"), "{got}");
+    assert!(quote_totals(("a", "Part: $1.20\nTotal: $1.20"),("b","Total: $1.2")).unwrap().contains("same listed total"));
+    for bad in ["Part: $2 each", "Part: $2\nTotal: $3", "Part: $2\nOptional delivery: $3", "Part: $3\nNot included: shipping", "Part: $2\nTotal: $2\nLabour: $4", "Part: $2-$4", "Part: $1,23.00", "Part: $0.005", "Part: $2\nExtra charges may apply", "Part: $2\nDelivery: 10", "Part: $2\nTax to be added", "Part: $2\nTax pending", "Part: $2\nLabour: ¥30"] {
+        assert!(quote_totals(("a",bad),("b","Total: $2")).is_none(), "{bad}");
+    }
+    assert!(quote_totals(("a","Total: £20"),("b","Total: $20")).is_none());
+    assert!(quote_totals(("same.txt","Total: $20"),("same.txt","Total: $21")).is_none());
+}
+
 /// A document as it goes with a question: whole when it fits in `most` bytes,
 /// else its beginning and what goes with the question, saying so. `name`: for
 /// telling the model how to read the rest (None: it has no tools).
