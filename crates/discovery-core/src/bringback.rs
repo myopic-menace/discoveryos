@@ -275,6 +275,14 @@ fn real_folder(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
+/// The newest whole one; one moved aside for a newer copy that never
+/// got its name counts when there is no other.
+fn newest_snapshot(all: &[String]) -> Option<&String> {
+    all.iter().filter(|n| backup::is_stamp(n)).next_back()
+        .or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back())
+        .or_else(|| all.iter().find(|n| *n == "latest"))
+}
+
 /// Everyone whose files are in a backup on an opened drive, newest first.
 pub fn look(drive: &Path) -> Vec<Someone> {
     let mut out = Vec::new();
@@ -285,9 +293,7 @@ pub fn look(drive: &Path) -> Vec<Someone> {
     for computer in folders_in(&base).into_iter().filter(|n| folder_name_ok(n)) {
         let dir = base.join(&computer);
         let all = folders_in(&dir);
-        // The newest whole one; one moved aside for a newer copy that never
-        // got its name counts when there is no other.
-        let newest = all.iter().filter(|n| backup::is_stamp(n)).next_back().or_else(|| all.iter().filter(|n| n.strip_suffix(".replaced").is_some_and(backup::is_stamp)).next_back()).or_else(|| all.iter().find(|n| *n == "latest")).cloned();
+        let newest = newest_snapshot(&all).cloned();
         let Some(snapshot) = newest else { continue };
         let info = about::read(&dir);
         // Someone who isn't in the newest one any more (their account was
@@ -315,19 +321,22 @@ pub fn look(drive: &Path) -> Vec<Someone> {
                 snapshot[..15].to_string()
             };
             let home = at.join(&person);
-            let about = info.as_ref().and_then(|a| a.people.get(&person));
+            // The computer-wide description is overwritten on each backup,
+            // not a history of the older copies.
+            let described = info.as_ref().filter(|_| newest_snapshot(&all) == Some(&snapshot));
+            let about = described.and_then(|a| a.people.get(&person));
             let known = |x: &str| about.is_some_and(|p| p.settings.keys().any(|k| k.starts_with(x)));
             let has = |x: &str| fs::symlink_metadata(home.join(x)).is_ok();
-            let a = info.clone().unwrap_or_default();
+            let a = described.cloned().unwrap_or_default();
             out.push(Someone {
                 computer: computer.clone(),
                 name: about.map(|p| p.name.clone()).unwrap_or_else(|| person.clone()),
                 snapshot: snapshot.clone(),
                 when: day_words(&stamp),
                 stamp: stamp.clone(),
-                id: a.id,
+                id: info.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
                 folders: in_order(folders_in(&home).into_iter().filter(|n| !n.starts_with('.') && n != "lost+found").collect()),
-                described: info.is_some(),
+                described: described.is_some(),
                 look: known(".config/cosmic/") || has(".config/cosmic"),
                 mouse: known(crate::mouse::CONF) || has(crate::mouse::CONF),
                 apps: a.apps,
@@ -862,7 +871,11 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
     let linux = linux && job.pick.snapshot != "latest";
     let rules = left_out();
     let list = pieces(&from, &rules);
-    let info = about::read(&drive.join(backup::FOLDER).join(&job.pick.computer));
+    let computer = drive.join(backup::FOLDER).join(&job.pick.computer);
+    // A newer backup may have been made after this copy was picked. Use the
+    // selected home files, never settings from a different snapshot.
+    let info = about::read(&computer)
+        .filter(|_| newest_snapshot(&folders_in(&computer)) == Some(&job.pick.snapshot));
     let temp = to.home.join(TEMP);
     {
         let _as = AsUser::enter(to.uid, to.gid)?;
@@ -1405,6 +1418,35 @@ mod tests {
         // cyrus only has another name now.
         assert_eq!(got, [("al", "2026-12-07_2145"), ("cy", "2026-12-07_2145"), ("bea", "2026-12-06_0100")]);
         assert_eq!(s[2].when, "6 December 2026");
+    }
+
+    #[test]
+    fn an_older_pick_does_not_get_the_newest_description() {
+        let r = Rig::new("older-description");
+        r.old("Documents/letter", "older files");
+        let dir = r.base.join("drive").join(backup::FOLDER).join("study");
+        // The person picked the earlier copy before a subsequent backup.
+        let pick = r.pick();
+        fs::create_dir_all(dir.join("2026-12-08_2145/al/Documents")).unwrap();
+        let mut a = About { version: about::VERSION, id: "0123456789abcdef0123456789abcdef".into(), made: 1, packages: vec!["newest-app".into()], ..Default::default() };
+        let mut p = about::Person { name: "Al".into(), ..Default::default() };
+        p.settings.insert(about::WALLPAPER.into(), "(source: 1)".into());
+        a.people.insert("al".into(), p);
+        fs::write(dir.join(about::FILE), serde_json::to_string(&a).unwrap()).unwrap();
+        let newest = look(&r.base.join("drive"));
+        assert_eq!(newest[0].snapshot, "2026-12-08_2145");
+        assert!(newest[0].described);
+        begin(&r.l, &pick, "al").unwrap();
+        assert!(matches!(r.go(false, &|| false).unwrap(), End::Done(_)));
+        assert_eq!(r.home("Documents/letter").as_deref(), Some("older files"));
+        assert!(r.home(about::WALLPAPER).is_none(), "newest settings were applied to an older snapshot");
+        // An account absent from the latest copy is still offered its files,
+        // but the computer-wide description must not be shown as its own.
+        fs::remove_dir_all(dir.join("2026-12-08_2145/al")).unwrap();
+        let older = look(&r.base.join("drive"));
+        assert_eq!(older[0].snapshot, pick.snapshot);
+        assert_eq!(older[0].id, "0123456789abcdef0123456789abcdef");
+        assert!(!older[0].described && !older[0].look && older[0].packages.is_empty());
     }
 
     #[test]
