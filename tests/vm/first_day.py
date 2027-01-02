@@ -12,7 +12,7 @@ import time
 
 from machine import Trouble
 
-LIGHT = ("Continue", "Erase drive and install", "Install next to Windows", "Install")
+LIGHT = ("Continue", "Erase drive and install", "Resize and install")
 NAME, PW = "Sam Rivera", "tree-hill9"
 
 
@@ -151,6 +151,7 @@ def from_stick(r, s, network=True):
     s.see("Welcome to DiscoveryOS", 120)
     time.sleep(4)
     s.show("welcome")
+    sh(r, "cat /proc/cmdline; findmnt /run/archiso/bootmnt; findmnt /run/archiso/copytoram; lsblk -f; free -m")
 
 
 def account(r, s):
@@ -174,7 +175,7 @@ def install(r, s, picks=(), look=True):
         time.sleep(2)
     s.show("after-drive")
     if not s.find("Set up your account"):
-        s.click("GB", must=False)
+        s.click("Main drive")
         time.sleep(2)
         s.show("drive-picked")
         s.click("Continue")
@@ -485,9 +486,19 @@ def s_newcomer_windows(r):
     s.show("drive-with-windows-end")
     s.click("Continue")
     time.sleep(3)
-    s.show("drive-next")
-    if not s.find("Set up your account"):
-        return
+    s.click("Main drive")
+    time.sleep(3)
+    s.show("windows-choices")
+    s.click("Continue")
+    time.sleep(2)
+    s.show("windows-nothing-chosen")
+    s.click("Install next to Windows", must=False)
+    time.sleep(3)
+    s.show("windows-next-to")
+    s.wheel(20)
+    s.show("windows-next-to-end")
+    s.click("Continue")
+    time.sleep(2)
     account(r, s)
     for n in range(3):
         s.click("Continue")
@@ -495,6 +506,17 @@ def s_newcomer_windows(r):
     s.show("review-windows")
     s.wheel(30)
     s.show("review-windows-end")
+    s.click("Resize and install")
+    t = time.time()
+    while time.time() - t < 1500 and not s.find("Restart now") and not s.find("Try again"):
+        time.sleep(6)
+    s.show("installed-windows")
+    first_start(r, s, leave_stick=False)
+    sign_in(r, s)
+    tour(r, s)
+    close(r)
+    launch(r, s, "windows")
+    sh(r, "efibootmgr; discovery doctor; lsblk -f")
 
 
 def s_stick_trouble(r):
