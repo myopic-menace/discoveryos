@@ -56,7 +56,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     # NAME@MINUTES: one that goes on for hours (tests/vm/stress.py).
-    # NAME+NAME: one after the other on the same machine, when machines are scarce.
+    # NAME+NAME: one after the other on the same machine, when machines are scarce
+    # (not for old-, released- and newcomer-update-: those start from a release of their own).
     timeout-minutes: ${{ (contains(matrix.scenario, '@') || contains(matrix.scenario, '+')) && 355 || 90 }}
     strategy:
       fail-fast: false
