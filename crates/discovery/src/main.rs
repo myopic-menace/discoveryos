@@ -8105,6 +8105,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             Ok(0)
         }
+        // What discovery-ai-awake.service runs until tonight's jobs start.
+        "jobs" if rest.get(1).is_some_and(|w| w == "stay-up") => {
+            discovery_core::localai_night::stay_up(&home);
+            Ok(0)
+        }
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);
             println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });

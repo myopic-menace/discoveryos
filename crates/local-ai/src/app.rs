@@ -708,6 +708,9 @@ pub enum Msg {
     CancelTimer(String),
     CancelJob(String),
     RunJobsNow,
+    /// The next question is for tonight.
+    Overnight,
+    NightModel(String),
     ForgetTaste,
     /// A few words for the notice line.
     Note(String),
@@ -1122,6 +1125,9 @@ pub struct App {
     index_looking: bool,
     /// This chat's helper threads (5.127), looked at again while any is unfinished.
     helpers: Vec<extras::Job>,
+    /// This chat's questions that wait for the night, and whether the next one will.
+    tonight: Vec<extras::Job>,
+    overnight: bool,
 }
 
 impl App {
@@ -1292,6 +1298,8 @@ impl App {
             index: None,
             index_looking: false,
             helpers: Vec::new(),
+            tonight: Vec::new(),
+            overnight: false,
             online: online::Online::default(),
             on: OnlineForm::default(),
             once: None,
@@ -1981,6 +1989,14 @@ impl App {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
+        // What waits for the night is answered then, not along with this.
+        let last = chat.msgs.len().saturating_sub(1);
+        for i in (0..last).rev().filter(|_| !self.tonight.is_empty()) {
+            if self.tonight.iter().any(|j| j.is_for(&chat.msgs[i])) {
+                chat.msgs.remove(i);
+                chat.summary_upto -= usize::from(i < chat.summary_upto);
+            }
+        }
         // Shared with the model the switches named, and no other.
         let include = model.online && !asked_other && !carry_on && !live && !self.auto();
         chat.share_about = std::mem::take(&mut self.share_about) && include;
@@ -1992,6 +2008,33 @@ impl App {
             answer_or_say(&tx, |tell| ai::run_with_images(&req, &stop, images, tell));
         });
         Task::batch([Task::run(rx, Msg::Engine), speech])
+    }
+
+    /// The question just sent goes on tonight's list instead of being answered.
+    fn leave_for_tonight(&mut self) -> Task<Msg> {
+        if self.chat.title.is_empty() {
+            if let Some(q) = self.chat.msgs.iter().find(|m| m.user) {
+                self.chat.title = ai::title_of(q);
+            }
+        }
+        let start = self.md.len().min(self.chat.msgs.len() - 1);
+        self.md.truncate(start);
+        self.md.extend(self.chat.msgs[start..].iter().map(md_parse));
+        self.notice = None;
+        self.save();
+        if self.notice.is_some() {
+            // Not saved, and that was said.
+            return Task::none();
+        }
+        match extras::add_question(&self.home, &self.chat) {
+            Ok(_) => {
+                self.overnight = false;
+                self.notice = Some("It starts around 2:30 AM. Leave the computer on, plugged in and signed in.".into());
+            }
+            Err(e) => self.notice = Some(format!("It couldn't be put on tonight's list ({e}).")),
+        }
+        self.look_at_helpers();
+        to("chat", 1.0)
     }
 
     /// The model that answers this chat's last question: the one picked, or
@@ -2584,7 +2627,7 @@ impl App {
             }
         }
         // Picked from a menu by the question box: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || self.popup == Popup::Line && matches!(&msg, Msg::FolderShare(..) | Msg::FolderPick | Msg::IndexStart | Msg::SkillEdit(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research | Msg::Overnight | Msg::Lesson(lesson::Do::Mode) | Msg::Sheet(Sheet::Movies) | Msg::ShowOnce) || self.popup == Popup::File && matches!(&msg, Msg::SaveFileAs(_) | Msg::AddApp(_) | Msg::MakeAndroid(_) | Msg::ShowFile(_)) || self.popup == Popup::Line && matches!(&msg, Msg::FolderShare(..) | Msg::FolderPick | Msg::IndexStart | Msg::SkillEdit(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) || matches!(self.popup, Popup::Built | Popup::Plan | Popup::Skill) && matches!(&msg, Msg::Forge(forge::ForgeMsg::Points(_)) | Msg::PlanEdit(_) | Msg::OpenChat(_) | Msg::ShowOnce | Msg::SkillAdd | Msg::SkillFolder | Msg::SkillOffers(_) | Msg::SettingsTab(_) | Msg::OpenSettingsAt(_)) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2832,7 +2875,12 @@ impl App {
                     self.notice = Some("Still answering. Send this when it's done, or press Stop first.".into());
                     return Task::none();
                 }
-                if !self.can_ask() {
+                let tonight = self.overnight && !self.chat.temporary;
+                if tonight && !self.models.iter().any(|m| !m.online) {
+                    self.notice = Some("Overnight needs a model on this computer. Get one in Settings \u{203a} Models.".into());
+                    return Task::none();
+                }
+                if !tonight && !self.can_ask() {
                     return Task::none();
                 }
                 self.draft = text_editor::Content::new();
@@ -2846,6 +2894,9 @@ impl App {
                 let learn = self.learn_of(&q, !attachments.is_empty());
                 self.chat.msgs.push(Turn { attachments, learn, ..Turn::ask(q) });
                 self.in_project = None;
+                if tonight {
+                    return self.leave_for_tonight();
+                }
                 let t = self.ask(false);
                 return Task::batch([t, to("chat", 1.0)]);
             }
@@ -4294,6 +4345,12 @@ impl App {
                 if live && !say.is_empty() {
                     return self.say_now(&say.join(" "));
                 }
+                // What was left for the night began, or is done: its answer
+                // joins this chat.
+                if !self.tonight.is_empty() && (self.now % 4 == 0 || !self.tonight.iter().any(|j| j.started > 0)) {
+                    self.look_at_helpers();
+                    self.take_in_jobs();
+                }
                 // Helpers at work: look again every few seconds; when the
                 // wrap-up has been written into this chat, read the chat again.
                 if self.helpers.iter().any(|j| !j.done) && self.now % 4 == 0 {
@@ -5021,7 +5078,18 @@ impl App {
                 extras::cancel_timer(&self.home, &id);
                 return self.update(Msg::TimersChanged);
             }
-            Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
+            Msg::CancelJob(id) => {
+                extras::cancel_job(&self.home, &id);
+                self.look_at_helpers();
+            }
+            Msg::Overnight => self.overnight = !self.overnight,
+            Msg::NightModel(id) => {
+                let mut next = self.prefs.clone();
+                next.night_model = id;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
             Msg::RunJobsNow => {
                 // In the background, one at a time, so it carries on with Local AI closed (5.127).
                 extras::start_jobs();
@@ -5572,7 +5640,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.sheet == Sheet::Settings && self.tab == Tab::Drop) || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done) || self.tonight.iter().any(|j| j.started > 0);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
@@ -5583,6 +5651,23 @@ impl App {
                         match tx.try_send(()) {
                             Err(e) if e.is_disconnected() => break,
                             _ => {}
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::Tick).await;
+                    }
+                })
+            })
+        } else if !self.tonight.is_empty() {
+            // Waiting for the night: a look now and then is enough.
+            Subscription::run_with("slow-tick", |_| {
+                iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
+                    use iced::futures::{SinkExt, StreamExt};
+                    let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        if tx.try_send(()).is_err_and(|e| e.is_disconnected()) {
+                            break;
                         }
                     });
                     while rx.next().await.is_some() {
@@ -5638,6 +5723,7 @@ impl App {
     fn look_at_helpers(&mut self) {
         let id = self.chat.id.clone();
         self.helpers = if id.is_empty() { Vec::new() } else { extras::jobs(&self.home).into_iter().filter(|j| j.parent == id).collect() };
+        self.tonight = if id.is_empty() { Vec::new() } else { extras::for_tonight(&self.home, &id) };
         if !self.plan_running {
             self.plan = act::pending(&self.home, &id);
         }

@@ -49,6 +49,7 @@ pub mod localai_mend;
 pub mod localai_panel;
 pub mod localai_pointer;
 pub mod localai_names;
+pub mod localai_night;
 pub mod localai_pad;
 pub mod localai_windows;
 pub mod localai_phone;

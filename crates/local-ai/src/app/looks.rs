@@ -779,6 +779,13 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
         let j = |title: &str, done, started, error: &str| extras::Job { id: title.into(), chat: "c1".into(), task: title.into(), title: title.into(), done, started, error: error.into(), made: 1, ..Default::default() };
         a.helpers = vec![j("Read the 2025 bills", true, 1, ""), j("Read the 2026 bills, with the ones from the old apartment", false, 1, ""), j("Compare them", false, 0, ""), j("Look up the new prices", true, 1, "No connection")];
     }, talk);
+    add("now-tonight", |a, _| {
+        a.overnight = true;
+        for at in [7, 8] {
+            a.chat.msgs.push(Turn { at, ..Turn::ask("Compare the three insurance offers in detail and say which one fits us best") });
+            a.tonight.push(extras::Job { id: at.to_string(), chat: a.chat.id.clone(), task: a.chat.msgs.last().unwrap().text.clone(), asked: at, started: at - 7, ..Default::default() });
+        }
+    }, talk);
     add("now-timers", |a, now| {
         let t = |id: &str, label: &str, ends, started| extras::Timer { id: id.into(), label: label.into(), ends, started, ..Default::default() };
         a.timers = vec![t("a", "Tea", now + 245, 0), t("b", "Pasta for everyone", now - 2, 0), t("stopwatch", "Stopwatch", 0, now - 75)];
@@ -917,6 +924,16 @@ fn draw_every_screen() {
         ("chat".into(), Box::new(|| talked("draw")), None),
         ("at-chat".into(), Box::new(|| talked("draw")), None),
         ("quick-model".into(), Box::new(|| { let mut a = used("draw"); a.chat.model = a.models[1].id.clone(); a }), Some(Msg::Popup(Popup::Model))),
+        ("night-on".into(), Box::new(|| { let mut a = talked("draw"); a.overnight = true; a }), Some(Msg::Popup(Popup::Add))),
+        ("night-waits".into(), Box::new(|| {
+            let mut a = talked("draw");
+            a.chat.msgs.clear();
+            a.chat.msgs.push(Turn { at: 7, ..Turn::ask("Compare the three insurance offers in detail and say which one fits us") });
+            a.md = a.chat.msgs.iter().map(md_parse).collect();
+            a.tonight = vec![extras::Job { id: "n".into(), chat: a.chat.id.clone(), task: a.chat.msgs.last().unwrap().text.clone(), asked: 7, ..Default::default() }];
+            a
+        }), None),
+        ("night-list".into(), Box::new(|| { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); let _ = a.update(Msg::ToolPage(Some("later"))); a }), None),
         ("odd".into(), Box::new(|| { let mut a = used("draw"); a.models[0].online = true; a.chat.research = true; a.chat.tools_off = vec!["memory".into(), "weather".into()]; a }), None),
         ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),
         ("inproject".into(), Box::new(|| used("draw")), Some(Msg::OpenProject("p1".into()))),

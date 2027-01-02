@@ -2221,13 +2221,78 @@ zimwriterfs --welcome=index.html --illustration=i.png --language=eng --name=knot
     r.healthy("after the hotspot")
 
 
+def s_overnight(r):
+    """A question left for the night: the computer stays awake for it, the night starts it, and after a power cut it is finished by itself."""
+    import fake_night
+    model = fake_night.Model()
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    r.m.ok("for i in 1 2 3; do pacman -Sy --noconfirm --needed ollama >/tmp/pac.log 2>&1 && break; sleep 10; done; pacman -Q ollama || { tail -20 /tmp/pac.log; false; }", wait=600)
+    r.m.run("systemctl disable --now ollama.service ollama.socket")
+    # It is there after a restart too, as Ollama is.
+    unit = f"[Service]\nExecStart=/usr/bin/systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_night.PORT}\nRestart=always\n[Install]\nWantedBy=multi-user.target\n"
+    r.m.ok(f"printf '%s' {shlex.quote(unit)} > /etc/systemd/system/fake-ollama.service; systemctl daemon-reload; systemctl enable --now fake-ollama; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
+    # An evening in the past, so that the real time after the power cut is later.
+    r.m.ok("timedatectl set-ntp false; date -s \"$(date -d '2 days ago' +%F) 21:30\"")
+    now = int(r.m.ok("date +%s"))
+    ai = "/home/test/.local/share/discovery/local-ai"
+    chat = {"id": "c1", "title": "Harbours", "model": "", "created": now, "updated": now, "msgs": [{"user": True, "text": "Write about harbours", "at": now}]}
+    jobs = [{"id": "j1", "chat": "c1", "task": "Write about harbours", "made": now, "asked": now}]
+    r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} {ai}/chats; printf '%s' {shlex.quote(json.dumps(chat))} > {ai}/chats/c1.json; printf '%s' {shlex.quote(json.dumps(jobs))} > {ai}/jobs.json; chown -R test:test {ai}; sync")
+    # What sending a question with "Overnight" on does (localai_extras::tonight).
+    code, out = desk(r, "systemctl --user enable --now discovery-ai-jobs.timer discovery-ai-awake.timer 2>&1 && systemctl --user start --no-block discovery-ai-awake.service 2>&1")
+    r.check(code == 0, f"the night is set {out}")
+    time.sleep(5)
+    held = r.m.run("systemd-inhibit --list --no-pager")[1]
+    r.check("A job is set for tonight" in held, "the computer is kept awake for it" + ("" if "A job is set" in held else "\n" + held + desk(r, "systemctl --user status discovery-ai-awake --no-pager")[1]))
+    out = r.m.run("systemctl suspend 2>&1")[1]
+    r.expect("nhibit" in out, f"going to sleep is refused: {out.strip()[:200]}")
+    r.expect(not model.begun, "it doesn't start before the night")
+    # The night: the timer starts it, not this test.
+    r.m.ok("date -s \"$(date -d 'tomorrow' +%F) 03:05\"")
+    kept = f"cat {ai}/night/j1.json 2>/dev/null"
+    for _ in range(90):
+        if "Point 9 " in r.m.run(kept)[1]:
+            break
+        time.sleep(2)
+    else:
+        print(desk(r, "systemctl --user list-timers --all --no-pager; systemctl --user status discovery-ai-jobs --no-pager")[1], r.m.run(kept)[1])
+        r.check(False, "the night starts it, and what is written is kept")
+    r.say("ok: the night starts it, and what is written is kept")
+    held = r.m.run("systemd-inhibit --list --no-pager")[1]
+    r.expect("Doing the jobs asked for by morning" in held, "the computer stays awake while it works")
+    r.expect("A job is set for tonight" not in r.m.run("sleep 25; systemd-inhibit --list --no-pager")[1], "waiting for the night has ended")
+    r.m.pull_plug()
+    model.pace = 0.2
+    r.boot()
+    signed_in(r)
+    for _ in range(60):
+        if '"done":true' in r.m.run(f"cat {ai}/jobs.json")[1].replace(" ", ""):
+            break
+        time.sleep(3)
+    text = r.m.run(f"cat {ai}/chats/c1.json")[1]
+    print("begun at:", model.begun, desk(r, "systemctl --user status discovery-ai-resume discovery-ai-jobs --no-pager; journalctl --user -b --no-pager -o cat -u discovery-ai-resume -u discovery-ai-jobs")[1])
+    msgs = json.loads(text)["msgs"]
+    r.check(len(msgs) == 2, f"after the power cut the answer is in the chat: {len(msgs)} messages")
+    wrong = [w for w in fake_night.WORDS if msgs[1]["text"].count(w.strip()) != 1]
+    r.expect(not wrong, f"nothing is missing or said twice {wrong[:3]}")
+    r.expect(len(model.begun) == 2 and model.begun[1] > 0, f"it went on where it was: {model.begun}")
+    r.expect(r.m.run(f"ls {ai}/night-at-work {ai}/night/j1.json 2>/dev/null")[1].strip() == "", "and nothing is left to go on with")
+    r.healthy("after the night")
+
+
 SCENARIOS = {
     "tv": s_tv,
     "show": s_show, "everyday": s_everyday, "evening": s_evening, "second": s_second,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
-    "computer": s_computer,
+    "computer": s_computer, "overnight": s_overnight,
     "windows": s_windows,
     "backups": s_backups, "bring-back": s_bring_back,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,

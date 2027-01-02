@@ -408,6 +408,9 @@ impl App {
                 if self.can_research() {
                     c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }
+                if !self.chat.temporary {
+                    c = c.push(way("weather-clear-night-symbolic", "Overnight", "By your best model", self.overnight, Some(Msg::Overnight)));
+                }
                 c = c.push(way("accessories-dictionary-symbolic", "Lesson", "Short, from your library", self.chat.learning, Some(Msg::Lesson(super::lesson::Do::Mode))));
             }
             Popup::Voice => {
@@ -667,7 +670,15 @@ impl App {
         }
         let bubble = container(b).padding([10, 14]).max_width(560).class(theme::Container::Card);
         let acts = ui::ending(vec![quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))), quiet("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))]);
-        near(container(bubble).width(Length::Fill).align_x(Alignment::End), Some(acts), 2.0, false)
+        let row = near(container(bubble).width(Length::Fill).align_x(Alignment::End), Some(acts), 2.0, false);
+        let Some(j) = self.tonight.iter().find(|j| j.is_for(m)) else { return row };
+        // It waits for the night: where its answer will be.
+        let mut wait = row![symbol("weather-clear-night-symbolic", 16, Tone::Accent), body(if j.started > 0 { "Working on it" } else { "Tonight" }).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        if j.started == 0 {
+            wait = wait.push(quiet("Start now", Some(Msg::RunJobsNow)));
+        }
+        wait = wait.push(quiet("Cancel", Some(Msg::CancelJob(j.id.clone()))));
+        column![row, wait].spacing(18).into()
     }
 
     fn answer_view<'a>(&'a self, i: usize, m: &'a Turn, last: bool) -> Element<'a, Msg> {
@@ -1094,6 +1105,9 @@ impl App {
         // While it is on it stands beside the +, to be seen and switched off.
         if self.chat.research && self.can_research() {
             r = r.push(with_icon("system-search-symbolic", "Research", true, Some(Msg::Research)));
+        }
+        if self.overnight && !self.chat.temporary {
+            r = r.push(with_icon("weather-clear-night-symbolic", "Overnight", true, Some(Msg::Overnight)));
         }
         if self.chat.learning {
             r = r.push(with_icon("accessories-dictionary-symbolic", "Lesson", true, Some(Msg::Lesson(super::lesson::Do::Mode))));
