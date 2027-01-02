@@ -68,6 +68,12 @@ pub struct FileEntry {
     pub path: String,
     pub len: u64,
     pub mtime: i64,
+    /// To the nanosecond, for a file put in another's place with the same
+    /// length and time. Not the drive's or the file's number: those are others
+    /// each time a USB drive is plugged in. Older indexes lack this, and go by
+    /// length and time once more, or every file would be read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<FileIdentity>,
     /// Its passages: chunks[first .. first + count].
     pub first: u32,
     pub count: u32,
@@ -80,6 +86,21 @@ pub struct FileEntry {
     pub tried: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub with: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FileIdentity {
+    mtime_ns: i64,
+    ctime: i64,
+    ctime_ns: i64,
+}
+
+impl FileIdentity {
+    fn from_metadata(m: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self { mtime_ns: m.mtime_nsec(),
+            ctime: m.ctime(), ctime_ns: m.ctime_nsec() }
+    }
 }
 
 fn is_none64(n: &i64) -> bool {
@@ -359,10 +380,12 @@ pub fn query_numbers(ask: &str, stop: &AtomicBool) -> std::result::Result<Vec<f3
 pub fn shorten(v: &[f32]) -> Vec<f32> {
     let mut out: Vec<f32> = v.iter().take(DIMS).copied().collect();
     out.resize(DIMS, 0.0);
-    let n = out.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if n > 0.0 {
+    // Accumulating in f64 avoids overflowing/underflowing while normalizing
+    // finite f32 values.
+    let n = out.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+    if n > 0.0 && n.is_finite() {
         for x in &mut out {
-            *x /= n;
+            *x = (f64::from(*x) / n) as f32;
         }
     }
     out
@@ -415,7 +438,25 @@ fn embed_at(texts: &[String], stop: &AtomicBool, endpoint: &str) -> std::result:
     if list.len() != texts.len() {
         return Err("Local AI's engine gave a short answer.".into());
     }
-    Ok(list.iter().map(|e| shorten(&e.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect::<Vec<_>>()).unwrap_or_default())).collect())
+    decode_embeddings(list)
+}
+
+fn decode_embeddings(list: &[Value]) -> std::result::Result<Vec<Vec<f32>>, String> {
+    list.iter().map(|e| {
+        let bad = || "Local AI's search model gave an unusable embedding.".to_string();
+        let a = e.as_array().filter(|a| !a.is_empty()).ok_or_else(bad)?;
+        let values = a.iter().map(|v| {
+            v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or_else(bad)
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        // A zero direction says nothing about meaning. Do not keep it in
+        // the index or use it as a query: the ordinary error path can retry
+        // failed files or fall back to a live word search.
+        let normalized = shorten(&values);
+        if !normalized.iter().any(|&x| x != 0.0) {
+            return Err(bad());
+        }
+        Ok(normalized)
+    }).collect()
 }
 
 // ---------------------------------------------------------------- which files
@@ -512,6 +553,17 @@ pub fn running(home: &Path) -> bool {
     dir(home).join("lock").exists() && lock(home).is_none()
 }
 
+impl FileEntry {
+    fn from_metadata(m: &fs::Metadata) -> Self {
+        Self { len: m.len(), mtime: mtime_of(m), identity: Some(FileIdentity::from_metadata(m)), ..Default::default() }
+    }
+
+    fn matches_metadata(&self, m: &fs::Metadata) -> bool {
+        m.is_file() && self.len == m.len() && self.mtime == mtime_of(m)
+            && self.identity.as_ref().is_none_or(|i| *i == FileIdentity::from_metadata(m))
+    }
+}
+
 fn mtime_of(m: &fs::Metadata) -> i64 {
     use std::os::unix::fs::MetadataExt;
     m.mtime()
@@ -584,16 +636,16 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         let Ok(m) = fs::metadata(p) else { continue };
         let key = p.to_string_lossy().into_owned();
         let first = new.meta.chunks.len() as u32;
-        if let Some(f) = by_path.get(key.as_str()).filter(|f| f.len == m.len() && f.mtime == mtime_of(&m) && !try_again(f, &reader, now)) {
+        if let Some(f) = by_path.get(key.as_str()).filter(|f| f.matches_metadata(&m) && !try_again(f, &reader, now)) {
             // Unchanged: keep what was read before.
             let (a, b) = (f.first as usize, (f.first + f.count) as usize);
             new.meta.chunks.extend_from_slice(&old.meta.chunks[a..b]);
             new.vectors.extend_from_slice(&old.vectors[a * DIMS..b * DIMS]);
-            new.meta.files.push(FileEntry { first, ..(*f).clone() });
+            new.meta.files.push(FileEntry { first, identity: Some(FileIdentity::from_metadata(&m)), ..(*f).clone() });
             continue;
         }
         if new.meta.chunks.len() >= MAX_CHUNKS {
-            new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count: 0, skipped: FULL.into(), ..Default::default() });
+            new.meta.files.push(FileEntry { path: key, first, count: 0, skipped: FULL.into(), ..FileEntry::from_metadata(&m) });
             continue;
         }
         read += 1;
@@ -653,7 +705,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         new.vectors.extend(vectors);
         let skipped = if count == 0 && skipped.is_empty() { "No words found in it.".into() } else { skipped };
         let (tried, with) = if skipped.is_empty() { (0, String::new()) } else { (now, reader.clone()) };
-        new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count, skipped, tried, with });
+        new.meta.files.push(FileEntry { path: key, first, count, skipped, tried, with, ..FileEntry::from_metadata(&m) });
         if i % 10 == 0 {
             report(&prog, say);
         }
@@ -807,8 +859,8 @@ fn words(s: &str) -> Vec<String> {
 
 /// The best passages for a question, at most `per_file` from one file and
 /// `k` in all. `query` is the question's numbers; `allowed` says whether a
-/// file may still be used (still shared, still there).
-pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: usize, allowed: &dyn Fn(&str) -> bool) -> Vec<Hit> {
+/// file may still be used (still shared, still there, still current).
+pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: usize, allowed: &dyn Fn(&FileEntry) -> bool) -> Vec<Hit> {
     let qw = words(question);
     let mut scored: Vec<(f32, usize)> = (0..store.meta.chunks.len())
         .map(|i| {
@@ -833,7 +885,7 @@ pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: us
         }
         let Some(f) = store.file_of(i) else { continue };
         let n = per.entry(f.path.clone()).or_insert(0);
-        if *n >= per_file || !allowed(&f.path) {
+        if *n >= per_file || !allowed(f) {
             continue;
         }
         *n += 1;
@@ -848,10 +900,32 @@ pub fn rank(store: &Store, question: &str, query: &[f32], k: usize, per_file: us
 pub fn search(home: &Path, question: &str, k: usize, stop: &AtomicBool) -> std::result::Result<Vec<Hit>, String> {
     let store = cached(home).ok_or("Your files haven't been read for the search yet.")?;
     let q = embed(&[query_prompt(question)], stop)?.pop().ok_or("No answer from the search model.")?;
+    rank_current(home, &store, question, &q, k, stop)
+}
+
+fn rank_current(home: &Path, store: &Store, question: &str, q: &[f32], k: usize, stop: &AtomicBool) -> std::result::Result<Vec<Hit>, String> {
     let settings = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&settings, home);
-    let allowed = |p: &str| g.existing(p, home).is_ok();
-    Ok(close_to_best(rank(&store, question, &q, k, 2, &allowed)))
+    let hits = close_to_best(rank(store, question, q, k, 2, &|f| g.existing(&f.path, home).is_ok()));
+    // The index is read anew only every few hours. Of a file that was changed
+    // since then, its passages are old: what it says now goes in their place.
+    let mut anew: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for h in hits {
+        let Ok(path) = g.existing(&h.path, home) else { continue };
+        let Ok(m) = fs::metadata(&path) else { continue };
+        if store.meta.files.iter().find(|f| f.path == h.path).is_some_and(|f| f.matches_metadata(&m)) {
+            out.push(h);
+        } else if !anew.contains(&h.path) && m.is_file() && m.len() < 20_000_000 {
+            anew.push(h.path.clone());
+            let Ok(t) = localai::index_text(&path, stop) else { continue };
+            const MOST: usize = 1_200;
+            let text = if t.len() <= MOST { t.to_string() } else { crate::localai_read::about(&t, question, MOST) };
+            let text = if text.trim().is_empty() { crate::library::clip(&t, MOST).0 } else { text };
+            out.push(Hit { page: 0, text, ..h });
+        }
+    }
+    Ok(out)
 }
 
 /// Leave out what is only there to fill the list: with few files shared,
@@ -864,13 +938,17 @@ fn close_to_best(mut hits: Vec<Hit>) -> Vec<Hit> {
 
 /// The index, kept in memory between questions while it hasn't changed.
 fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
-    static CACHE: std::sync::Mutex<Option<(PathBuf, i64, u64, std::sync::Arc<Store>)>> = std::sync::Mutex::new(None);
+    use std::os::unix::fs::MetadataExt;
+    // Publishing an index replaces meta.json atomically. Equal size and
+    // second-resolution mtime can still describe two different indexes.
+    type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+    static CACHE: std::sync::Mutex<Option<(PathBuf, Stamp, std::sync::Arc<Store>)>> = std::sync::Mutex::new(None);
     let meta = dir(home).join("meta.json");
     let m = fs::metadata(&meta).ok()?;
-    let stamp = (mtime_of(&m), m.len());
+    let stamp = (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
     let mut c = util::held(&CACHE);
-    if let Some((h, t, l, s)) = c.as_ref() {
-        if h == home && (*t, *l) == stamp {
+    if let Some((h, was, s)) = c.as_ref() {
+        if h == home && *was == stamp {
             return Some(s.clone());
         }
     }
@@ -878,7 +956,7 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
     if s.meta.chunks.is_empty() {
         return None;
     }
-    *c = Some((home.to_path_buf(), stamp.0, stamp.1, s.clone()));
+    *c = Some((home.to_path_buf(), stamp, s.clone()));
     Some(s)
 }
 
@@ -935,6 +1013,92 @@ mod tests {
                 assert_eq!(vectors[0][0], 1.0);
             }
         }
+    }
+
+    #[test]
+    fn malformed_embeddings_must_not_be_saved_as_valid_passages() {
+        for bad in [json!([null]), json!([[]]), json!([[1, "oops"]]), json!([[0, 0]]),
+            json!([[1e100, 2]]), json!([[1e-100]])] {
+            assert!(decode_embeddings(bad.as_array().unwrap()).is_err(), "{bad}");
+        }
+        let valid = decode_embeddings(&[json!([3, 4, 0]), json!([0, 1, 0])]).unwrap();
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].len(), DIMS);
+        assert!((valid[0][0] - 0.6).abs() < 1e-6);
+        assert!((valid[0][1] - 0.8).abs() < 1e-6);
+        assert_eq!(valid[1][1], 1.0);
+        let scale = decode_embeddings(&[json!([3e30, 4e30]), json!([3e-30, 4e-30])]).unwrap();
+        assert!(scale.iter().all(|v| (v[0] - 0.6).abs() < 1e-6 && (v[1] - 0.8).abs() < 1e-6));
+    }
+
+    #[test]
+    #[ignore = "requires a local stand-in Ollama returning malformed embeddings"]
+    fn embedding_http_rejects_unusable_search_vectors() {
+        assert!(embed(&["synthetic search".into()], &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn index_refresh_notices_same_size_replacement_with_preserved_mtime() {
+        let home = std::env::temp_dir().join(localai::new_id("index-file-identity"));
+        fs::create_dir_all(&home).unwrap();
+        let p = home.join("lease.txt");
+        fs::write(&p, "Rent is $1000.").unwrap();
+        let old = fs::metadata(&p).unwrap();
+        let fixed = fs::FileTimes::new().set_modified(old.modified().unwrap());
+        let entry = FileEntry::from_metadata(&old);
+        // The saved index is what the next update actually reads.
+        let entry: FileEntry = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert!(entry.matches_metadata(&fs::metadata(&p).unwrap()));
+        // The clock of a file ticks every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let replacement = home.join("new.txt");
+        fs::write(&replacement, "Rent is $2000.").unwrap();
+        fs::File::options().write(true).open(&replacement).unwrap().set_times(fixed).unwrap();
+        fs::rename(&replacement, &p).unwrap();
+        let changed = fs::metadata(&p).unwrap();
+        assert_eq!(old.len(), changed.len());
+        assert_eq!(old.modified().unwrap(), changed.modified().unwrap());
+        assert!(!entry.matches_metadata(&changed), "the next index update would keep old rent");
+        let current = FileEntry::from_metadata(&changed);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&p, "Rent is $3000.").unwrap();
+        fs::File::options().write(true).open(&p).unwrap().set_times(fixed).unwrap();
+        assert!(!current.matches_metadata(&fs::metadata(&p).unwrap()), "an in-place change is stale too");
+        // Entries of an older index go by length and time as before.
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy.as_object_mut().unwrap().remove("identity");
+        let legacy: FileEntry = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.matches_metadata(&changed));
+        fs::write(&p, "Rent is $3000 now.").unwrap();
+        assert!(!legacy.matches_metadata(&fs::metadata(&p).unwrap()));
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    #[ignore = "requires a local Ollama embedding engine or test stand-in"]
+    fn actual_index_update_rereads_replaced_file() {
+        let home = std::env::temp_dir().join(localai::new_id("index-refresh"));
+        let docs = home.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }
+            .save(&home.join(".config/discovery/ai.json")).unwrap();
+        let p = docs.join("lease.txt");
+        fs::write(&p, "The monthly rent is one thousand dollars.").unwrap();
+        let original = fs::metadata(&p).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 1);
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 0);
+        let replacement = docs.join("replacement.tmp");
+        fs::write(&replacement, "The monthly rent is two thousand dollars.").unwrap();
+        fs::File::options().write(true).open(&replacement).unwrap().set_times(
+            fs::FileTimes::new().set_modified(original.modified().unwrap())).unwrap();
+        fs::rename(&replacement, &p).unwrap();
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 1);
+        let refreshed = Store::load(&home).unwrap();
+        assert!(refreshed.meta.chunks.iter().any(|c| c.text.contains("two thousand")));
+        assert!(!refreshed.meta.chunks.iter().any(|c| c.text.contains("one thousand")));
+        assert_eq!(update(&home, false, &stop, &mut |_| {}).unwrap(), 0);
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
@@ -1052,11 +1216,78 @@ mod tests {
     #[test]
     fn unshared_files_never_come_back_and_words_help() {
         let s = store();
-        let hits = rank(&s, "deposit", &unit(&[0.1, 1.0]), 4, 2, &|p| !p.contains("lease"));
+        let hits = rank(&s, "deposit", &unit(&[0.1, 1.0]), 4, 2, &|f| !f.path.contains("lease"));
         assert!(hits.iter().all(|h| !h.path.contains("lease")));
         // Same numbers for both passages of the recipe; the word decides.
         let hits = rank(&s, "beans", &unit(&[0.0, 0.05, 1.0]), 1, 2, &|_| true);
         assert!(hits[0].text.contains("beans"));
+    }
+
+    #[test]
+    fn a_replaced_index_with_the_same_length_and_time_is_reloaded() {
+        use std::os::unix::fs::MetadataExt;
+        let home = std::env::temp_dir().join(format!("localai-index-replaced-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let mut s = store();
+        s.save(&home).unwrap();
+        let path = dir(&home).join("meta.json");
+        let padded = || {
+            let mut text = fs::read(&path).unwrap();
+            text.resize(16384, b' ');
+            fs::write(&path, text).unwrap();
+        };
+        padded();
+        let before = fs::metadata(&path).unwrap();
+        let old = cached(&home).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&old, &cached(&home).unwrap()), "unchanged index stays cached");
+        assert_eq!(old.meta.chunks[0].text, "Rent is due on the first.");
+        s.meta.chunks[0].text = "Rent is due on the fifth.".into();
+        s.save(&home).unwrap();
+        padded();
+        fs::File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(before.modified().unwrap())).unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_ne!(before.ino(), after.ino());
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.mtime(), after.mtime());
+        let fresh = cached(&home).unwrap();
+        assert_eq!(fresh.meta.chunks[0].text, "Rent is due on the fifth.");
+        assert!(std::sync::Arc::ptr_eq(&fresh, &cached(&home).unwrap()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn changed_shared_file_is_not_quoted_from_the_old_index() {
+        let home = std::env::temp_dir().join(format!("localai-index-current-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let docs = home.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        let file = docs.join("lease.txt");
+        fs::write(&file, "Rent is due on the first.").unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], ..Default::default() }.save(&home.join(".config/discovery/ai.json")).unwrap();
+        let m = fs::metadata(&file).unwrap();
+        let mut s = store();
+        s.meta.files.truncate(1);
+        s.meta.chunks.truncate(1);
+        s.vectors.truncate(DIMS);
+        s.meta.files[0] = FileEntry { path: file.to_string_lossy().into_owned(), len: m.len(), mtime: mtime_of(&m), count: 1, ..Default::default() };
+        let q = unit(&[1.0, 0.2]);
+        let asked = "When is rent due?";
+        let hits = rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap();
+        assert_eq!(hits[0].text, "Rent is due on the first.");
+        // Changed since the index was made: what it says now, not what it said.
+        fs::write(&file, "Rent is now due on the fifteenth of each month.").unwrap();
+        let now = rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap();
+        assert!(now.len() == 1 && now[0].text.contains("fifteenth") && !now[0].text.contains("first"), "{}", now[0].text);
+        // A new index for that same file can be used normally again.
+        let m = fs::metadata(&file).unwrap();
+        s.meta.files[0].len = m.len();
+        s.meta.files[0].mtime = mtime_of(&m);
+        s.meta.chunks[0].text = fs::read_to_string(&file).unwrap();
+        assert!(rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap()[0].text.contains("fifteenth"));
+        // Unsharing the folder still keeps even its former passages out.
+        crate::ai::Settings::default().save(&home.join(".config/discovery/ai.json")).unwrap();
+        assert!(rank_current(&home, &s, asked, &q, 6, &AtomicBool::new(false)).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

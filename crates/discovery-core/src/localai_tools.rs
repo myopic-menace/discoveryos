@@ -778,10 +778,22 @@ fn searched_for(ctx: &Ctx, args: &Value) -> Option<String> {
 pub fn cannot_be_known(text: &str) -> &'static str {
     let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
     let fresh = [" last night", " yesterday's game", " latest news", " in the news", " news today", "today's news", " stock price", " right now in "].iter().any(|w| t.contains(w));
+    // A name small models take for a famous one: "Ingrid Solvang-Mathiesen
+    // won it in 1956". She never lived.
+    if !fresh && text.len() <= 300 && who_is_asked(text) {
+        return "\n\n(From the app, not the person: nothing can be looked up online now. If you know for certain who or what this is, just answer. If the name isn't one you know well, say in your first sentence that you don't know it, and make up no year, prize, title or place.)";
+    }
     if text.len() > 300 || !(fresh && t.contains('?') || changes_with_time(&t)) {
         return "";
     }
     "\n\n(From the app, not the person: nothing can be looked up online now, and this changes with time. If it is about something recent, say in your first sentence that you can't know it while offline, and make nothing up. Else tell what you know and that it may be out of date. No tool and no file is needed for that.)"
+}
+
+/// Is this about somebody or something with a name of two words or more?
+fn who_is_asked(text: &str) -> bool {
+    let big = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).chars().next().is_some_and(char::is_uppercase) && w.trim_matches(|c: char| !c.is_alphanumeric()).chars().count() > 2;
+    let w: Vec<&str> = text.split_whitespace().skip(1).collect();
+    asks_about_a_name(text) && w.windows(2).any(|p| big(p[0]) && big(p[1]) && !p[0].ends_with(['.', '?', '!', ',', ':']))
 }
 
 /// Small models call a tool by a name that is nearly right, and then answer
@@ -3815,6 +3827,8 @@ mod tests {
         }
         assert_eq!((meant("search"), meant("Google-Search"), meant("save_file"), meant("delete")), ("web_search", "web_search", "save_file", "delete"));
         assert!(!cannot_be_known("Who won last night's Lakers game?").is_empty() && cannot_be_known("Why is the sky blue?").is_empty());
+        assert!(cannot_be_known("In which year did the Danish chemist Ingrid Solvang-Mathiesen win the Nobel Prize?").contains("make up no year"));
+        assert!(cannot_be_known("Was 1900 a leap year?").is_empty() && cannot_be_known("Who wrote Middlemarch?").is_empty());
     }
 
     #[test]
