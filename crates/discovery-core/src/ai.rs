@@ -430,6 +430,10 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             // Files with only some of the words in their name: better than
             // nothing when no file has them all ("Q3 sales region" for Q3.csv).
             let mut near: Vec<(usize, Value)> = Vec::new();
+            // "Files mentioning Marisol Vega": what it is about are the last
+            // two words, and no file has the first two inside.
+            const ASKING: [&str; 14] = ["mention", "mentioning", "contain", "containing", "folder", "detail", "information", "info", "regarding", "related", "search", "look", "including", "whose"];
+            let telling: Vec<String> = if inside { crate::localai_read::telling(&text("query")).into_iter().filter(|w| !ASKING.contains(&w.as_str())).collect() } else { Vec::new() };
             let mut budget = 60_000usize;
             let mut reading = ReadBudget::new(SEARCH_READ_BYTES, SEARCH_TIME);
             let mut stopped_early = false;
@@ -441,6 +445,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                     let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                     let mut hit = words.iter().all(|w| name.contains(w));
                     let mut line = String::new();
+                    let mut told = 0;
                     if !hit && inside {
                         if let Ok(m) = fs::metadata(p) {
                             if m.len() <= 1_000_000 && reading.take(m.len()) {
@@ -456,6 +461,14 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                                         if let Some(l) = found.or_else(|| words.iter().all(|w| low.contains(w)).then(|| t.lines().find(|l| l.to_lowercase().contains(&words[0])).unwrap_or(""))) {
                                             hit = true;
                                             line = l.trim().chars().take(200).collect();
+                                        } else if hits.is_empty() && !telling.is_empty() {
+                                            let low = crate::localai_read::plain(&format!("{name}\n{t}"));
+                                            told = telling.iter().filter(|w| low.contains(w.as_str())).count();
+                                            if told * 2 < telling.len() {
+                                                told = 0;
+                                            } else if let Some(l) = t.lines().max_by_key(|l| { let l = crate::localai_read::plain(l); (telling.iter().filter(|w| l.contains(w.as_str())).count(), std::cmp::Reverse(l.len())) }) {
+                                                line = l.trim().chars().take(200).collect();
+                                            }
                                         }
                                     }
                                 }
@@ -471,8 +484,13 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                         hits.push(e);
                     } else if hits.is_empty() {
                         let some = words.iter().filter(|w| w.chars().count() > 1 && name.contains(w.as_str())).count();
-                        if some > 0 && near.len() < 500 {
-                            near.extend(entry(p).map(|e| (some, e)));
+                        if some.max(told) > 0 && near.len() < 500 {
+                            near.extend(entry(p).map(|mut e| {
+                                if told > 0 {
+                                    e["line"] = json!(line);
+                                }
+                                (some.max(told), e)
+                            }));
                         }
                     }
                     hits.len() < 50
@@ -485,7 +503,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             if hits.is_empty() && !near.is_empty() {
                 near.sort_by(|a, b| b.0.cmp(&a.0));
                 let near: Vec<Value> = near.into_iter().take(10).map(|n| n.1).collect();
-                return (200, json!({ "matches": near, "note": "No file has all of those words. These have some of them in their name.", "stopped_early": stopped_early }));
+                return (200, json!({ "matches": near, "note": if inside { "No file has all of those words. These have some of them, in their name or inside: the best come first." } else { "No file has all of those words. These have some of them in their name." }, "stopped_early": stopped_early }));
             }
             (200, json!({ "matches": hits, "stopped_early": stopped_early }))
         }
@@ -1039,6 +1057,14 @@ mod tests {
         let find = |q: &str, inside: bool| handle(&g, &home, "/search", &json!({ "query": q, "inside_files": inside })).1;
         let v = find("Q3 sales region", false);
         assert!(v["matches"][0]["path"].as_str().unwrap().ends_with("Q3.csv") && v["note"].is_string(), "{v}");
+        // A question and not only what it is about.
+        fs::write(home.join("Documents/club.txt"), "Chess club\nPaulo Reyes, chair\nMarisol Vega, treasurer\n").unwrap();
+        fs::write(home.join("Documents/fence.txt"), "14 posts, 40 boards, quote from Delgado\n").unwrap();
+        for q in ["files mentioning Marisol Vega", "Which files mention Marisol Vega?", "\"Marisol Vega\""] {
+            let v = find(q, true);
+            assert!(v["matches"].as_array().unwrap().len() == 1 && v["matches"][0]["line"] == "Marisol Vega, treasurer", "{q}: {v}");
+        }
+        assert!(find("files mentioning Oswald Pratt", true)["matches"].as_array().unwrap().is_empty());
         // Its words on different lines are still its words.
         let v = find("july sales", true);
         assert!(v["matches"][0]["path"].as_str().unwrap().ends_with("Q3.csv") && v["note"].is_null(), "{v}");

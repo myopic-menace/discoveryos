@@ -118,6 +118,37 @@ pub struct Trail {
 /// opened tells whoever wrote them something too.
 const MOST_FOLLOWED: usize = 5;
 
+/// Two versions of a document read one after the other from the person's
+/// folders, or found together: what changed goes with them, found by the app.
+pub fn beside_the_last(ctx: &Ctx, name: &str, now: &mut Value) {
+    if now["error"].is_string() || !matches!(name, "read_file" | "search_my_files") || !ctx.prefs.tool_on("skills") || !ctx.prefs.tool_on(crate::localai_workflows::LOCAL_ONLY) {
+        return;
+    }
+    let question = own_words(ctx.chat).next_back().unwrap_or("");
+    let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (one, two) = if name == "read_file" {
+        let Some(path) = now["path"].as_str().map(PathBuf::from) else { return };
+        let before: std::collections::BTreeSet<PathBuf> = ctx.trail.borrow().done.iter().filter(|(k, _)| k.starts_with("read_file ")).filter_map(|(_, v)| v["path"].as_str()).map(PathBuf::from).filter(|p| *p != path).collect();
+        match before.into_iter().collect::<Vec<_>>().as_slice() {
+            [other] => (other.clone(), path),
+            _ => return,
+        }
+    } else {
+        // Only the two that the question names.
+        let low = question.to_lowercase();
+        let named: std::collections::BTreeSet<PathBuf> = now["matches"].as_array().into_iter().flatten().filter_map(|m| m["path"].as_str()).map(PathBuf::from).filter(|p| p.file_stem().is_some_and(|s| s.len() > 2 && low.contains(&s.to_string_lossy().to_lowercase()))).collect();
+        match named.into_iter().collect::<Vec<_>>().as_slice() {
+            [a, b] => (a.clone(), b.clone()),
+            _ => return,
+        }
+    };
+    let read = |p: &Path| ctx.cache.shared(ctx.home, &p.to_string_lossy(), ctx.stop).ok();
+    let (Some(a), Some(b)) = (read(&one), read(&two)) else { return };
+    if let Some(s) = crate::localai_workflows::changed_between((&name_of(&one), &a), (&name_of(&two), &b), question, 4_000) {
+        now["compared"] = json!(s);
+    }
+}
+
 /// The person's own messages, without what a model wrote in their place.
 pub fn own_words(chat: &localai::Chat) -> impl DoubleEndedIterator<Item = &str> {
     chat.msgs.iter().filter(|m| m.user && !m.not_theirs).map(|m| m.text.as_str())
@@ -805,7 +836,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     add("check_computer", "fix", "Find out what is wrong with this computer when the person describes a problem with it (no sound, no internet, slow, an app that closes, a printer that won't print, a battery that runs down, anything else). It only looks and changes nothing. Call it before you suggest a cause.", obj(json!({ "problem": s("The problem in the person's words"), "area": { "type": "string", "enum": crate::localai_fix::area_names() }, "app": s("Only when one app misbehaves: its name") }), &["problem", "area"]));
     add("fix_computer", "fix", "Offer the person one of the fixes that check_computer found. It goes on a card and is only done when they press Do it.", obj(json!({ "fix": { "type": "integer", "description": "The fix's number from check_computer" } }), &["fix"]));
-    add("save_file", "save", "Give the person a file whenever they ask for one. The file exists only if you call this: never say you saved or made a file without calling it. The name's ending decides what it becomes: .docx or .pdf from Markdown; .pptx (slides) from Markdown with --- between slides; .xlsx or .csv from comma-separated rows (=SUM(B2:B9) works in .xlsx); .png (an infographic) from Markdown sections, drawn for you; .html for a web page, app, game, calculator or tracker, self-contained with nothing from the internet, which can be added to the app menu; .apk (an Android app) from one such page made for a phone; anything else is saved as the text you give. If it comes back with problems, put them right.", obj(json!({ "name": s("Name with extension, like tip-calculator.html"), "content": s("Whole content") }), &["name", "content"]));
+    add("save_file", "save", "Give the person a file whenever they ask for one. The file exists only if you call this: never say you saved or made a file without calling it. The name's ending decides what it becomes: .docx or .pdf from Markdown; .pptx (slides) from Markdown with --- between slides; .xlsx or .csv from comma-separated rows (=SUM(B2:B9) works in .xlsx); .png (an infographic) from Markdown sections, drawn for you; .html for a web page, app, game, calculator or tracker, self-contained with nothing from the internet, which can be added to the app menu; .apk (an Android app) from one such page made for a phone; .ics for events a calendar opens; anything else is saved as the text you give. If it comes back with problems, put them right.", obj(json!({ "name": s("Name with extension, like tip-calculator.html"), "content": s("Whole content") }), &["name", "content"]));
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
     if crate::localai_book::offered(ctx) {
@@ -1008,6 +1039,25 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let n = Path::new(&a("path")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if name == "read_file" && v.get("error").is_some() && dropped_in(ctx, &n) {
                 v = json!({ "error": format!("{n} was dropped into this chat, it isn't in the person's folders. Its text is with their message above. To see more of it call look_in_file with the name {n}; to change it call edit_file with the name {n} and the changes.") });
+            }
+            // "Which files mention Marisol?" looked up by name alone: none was
+            // the answer, and it was wrong.
+            if name == "search_files" && args["inside_files"] != json!(true) && v["matches"].as_array().is_some_and(|m| m.is_empty()) {
+                let mut inside = args.clone();
+                inside["inside_files"] = json!(true);
+                let (_, more) = crate::ai::handle(&g, ctx.home, path, &inside);
+                if more["matches"].is_array() {
+                    v = more;
+                    for m in v["matches"].as_array_mut().into_iter().flatten().filter(|m| m["kind"] == "file" && m["size"].as_u64().is_some_and(|n| n <= 2_000_000)).take(4) {
+                        if let Some(t) = m["path"].as_str().and_then(|p| ctx.cache.shared(ctx.home, p, ctx.stop).ok()) {
+                            m["passage"] = json!(about(&t, &a("query")));
+                        }
+                    }
+                    v["note"] = json!("No file has that in its name, so these are the ones with the words inside.");
+                }
+            }
+            if name == "search_files" {
+                say_it_is_here(ctx, &a("query"), &mut v);
             }
             // A guessed name: the ones it may stand for, before "it isn't there".
             if name == "read_file" && v["error"].as_str().is_some_and(|e| e.starts_with("There is nothing at")) {
@@ -1357,6 +1407,14 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
 }
 
 /// Did the person drop a file of this name into the chat?
+/// A search for a file that was dropped into this chat: it is here already.
+fn say_it_is_here(ctx: &Ctx, question: &str, result: &mut Value) {
+    let low = question.to_lowercase();
+    if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| low.contains(&a.name.to_lowercase())).filter(|_| result.is_object()) {
+        result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
+    }
+}
+
 fn dropped_in(ctx: &Ctx, name: &str) -> bool {
     ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).any(|a| a.name.eq_ignore_ascii_case(name))
 }
@@ -1664,6 +1722,68 @@ pub fn said_change(ctx: &Ctx) -> Option<Value> {
     Some(json!({ "title": s.title, "task": s.task, "time": format!("{:02}:{:02}", w.time / 60, w.time % 60) }))
 }
 
+/// "I'll change \u{201c}Plumber: 555-0177\u{201d} to \u{201c}Plumber: 555-0222\u{201d} in phone numbers.txt.
+/// Shall I?", and no plan to press: the plan those words stand for, when they
+/// are plain and the file has the old words in one place.
+pub fn said_edit(ctx: &Ctx, said: &str) -> Option<Value> {
+    if ctx.private || !ctx.prefs.tool_on("act") || !asks_for_change(own_words(ctx.chat).next_back()?) {
+        return None;
+    }
+    let ai = crate::ai::Settings::for_user(ctx.home);
+    let g = crate::ai::Guard::new(&ai, ctx.home);
+    // The pairs in quotes with "to" or an arrow between them.
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for l in said.lines() {
+        let mut quoted: Vec<(usize, usize, String)> = Vec::new();
+        let mut open: Option<(char, usize)> = None;
+        for (i, c) in l.char_indices() {
+            match open {
+                Some((end, from)) if c == end => {
+                    quoted.push((from, i + c.len_utf8(), l[from..i].trim_start_matches(['"', '`', '\u{201c}']).to_string()));
+                    open = None;
+                }
+                Some(_) => {}
+                None if c == '"' || c == '`' => open = Some((c, i)),
+                None if c == '\u{201c}' => open = Some(('\u{201d}', i)),
+                None => {}
+            }
+        }
+        for w in quoted.windows(2) {
+            let between = l[w[0].1..w[1].0].trim().trim_matches(['*', ':']).trim().to_lowercase();
+            if ["to", "with", "\u{2192}", "->", "into", "becomes", "is now"].contains(&between.as_str()) && !w[0].2.trim().is_empty() && w[0].2 != w[1].2 {
+                pairs.push((w[0].2.clone(), w[1].2.clone()));
+            }
+        }
+    }
+    if pairs.is_empty() || pairs.len() > 12 {
+        return None;
+    }
+    // The files this answer looked at.
+    let mut files: std::collections::BTreeSet<String> = Default::default();
+    for (_, v) in ctx.trail.borrow().done.iter().filter(|(k, _)| k.starts_with("read_file ") || k.starts_with("search_")) {
+        files.extend(v["path"].as_str().map(str::to_string));
+        files.extend(v["matches"].as_array().into_iter().flatten().filter_map(|m| m["path"].as_str()).map(str::to_string));
+        files.extend(v["_sources"].as_array().into_iter().flatten().filter_map(|m| m["path"].as_str()).map(str::to_string));
+    }
+    let mut fits = files.into_iter().filter_map(|f| {
+        let p = g.writable(&f, ctx.home).ok()?;
+        let old = std::fs::read_to_string(&p).ok().filter(|t| t.len() <= 200_000)?;
+        let mut new = old.clone();
+        for (a, b) in &pairs {
+            if new.matches(a.as_str()).count() != 1 {
+                return None;
+            }
+            new = new.replacen(a.as_str(), b, 1);
+        }
+        Some((p, new))
+    });
+    let (path, text) = fits.next().filter(|_| fits.next().is_none())?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    // The app has read it, every line, so the plan isn't sent back for that.
+    ctx.trail.borrow_mut().done.insert(format!("read_file {}", path.display()), json!({ "path": path.display().to_string() }));
+    Some(json!({ "summary": format!("Change {name}"), "steps": [{ "action": "write_file", "path": path.display().to_string(), "text": text }] }))
+}
+
 /// The same for a timer: the one of that name, or the only one there is.
 fn changed_timer(ctx: &Ctx, label: &str) -> Option<String> {
     let asked = own_words(ctx.chat).next_back().unwrap_or("");
@@ -1903,9 +2023,7 @@ fn not_there(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, why: &str) -> String 
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let mut o = find_in_my_files(ctx, question);
     let ask = format!("{question} {}", own_words(ctx.chat).next_back().unwrap_or(""));
-    if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| question.to_lowercase().contains(&a.name.to_lowercase())).filter(|_| o.result.is_object()) {
-        o.result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
-    }
+    say_it_is_here(ctx, question, &mut o.result);
     if let Some((folder, files)) = folder_named(ctx.home, &ask).filter(|_| o.result.is_object() && !o.result["error"].is_string()) {
         o.result["folder_they_named"] = json!({ "folder": folder, "files": files, "note": "What is in it. When the question is about all of them, read each one with read_file." });
     }
@@ -2095,6 +2213,24 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
 /// All of them come out, or none.
 fn calc_several(text: &str) -> Option<Vec<(String, String)>> {
     let mut parts: Vec<&str> = text.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    // "[round(a, 2), round(b, 2)]" at the end: each on its own.
+    if let Some(list) = parts.last().and_then(|p| p.strip_prefix('[')?.strip_suffix(']')) {
+        parts.pop();
+        let (mut deep, mut from) = (0, 0);
+        for (i, c) in list.char_indices() {
+            match c {
+                '(' => deep += 1,
+                ')' => deep -= 1,
+                ',' if deep == 0 => {
+                    parts.push(list[from..i].trim());
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(list[from..].trim());
+        parts.retain(|p| !p.is_empty());
+    }
     if let [one] = parts[..] {
         parts = [" and ", ", "].iter().map(|by| one.split(by).map(str::trim).collect::<Vec<_>>()).find(|p| p.len() > 1).unwrap_or(parts);
     }
@@ -2466,6 +2602,10 @@ pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::
             Ok(json!({ "from": date_cmd(&d, "%Y-%m-%d")?, "change": c, "result": date_cmd(&spec, "%Y-%m-%d")?, "weekday": date_cmd(&spec, "%A")? }))
         }
         "between" => {
+            // Without it both were today, and "0 days" was no answer.
+            if other.trim().is_empty() {
+                return Err("between needs other_date too, like 2027-05-01.".into());
+            }
             let o = date_words(other)?;
             let (from, to) = (date_cmd(&d, "%Y-%m-%d")?, date_cmd(&o, "%Y-%m-%d")?);
             let days = days_between(&from, &to).ok_or("I couldn't work out those dates.")?;
@@ -3480,6 +3620,7 @@ mod tests {
         assert!(calc("2 +").is_err());
         assert!(calc("(1").is_err());
         assert!(calc("rm -rf").is_err());
+        assert_eq!(calc_several("r = 0.06/12; n = 48; pay = 12000 * r / (1 - (1+r)**(-n)); [round(pay, 2), round(pay*n - 12000, 2)]").unwrap()[3..].iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["281.82", "1527.38"]);
         let several = |e: &str| calc_several(e).map(|v| v.iter().map(|(n, r)| format!("{n}={r}")).collect::<Vec<_>>().join(" "));
         assert_eq!(several("scale = 6 / 4; flour = 250 * scale; milk = 500 * Scale").as_deref(), Some("scale=1.5 flour=375 milk=750"));
         assert_eq!(several("250 * (6/4) and 30 * (6/4)").as_deref(), Some("250 * (6/4)=375 30 * (6/4)=45"));

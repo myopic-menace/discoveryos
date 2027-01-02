@@ -2742,6 +2742,33 @@ pub(crate) fn no_screen(c: &Chat) -> bool {
     c.tools_off.iter().any(|t| t == "computer")
 }
 
+/// What changed between the versions of a document that this question is
+/// about: those that came with it, or the one that came with it and the last
+/// one before it.
+fn versions(req: &Request, i: usize, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+    let c = &req.chat;
+    let of = |m: &Msg| m.attachments.iter().filter(|a| !a.image).cloned().collect::<Vec<_>>();
+    let mut files = of(&c.msgs[i]);
+    for m in c.msgs[..i].iter().rev().filter(|m| m.user && !m.not_theirs) {
+        if files.len() > 1 {
+            break;
+        }
+        let mut before = of(m);
+        before.retain(|b| files.iter().all(|f| f.path != b.path));
+        if files.len() == 1 && before.len() > 1 {
+            before.drain(..before.len() - 1);
+        }
+        before.extend(files);
+        files = before;
+    }
+    if !(2..=4).contains(&files.len()) {
+        return String::new();
+    }
+    let read: Vec<(String, Arc<str>)> = files.iter().filter_map(|a| Some((a.name.clone(), cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok()?))).collect();
+    let most = (room / 2).clamp(3_500, 8_000) / (files.len() - 1);
+    read.windows(2).filter_map(|w| crate::localai_workflows::changed_between((&w[0].0, &w[0].1), (&w[1].0, &w[1].1), &c.msgs[i].text, most)).map(|s| format!("\n\n{s}")).collect()
+}
+
 /// A question as the model reads it. With the newest one go the parts it is
 /// about from documents of earlier questions that the model doesn't have
 /// whole: they were too long, or went by in the part that is summed up.
@@ -2779,6 +2806,15 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         }
         t.push(')');
     }
+    if let Some(s) = crate::localai_read::loan(&c.msgs[i].text).filter(|_| !req.model.online && !c.msgs[i].not_theirs) {
+        t.push_str(&format!("\n\n{s}"));
+    }
+    if !req.model.online && !c.msgs[i].not_theirs {
+        let ask = &c.msgs[i].text;
+        for s in [crate::localai_amounts::recipe(ask, ask), crate::localai_amounts::till(ask), crate::localai_amounts::earlier(ask)].into_iter().flatten() {
+            t.push_str(&format!("\n\n{s}"));
+        }
+    }
     // Left alone, models write a whole app as one big file by hand.
     if req.model.tools && !no_screen(c) {
         t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
@@ -2792,6 +2828,9 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
         if let Some(s) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop).ok().and_then(|x| crate::localai_workflows::looked_for(&a.name, &x, &c.msgs[i].text)) {
             t.push_str(&format!("\n\n{s}"));
         }
+    }
+    if look {
+        t.push_str(&versions(req, i, room, cache, stop));
     }
     for (k, m) in c.msgs[..i].iter().enumerate().rev() {
         let most = file_share(m, room);
@@ -2873,10 +2912,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);
+    let mut tables: Vec<(&str, std::sync::Arc<str>)> = Vec::new();
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text);
+                let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
+                if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
+                    tables.push((&a.name, x.clone()));
+                }
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
@@ -2886,6 +2929,10 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
             Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
         }
+    }
+    let tables: Vec<(&str, &str)> = tables.iter().map(|(n, x)| (*n, &**x)).collect();
+    if let Some(s) = crate::localai_lists::ready(&tables, &m.text) {
+        t.push_str(&format!("\n\n{s}"));
     }
     t
 }
@@ -3629,7 +3676,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
     let steered = ctx.trail.borrow_mut().steers_away(ctx.chat, name, args);
-    let o = if let Some(o) = steered {
+    let mut o = if let Some(o) = steered {
         o
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
@@ -3646,6 +3693,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else {
         tools::run(ctx, name, args)
     };
+    tools::beside_the_last(ctx, name, &mut o.result);
     #[cfg(test)]
     crate::localai_jobs::trace(name, args, &o.result);
     ctx.trail.borrow_mut().note(name, &o.result);
@@ -3931,6 +3979,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         ctx.trail.borrow_mut().note(recall::MARKER, &json!({}));
         emit(Event::Tool(ToolNote { name: recall::MARKER.into(), words: "Looked back at earlier chats".into(), links: vec![], failed: false }));
     }
+    if remembered.is_empty() && !req.carry_on {
+        recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
+    }
     let mut effort = req.chat.effort;
     if req.carry_on {
         if let Some(rest) = left_off(req) {
@@ -4206,6 +4257,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                     emit(Event::TakeBack(text.clone()));
                     text.clear();
                     calls.push(json!({ "function": { "name": "schedule_job", "arguments": args } }));
+                } else if let Some(plan) = Some(n).filter(|n| matches!(n, NotDone::Plan | NotDone::PlanAgain) && tl.iter().any(|t| t.name == "propose_plan")).and_then(|_| tools::said_edit(ctx, &text)) {
+                    emit(Event::TakeBack(text.clone()));
+                    text.clear();
+                    calls.push(json!({ "function": { "name": "propose_plan", "arguments": plan } }));
                 } else if let Some(tool) = Some(n).and_then(|n| if let NotDone::Unseen(w) = n { Some(w) } else { None }).filter(|w| !asked.iter().any(|a| a.starts_with(w))) {
                     // Looking changes nothing, so the app looks by itself.
                     emit(Event::TakeBack(text.clone()));
@@ -7184,6 +7239,49 @@ mod tests {
         assert_eq!((said.trim(), back, all.len()), ("Only the milk.", 1, 2));
         let sent = all[1]["messages"].to_string();
         assert!(sent.contains("buy oat milk") && !sent.contains("garage"), "{sent}");
+    }
+
+    /// Two versions in a folder, read or found by the model, and a question
+    /// about earlier chats that can't be seen.
+    #[test]
+    fn what_the_app_knows_goes_with_the_question() {
+        let _one = util::held(&crate::localai_ahead::ONE_AT_A_TIME);
+        let h = std::env::temp_dir().join(format!("discovery-knows-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let old = "The stay is two weeks.\nThe pay is $35 a day.\nThe car may be used.\nThe keys come on July 2.";
+        fs::write(h.join("Documents/sitting-june.txt"), old).unwrap();
+        fs::write(h.join("Documents/sitting-july.txt"), old.replace("$35", "$32")).unwrap();
+        let model = Model { id: "small".into(), name: "Small".into(), tools: true, ..Default::default() };
+        let call = |f: &str, a: Value| json!({ "content": "", "tool_calls": [{ "function": { "name": f, "arguments": a } }] });
+        let go = |q: &str, turns: Vec<Value>| -> String {
+            let seen = stand_in(turns);
+            let chat = Chat { id: "knows".into(), msgs: vec![Msg::ask(q)], ..Default::default() };
+            run(&Request { home: h.clone(), chat, model: model.clone(), carry_on: false }, &Arc::new(AtomicBool::new(false)), &mut |_| {});
+            STAND_IN.with(|s| s.borrow_mut().clear());
+            let all = seen.lock().unwrap().clone();
+            all.last().unwrap()["messages"].to_string()
+        };
+        let q = "What is different between sitting-june.txt and sitting-july.txt in my Documents?";
+        let s = go(q, vec![call("read_file", json!({ "path": "Documents/sitting-july.txt" })), call("read_file", json!({ "path": "Documents/sitting-june.txt" })), json!({ "content": "The pay." })]);
+        assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt") && s.contains("is now"), "{s}");
+        let s = go(q, vec![call("search_my_files", json!({ "question": "sitting" })), json!({ "content": "The pay." })]);
+        assert!(s.contains("the older sitting-june.txt with the newer sitting-july.txt"), "{s}");
+        // Words that are inside a file, looked for by name; and a change that is
+        // only talked about.
+        crate::ai::Settings { files: true, folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        fs::write(h.join("Documents/phone numbers.txt"), "Vet: 555-0101\nPlumber: 555-0177\n").unwrap();
+        let s = go("Which of my files mention the plumber?", vec![call("search_files", json!({ "query": "plumber" })), json!({ "content": "One." })]);
+        assert!(s.contains("phone numbers.txt") && s.contains("555-0177"), "{s}");
+        let s = go("The plumber has a new number, 555-0222. Change it in my phone numbers file.", vec![call("search_files", json!({ "query": "phone numbers" })), json!({ "content": "I'll update the plumber's number in your phone numbers file. Let me propose this plan:\n\n- Change \"Plumber: 555-0177\" to \"Plumber: 555-0222\" in `phone numbers.txt`\n\nWould you like me to proceed?" }), json!({ "content": "The plan waits for your OK." })]);
+        let plan = crate::localai_actions::pending(&h, "knows").unwrap_or_else(|| panic!("no plan: {}", &s[s.len().saturating_sub(1500)..]));
+        assert!(format!("{plan:?}").contains("Plumber: 555-0222") && format!("{plan:?}").contains("Vet: 555-0101"), "{plan:?} {s}");
+        assert!(fs::read_to_string(h.join("Documents/phone numbers.txt")).unwrap().contains("555-0177"), "only once it is said OK to");
+        let s = go("What did I tell you about the boiler last time?", vec![json!({ "content": "I can't see that." })]);
+        assert!(s.contains("Use earlier chats"), "{s}");
+        let _ = fs::remove_dir_all(&h);
     }
 
     /// The engine ends in the middle (an update, a graphics driver after
