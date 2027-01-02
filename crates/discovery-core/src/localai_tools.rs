@@ -1017,6 +1017,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             "keep": { "type": "array", "description": "Only the rows that pass all of these", "items": obj(json!({ "column": s("Column"), "test": { "type": "string", "enum": crate::localai_tables::TESTS }, "value": s("What to compare with") }), &["column", "test"]) },
             "no_doubles_by": { "type": "array", "items": { "type": "string" }, "description": "Columns that make two rows the same, or [\"all\"]" },
             "new_column": obj(json!({ "name": s("Its name; an old column's name works that one out anew"), "formula": s("With column names, like Price * 1.05 or Price * Quantity"), "decimals": { "type": "integer" } }), &["name", "formula"]),
+            "tidy": { "type": "array", "description": "Write every cell of a column one way", "items": obj(json!({ "column": s("Column"), "like": s("Proper Capitals, CAPITALS, small letters, no extra spaces, or an example: 555-010-2244 for phone numbers, 2027-01-31 for dates") }), &["column", "like"]) },
+            "split_column": obj(json!({ "column": s("Column"), "into": { "type": "array", "items": { "type": "string" }, "description": "The new columns, like First name and Last name" }, "at": s("Optional: the sign between them, like a comma") }), &["column", "into"]),
             "one_row_for_each": s("A column: one row for each thing in it, with the sums"),
             "sort_by": s("Column"),
             "biggest_first": { "type": "boolean" },

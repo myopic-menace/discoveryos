@@ -273,6 +273,12 @@ fn list(v: &Value) -> Vec<Value> {
 /// Everything that was asked for, in the one order that makes sense.
 fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), String> {
     let mut did = Vec::new();
+    for n in list(&v["tidy"]) {
+        did.push(tidy(&mut t, &n)?);
+    }
+    for n in list(&v["split_column"]) {
+        did.push(split(&mut t, &n)?);
+    }
     for n in list(&v["new_column"]) {
         did.push(work_out(&mut t, &n)?);
     }
@@ -375,7 +381,7 @@ fn change(mut t: Table, v: &Value) -> Result<(Vec<(String, Table)>, String), Str
         did.push("with only these columns".into());
     }
     if did.is_empty() {
-        return Err("Nothing was asked of the table: fill in what is to change (keep, sort_by, new_column, no_doubles_by, one_row_for_each, file_for_each or columns).".into());
+        return Err("Nothing was asked of the table: fill in what is to change (keep, sort_by, tidy, split_column, new_column, no_doubles_by, one_row_for_each, file_for_each or columns).".into());
     }
     Ok((parts, did.join("; ")))
 }
@@ -552,6 +558,110 @@ fn as_json(t: &Table) -> String {
     format!("[\n{}\n]\n", rows.join(",\n"))
 }
 
+/// "omar AZIZ " as Omar Aziz; McKay and USA-born words that are mixed stay.
+fn capitals(c: &str) -> String {
+    let mixed = |w: &str| w.chars().any(char::is_lowercase) && w.chars().skip(1).any(char::is_uppercase);
+    c.split_whitespace().map(|w| {
+        if mixed(w) && c.split_whitespace().all(|w| w.chars().next().is_none_or(|f| !f.is_lowercase())) {
+            return w.to_string();
+        }
+        let mut first = true;
+        w.chars().flat_map(|x| {
+            let up = first && x.is_alphabetic();
+            first = if x.is_alphabetic() { false } else { matches!(x, '-' | '(' | '"' | '/' | '.') || first };
+            if up { x.to_uppercase().collect::<Vec<_>>() } else { x.to_lowercase().collect() }
+        }).collect()
+    }).collect::<Vec<String>>().join(" ")
+}
+
+/// Every cell of a column written one way: by a word for it, or by an example
+/// of a phone number or a date. What doesn't fit stays and is told.
+fn tidy(t: &mut Table, v: &Value) -> Result<String, String> {
+    let c = column(t, v["column"].as_str().unwrap_or(""))?;
+    let like = v["like"].as_str().unwrap_or("").trim().to_string();
+    let low = like.to_lowercase();
+    let digits = |x: &str| x.chars().filter(char::is_ascii_digit).collect::<String>();
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let day = |n: i64| -> String {
+        let (y, m, d) = (n / 10_000, n / 100 % 100, n % 100);
+        let long = MONTHS[(m - 1) as usize];
+        let wide = like.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).all(|p| p.len() > 1);
+        let two = |x: i64| if wide { format!("{x:02}") } else { x.to_string() };
+        if let Some(name) = low.split(|c: char| !c.is_alphabetic()).find(|w| w.len() > 2) {
+            let m = if name.len() > 3 || long.len() == 3 { long } else { &long[..3] };
+            return if low.starts_with(|c: char| c.is_ascii_digit()) { format!("{d} {m} {y}") } else { format!("{m} {d}, {y}") };
+        }
+        let sign = like.chars().find(|c| !c.is_ascii_digit()).unwrap_or('-');
+        let parts: Vec<&str> = like.split(sign).collect();
+        if parts[0].len() == 4 { format!("{y}{sign}{m:02}{sign}{d:02}") } else if sign == '.' || parts[0].parse::<i64>().is_ok_and(|x| x > 12) { format!("{}{sign}{}{sign}{y}", two(d), two(m)) } else { format!("{}{sign}{}{sign}{y}", two(m), two(d)) }
+    };
+    let phone = digits(&like).len() > 6 && date(&like).is_none();
+    let is_date = date(&like).is_some();
+    let way: Box<dyn Fn(&str) -> Option<String>> = match low.as_str() {
+        _ if is_date => Box::new(move |x| date(x).map(day)),
+        _ if phone => Box::new(|x| {
+            let (d, n) = (digits(x), digits(&like).len());
+            let d = if d.len() == n + 1 && d.starts_with('1') { d[1..].to_string() } else { d };
+            // An extension or words beside it aren't dropped.
+            if d.len() != n || x.chars().any(char::is_alphabetic) {
+                return None;
+            }
+            let mut d = d.chars();
+            Some(like.chars().map(|c| if c.is_ascii_digit() { d.next().unwrap_or(c) } else { c }).collect())
+        }),
+        "small letters" | "lowercase" | "lower case" | "lower" => Box::new(|x| Some(x.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())),
+        "capitals" | "uppercase" | "upper case" | "upper" | "all caps" => Box::new(|x| Some(x.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase())),
+        "no extra spaces" | "trim" | "trimmed" => Box::new(|x| Some(x.split_whitespace().collect::<Vec<_>>().join(" "))),
+        w if w.contains("capital") || w.contains("proper") || w.contains("title") || w.contains("name") => Box::new(|x| Some(capitals(x))),
+        _ => return Err("like is \"Proper Capitals\", \"CAPITALS\", \"small letters\", \"no extra spaces\", or an example: 555-010-2244 for a phone number, 2027-01-31 for a date.".into()),
+    };
+    let (mut n, mut left) = (0, Vec::new());
+    for r in &mut t.rows {
+        if r[c].trim().is_empty() {
+            continue;
+        }
+        match way(&r[c]) {
+            Some(new) if new != r[c] => { r[c] = new; n += 1; }
+            Some(_) => {}
+            None => left.push(r[c].trim().to_string()),
+        }
+    }
+    if n == 0 && !left.is_empty() {
+        return Err(format!("Nothing in {} can be written that way, for example \u{201c}{}\u{201d}.", t.head[c], left[0]));
+    }
+    Ok(format!("{} tidied ({n} changed){}", t.head[c], if left.is_empty() { String::new() } else { format!(", but these stayed as they were, tell the person: {}", left.iter().take(6).cloned().collect::<Vec<_>>().join(", ")) }))
+}
+
+/// "Name" into First and Last: at a sign, or at the last space for two.
+fn split(t: &mut Table, v: &Value) -> Result<String, String> {
+    let c = column(t, v["column"].as_str().unwrap_or(""))?;
+    let into: Vec<String> = list(&v["into"]).iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+    if !(2..=6).contains(&into.len()) {
+        return Err("into needs the names of the new columns, like [\"First name\", \"Last name\"].".into());
+    }
+    let at = v["at"].as_str().filter(|a| !a.is_empty() && *a != "space").unwrap_or(" ").to_string();
+    let was = t.head[c].clone();
+    let n = into.len();
+    let cut = |x: &str| -> Vec<String> {
+        let x = x.trim();
+        let mut p: Vec<String> = if at.trim().is_empty() && n == 2 {
+            // "Park, Lena" has the last name first.
+            match x.split_once(',').filter(|_| into[0].to_lowercase().contains("first")) {
+                Some((l, f)) => vec![f.trim().into(), l.trim().into()],
+                None => x.rsplit_once(char::is_whitespace).map_or(vec![x.into()], |(a, b)| vec![a.trim().into(), b.into()]),
+            }
+        } else if at.trim().is_empty() { x.splitn(n, char::is_whitespace).map(|p| p.trim().to_string()).collect() } else { x.splitn(n, at.trim()).map(|p| p.trim().to_string()).collect() };
+        p.resize(n, String::new());
+        p
+    };
+    for r in t.rows.iter_mut().chain(&mut t.total) {
+        let p = cut(&r[c]);
+        r.splice(c..=c, p);
+    }
+    t.head.splice(c..=c, into.iter().cloned());
+    Ok(format!("{was} split into {}", into.join(" and ")))
+}
+
 /// The same table as another kind of file, when that is what they ask for:
 /// the kind it becomes.
 fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
@@ -674,6 +784,17 @@ mod tests {
         for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
             assert_eq!(other_kind(name, ask), kind, "{ask}");
         }
+    }
+
+    #[test]
+    fn a_messy_list_is_cleaned() {
+        let t = "name,phone,born\n  lena PARK ,(555) 010-2244,3/5/1990\nOMAR o'neill-aziz,1 555.017.7001,1988-12-01\nIan McKay,call him,\n";
+        let s = go(t, json!({ "tidy": [{ "column": "name", "like": "Proper Capitals" }, { "column": "phone", "like": "555-010-2244" }, { "column": "born", "like": "January 31, 2027" }] })).unwrap();
+        assert_eq!(s, "name,phone,born\nLena Park,555-010-2244,\"March 5, 1990\"\nOmar O'neill-Aziz,555-017-7001,\"December 1, 1988\"\nIan McKay,call him,\n");
+        let like = |x: &str| go("d\n2027-03-05\n2027-03-06\n", json!({ "tidy": [{ "column": "d", "like": x }] })).unwrap().lines().nth(1).unwrap().to_string();
+        assert_eq!([like("01/31/2027"), like("31.01.2027"), like("31/01/2027"), like("31 Jan 2027")], ["03/05/2027", "05.03.2027", "05/03/2027", "5 Mar 2027"]);
+        assert!(go(t, json!({ "tidy": [{ "column": "name", "like": "nice" }] })).is_err());
+        assert_eq!(go("Who,Town\nAna Maria Park,X\n\"Aziz, Omar\",Y\nPia,Z\n", json!({ "split_column": { "column": "Who", "into": ["First", "Last"] } })).unwrap(), "First,Last,Town\nAna Maria,Park,X\nOmar,Aziz,Y\nPia,,Z\n");
     }
 
     #[test]
