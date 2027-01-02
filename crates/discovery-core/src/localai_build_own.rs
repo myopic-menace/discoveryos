@@ -470,7 +470,7 @@ impl Code {
 
 pub(super) fn rules(p: &Project) -> String {
     let own = if p.web { "It is an Android app whose screens are web pages in assets/ (JavaScript and CSS without any library), with Java in src/ for what a page can't do." } else { "It is an Android app in Java with Android's own classes only." };
-    format!("You change an app that is there already and is used every day by its owner, who isn't a programmer. {own} There is no Gradle and no library to add. You never see all of it, only the lines that are open. Write the way the code round it is written: the same names, the same helpers, the same style, also when it isn't yours. Change as little as does the job. What the person has saved in the app must still be read: never rename or drop what is kept. Words in the app are short, plain and friendly.")
+    format!("You change an app that is there already and is used every day by its owner, who isn't a programmer. {own} There is no Gradle and no library to add. You never see all of it, only the lines that are open. Write the way the code round it is written: the same names, the same helpers, the same style, also when it isn't yours. Change as little as does the job. What the person has saved in the app must still be read: never rename or drop what is kept. Words in the app are short, plain and friendly. Where you add something to see: {}", page::CALM)
 }
 
 pub(super) fn about(p: &Project) -> String {

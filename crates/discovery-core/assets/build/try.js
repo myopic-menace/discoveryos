@@ -11,6 +11,7 @@
   const says = (most = 700) => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } const v = filled(); return (out.join(' / ') + (v.length ? ' / in the boxes: ' + v.join(' / ') : '')).slice(0, most); };
   // What the boxes hold can be read as well.
   const filled = () => [...top().querySelectorAll('input,select,textarea')].filter(e => shown(e) && !['checkbox', 'radio', 'password'].includes(e.type)).map(e => e.tagName === 'SELECT' ? e.selectedOptions[0]?.text || '' : e.value).filter(Boolean);
+  const folded = () => { const l = [...top().querySelectorAll('.fold>.item[aria-expanded=false]')].filter(shown); return l.length ? '. Folded up, press it first to see what is in it: ' + l.map(e => quote(words(e.firstElementChild))).join(', ') : ''; };
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
   // Every test begins on the first screen, which is easily forgotten.
   const here = () => { const l = [...D.querySelectorAll('#nav button')]; return l.length > 1 && top() === D.body && l[0].getAttribute('aria-current') === 'page' ? '. This is the screen ' + quote(words(l[0])) + ', where the app opens. If it is on another screen, press that name first; if it belongs here, it was not drawn yet: redraw() after the change' : ''; };
@@ -32,6 +33,8 @@
       if (more.length) meant.push(quote(what) + ' pressed ' + quote(words(l[0]).slice(0, 40)) + ', but these have the word too: ' + more.slice(0, 3).map(e => quote(words(e).slice(0, 50))).join(', ') + '. Use more of its words for another one.');
       // "Delete this recipe", where the one button for it says only "Delete".
       if (!l.length) { const s = all.filter(e => words(e) && w.startsWith(words(e).toLowerCase() + ' ') && !e.closest('#nav')); if (s.length === 1) l = s; }
+      // Behind three dots: pressed the way a person would.
+      if (!l.length) { const all = [...top().querySelectorAll('.dots')].filter(shown).flatMap(b => b.ways.map(x => [b, x[0]])), m = all.filter(x => x[1].toLowerCase() === w), p = m.length ? m : all.filter(x => has(x[1].toLowerCase(), w) || w.startsWith(x[1].toLowerCase() + ' ')); l = p.map(([b, name]) => ({ innerText: name, scrollIntoView() { b.scrollIntoView({ block: 'center' }); }, click() { b.click(); [...top().querySelectorAll('.way')].find(e => words(e) === name).click(); } })); }
       if (!l.length) l = [...top().querySelectorAll('*')].filter(e => shown(e) && !e.children.length && has(words(e).toLowerCase(), w));
     }
     if (l.length <= (n || 0)) throw new Error('There is nothing called ' + quote(what) + ' to press. On the screen: ' + some() + here());
@@ -43,6 +46,7 @@
     const label = e => ((e.labels && [...e.labels].map(x => x.innerText).join(' ')) || '') + ' ' + (e.getAttribute('aria-label') || '');
     const by = f => l.find(f), hit = by(e => label(e).trim().toLowerCase().split('\n')[0] === w) || by(e => e.name === what || e.id === what) || by(e => label(e).toLowerCase().includes(w)) || by(e => (e.placeholder || '').toLowerCase().includes(w));
     if (hit) return hit;
+    const shut = top().querySelector('.opener'); if (shut && shut.nextElementSibling.hidden) { shut.click(); return field(what); }
     try { const e = top().querySelector(what); if (e) return e; } catch { /* not a selector */ }
     throw new Error('There is no box called ' + quote(what) + ' to fill in. There are: ' + (l.map(e => label(e).trim().split('\n')[0] || e.placeholder || e.name).map(quote).join(', ') || 'none'));
   };
@@ -68,7 +72,7 @@
     async tap(what, n) { const e = await soon(() => find(what, n)); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
     async fill(what, value) { const e = await soon(() => field(what)); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()) || (typeof value === 'number' && e.options[value]); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { const w = String(text).toLowerCase(), t = D.body.innerText.toLowerCase(), one = s => s.replace(/\s+/g, ' ').trim(); return t.includes(w) || one(t).includes(one(w)) || picked(String(text)).length > 0 || !!sign(w) || filled().some(v => v.toLowerCase().includes(w)); },
-    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
+    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says()) + folded()); },
     // "Water" is gone when only "Watered today" is left, and "Fern deleted" says so for a moment.
     async gone(text) { const w = String(text).toLowerCase(), left = () => { const e = picked(String(text))[0] || sign(w); if (e) return words(e) || e.tagName; const said = (D.getElementById('toast')?.innerText || '').split('\n'); return [...D.body.innerText.split('\n').filter(l => l.trim() && !said.includes(l)), ...filled()].find(l => has(l.toLowerCase(), w)); }; let l; for (let i = 0; i < 15; i++) { if (!(l = left())) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there, in ' + quote(l.trim().slice(0, 80)) + '.'); },
 // In what order things stand, as it is read.

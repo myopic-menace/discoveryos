@@ -1097,3 +1097,50 @@ fn find_and_replace_with_as_notes_are_read() {
     assert_eq!(f["a-screen.js"].trim(), "start();\n    one(2,\n      two);\n  end(3);");
     assert!(f["tests-01.js"].contains("t.see('y')"));
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn screens_are_quiet_by_themselves() {
+    let home = std::env::temp_dir().join("forge-quiet");
+    let (p, mut f) = plants();
+    f.clear();
+    f.insert("books.js".into(), "const books = () => load('books', [{ id: 'a', name: 'Emma', page: 12 }, { id: 'b', name: 'Dracula', page: 30 }]), put = l => save('books', l);\n".into());
+    f.insert("books-screen.js".into(), r#"
+const drop = b => { const was = books(); put(was.filter(x => x.id !== b.id)); redraw(); toast('Deleted', () => { put(was); redraw(); }); };
+const edit = b => form('Change book', [{ name: 'name', label: 'Name', required: true }, { name: 'page', label: 'Page', type: 'number' }, { name: 'year', label: 'Year' }, { name: 'tags', label: 'Tags' }, { name: 'lang', label: 'Language' }, { name: 'isbn', label: 'ISBN' }, { name: 'note', label: 'Note', type: 'textarea' }], b, v => { put(books().map(x => x.id === b.id ? v : x)); redraw(); });
+addScreen({ id: 'books', name: 'Books', icon: 'book', title: 'Books', actions: () => [iconButton('add', 'Add a book', () => edit({})), menu([['Export all', () => toast('Exported')]])],
+  draw: () => [card('Books', list(books(), b => ({ title: b.name, detail: 'Page ' + b.page, right: [button('Read', () => toast('Reading'), 'main'), iconButton('edit', 'Edit', () => edit(b)), iconButton('trash', 'Delete', () => drop(b))] }))),
+    list([{ title: 'Reminders', on: load('on', false), onswitch: on => { save('on', on); redraw(); }, info: 'Every evening at eight.' }, { title: 'Backup', value: load('on', false) ? 'On' : 'Off', more: [['Forget it', () => sure('Forget it?', () => {}, 'Forget')]] }]),
+    fold('History', books().length, () => list(books(), b => ({ title: 'Opened ' + b.name }))), fold('Numbers', null, h('p', null, 'All pages: 42')) ] });
+"#.into());
+    f.insert("tests-01.js".into(), r#"
+test('dots, folds and switches', async t => {
+  t.check(!document.querySelector('#screen h2'), 'the title is said twice'); t.check(!document.querySelector('.btn.main'), 'a bright button on each line');
+  t.same([...document.querySelectorAll('.item .right')][0].querySelectorAll('button').length, 2, 'buttons on a line');
+  await t.tap('Edit'); await t.fill('Name', 'Persuasion'); await t.fill('Note', 'Read again'); await t.tap('Save'); await t.see('Persuasion'); t.same(books()[0].note, 'Read again');
+  await t.tap('Delete', 1); await t.gone('Dracula'); await t.tap('Undo'); await t.see('Dracula');
+  await t.tap('Export all'); await t.see('Exported'); await t.tap('Forget it'); await t.tap('Cancel');
+  await t.gone('Opened Dracula'); await t.tap('History'); await t.see('Opened Dracula'); redraw(); await t.see('Opened Dracula'); await t.tap('History'); await t.gone('Opened Dracula');
+  t.same(document.querySelectorAll('#screen > .list').length, 2, 'folds are one list');
+  await t.tap('Reminders'); t.same(load('on'), true); await t.see('On'); await t.tap('About Reminders'); await t.see('Every evening'); await t.tap('OK');
+});
+"#.into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    if let Some(d) = std::env::var_os("LOOKS_DIR") {
+        fs::write(Path::new(&d).join("quiet.png"), &t.pictures[0]).unwrap();
+    }
+    assert!(t.passed == 1 && t.fine() && t.looks.is_empty(), "{t:?}");
+    // A loud one is told what is too much, and nothing else.
+    f.insert("books-screen.js".into(), r#"
+addScreen({ id: 'books', name: 'Books', icon: 'book', title: 'My books', draw: () => [
+  h('p', null, 'Here you can keep track of all the books that you are reading and see how far along you are in each.'),
+  button('Add a book', () => {}, 'main'), button('Start reading', () => {}, 'main'), button('Export', () => {}), button('Import', () => {}), button('Print', () => {}), button('Statistics', () => {}),
+  ...['One', 'Two', 'Three', 'Four', 'Five'].map(x => card(x, h('p', null, 'Nothing')))] });
+"#.into());
+    f.insert("tests-01.js".into(), "test('opens', async t => { await t.see('My books'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.fine() && t.looks.len() == 3 && t.looks.iter().all(|l| l.contains(page::TOO_MUCH)), "{t:?}");
+    for w in ["2 bright buttons", "6 buttons at once", "5 boxes"] {
+        assert!(t.looks.iter().any(|l| l.contains(w)), "{w}: {t:?}");
+    }
+}
