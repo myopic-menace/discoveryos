@@ -1225,6 +1225,12 @@ fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
         }
         let t = amount_in(r.get(line)?)?;
         let both = match (pieces, price) {
+            // "Paint, 1, -, $75": a line with no price for a piece.
+            (Some(_), Some(p)) if r.get(p)?.trim().trim_matches(['-', '\u{2013}', '\u{2014}']).is_empty() => {
+                sum += t;
+                lines += 1;
+                continue;
+            }
             (Some(q), Some(p)) => (r.get(q)?.to_lowercase(), r.get(p)?.to_lowercase()),
             _ => match r.iter().take(line).find_map(|c| so_many_at(c)) {
                 Some(b) => b,
@@ -1313,6 +1319,10 @@ fn an_invoice_adds_up() {
     for ok in [bill.replace("7 hours", "5 hours"), bill.replace("$200", "$280").replace("$275", "$355"), bill.replace("(7 hours @ $40/hour)", "on 2 days, 7 to 9"), bill.replace("7 hours @ $40/hour", "90 minutes at $40/hour")] {
         assert!(wrong_bill_in(&ok).is_none(), "{:?}\n{ok}", wrong_bill_in(&ok));
     }
+    let bill = "| Description | Quantity | Rate | Amount |\n|---|---|---|---|\n| Painting | 7 hours | $40/hour | $200 |\n| Paint | 1 | - | $75 |\n| **Subtotal** | | | **$275** |\n";
+    let w = wrong_bill_in(bill).unwrap();
+    assert!(w.contains("280.00, not 200.00") && w.contains("is 355.00, not 275.00"), "{w}");
+    assert!(wrong_bill_in(&bill.replace("7 hours", "5 hours")).is_none());
     // What isn't plainly one: a discount ends it, and so does a word for a number.
     for ok in [
         right.replace("| Sales Tax (8%) | | | $44.80 |", "| Discount | | | $20.00 |").replace("$604.80", "$540.00"),

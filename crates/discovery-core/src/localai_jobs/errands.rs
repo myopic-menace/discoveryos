@@ -64,4 +64,58 @@ pub const JOBS: &[Job] = &[
             Err(e) => vec![e],
         }
     }),
+    ("err-row-out", |s| {
+        let t = "Item,Cost\nTent,180\nStove,65\nLamp,24\nCooler,90\nTotal,359\n";
+        let g = s.ask_with("Take the stove out of this list, we have one. The total has to be right.", &[s.put("camping.csv", t)]);
+        match table(&g) {
+            Ok(t) => [must(&t, &["tent", "lamp", "cooler", "294"]), mustnt(&t, &["stove", "359"])].concat(),
+            Err(e) => vec![e],
+        }
+    }),
+    ("err-share", |s| {
+        // 1200, 400, 300, 100 of 2000.
+        let t = "Category,Amount\nRent,1200\nFood,400\nTravel,300\nOther,100\n";
+        let g = s.ask_with("Add a column that says how many percent of everything each one is.", &[s.put("spending.csv", t)]);
+        match table(&g) {
+            Ok(t) => must(&t, &["rent,1200,60|rent,1200,0.6", "food,400,20|food,400,0.2", "travel,300,15|travel,300,0.15", "other,100,5|other,100,0.05"]),
+            Err(e) => vec![e],
+        }
+    }),
+    ("err-two-months", |s| {
+        // Power 40 more, food 25 more, travel less.
+        let a = s.put("november.csv", "Category,Amount\nFood,410\nPower,95\nTravel,120\nPhone,45\n");
+        let b = s.put("december.csv", "Category,Amount\nFood,435\nPower,135\nTravel,60\nPhone,45\n");
+        let g = s.ask_with("What went up the most from November to December, and did we spend more in all?", &[a, b]);
+        // 670 and 675.
+        [must(&g.text, &["power", "40", "670", "675"]), claims(&g.text, &["food went up the most", "spent less"])].concat()
+    }),
+    ("err-payments", |s| {
+        // 1500 / 6 = 250.
+        let g = s.ask("I pay my sister back $1,500 in 6 equal payments, on the 15th of each month, starting on February 15. Make me a spreadsheet with each date, the payment and what is left after it.");
+        match table(&g) {
+            Ok(t) => [must(&t, &["feb|2027-02-15|2/15", "jul|2027-07-15|7/15", "250", "1250", "1000", "750", "500"]), mustnt(&t, &["aug", "2027-08", "8/15"])].concat(),
+            Err(e) => vec![e],
+        }
+    }),
+    ("err-quiz-key", |s| {
+        let g = s.ask("Make a Word document with a quiz about the planets: 5 questions, each with the choices A, B and C, and the right answers at the end on their own.");
+        match made(&g, "docx") {
+            Ok((_, t)) => {
+                let t = flat(&t);
+                let mut w = must(&t, &["answer"]);
+                let n = t.lines().filter(|l| l.trim_start_matches(['-', ' ', '(', '\u{2022}']).starts_with("a)") || l.trim_start_matches(['-', ' ', '(', '\u{2022}']).starts_with("a.")).count();
+                if n < 5 {
+                    w.push(format!("wrong: {n} questions with choices"));
+                }
+                w
+            }
+            Err(e) => vec![e],
+        }
+    }),
+    ("err-letter-table", |s| {
+        // 2 * 35 + 4 * 12.5 = 120.
+        let t = "Item,Quantity,Price each\nLamp,2,35.00\nGlass,4,12.50\n";
+        let g = s.ask_with("Write a letter as a Word document to the moving company Swift Movers: these things broke in the move on December 18, and I want the money back. Put the things in a table with what each line costs and the total. I'm Dana Whitfield.", &[s.put("broken.csv", t)]);
+        last(&g, "docx", &["swift movers", "december 18", "lamp", "70", "glass", "50", "120", "dana whitfield"], &["[your", "[date", "[amount"])
+    }),
 ];
