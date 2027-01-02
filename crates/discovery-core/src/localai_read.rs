@@ -425,6 +425,39 @@ pub fn asks_for_shares(ask: &str) -> bool {
     part && ["each", "every", "column"].iter().any(|w| low.contains(w)) && ["everything", "total", "whole", " of all", "of the sum", "overall", "altogether"].iter().any(|w| low.contains(w))
 }
 
+/// Do not supply arithmetic which treats different currencies as one unit.
+fn mixed_currency_table<'a>(head: &[String], rows: impl Iterator<Item = &'a [String]>) -> bool {
+    const CODES: &[&str] = &["USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "JPY", "CNY", "INR", "SEK", "NOK", "DKK", "PLN", "MXN"];
+    let codes = |s: &str| s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| CODES.contains(w)).map(str::to_owned).collect::<Vec<_>>();
+    let symbols = |s: &str| s.chars().filter(|c| matches!(c, '$' | '€' | '£' | '¥' | '₹')).map(|c| c.to_string()).collect::<Vec<_>>();
+    let mut currencies = BTreeSet::new();
+    for h in head {
+        currencies.extend(codes(h));
+        currencies.extend(symbols(h));
+    }
+    for row in rows {
+        for (c, value) in row.iter().enumerate() {
+            let currency_column = head.get(c).is_some_and(|h| h.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "currency" | "ccy")));
+            let bare = value.trim();
+            if currency_column {
+                currencies.extend(codes(&bare.to_ascii_uppercase()));
+                currencies.extend(symbols(bare));
+            } else if bare.chars().any(|c| c.is_ascii_digit()) {
+                // Only currency markers next to a numeric amount, not words in a description.
+                let marker = codes(bare);
+                let without_code = marker.iter().fold(bare.to_string(), |s, code| s.replace(code, ""));
+                let numeric = without_code.replace(['$', '€', '£', '¥', '₹'], "");
+                if numeric.chars().any(|c| c.is_ascii_digit()) && numeric.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, ',' | '.' | '-' | '+' | '(' | ')' | '\u{2212}')) {
+                    currencies.extend(marker);
+                    currencies.extend(symbols(bare));
+                }
+            }
+            if currencies.len() > 1 { return true; }
+        }
+    }
+    currencies.len() > 1
+}
+
 /// "How many percent of everything is each one?": the shares of the one
 /// number column. A small model added 1200, 400, 300 and 100 up to 2500.
 fn shares(t: &str, ask: &str) -> Option<String> {
@@ -434,6 +467,7 @@ fn shares(t: &str, ask: &str) -> Option<String> {
     let rows = crate::localai_slides::read_csv(t);
     let (head, body) = rows.split_first()?;
     let body: Vec<&Vec<String>> = body.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()) && !r.iter().any(|c| matches!(c.trim().to_lowercase().as_str(), "total" | "sum" | "grand total"))).collect();
+    if mixed_currency_table(head, body.iter().map(|r| r.as_slice())) { return None; }
     let columns: Vec<(usize, Vec<f64>)> = (0..head.len()).filter_map(|c| Some((c, body.iter().map(|r| number(r.get(c)?)).collect::<Option<Vec<f64>>>()?))).collect();
     let [(at, all)] = &columns[..] else { return None };
     let sum: f64 = all.iter().sum();
@@ -442,6 +476,27 @@ fn shares(t: &str, ask: &str) -> Option<String> {
     }
     let each: Vec<String> = body.iter().zip(all).map(|(r, n)| format!("{} {}%", r[0].trim(), crate::localai_tools::fmt_num((n / sum * 1000.0).round() / 10.0))).collect();
     Some(format!("{} adds up to {}. Shares of it: {}. The app worked these out: use them as they are.", head[*at].trim(), crate::localai_tools::fmt_num((sum * 100.0).round() / 100.0), each.join("; ")))
+}
+
+#[test]
+fn mixed_currency_tables_do_not_supply_invented_totals() {
+    let ask = "How many percent of everything is each one?";
+    for table in [
+        "Item,Amount\nA,$100\nB,€100\nC,$200\nD,€300\n",
+        "Item,Currency,Amount\nA,USD,100\nB,EUR,100\nC,USD,200\nD,EUR,300\n",
+        "Item,USD,EUR\nA,10,20\nB,20,30\nC,30,40\nD,40,50\n",
+        "Item;Amount\nA;€1.000,50\nB;£200,10\nC;€100,30\nD;£50,40\n",
+        "Item,Currency,Amount\nA,usd,100\nB,eur,100\nC,usd,200\nD,eur,300\n",
+        "Item,Amount\nA,100 USD\nB,100 EUR\nC,200 USD\nD,300 EUR\n",
+    ] {
+        let out = worked_out("costs.csv", table, ask).unwrap();
+        assert!(out.contains("different currency indicators"), "{out}");
+        assert!(!out.contains("adds up to") && !out.contains("sum "), "{out}");
+    }
+    let single = "Item,Amount\nA,$100\nB,$100\nC,$200\nD,$300\n";
+    assert!(worked_out("costs.csv", single, ask).unwrap().contains("Amount adds up to 700"));
+    let description = "Item,Amount\nMenu costs €5,$100\nA,$100\nB,$200\nC,$300\n";
+    assert!(worked_out("costs.csv", description, ask).unwrap().contains("Amount adds up to 700"));
 }
 
 #[test]
@@ -900,6 +955,9 @@ fn sums_of(t: &str, ask: &str) -> Option<String> {
     let is_total = |r: &Vec<String>| r.iter().find(|c| !c.trim().is_empty()).is_some_and(|c| ["total", "sum", "grand total", "subtotal"].contains(&c.trim().trim_end_matches(':').to_lowercase().as_str()));
     let own_total = rows[1..].iter().any(is_total);
     let mut rows: Vec<Vec<String>> = rows.drain(1..).filter(|r| !is_total(r)).collect();
+    if mixed_currency_table(&names, rows.iter().map(Vec::as_slice)) {
+        return Some("This table has different currency indicators. The app has not combined amounts or calculated shares: keep currencies separate unless their equivalence or exchange rates are known.".into());
+    }
     for c in 0..names.len() {
         one_way(&mut rows, c);
     }
