@@ -1,6 +1,15 @@
 {
-  "version": "5.185",
+  "version": "5.186",
   "history": [
+    {
+      "version": "5.186",
+      "date": "2027-01-02",
+      "changes": [
+        "Local AI at the computer moves and copies files with the Files app: what you named is cut or copied as soon as it is chosen",
+        "“Make a folder Trips in Documents and move holiday.jpg into it” starts in Documents, and Local AI knows when the folder is there",
+        "New versions come out on time more often: a stalled download no longer stops them"
+      ]
+    },
     {
       "version": "5.185",
       "date": "2027-01-02",

@@ -155,6 +155,17 @@ impl Pad {
         s.replace("   <- go on here", "").replacen("for this job:", "for this job (not ticked off since a while: the steps so far say what you did after that):", 1)
     }
 
+    /// A new folder is on the drive: the part that asked for it is done.
+    pub fn folder_made(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        for p in &mut self.parts {
+            let w = p.what.to_lowercase();
+            if ["make", "create", "add", "new"].iter().any(|v| w.starts_with(v)) && w.contains("folder") && w.contains(&name) && !name.is_empty() && !["move ", "copy ", "put "].iter().any(|v| w.contains(v)) {
+                p.done = true;
+            }
+        }
+    }
+
     /// A step was taken in a job the person showed: which of theirs was it?
     /// The first that fits after the last one taken, else one left out before.
     pub fn took(&mut self, kind: &str, target: &str) {
