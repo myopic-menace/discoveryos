@@ -6472,10 +6472,12 @@ mod tests {
     }
 
     fn fake_document_converter(home: &Path, name: &str, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
+        // Written by a program of its own: while this one has the file open,
+        // another test starting something holds it open too, and Linux then
+        // refuses to run it ("Text file busy"; about 1 in 60 when busy).
         let path = home.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let made = std::process::Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 700 \"$0\""]).arg(&path).arg(script).status().unwrap();
+        assert!(made.success());
         path
     }
 
