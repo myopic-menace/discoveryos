@@ -149,8 +149,8 @@ fn short(n: f64) -> (String, bool) {
     (format!("{sign}{out}{}", tail.map(|t| format!(".{t}")).unwrap_or_default()), whole)
 }
 
-/// "How many cups are in 2 liters?": "2 liters is about 8.45 cups."
-pub fn units(text: &str) -> Option<String> {
+/// How many, of what, and in what it is wanted.
+fn parts(text: &str) -> Option<(f64, usize, usize)> {
     if text.len() > 120 {
         return None;
     }
@@ -172,6 +172,12 @@ pub fn units(text: &str) -> Option<String> {
     if ALL[a].3 != ALL[b].3 || a == b {
         return None;
     }
+    Some((n, a, b))
+}
+
+/// "How many cups are in 2 liters?": "2 liters is about 8.45 cups."
+pub fn units(text: &str) -> Option<String> {
+    let (n, a, b) = parts(text)?;
     let out = match (ALL[a].3, ALL[a].1) {
         (Of::Heat, "degree Celsius") => n * 9.0 / 5.0 + 32.0,
         (Of::Heat, _) => (n - 32.0) * 5.0 / 9.0,
@@ -201,7 +207,7 @@ pub fn month_days(text: &str, today: i64) -> Option<String> {
         _ => return None,
     };
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    if low.contains("leap year") && (low.starts_with("is ") || low.starts_with("was ") || low.starts_with("will ")) && (!said.is_empty() || low.contains(" year a leap")) {
+    if low.contains("leap year") && (low.starts_with("is ") || low.starts_with("was ") || low.starts_with("will ")) && (!said.is_empty() || ["this year", "next year", "last year"].iter().any(|y| low.contains(y))) {
         return Some(format!("{}, {y} {} a leap year.", if leap { "Yes" } else { "No" }, if leap { "is" } else { "isn't" }));
     }
     let rest = ["how many days are there in ", "how many days are in ", "how many days does ", "how many days in "].iter().find_map(|a| low.strip_prefix(a))?;
@@ -219,6 +225,53 @@ pub fn month_days(text: &str, today: i64) -> Option<String> {
 /// All of them; the first that knows.
 pub fn answer(text: &str, today: i64) -> Option<String> {
     units(text).or_else(|| age(text, today)).or_else(|| month_days(text, today))
+}
+
+/// "And Easter?" after "How long until Christmas?", "and three?" after "How
+/// many cups are in 2 liters?": the whole question. Alone, they were added to
+/// the last answer, or guessed.
+pub fn followed(before: &str, text: &str) -> Option<String> {
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let t = low.trim_end_matches(['?', '.', '!', ',']);
+    let new = ["and what about ", "and how about ", "what about ", "how about ", "and ", "okay, and ", "ok, and "].iter().find_map(|a| t.strip_prefix(a))?.trim();
+    let b = before.trim().to_lowercase().replace('\u{2019}', "'");
+    let b = b.trim_end_matches(['?', '.', '!']).to_string();
+    if new.is_empty() || new.split_whitespace().count() > 5 {
+        return None;
+    }
+    if crate::localai_days::spelled(&b).is_some() {
+        return (!new.contains(' ')).then(|| format!("spell {new}"));
+    }
+    if crate::localai_days::told(&b, 20_000).is_some() {
+        let lead = if b.starts_with("how") { "how long until" } else { "when is" };
+        return Some(format!("{lead} {}", new.trim_start_matches("until ").trim_start_matches("till ")));
+    }
+    if month_days(&b, 20_000).is_some() && b.starts_with("how") {
+        return Some(format!("how many days are in {}", new.trim_start_matches("in ")));
+    }
+    let (n, from, to) = parts(&b)?;
+    let (from, to) = (ALL[from].2, ALL[to].2);
+    Some(if let Some(u) = unit(new.trim_start_matches("in ").trim_start_matches("to ")).filter(|_| new != "a") {
+        // "And in pints?"
+        format!("how many {} are in {n} {from}", ALL[u].2)
+    } else if let Some((n, u)) = measure(new) {
+        format!("how many {to} are in {n} {}", ALL[u].2)
+    } else {
+        format!("how many {to} are in {} {from}", amount(new)?)
+    })
+}
+
+/// The last of these questions, made whole by the ones before it: "How many
+/// cups are in 2 liters?", "And three?", "And in pints?".
+pub fn whole(said: &[&str]) -> Option<String> {
+    let (last, before) = said.split_last()?;
+    let asks = |q: &str| units(q).or_else(|| month_days(q, 20_000)).or_else(|| crate::localai_days::told(q, 20_000)).is_some();
+    let first = before.iter().rposition(|q| asks(q)).filter(|i| before.len() - i <= 5)?;
+    let mut q = before[first].to_string();
+    for next in before[first + 1..].iter().chain([last]) {
+        q = followed(&q, next)?;
+    }
+    Some(q)
 }
 
 /// "How old is someone born in March 1981?"
@@ -290,6 +343,31 @@ mod tests {
     }
 
     #[test]
+    fn a_short_question_after_one_is_about_the_same() {
+        let now = crate::localai_today::days_from_civil(2027, 1, 2);
+        let all = |q: &str| crate::localai_days::told(q, now).or_else(|| answer(q, now));
+        for (b, q, a) in [
+            ("How many cups are in 2 liters?", "And three?", "3 liters is about 12.7 cups."),
+            ("How many cups is 2 liters?", "and in pints", "2 liters is about 4.23 pints."),
+            ("How many cups is 2 liters?", "What about a gallon?", "1 gallon is 16 cups."),
+            ("Convert 350 degrees Fahrenheit to Celsius.", "And 400?", "400 degrees Fahrenheit is 204 degrees Celsius."),
+            ("How long until Christmas?", "and Easter.", "85 days. Easter Sunday is on Sunday, March 28."),
+            ("When is Mother's Day?", "And Father's Day?", "Father's Day is on Sunday, June 20. That's 169 days from today."),
+            ("Spell necessary for me.", "And rhythm?", "Rhythm is spelled R, H, Y, T, H, M."),
+            ("How many days are in June?", "and in July?", "July has 31 days."),
+        ] {
+            assert_eq!(followed(b, q).and_then(|q| all(&q)).as_deref(), Some(a), "{b} {q}");
+        }
+        let w = |q: &[&str]| whole(q).and_then(|q| all(&q));
+        assert_eq!(w(&["Hello", "How many cups are in 2 liters?", "And three?", "And in pints?"]).as_deref(), Some("3 liters is about 6.34 pints."));
+        assert_eq!(w(&["How many cups are in 2 liters?", "Who wrote Emma?", "And three?"]), None);
+        assert_eq!(w(&["And three?"]), None);
+        for (b, q) in [("How many cups are in 2 liters?", "And why?"), ("How long until Christmas?", "And what should I cook?"), ("Who wrote Emma?", "And Persuasion?"), ("How many cups are in 2 liters?", "Thanks."), ("How long until Christmas?", "And my birthday?")] {
+            assert_eq!(followed(b, q).and_then(|q| all(&q)), None, "{b} {q}");
+        }
+    }
+
+    #[test]
     fn ages_are_counted() {
         let now = crate::localai_today::days_from_civil(2027, 1, 2);
         for (q, a) in [
@@ -316,6 +394,7 @@ mod tests {
             ("How many days are in June?", "June has 30 days."),
             ("Is 2028 a leap year?", "Yes, 2028 is a leap year."),
             ("Is this year a leap year?", "No, 2027 isn't a leap year."),
+            ("Is it going to be a leap year next year?", "Yes, 2028 is a leap year."),
             ("Is 2100 a leap year?", "No, 2100 isn't a leap year."),
         ] {
             assert_eq!(month_days(q, now).as_deref(), Some(a), "{q}");
@@ -332,7 +411,7 @@ mod tests {
         for i in 0..20_000 {
             let t: Vec<&str> = (0..7).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); bits[(x >> 33) % bits.len()] }).collect();
             let t = t.join(if i % 2 == 0 { " " } else { "" });
-            let _ = answer(&t, 20_000);
+            let _ = (answer(&t, 20_000), followed("How many cups are in 2 liters?", &format!("and {t}")));
         }
     }
 }

@@ -654,7 +654,10 @@ pub fn worked_out_loud(req: &Request, code_on: bool, stop: &AtomicBool, status: 
         let asked = req.chat.msgs.iter().rfind(|m| m.user).filter(|m| m.attachments.is_empty())?;
         let (y, m, d) = (localai_now("%Y"), localai_now("%m"), localai_now("%d"));
         let today = crate::localai_today::days_from_civil(y, m as _, d as _);
-        if let Some(t) = crate::localai_days::told(&asked.text, today).or_else(|| crate::localai_quick::answer(&asked.text, today)) {
+        let known = |q: &str| crate::localai_days::told(q, today).or_else(|| crate::localai_quick::answer(q, today));
+        // "And three?" is about the question before it.
+        let said: Vec<&str> = req.chat.msgs.iter().filter(|m| m.user).map(|m| m.text.as_str()).collect();
+        if let Some(t) = known(&asked.text).or_else(|| crate::localai_quick::whole(&said).and_then(|q| known(&q))) {
             return Some(t);
         }
     }
