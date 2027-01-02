@@ -453,7 +453,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
     let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
-    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match wider_rows(content).filter(|_| sheet).or_else(|| no_total(&name, content, &asked)).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -588,6 +588,18 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
         (rows.len() > 2 && all.len() == rows.len() - 1).then(|| format!("{} {:.2}", rows[0].get(c).map_or("", |s| s.trim()), all.iter().sum::<f64>()))
     }).collect();
     (!sums.is_empty()).then(|| format!("The person asked for the total and the sheet has none. Add a last row that starts with Total. The columns add up to: {}.", sums.join(", ")))
+}
+
+/// "Aziz, Omar, 555-0121" under Name and Phone: the comma in a name made
+/// two cells of it, and every number stands one column too far right.
+fn wider_rows(text: &str) -> Option<String> {
+    let rows = slides::read_csv(text);
+    let wide = rows.first()?.len();
+    let off: Vec<&Vec<String>> = rows[1..].iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    if wide < 2 || off.len() < 2 || off.iter().any(|r| r.iter().rposition(|c| !c.trim().is_empty()).is_none_or(|i| i < wide)) {
+        return None;
+    }
+    Some(format!("The heading has {wide} cells and the rows have {}, like \u{201c}{}\u{201d}, so they don't stand under their headings. Put a cell with a comma in it in \"quotes\", or leave the comma out, and check that every row is one from the person's own list.", off[0].len(), off[0].iter().map(|c| c.trim()).collect::<Vec<_>>().join(",")))
 }
 
 fn tried_enough(ctx: &Ctx, p: &Path) -> bool {
@@ -949,6 +961,8 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn half_a_row_is_noticed() {
+    assert!(wider_rows("Name,Phone\nAziz, Omar, 555-0121\nHolm, Pia, 555-0132\n").unwrap().contains("2 cells and the rows have 3"));
+    assert!(wider_rows("Name,Phone\n\"Aziz, Omar\",555-0121\nPia,555-0132\n").is_none() && wider_rows("a,b\n1,2,\n3,4,\n").is_none());
     assert_eq!(without_doubles("n,e\na,1\nb,2\na,1\n", "a,1").as_deref(), Some("n,e\na,1\nb,2\n"));
     assert!(without_doubles("n,e\na,1\nb,2\n", "a,1").is_none());
     assert!(changed_lines("a,1\nb,2\na,1\n", "a,1\nb,2\n").starts_with("1 line of the old text went"));

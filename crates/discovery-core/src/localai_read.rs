@@ -361,7 +361,7 @@ pub fn sums(t: &str, ask: &str) -> Option<String> {
 /// Whether the words are about entries that are there more than once.
 pub fn about_doubles(ask: &str) -> bool {
     let q = ask.to_lowercase();
-    ["duplicate", "double entr", "double row", "double line", "double contact", "doubled", "doubles", "dupes", "repeated", "more than once", "listed twice", "in there twice", "appear twice", "appears twice", "same email", "same e-mail", "same row", "same number twice", "dedup", "de-dup"].iter().any(|w| q.contains(w))
+    ["duplicate", "double entr", "double row", "double line", "double contact", "doubled", "doubles", "dupes", "repeated", "more than once", "listed twice", "nobody twice", "no one twice", "nothing twice", "without repeats", "no repeats", "in there twice", "appear twice", "appears twice", "same email", "same e-mail", "same row", "same number twice", "dedup", "de-dup"].iter().any(|w| q.contains(w))
 }
 
 /// The rows of a table that are there more than once, and the table without

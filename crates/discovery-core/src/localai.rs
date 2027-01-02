@@ -2912,10 +2912,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         t.push_str(crate::localai_fix::LOOK_FIRST);
     }
     let most = file_share(m, room);
+    let mut tables: Vec<(&str, std::sync::Arc<str>)> = Vec::new();
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
                 let sums = crate::localai_read::worked_out(&a.name, &x, &m.text).or_else(|| crate::localai_amounts::recipe(&m.text, &x));
+                if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
+                    tables.push((&a.name, x.clone()));
+                }
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));
                 t.push_str(&format!("\n\n--- {} ---\n{x}", a.name));
                 if let Some(s) = sums {
@@ -2925,6 +2929,10 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
             Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
         }
+    }
+    let tables: Vec<(&str, &str)> = tables.iter().map(|(n, x)| (*n, &**x)).collect();
+    if let Some(s) = crate::localai_lists::ready(&tables, &m.text) {
+        t.push_str(&format!("\n\n{s}"));
     }
     t
 }
