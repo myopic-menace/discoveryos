@@ -1192,6 +1192,18 @@ fn wants_a_look(asks: &[String]) -> bool {
     ["color", "colour", "background", "font", "theme", "dark", "bright", "style", "looks like", "look like", "bigger", "larger", "rounder", "pastel"].iter().any(|w| t.contains(w))
 }
 
+/// A plan without the style planned by habit: many minutes of writing for
+/// what the ready look does. A piece that is nothing but style goes too.
+fn without_styling(pieces: &mut Vec<Piece>) {
+    let only = |p: &Piece| !p.files.is_empty() && p.files.iter().all(|f| f.ends_with(".css"));
+    if !pieces.iter().all(only) {
+        pieces.retain(|p| !only(p));
+    }
+    for p in pieces.iter_mut().filter(|p| !only(p)) {
+        p.files.retain(|f| !f.ends_with(".css"));
+    }
+}
+
 /// An app's own style without its rules for the ready parts: a small model
 /// writes pages of them by habit (body, button, input, .list), and the quiet
 /// look of every screen is gone. What it styles by names of its own stays.
@@ -1827,12 +1839,11 @@ impl Work<'_> {
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the app")?;
             let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
+            if kind.web() && !wants_a_look(&[ask.to_string()]) {
+                without_styling(&mut pieces);
+            }
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
-                // Planned by habit, and minutes of writing for what the ready look does.
-                if kind.web() && p.files.len() > 1 && !wants_a_look(&[ask.to_string()]) {
-                    p.files.retain(|f| !f.ends_with(".css"));
-                }
             }
             let name = clean(v["name"].as_str().unwrap_or(""), 28);
             return Ok(Project {

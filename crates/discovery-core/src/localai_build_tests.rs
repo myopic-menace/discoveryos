@@ -516,6 +516,17 @@ fn a_thought_that_turns_round_is_enough() {
 }
 
 #[test]
+fn style_nobody_asked_for_is_not_planned() {
+    let piece = |files: &[&str]| Piece { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+    let mut p = vec![piece(&["travel.js", "travel.css"]), piece(&["defaults.js"]), piece(&["travel.css"])];
+    without_styling(&mut p);
+    assert_eq!(p.iter().map(|p| p.files.clone()).collect::<Vec<_>>(), [["travel.js"], ["defaults.js"]]);
+    let mut p = vec![piece(&["a.css"])];
+    without_styling(&mut p);
+    assert_eq!(p[0].files, ["a.css"]);
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);
