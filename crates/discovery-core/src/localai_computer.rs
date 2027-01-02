@@ -2912,6 +2912,16 @@ fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -
     }
 }
 
+/// A click on a word of the page in a text editor: it puts the cursor there or
+/// chooses the word, also "to replace it with 11". A question of the editor's
+/// own, its menus and its buttons are another matter.
+fn chooses_words(open: &Option<Vec<Win>>, now: &Step) -> bool {
+    let t = now.target.to_lowercase();
+    matches!(now.action.as_str(), "click" | "double_click") && now.undoable == Some(true) && on_the_page(now) && now.y.is_some_and(|y| y >= 80.0)
+        && !["button", "menu", "tab", "icon", "window", "close", "save", "delete", "discard", "don't", "yes", "no", "ok"].iter().any(|w| contains_word(&t, w))
+        && !open.iter().flatten().any(|w| w.front && w.dialog)
+}
+
 /// Ctrl + S in a text editor, when the person said to save: their own words
 /// are the OK, whatever the model says about taking it back.
 fn saves_as_asked(s: &Session, now: &Step) -> bool {
@@ -3578,7 +3588,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.take().is_some_and(|a| same_step(&a, &step));
         let last = took.as_ref();
-        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step) || saves_as_asked(s, &step));
+        let goes = !rules.every_step && !final_name(&step.real) && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step) || names_in_files(box_up, &step) || saves_as_asked(s, &step) || chooses_words(&open, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -5524,6 +5534,17 @@ mod tests {
         assert!(!asked("change it", &save) && !asked("change it, but don\u{2019}t save it", &save) && !asked("change it, then save it", &Step { app: "Firefox".into(), ..save.clone() }) && !asked("save it", &Step { keys: "ctrl+q".into(), ..save.clone() }));
         let go = |rules: Rules| run(&mut Session { task: "save it".into(), opened: vec!["Text Editor".into()], ..Default::default() }, rules, None, &mut Told::new(&[("Text Editor", true)]), &mut Script(vec![r#"{"action":"key","keys":"ctrl+s","app":"Text Editor","undoable":false}"#], vec![]), &AtomicBool::new(false), &mut |_| {});
         assert!(!matches!(go(Rules::default()), End::Ask(_)) && matches!(go(Rules { every_step: true, ..Default::default() }), End::Ask(_)));
+    }
+
+    #[test]
+    fn choosing_a_word_to_replace_is_no_question() {
+        let on = |target: &str, y: f64| Step { action: "double_click".into(), app: "COSMIC Text Editor".into(), target: target.into(), why: "Clicking '9' to replace it with '11'".into(), x: Some(107.0), y: Some(y), undoable: Some(true), ..Default::default() };
+        let nine = on("the '9' in 'Tuesday: dentist at 9'", 100.0);
+        assert!(needs_ok(&nine, false) && chooses_words(&None, &nine));
+        for other in [on("the File menu", 100.0), on("Discard changes", 500.0), on("Replace all", 200.0), on("notes", 30.0), Step { undoable: None, ..nine.clone() }, Step { app: "Firefox".into(), ..nine.clone() }] {
+            assert!(!chooses_words(&None, &other), "{other:?}");
+        }
+        assert!(!chooses_words(&Some(vec![Win { front: true, dialog: true, ..Default::default() }]), &nine));
     }
 
     #[test]
