@@ -1243,6 +1243,7 @@ fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<
 
 #[test]
 fn how_many_slides_somebody_wants() {
+    assert_eq!(slides_said("Make a five-slide deck about our book club. We meet on the first Tuesday of the month."), Some((5, false)));
     for (t, want) in [
         ("Make a five-slide deck about our club", Some((5, false))), ("Make slides from this report for the meeting, six at most.", Some((6, true))), ("a presentation with at most 6 slides", Some((6, true))), ("Make me a slide deck, no more than eight slides", Some((8, true))),
         ("a slideshow of up to 10 slides", Some((10, true))), ("slides about the garden, 6 slides or fewer", Some((6, true))), ("slides for a talk of 10 minutes at most", None), ("make slides about our 12 members", None), ("Make the last 3 slides shorter", None), ("make a deck with 4 slides", Some((4, false))),
@@ -1605,7 +1606,8 @@ fn slides_said(text: &str) -> Option<(usize, bool)> {
     let t = text.to_lowercase().replace('-', " ");
     let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
     // "Make slides 2 to 4 shorter" and "the last 3 slides" aren't that.
-    let make = asked_for(&t) == Some(Kind::Slides) && w.iter().all(|x| !["last", "first", "other", "these", "those"].contains(x));
+    // "On the first Tuesday" is nothing about slides.
+    let make = asked_for(&t) == Some(Kind::Slides) && !(0..w.len()).any(|i| ["last", "first", "other", "these", "those"].contains(&w[i]) && w[i + 1..].iter().take(2).any(|x| x.starts_with("slide")));
     let number = |x: &str| x.parse().ok().or_else(|| SAID.iter().position(|w| *w == x).map(|n| n + 3)).filter(|n| (3..=40).contains(n));
     let is = |x: Option<&&str>| x.is_some_and(|x| matches!(*x, "slide" | "slides"));
     (0..w.len()).filter_map(|i| Some((i, number(w[i])?))).find_map(|(i, n)| {
