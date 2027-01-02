@@ -16,8 +16,21 @@ jobs:
       - uses: actions/checkout@v4
       - id: p
         run: echo "list=$(jq -Rsc '[splits("\\s+")] | map(select(. != ""))' tests/vm/only)" >> "$GITHUB_OUTPUT"
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          git config user.name test; git config user.email test@example.com
+          for b in $(cat tests/vm/with 2>/dev/null); do git merge --no-edit "origin/$b"; done
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev >/dev/null
+          cargo build --release --locked -p discovery-installer
+      - uses: actions/upload-artifact@v4
+        with: { name: installer, path: target/release/discovery-installer, retention-days: 2 }
   vm:
-    needs: pick
+    needs: [pick, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     strategy:
@@ -25,6 +38,8 @@ jobs:
       matrix: { scenario: '${{ fromJson(needs.pick.outputs.list) }}' }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: installer, path: build }
       - name: Parts and the release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
@@ -40,7 +55,7 @@ jobs:
       - name: ${{ matrix.scenario }}
         run: |
           name='${{ matrix.scenario }}'
-          python3 -u tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade /mnt/vm/discovery-upgrade-build*.tar.gz --work /mnt/vm/work "${name%%-5.*}"
+          python3 -u tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade /mnt/vm/discovery-upgrade-build*.tar.gz --work /mnt/vm/work $([ "${name%%-new}" = "$name" ] || echo --installer build/discovery-installer) "$(echo "${name%%-5.*}" | sed s/-new//)"
       - name: Pictures
         if: always()
         run: |

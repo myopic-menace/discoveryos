@@ -148,6 +148,12 @@ def from_stick(r, s, network=True):
     r.m.start(network=network)
     r.m.up(wait=180)
     r.say("the stick's system answers")
+    if r.a.installer:
+        # This branch's installer in place of the released one.
+        from run import CURL, WEB
+        s.see("Welcome to DiscoveryOS", 120)
+        r.m.ok(f"{CURL} -o /run/new {WEB}/discovery-installer && install -m755 /run/new /usr/bin/discovery-installer; pkill discovery-insta; sleep 1")
+        launch(r, s, "install discoveryos")
     s.see("Welcome to DiscoveryOS", 120)
     time.sleep(4)
     s.show("welcome")
