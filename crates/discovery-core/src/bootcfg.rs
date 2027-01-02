@@ -29,7 +29,23 @@ pub fn cmdline(luks_uuid: Option<&str>, fs_uuid: &str, id: &str) -> String {
     // writes its messages to (common in virtual machines) otherwise forces
     // the plain text screen.
     parts.push("rw quiet splash plymouth.use-simpledrm plymouth.ignore-serial-consoles loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0".into());
-    parts.join(" ") + "\n"
+    come_back(&(parts.join(" ") + "\n"))
+}
+
+/// A version whose kernel or first program stops for good restarts the
+/// computer after half a minute. That uses up one of the three tries of an
+/// update that does not start, so the version before comes back by itself;
+/// until 5.179 the screen stayed dark until someone held the power button,
+/// three times over.
+fn come_back(text: &str) -> String {
+    let mut out = text.trim_end().to_string();
+    for (name, value) in [("panic=", "30"), ("systemd.crash_action=", "reboot")] {
+        // One the person chose stays.
+        if !out.split_whitespace().any(|t| t.starts_with(name)) {
+            out.push_str(&format!(" {name}{value}"));
+        }
+    }
+    out + "\n"
 }
 
 /// Point an existing command line at another version, leaving everything else alone.
@@ -115,7 +131,7 @@ pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
     let cl = etc.join("kernel/cmdline");
     let text = fs::read_to_string(&cl).map_err(|e| format!("cannot read {}: {e}", cl.display()))?;
     // AppArmor follows the new version's own packages and switch (build 5.1).
-    let text = crate::apparmor::cmdline_for(root, &endless_tries(&retarget_cmdline(&text, id)?));
+    let text = crate::apparmor::cmdline_for(root, &come_back(&endless_tries(&retarget_cmdline(&text, id)?)));
     // The graphics driver starts first where it can, so the unlock screen
     // does not flash and go dark (5.44). Follows this computer's graphics.
     let sys = std::env::var_os("DISCOVERY_SYS").map(std::path::PathBuf::from).unwrap_or_else(|| "/sys".into());

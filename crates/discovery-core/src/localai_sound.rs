@@ -920,17 +920,26 @@ pub const SUM_UP: &str = "Sum up this recording";
 /// The heading the to-dos stand under, so they can be put on the Today list.
 const TO_DO: &str = "To do";
 
-fn notes_ask(name: &str, sides: bool, parts: bool) -> String {
+/// A time that stands in this text, to show how one is written. A made-up
+/// one in the example ("12:30") was copied behind every point of some notes.
+fn a_time(text: &str) -> &str {
+    let all: Vec<&str> = text.lines().filter_map(|l| l.trim_start_matches(['-', '*', ' ']).strip_prefix('[')?.split_once(']').map(|x| x.0)).filter(|t| t.contains(':') && t.chars().all(|c| c.is_ascii_digit() || c == ':')).collect();
+    all.get(all.len() / 2).copied().unwrap_or("0:00")
+}
+
+fn notes_ask(name: &str, sides: bool, parts: bool, time: &str) -> String {
     let who = if sides { " \u{201c}You\u{201d} is the person you are writing for, \u{201c}Others\u{201d} is whoever was heard through their computer (it can be several people)." } else { "" };
     let doer = if sides { "start every bullet with who said they will do it, then what (\u{201c}You: call the bank\u{201d}, \u{201c}Others: book the hall\u{201d})" } else { "who, what" };
     let from = if parts { "Below are your own notes on each part of a recording, in order" } else { "Below is what was said in a recording, each line starting with the time" };
+    // From notes on notes, the times went missing and a "we'll skip it" turned around.
+    let keep = if parts { " Every point ends with its own time from your notes. What was turned down or put off there stays so." } else { "" };
     format!(
-        "{from} ({name}).{who} It was written down by a computer, so names and odd words can be misheard.\n\nWrite notes for someone who has no time to listen to it, in the language it was spoken in, with these headings and nothing before them:\n\n## In short\nTwo to four sentences: what it was about and what came of it.\n\n## What was said\nThe points that matter, grouped by subject, as short bullets. Put the time a point starts at its end, like (12:30).\n\n## Decided\nWhat was agreed. Leave this heading out if nothing was.\n\n## {TO_DO}\nOne bullet for each thing someone said they or someone else will do: {doer}, and by when if it was said. Leave this heading out if there is none.\n\nUse only what was said. Don't guess at a name, a number or a date that isn't there. Don't give a reason for something unless somebody said it."
+        "{from} ({name}).{who} It was written down by a computer, so names and odd words can be misheard.\n\nWrite notes for someone who has no time to listen to it, in the language it was spoken in, with these headings and nothing before them:\n\n## In short\nTwo to four sentences: what it was about and what came of it.\n\n## What was said\nThe points that matter, grouped by subject, as short bullets. Put the time a point starts at its end, as in ({time}).\n\n## Decided\nWhat was agreed. Leave this heading out if nothing was.\n\n## {TO_DO}\nOne bullet for each thing someone said they or someone else will do: {doer}, and by when if it was said. Leave this heading out if there is none.\n\nUse only what was said. Don't guess at a name, a number or a date that isn't there. Don't give a reason for something unless somebody said it.{keep}"
     )
 }
 
 fn part_ask(part: usize, of: usize) -> String {
-    format!("Below is part {part} of {of} of what was said in a recording, each line starting with the time. Write down everything in it that matters, as short bullets, with the time each starts in brackets: the points made, names, numbers, dates, decisions, and who said they will do what. No introduction. Use only what was said.")
+    format!("Below is part {part} of {of} of what was said in a recording, each line starting with the time. Write down everything in it that matters, as short bullets, each starting with the time of the line it comes from, in square brackets as it stands there: the points made, names, numbers, dates, decisions, and who said they will do what. No introduction. Use only what was said.")
 }
 
 /// The text in stretches of at most `most` bytes, cut between lines.
@@ -1053,7 +1062,7 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
             }
             emit(Event::Status("Writing the notes\u{2026}".into()));
             let mut chat = req.chat.clone();
-            chat.msgs[last].text = format!("{}\n\n---\n{body}", notes_ask(&a.name, sides, parts));
+            chat.msgs[last].text = format!("{}\n\n---\n{body}", notes_ask(&a.name, sides, parts, a_time(&body)));
             chat.msgs[last].attachments.clear();
             for (g, _, _) in crate::localai_tools::GROUPS {
                 if !chat.tools_off.iter().any(|x| x == g) {
@@ -1338,6 +1347,13 @@ mod tests {
         assert_eq!(&b[..4], b"RIFF");
         assert_eq!(b[44..], raw(&[3, i16::MAX, i16::MIN, 5])[..]);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_example_time_is_a_real_one() {
+        assert_eq!(a_time("[0:01] You: Hi.\n[2:15] Others: Hello.\n[7:40] You: Bye."), "2:15");
+        assert_eq!(a_time("Part 1:\n- [3:05] You: call the bank\n- [1:02:09] Others: [laughs]"), "1:02:09");
+        assert_eq!(a_time("nothing"), "0:00");
     }
 
     #[test]

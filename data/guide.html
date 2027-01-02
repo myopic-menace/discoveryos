@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.179, January 1, 2027. Covers every build up to this
+<p><em>Version 5.180, January 1, 2027. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -7502,9 +7502,10 @@ changes something waits for your OK on a card. It never runs
 administrator commands or scripts straight from the internet.</li>
 <li><strong>Skills.</strong> Your own way of doing a kind of job. Make
 and switch them in <strong>Settings › Skills</strong>, or say "save this
-as a skill". <strong>Plain letter</strong>, <strong>Weekly
-review</strong> and <strong>Compare and choose</strong> come with it. A
-folder with a <code>SKILL.md</code> can be added as it is. Nothing in a
+as a skill". Guides for 30 usual jobs come with it, folded up on one
+line: notes from a meeting, a complaint, a trip, where the money went.
+The matching one is picked by itself, and each can be changed or switched
+off. A folder with a <code>SKILL.md</code> can be added as it is. Nothing in a
 skill is ever run.</li>
 <li><strong>Tool servers (MCP).</strong> Add the same ready-made tool
 servers that Claude and ChatGPT apps use in <strong>Settings › Tools ›
@@ -10232,14 +10233,14 @@ drive's own report (SMART; not for drives on USB since 5.31, because
 some USB adapters reset when asked) and Btrfs's error counters. A
 monthly check on mains power reads every file and compares it with its
 checksum (<code>discovery scrub</code>).</li>
-<li><strong>AppArmor at startup (5.46):</strong> every profile outside
-Discovery's enforced few is loaded in watch-only mode before the sign-in
-screen. The watch-only copies are prepared once and kept in
+<li><strong>AppArmor at startup (5.46, 5.180):</strong> every profile
+outside Discovery's enforced few is loaded in watch-only mode before the
+sign-in screen. The profiles are prepared once and kept in
 <code>/var/cache/discovery/apparmor-watch</code>; a start loads them as
-they are. They are made again, once, whenever the kernel, AppArmor
+they are, in one go. They are made again, once, whenever the kernel, AppArmor
 itself, any file in <code>/etc/apparmor.d</code> or your own enforce
-list changes. If the kept copies ever can't be loaded, that computer
-goes back to preparing them at every start, as before 5.46.</li>
+list changes. If the kept copies ever can't be loaded, AppArmor
+prepares its profiles at every start.</li>
 <li><strong>Shutting down (5.46):</strong> a service or program that
 doesn't stop when asked is given 45 seconds, not systemd's 90 (the value
 Fedora uses). Services with their own, longer limit keep it: finishing

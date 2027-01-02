@@ -70,6 +70,7 @@ class Machine:
         self.graphics = False
         # Sleeps the way laptops do (s2idle): the firmware here starts over instead of waking from the deeper kind.
         self.light_sleep = False
+        self.tablet = False  # a pointer that goes straight to a place (comeback.py)
         # A real USB stick: this file is the stick, and the drive is there from
         # the start. Its size on the screen, and a mouse that goes where it is told.
         self.stick = None
@@ -118,7 +119,7 @@ class Machine:
              "-drive", f"if=pflash,format=raw,readonly=on,file={self.firmware}",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
-             "-device", "qemu-xhci,id=xhci",
+             "-device", "qemu-xhci,id=xhci", *(["-device", "usb-tablet,bus=xhci.0"] if self.tablet else []),
              *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else
                  ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={self.screens}", "-display", "none", *(i for n in range(2, self.screens + 1) for i in ("-vnc", f"unix:{self.dir}/screen{n},display=video0,head={n - 1}"))] if self.screens > 1 else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
              *(["-global", "ICH9-LPC.disable_s3=1"] if self.light_sleep else []),

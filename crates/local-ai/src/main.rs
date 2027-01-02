@@ -25,6 +25,10 @@ fn main() {
     discovery_core::util::end_at_a_fault(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
+        Some(discovery_core::localai_engine::FLAG) => {
+            discovery_core::localai_engine::run(args.get(1).map(String::as_str).unwrap_or(""));
+            Ok(())
+        }
         Some("--words") => words::run(),
         Some("--panel") => panel::run(),
         Some("--bar") => bar::run(),
