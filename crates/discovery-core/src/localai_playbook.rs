@@ -286,8 +286,18 @@ pub(crate) fn with(req: &localai::Request) -> Option<Skill> {
 pub fn with_question(k: &Skill, text: &str) -> String {
     // With the letter in front of it, a small model still went to look for
     // one in the files, or for more tools, and lost the question on the way.
+    // Told to write in the chat, it wrote a file nobody asked for less often;
+    // but then it wrote slides in the chat too.
+    let said = plain(&bare_ask(text));
+    let file = if k.name == "make-slides" {
+        " Make the slides with save_file, as a .pptx: the file is the answer."
+    } else if ["file", "files", "pdf", "docx", "word", "document", "spreadsheet", "excel", "csv", "xlsx", "slides", "deck", "powerpoint", "pptx"].iter().any(|w| said.contains(&format!(" {w} "))) {
+        ""
+    } else {
+        " Answer here in the chat, without making a file."
+    };
     let text = if text.chars().count() >= LONG { " The text it is about is in their message: work from that, don't look for it with a tool." } else { "" };
-    format!("\n\n(From the app, not the person: a guide for this kind of job. Follow it where it fits what they ask; what they say themselves always wins over it.{text} Answer here in the chat; make a file only if they or the guide ask for one. Don't mention the guide. In it, \u{201c}I\u{201d} is the person.)\n{}", k.body.trim())
+    format!("\n\n(From the app, not the person: a guide for this kind of job. Follow it where it fits what they ask; what they say themselves always wins over it.{text}{file} Don't mention the guide. In it, \u{201c}I\u{201d} is the person.)\n{}", k.body.trim())
 }
 
 /// What the answer's line of steps says.
@@ -416,6 +426,14 @@ mod tests {
         p.skills_off.push("plan-a-trip".into());
         assert_eq!(name(&p, &c), "");
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_file_is_made_when_it_is_what_they_want() {
+        let k = |name: &str| Skill { name: name.into(), body: "1. Do it.".into(), ..Default::default() };
+        assert!(with_question(&k("write-message"), "Write to Kim that I'm late").contains("without making a file"));
+        assert!(!with_question(&k("packing-list"), "Make a one-page PDF packing list for skiing").contains("without making a file"));
+        assert!(with_question(&k("make-slides"), "Make a deck about our club").contains("save_file"));
     }
 
     /// Short enough to go with every question of its kind.
