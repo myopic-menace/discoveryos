@@ -2578,6 +2578,25 @@ fn takes_all_cookies(s: &Step) -> bool {
         && ["cookie", "consent"].iter().any(|w| about.contains(w))
 }
 
+/// An address for the address bar: it takes the place of the one there.
+fn an_address_to_go_to(s: &Step) -> bool {
+    let place = s.target.to_lowercase();
+    s.action == "type" && ["address bar", "address and search", "url bar", "location bar", "address field"].iter().any(|w| place.contains(w)) && an_address(s.text.trim()).is_some()
+}
+
+/// A web address as people write one: "example.com", "https://a.org/b". Not a
+/// file ("plan.txt"), an email address or a number.
+fn an_address(w: &str) -> Option<String> {
+    let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    let bare = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://"));
+    let host = bare.unwrap_or(w).split('/').next()?;
+    let (name, end) = host.rsplit_once('.')?;
+    let site = !name.is_empty() && !host.contains("..") && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) && end.len() >= 2 && end.chars().all(|c| c.is_ascii_alphabetic());
+    // Without https:// only the usual endings count: most others are files.
+    let usual = matches!(end.to_lowercase().as_str(), "com" | "org" | "net" | "edu" | "gov" | "io" | "dev" | "app" | "co" | "uk" | "de" | "fr" | "ca" | "au" | "nl" | "eu" | "us" | "tv" | "info" | "me" | "ai");
+    (site && (bare.is_some() || usual)).then(|| if bare.is_some() { w.to_string() } else { format!("https://{w}") })
+}
+
 /// "Go to YouTube in Brave": the first step is the site, not an empty window
 /// whose address bar has to be found and typed into. Only the front page of a
 /// well-known site the person asked to go to, and only one of them.
@@ -2592,8 +2611,23 @@ fn to_the_site(mut s: Step, now: &Session) -> Step {
     }
     let asked = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ").to_lowercase();
     let w: Vec<&str> = asked.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
-    // A window of its own kind, or a page that isn't the front one.
-    if w.iter().any(|w| matches!(*w, "private" | "incognito") || w.contains('/')) {
+    // A window of its own kind.
+    if w.iter().any(|w| matches!(*w, "private" | "incognito")) {
+        return s;
+    }
+    // The one address they wrote out ("go to example.com").
+    let written = std::iter::once(&now.task).chain(&now.said).map(String::as_str).collect::<Vec<_>>().join(" . ");
+    let mut sites: Vec<String> = written.split_whitespace().filter_map(an_address).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if let [one] = &sites[..] {
+        if may_go_to(now, one) {
+            s.target = std::mem::replace(&mut s.app, one.clone());
+        }
+        return s;
+    }
+    // A page that isn't the front one, or several.
+    if !sites.is_empty() || w.iter().any(|w| w.contains('/')) {
         return s;
     }
     let mut to: Vec<&str> = (0..w.len())
@@ -3475,7 +3509,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 Ok(true)
             }
             _ => {
-                if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
+                // A click in an address bar that has the keyboard already puts
+                // the new address in the middle of the old one.
+                if an_address_to_go_to(&step) {
+                    let _ = desk.act(&Step { action: "key".into(), keys: "ctrl+l".into(), app: step.app.clone(), ..Default::default() }, x, y);
+                    (step.x, step.y) = (None, None);
+                } else if fills_the_box(took.as_ref(), &step) || new_sum(&step) {
                     // The click that goes before the words would undo this one.
                     if let (true, Some(_), Some(_)) = (new_sum(&step), step.x, step.y) {
                         let _ = desk.act(&Step { action: "click".into(), target: step.target.clone(), app: step.app.clone(), x: step.x, y: step.y, ..Default::default() }, x, y);
@@ -4491,6 +4530,13 @@ mod tests {
     }
 
     #[test]
+    fn a_new_address_takes_the_place_of_the_old_one() {
+        let of = |target: &str, text: &str| an_address_to_go_to(&Step { action: "type".into(), target: target.into(), text: text.into(), ..Default::default() });
+        assert!(of("8 text box \"Address and search bar\"", "example.com") && of("address bar", "https://a.example/b"));
+        assert!(!of("Street address", "example.com") && !of("address bar", "knots for beginners") && !of("the message box", "example.com"));
+    }
+
+    #[test]
     fn a_browser_opens_at_the_site_it_was_asked_for() {
         let go = |task: &str, app: &str, opened: &[&str]| {
             let s = Session { task: task.into(), opened: opened.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -4500,13 +4546,19 @@ mod tests {
         };
         assert_eq!(go("Go to YouTube in Brave, search for lofi music and play the first video", "Brave", &[]), "https://youtube.com");
         assert_eq!(go("look up knots on Wikipedia", "Firefox", &[]), "https://wikipedia.org");
+        assert_eq!(go("Open Brave, go to example.com and tell me what the page says", "Brave", &[]), "https://example.com");
+        assert_eq!(go("open github.com/rust-lang in Brave.", "Brave", &[]), "https://github.com/rust-lang");
+        assert_eq!(go("read https://a-b.example/Page?x=1, in Firefox", "Firefox", &[]), "https://a-b.example/Page?x=1");
         for (task, app, opened) in [
             ("Go to YouTube in Brave", "Brave", &["Brave"][..]),
             ("Go to YouTube", "Text Editor", &[]),
             ("open YouTube Music in Brave", "Brave", &[]),
             ("compare prices on Amazon and on eBay", "Brave", &[]),
             ("open YouTube in a private window", "Brave", &[]),
-            ("open github.com/rust-lang in Brave", "Brave", &[]),
+            ("compare a.com with b.com", "Brave", &[]),
+            ("upload plan.txt, notes.md and run.sh", "Brave", &[]),
+            ("write to ann@example.com", "Brave", &[]),
+            ("open example.com in a private window", "Brave", &[]),
             ("open Brave", "Brave", &[]),
         ] {
             assert_eq!(go(task, app, opened), app, "{task}");
