@@ -52,6 +52,17 @@ pick_date() {
     fail "the package archive (archive.archlinux.org) cannot be reached. Check the internet connection."
 }
 
+# The package archive stands still for a moment now and then, and one such
+# moment ended a whole release (5.185): pacman is asked up to five times.
+packages() {
+    local try
+    for try in 1 2 3 4 5; do
+        if pacman "$@"; then return 0; fi
+        [ "$try" = 5 ] || { echo "  The packages did not all come; trying again in ${PAUSE:-30} seconds ($try of 5)."; sleep "${PAUSE:-30}"; }
+    done
+    return 1
+}
+
 # Zen and the calculator are not on the ISO (5.92): with their Flatpak
 # runtime they were 813 MB, the reason the ISO did not fit GitHub's 2 GiB
 # limit as one file. They download by themselves the first time the
@@ -154,16 +165,16 @@ inside() {
     fi
     pacman-key --init >/dev/null 2>&1 || true
     pacman-key --populate >/dev/null 2>&1 || true
-    pacman -Sy --noconfirm --needed archlinux-keyring
-    pacman -Syuu --noconfirm
-    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon
+    packages -Sy --noconfirm --needed archlinux-keyring
+    packages -Syuu --noconfirm
+    packages -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon
 
     step 2 "Compiling the installer and the system tools"
     rm -rf "$work/src" "$work/profile" "$work/archiso"
     mkdir -p "$work/src" "$work/target" "$out"
     cp -a "$src/Cargo.toml" "$src/Cargo.lock" "$src/crates" "$src/vendor" "$src/data" "$src/assets" "$src/keys" "$work/src/"
     # The checks below really copy files, as the system does, so they need rsync.
-    pacman -S --noconfirm --needed rsync
+    packages -S --noconfirm --needed rsync
     # Each step is chained with && so a failed compile can never be hidden by
     # a later step that succeeds (set -e does not apply to the left of ||).
     (
