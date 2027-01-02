@@ -26,6 +26,7 @@ file_permissions=(
   ["/usr/lib/discovery/initrd/"]="0:0:755"
   ["/usr/lib/systemd/system-sleep/discovery-power"]="0:0:755"
   ["/usr/lib/systemd/system-sleep/discovery-mice-wake"]="0:0:755"
+  ["/usr/lib/systemd/system-sleep/discovery-lid"]="0:0:755"
   ["/usr/lib/pop-launcher/plugins/discovery-ask/discovery-ask"]="0:0:755"
   ["/usr/share/discovery/target/etc/initcpio/post/discovery-publish"]="0:0:755"
   ["/etc/sudoers.d"]="0:0:750"
