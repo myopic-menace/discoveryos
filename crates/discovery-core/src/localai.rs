@@ -5329,6 +5329,11 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     if let Some(n) = said_set(&t, &q, chat, asked, &used).filter(|n| (*n == NotDone::Job || !acted) && !planned && !asks_back) {
         return Some(n);
     }
+    // "Put my tasks on my to-do list": "I'll add these. Should I do that now?"
+    let end: String = t.trim_end().rsplit('\n').next().unwrap_or("").to_string();
+    if asks_back && !acted && !planned && !q.trim_end().ends_with('?') && q_has(&["put", "add"]) && ["to-do list", "to do list", "todo list", "to-dos", "today list"].iter().any(|w| q.contains(w)) && !used(&["today_list"]) && ["should i", "shall i", "want me to", "like me to", "go ahead"].iter().any(|w| end.contains(w)) && ["add", "put", "do that", "do it", "do this", "go ahead"].iter().any(|w| end.contains(w)) {
+        return Some(NotDone::Listed);
+    }
     // "What's left on my list?", answered with groceries and a garage that
     // nobody ever wrote down.
     if let Some(tool) = asks_to_look(chat).filter(|w| !used(&[w]) && !acted && !planned) {
@@ -8560,6 +8565,8 @@ mod tests {
             ("Tell me when 5 minutes have passed", "You'll get a reminder in 5 minutes.", Some(NotDone::Timer)),
             ("Tell me when the war ended", "It ended in 1945.", None),
             ("Put milk on my to-do list", "Done! I've added milk to your to-do list.", Some(NotDone::Listed)),
+            ("Put my tasks from the notes on my to-do list.", "I found two.\nI'll add these to your Today list. Should I do that now?", Some(NotDone::Listed)),
+            ("Put the thing on my to-do list", "Which thing do you mean?", None),
             ("When do I see Anna next?", "I don't have access to your calendar, so I can't tell.", Some(NotDone::Tools)),
             ("What makes a good to-do list?", "Items that are added early.", None),
         ] {
