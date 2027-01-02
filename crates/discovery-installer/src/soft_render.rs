@@ -102,3 +102,44 @@ fn a_shadow_is_drawn_once_and_only_outside_its_box() {
     assert_eq!(s.at(100, 83), below, "the glow is drawn again where only it is seen");
     assert_eq!(s.at(100, 95), DARK, "and it ends where it should");
 }
+
+/// Words as the list of apps has them: aligned to the right, ending where the button begins.
+fn words(content: &str) -> iced_tiny_skia::graphics::text::Paragraph {
+    use iced_tiny_skia::core::alignment::{Horizontal, Vertical};
+    use iced_tiny_skia::core::text::{LineHeight, Paragraph as _, Shaping, Text, Wrapping};
+    iced_tiny_skia::graphics::text::font_system().write().unwrap().load_font(crate::textimg::JOST.into());
+    iced_tiny_skia::graphics::text::Paragraph::with_text(Text {
+        content,
+        bounds: Size::new(300.0, 40.0),
+        size: Pixels(16.0),
+        line_height: LineHeight::default(),
+        font: crate::style::BODY,
+        horizontal_alignment: Horizontal::Right,
+        vertical_alignment: Vertical::Top,
+        shaping: Shaping::Basic,
+        wrapping: Wrapping::None,
+    })
+}
+
+#[test]
+fn words_aligned_to_the_right_are_redrawn_from_their_first_letter() {
+    use iced_tiny_skia::core::text::{Paragraph as _, Renderer as _};
+    let p = words("Like Microsoft Office");
+    let wide = p.min_bounds().width;
+    assert!(wide > 80.0, "the words have a width: {wide}");
+    // They end at 350 in a window 400 wide: less room after them than they are wide.
+    let text = iced_tiny_skia::graphics::text::Text::Paragraph {
+        paragraph: p.downgrade(),
+        position: Point::new(350.0, 20.0),
+        color: Color::WHITE,
+        clip_bounds: part(0.0, 0.0, 400.0, 80.0),
+        transformation: iced_tiny_skia::core::Transformation::IDENTITY,
+    };
+    let place = text.visible_bounds().unwrap();
+    assert!((place.x - (350.0 - wide)).abs() < 0.1 && (place.width - wide).abs() < 0.1, "all of it changes: {place:?}");
+    // Only their own place is redrawn, and they are in it.
+    let mut s = Screen::new(400, 80, 1.0);
+    s.renderer.fill_paragraph(&p, Point::new(350.0, 20.0), Color::WHITE, part(0.0, 0.0, 400.0, 80.0));
+    s.redraw(part(350.0 - wide, 20.0, wide - 5.0, 24.0));
+    assert!(s.pixels.pixels().iter().any(|p| p.red() > 120), "the words are drawn");
+}
