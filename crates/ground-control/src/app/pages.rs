@@ -85,15 +85,24 @@ impl App {
         (opens(self.narrow(), name, say, Tone::Plain, open, msg, None), open.then(rows))
     }
 
-    /// The "i" that shows the longer words about a row.
-    fn info<'a>(&self, key: &str) -> El<'a> {
+    /// The "i" that shows the longer words about a row. On a row that is a
+    /// button itself it has no hint: libcosmic's button adds its own place to
+    /// what floats above its insides, so the hint showed in the window's corner.
+    fn info<'a>(&self, key: &str, hint: bool) -> El<'a> {
         let b = button::icon(widget::icon::from_name("dialog-information-symbolic")).selected(self.open.contains(key)).name(format!("About {key}")).on_press(Msg::Open(key.to_string()));
+        if !hint {
+            return b.into();
+        }
         widget::tooltip(b, widget::text::body("What this is"), widget::tooltip::Position::Bottom).into()
     }
 
     /// One line with an "i" that opens the longer words under it.
     fn about_line<'a>(&self, name: &str, say: impl Into<String>, about: impl Into<String>, right: Option<El<'a>>) -> El<'a> {
-        let mut all = vec![self.info(name)];
+        self.about(name, say, about, right, true)
+    }
+
+    fn about<'a>(&self, name: &str, say: impl Into<String>, about: impl Into<String>, right: Option<El<'a>>, hint: bool) -> El<'a> {
+        let mut all = vec![self.info(name, hint)];
         all.extend(right);
         let head = line(self.narrow(), name, say, Tone::Plain, all);
         column![head].push_maybe(self.is_open(name).then(|| small(about.into()))).spacing(gap()).width(Length::Fill).into()
@@ -103,7 +112,7 @@ impl App {
     fn about_switch<'a>(&self, name: &str, say: impl Into<String>, about: impl Into<String>, on: bool, set: Option<impl Fn(bool) -> Msg + 'static>) -> Item<'a> {
         let press = set.as_ref().map(|f| f(!on));
         let t = toggler(on).width(Length::Shrink).on_toggle_maybe(set);
-        Item::Press(widget::list::button(self.about_line(name, say, about, Some(t.into()))).on_press_maybe(press))
+        Item::Press(widget::list::button(self.about(name, say, about, Some(t.into()), false)).on_press_maybe(press))
     }
 
     /// The three dots of a row, and what is in them when they are open.
@@ -1644,7 +1653,7 @@ impl App {
             let name = "No copy on another drive";
             let more = "Plug in a USB or second drive and pick it once: from then on the folders you choose below are copied there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.";
             let about = if self.is_open(name) { format!("File history is lost together with this drive. {more}") } else { "File history is lost together with this drive.".to_string() };
-            return self.marked(symbol("drive-removable-media-symbolic", 20, Tone::Plain), name, about, vec![self.info(name), choose]);
+            return self.marked(symbol("drive-removable-media-symbolic", 20, Tone::Plain), name, about, vec![self.info(name, true), choose]);
         };
         let plugged = backup::plugged_in(&c);
         let locked = !c.luks_uuid.is_empty();

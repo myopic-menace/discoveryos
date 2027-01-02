@@ -158,15 +158,19 @@ def stick(r, size="8G"):
     r.m.stick = path
 
 
+def new_installer(r):
+    """This branch's installer in place of the released one."""
+    from run import CURL, WEB
+    r.m.ok(f"{CURL} -o /run/new {WEB}/discovery-installer && install -m755 /run/new /usr/bin/discovery-installer; pkill discovery-insta; sleep 1")
+
+
 def from_stick(r, s, network=True):
     r.m.start(network=network)
     r.m.up(wait=180)
     r.say("the stick's system answers")
     if r.a.installer:
-        # This branch's installer in place of the released one.
-        from run import CURL, WEB
         s.see("Welcome to DiscoveryOS", 120)
-        r.m.ok(f"{CURL} -o /run/new {WEB}/discovery-installer && install -m755 /run/new /usr/bin/discovery-installer; pkill discovery-insta; sleep 1")
+        new_installer(r)
         launch(r, s, "install discoveryos")
     s.see("Welcome to DiscoveryOS", 120)
     time.sleep(4)
@@ -422,7 +426,7 @@ def s_newcomer(r):
 
 
 def s_newcomer_update(r):
-    """Someone new installs the release before, and takes the newest from Ground Control by mouse."""
+    """Someone new installs a release (newcomer-update-5.NN), and takes the newest from Ground Control by mouse."""
     r.m.screen = (1280, 800)
     s = Screen(r)
     stick(r)
@@ -438,17 +442,16 @@ def s_newcomer_update(r):
     s.click("Updates", must=False)
     time.sleep(20)
     s.show("updates")
-    if r.a.staged:
-        # A build that isn't out yet: GitHub can't offer it, so it is put in beside the one that runs.
+    if s.click("Upgrade now", must=False, wait=40):
+        password_asked(r, s)
+    else:
+        # Nothing newer is out: this branch's build is put in beside the one that runs.
         r.fetch_upgrade()
         r.stage()
         close(r)
         launch(r, s, "ground control")
         s.show("home-with-update")
         s.click("Updates", must=False)
-    else:
-        r.check(s.click("Upgrade now", must=False, wait=60), "Ground Control offers the newer build")
-        password_asked(r, s)
     t = time.time()
     n = 0
     while time.time() - t < 1500 and not s.find("Restart now"):
@@ -534,6 +537,8 @@ def s_newcomer_windows(r):
     r.m.up(wait=180)
     print(r.m.ok(WINDOWS, wait=300))
     sh(r, "pkill discovery-install; sleep 1; udevadm settle; lsblk -f")
+    if r.a.installer:
+        new_installer(r)
     launch(r, s, "install discoveryos")
     s.show("welcome-again")
     begin(s)

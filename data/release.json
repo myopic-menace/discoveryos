@@ -1,6 +1,22 @@
 {
-  "version": "5.176",
+  "version": "5.177",
   "history": [
+    {
+      "version": "5.177",
+      "date": "2027-01-02",
+      "changes": [
+        "Local AI at the computer sees when a step worked: it types words and sums once, knows the calculator's answer when it sees it, and goes on to the next part by itself",
+        "Local AI's last check of a job also sees files that were moved, renamed or deleted, and it no longer thinks for minutes after a small mistake",
+        "Ask what changed between two versions of a document and the differences are exact. Questions about earlier chats find more, and it says so when it finds nothing",
+        "Recipes for more people, split bills with a tip, discounts with tax, loans and days until a date are worked out exactly, and lists are sorted, joined and cleaned of double entries without mistakes",
+        "A Word or PDF document you ask Local AI for is always saved, calendar files open in a calendar, and a deck has the number of slides you asked for",
+        "Local AI asks before a few more commands that it used to run straight away",
+        "Backups check the folders on the backup drive before anything is written, and the installer also offers the files of someone who is only in an older backup",
+        "Ground Control: closing the window while the TV hotspot starts or stops waits until that is done, and the hint on an \"i\" beside a switch shows next to it",
+        "The TV hotspot started from COSMIC's own network list gets its start page, Kiwix and switching itself off with \"discovery tv on\"",
+        "Someone without administrator rights can use commands like \"discovery space\" in a terminal: a window asks for an administrator's password"
+      ]
+    },
     {
       "version": "5.176",
       "date": "2027-01-01",

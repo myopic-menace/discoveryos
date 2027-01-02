@@ -1749,7 +1749,7 @@ impl App {
         let task = self.update_page(msg);
         self.sync_nav();
         // Closed while something was going (see CloseRequested): that is over now.
-        if self.close_after && !self.upd.running && self.free() {
+        if self.close_after && !self.upd.running && self.tv.busy.is_none() && self.free() {
             return iced::exit();
         }
         if self.page == was {
@@ -1833,6 +1833,12 @@ impl App {
                     self.close_after = true;
                     self.page = page;
                     self.note = Some((page, "This is still running. Ground Control closes by itself when it is done.".into(), true));
+                } else if self.tv.busy.is_some() && !self.close_after {
+                    // Cut off halfway, the hotspot could be on with nothing to
+                    // switch it off later, or the Wi-Fi from before not back.
+                    self.close_after = true;
+                    self.page = Page::Settings;
+                    self.note = Some((Page::Settings, "The TV hotspot is still at it. Ground Control closes by itself when it is done.".into(), true));
                 } else {
                     // A command waiting for an answer ends with its window, nothing done.
                     return iced::exit();
@@ -2241,6 +2247,10 @@ impl App {
                 match r {
                     Ok(s) => self.tv.take(s),
                     Err(e) => {
+                        // Why has to be read: the window stays after all.
+                        if std::mem::take(&mut self.close_after) {
+                            self.note = None;
+                        }
                         self.tv.fault = Some(sentence_case(&e));
                         return Task::done(Msg::TvLook);
                     }
@@ -3240,6 +3250,13 @@ mod tests {
         assert!(w.busy.is_some());
         let _ = w.update(Msg::Done(Page::Updates, Ok(String::new())));
         assert!(w.busy.is_none());
+        // The TV hotspot being switched on: waited for, and why it failed is read.
+        let mut w = blank();
+        w.tv.busy = Some("Starting");
+        let _ = w.update(Msg::CloseRequested);
+        assert!(w.close_after && w.page == Page::Settings && w.note.is_some());
+        let _ = w.update(Msg::TvDone(Err("no Wi-Fi".into())));
+        assert!(!w.close_after && w.note.is_none() && w.tv.fault.is_some());
         // Nothing going: it just closes.
         let mut w = blank();
         let _ = w.update(Msg::CloseRequested);
