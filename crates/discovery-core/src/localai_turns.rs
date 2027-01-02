@@ -204,7 +204,9 @@ impl Turns {
             // voice made it deaf to them for seconds (5.180).
             self.echo_most = match (self.spoken_before, self.echo_cancelled) {
                 (true, _) => self.echo * 2.0 + 300.0,
-                (false, true) => 1000.0,
+                // More than that is left now and then: then it holds still for
+                // itself once, and knows from there on.
+                (false, true) => 360.0,
                 (false, false) => f32::MAX,
             };
             self.spoken_before = true;
@@ -238,13 +240,22 @@ impl Turns {
             // Echo cancelling takes the first second of a voice for noise and
             // turns it down: too faint to begin a turn, and words all the
             // same (5.178: they were lost). Not its own voice, though.
-            let keep = if self.since_spoke * 20 < 2500 { RATE * 4 / 10 } else { RATE * 3 / 2 };
+            let keep = match self.since_spoke * 20 < 2500 {
+                false => RATE * 3 / 2,
+                // Hardly anything is left of its voice: a "stop" before the
+                // word that was noticed is theirs.
+                true if self.echo_cancelled && self.echo < 400.0 => RATE * 12 / 10,
+                true => RATE * 4 / 10,
+            };
             while self.before.len() > keep {
                 self.before.pop_front();
             }
             // Words have dips in them: over its own voice, where it takes the
             // longest to be sure, one of those doesn't begin the count anew.
-            self.loud_frames = if loud { self.loud_frames + 1 } else if over_speech { self.loud_frames.saturating_sub(3) } else { 0 };
+            // What is surely a voice, and far louder than what is left of its
+            // own, counts twice: a short "stop" was over too soon (5.181).
+            let sure = over_speech && self.echo_cancelled && level > bar * 2.0 && self.ear.lately(3) >= 2;
+            self.loud_frames = if loud { self.loud_frames + 1 + sure as u32 } else if over_speech { self.loud_frames.saturating_sub(1) } else { 0 };
             // Over a fan a voice doesn't stand out by its loudness.
             let soft = !over_speech && level > (self.floor * 1.3).max(90.0) && self.ear.lately(10) >= 7;
             if self.loud_frames * 20 >= min_ms || soft {
@@ -425,6 +436,22 @@ mod tests {
         for _ in 0..5 {
             assert!(feed(&mut t, &own, true).is_empty());
         }
+    }
+
+    #[test]
+    fn a_stop_as_its_voice_begins_is_heard_whole() {
+        // A third of a second in, as it came through echo cancelling: "stop",
+        // a breath, and the question.
+        let mut t = Turns::new(700, true);
+        feed(&mut t, &tone(20, 1000), false);
+        let own: Vec<i16> = [(0, 380), (470, 60), (10, 60)].iter().flat_map(|(l, ms)| tone(*l, *ms)).collect();
+        assert!(feed(&mut t, &own, true).is_empty());
+        let said: Vec<i16> = [(2600, 180), (1100, 40), (30, 380), (2600, 80), (3100, 60), (1900, 120), (150, 60), (1700, 120)].iter().flat_map(|(l, ms)| tone(*l, *ms)).collect();
+        let got = feed(&mut t, &said, true);
+        assert_eq!(got.first(), Some(&Turn::Started));
+        let rest = feed(&mut t, &tone(10, 1200), false);
+        let Some(Turn::Done(words)) = rest.last() else { panic!("{rest:?}") };
+        assert!(words.iter().filter(|x| x.abs() == 2600).count() >= RATE * 26 / 100, "the stop too");
     }
 
     #[test]

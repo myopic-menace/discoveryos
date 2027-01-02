@@ -836,6 +836,12 @@ pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::
     // player that was only stopped (SIGSTOP) held up PipeWire, and with it the
     // microphone: most words said over an answer were lost (5.180).
     'parts: loop {
+        while paused.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let mut c = match start() {
             Ok(c) => c,
             Err(e) => {
@@ -851,12 +857,6 @@ pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::
                 let _ = c.wait();
                 if over || !skip(wav, began.elapsed().saturating_sub(Duration::from_millis(300))) {
                     break 'parts;
-                }
-                while paused.load(Ordering::Relaxed) {
-                    if stop.load(Ordering::Relaxed) {
-                        break 'parts;
-                    }
-                    std::thread::sleep(Duration::from_millis(30));
                 }
                 continue 'parts;
             }
