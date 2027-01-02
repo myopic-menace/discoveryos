@@ -926,6 +926,8 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
+    // "Add a column and a total at the bottom": the column came, no total.
+    let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
     // The change that puts a word right may miss it, so the word that was
@@ -935,6 +937,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
+        m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
         ctx.trail.borrow_mut().to_fix = m.problems.clone();
