@@ -502,6 +502,8 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     }
     let columns = Some(unfenced(content)).filter(|_| matches!(ext_of(&name).as_str(), "csv" | "xlsx")).and_then(|t| as_commas(t).or_else(|| thousands(t)));
     let content = columns.as_deref().unwrap_or(content);
+    let total = with_total(&name, content, &asked);
+    let content = total.as_deref().unwrap_or(content);
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
@@ -522,7 +524,10 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         None => m,
     };
     ctx.trail.borrow_mut().to_fix = m.problems.clone();
-    Ok(m)
+    Ok(match total.as_deref().and_then(|t| t.trim_end().lines().last()).filter(|_| m.now.is_empty()) {
+        Some(l) => Made { now: format!("The app put the last row under it: {l}"), ..m },
+        None => m,
+    })
 }
 
 /// A table typed with spaces or bars between its cells, as commas have it.
@@ -643,9 +648,36 @@ fn written_over(old: &str, new: &str) -> Option<String> {
 
 /// They asked for the total, and the sheet has none: models say it in the
 /// answer and leave it out of the file.
+fn wants_total_row(asked: &str) -> bool {
+    ["total at the", "total on the last", "total row", "and a total", "and the total", "grand total", "total in the last", "total below"].iter().any(|w| asked.contains(w))
+}
+
+/// The sheet with the last row it was asked for and didn't get: the sum of
+/// the column that is money or a total, not of prices for one piece. Told to
+/// add it, a small model put it in the wrong cells three times and gave up.
+fn with_total(name: &str, text: &str, asked: &str) -> Option<String> {
+    if !wants_total_row(asked) {
+        return None;
+    }
+    no_total(name, text, asked)?;
+    let text = text.trim_end();
+    let rows = slides::read_csv(text);
+    let wide = rows.first()?.len();
+    if rows.iter().any(|r| r.len() != wide) || rows.len() < 3 {
+        return None;
+    }
+    let sum = |c: usize| rows[1..].iter().map(|r| crate::localai_read::number(&r[c])).sum::<Option<f64>>();
+    let named = |c: &usize| { let h = rows[0][*c].to_lowercase(); ["total", "amount", "cost", "sum", "hours", "paid", "spent"].iter().any(|w| h.contains(w)) && !["each", "per ", "unit"].iter().any(|w| h.contains(w)) };
+    let c = (1..wide).filter(|c| sum(*c).is_some()).filter(named).next_back().or_else(|| match (1..wide).filter(|c| sum(*c).is_some()).collect::<Vec<_>>()[..] { [c] => Some(c), _ => None })?;
+    let mut last = vec![String::new(); wide];
+    last[0] = "Total".into();
+    last[c] = crate::localai_tools::fmt_num((sum(c)? * 100.0).round() / 100.0);
+    Some(format!("{text}\n{}\n", last.join(",")))
+}
+
 fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
     // A column called "Total cost" is no row with the total.
-    let row = ["total at the", "total on the last", "total row", "and a total", "and the total", "grand total", "total in the last", "total below"].iter().any(|w| asked.contains(w));
+    let row = wants_total_row(asked);
     let low = if row { text.trim_start().split_once('\n').map_or("", |t| t.1) } else { text }.to_lowercase();
     if !matches!(ext_of(name).as_str(), "csv" | "xlsx") || !asked.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total" || w == "totals") || ["total", "sum(", "altogether"].iter().any(|w| low.contains(w)) {
         return None;
@@ -962,6 +994,9 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     if let Some(t) = total_put_right(&before, &text).filter(|_| sheet) {
         text = t;
     }
+    if let Some(t) = with_total(&name_of(&from), &text, &asked.to_lowercase()) {
+        text = t;
+    }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
@@ -1159,6 +1194,10 @@ fn notes_left_out_are_noticed() {
 
 #[test]
 fn half_a_row_is_noticed() {
+    let t = "Item,Quantity,Price each,Total\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\n\n";
+    let q = "add a column with the total for each line, and the grand total at the bottom.";
+    assert_eq!(with_total("o.xlsx", t, q).unwrap(), "Item,Quantity,Price each,Total\nPens,24,1.15,27.6\nStapler,1,14.5,14.5\nTotal,,,42.1\n");
+    assert!(with_total("o.xlsx", "Item,Quantity,Price each\nPens,24,1.15\nStapler,1,14.5\n", q).is_none() && with_total("o.xlsx", t, "add a column with the total for each line").is_none());
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\na,1\nb,2\n").unwrap().starts_with("2 rows are now"));
     assert!(more_often("n,e\na,1\nb,2\n", "n,e\nb,2\na,1\nc,3\nc,3\n").is_none());
     // The list was typed in again with one row more, and a sorted one.
