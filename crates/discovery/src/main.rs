@@ -1456,7 +1456,8 @@ fn tell_everyone(unit: &str, urgent: bool, icon: &str, title: &str, body: &str) 
 }
 
 /// Every ten minutes (discovery-space.timer): look after the reserve and say
-/// so when room runs low. Reads only; nothing is unlocked for it.
+/// so when room runs low. Reads only, but for the reserve and room that
+/// Btrfs cannot use any more (space::even_out).
 fn space_check(l: &Layout) -> Result<u8> {
     if !util::is_root() {
         bail!("this is run by the system and needs administrator rights");
@@ -1490,6 +1491,13 @@ fn space_check(l: &Layout) -> Result<u8> {
         }
         space::ReserveStep::Keep => {}
     }
+    // Half the drive free and still no room for a small file: now, not at
+    // the daily look (scrub_cmd).
+    if deploy::ensure_top(l).is_ok() && space::pieces(&l.top).is_some_and(|p| p.urgent()) {
+        if let Ok(_lock) = Lock::take(&l.lock_file()) {
+            space::even_out(l);
+        }
+    }
     // Say it once each time things get tighter (and again after a restart).
     let marker = l.run.join("space-level");
     let before = space::Level::from_word(&util::read_opt(&marker).unwrap_or_default());
@@ -1520,6 +1528,23 @@ fn space_check(l: &Layout) -> Result<u8> {
     Ok(0)
 }
 
+/// A folder on the system drive (a test has its state elsewhere).
+fn drive_at(l: &Layout) -> &Path {
+    if layout::scratch_mode() { &l.top } else { &l.state }
+}
+
+/// The earlier copies of files (file history) go, except one of how the
+/// files are now. What was freed is measured: they share most of it.
+fn clear_history(l: &Layout) -> space::Cleared {
+    let free = || space::free_and_total(drive_at(l)).map(|x| x.0).unwrap_or(0);
+    let before = free();
+    let problem = homesnap::renew(l, util::now_unix()).err().map(|e| {
+        util::log(&format!("space: the earlier copies of files could not be cleared: {e}"));
+        "they could not be removed".to_string()
+    });
+    space::Cleared { bytes: Some(free().saturating_sub(before)), problem }
+}
+
 /// `discovery space`: how much room there is and what can be cleared.
 /// `discovery space free`: clear it.
 fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
@@ -1531,13 +1556,18 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     window::doing("looking at what can be cleared");
     let trash = calling_home().map(|h| h.join(".local/share/Trash")).filter(|t| t.is_dir());
-    let (free, total) = space::free_and_total(&l.state).unwrap_or((0, 0));
+    let (free, total) = space::free_and_total(drive_at(l)).unwrap_or((0, 0));
     println!("Room on the system drive: {} free of {}", util::human_size(free), util::human_size(total));
     let reserve = space::reserve_size(l);
     if reserve > 0 {
         println!("(plus {} held in reserve, which is let go by itself if the drive ever fills up)", util::human_size(reserve));
     }
-    let items = space::items(trash.as_deref());
+    let short = space::level(free, total) != space::Level::Fine || homesnap::short_of_room(l);
+    let mut items = space::items(trash.as_deref(), short);
+    if layout::scratch_mode() {
+        // A test: nothing of the computer it runs on.
+        items.retain(|i| matches!(i.key, "versions" | "history"));
+    }
     println!("\nWhat can be cleared safely:\n");
     // Ground Control has no way to ask for the wastebasket, so it isn't offered there.
     for i in items.iter().filter(|i| !window::on() || with_trash || i.key != "trash") {
@@ -1547,7 +1577,7 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         };
         println!("  {:>9}   {}", size, i.title);
     }
-    println!("\nYour files, apps and settings are never touched, and earlier copies of your files (file history) make room by themselves when the drive is nearly full.");
+    println!("\nYour files, apps and settings are never touched.{}", if short { "" } else { " What you delete gives its room back within a week (file history keeps it until then), sooner when the drive is nearly full." });
     if !free_it {
         println!("\nClear them with: discovery space free   (add --trash to empty the wastebasket too)");
         if let Some(h) = calling_home() {
@@ -1590,7 +1620,7 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             continue;
         }
         let title = i.title.trim_end_matches(" (only with --trash)");
-        let c = space::clear(i.key, trash.as_deref());
+        let c = if i.key == "history" { clear_history(l) } else { space::clear(i.key, trash.as_deref()) };
         match (c.bytes, &c.problem) {
             (Some(b), None) => println!("  {title}: {} cleared", util::human_size(b)),
             (None, None) => println!("  {title}: done"),
@@ -1602,8 +1632,11 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             not_cleared.push(format!("{} ({why})", i.short()));
         }
     }
+    if lock.is_ok() {
+        space::even_out(l);
+    }
     window::result();
-    let after = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
+    let after = space::free_and_total(drive_at(l)).map(|x| x.0).unwrap_or(free);
     println!("\nFree now: {} ({} more than before).", util::human_size(after), util::human_size(after.saturating_sub(free)));
     if lock.is_err() && window::on() {
         println!("Old system versions and downloaded packages were left alone: an update is using them.");
@@ -2216,6 +2249,12 @@ fn scrub_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         return Ok(0);
     }
     if rest.first().map(|s| s.as_str()) == Some("--if-due") {
+        // Each day on mains power: room that Btrfs cannot use (space.rs).
+        if !policy::on_battery() && deploy::ensure_top(l).is_ok() {
+            if let Ok(_lock) = Lock::take(&l.lock_file()) {
+                space::even_out(l);
+            }
+        }
         if !drivehealth::scrub_due(drivehealth::last_scrub(l).as_ref(), util::now_unix()) || policy::on_battery() {
             return Ok(0);
         }
@@ -4123,10 +4162,16 @@ fn notify(l: &Layout) -> Result<u8> {
                 let ready = Day::from_unix(util::now_unix()).minus(deploy::DELAY_DAYS);
                 let week = ready.to_days().div_euclid(7);
                 if ready.to_days() - pin.to_days() >= 14 {
+                    // 5.187: the usual reason on an older computer is room, not the internet.
+                    let no_room = util::avail_and_total(Path::new("/")).is_some_and(|(free, _)| free < health::UPDATE_ROOM);
                     note_once(
                         &format!("update-week-{week}"),
                         "No updates for two weeks",
-                        "When you are online, open Ground Control and choose Updates. It works on any connection.",
+                        if no_room {
+                            "They need 5 GB of room on the drive. Ground Control \u{203a} Fix a problem \u{203a} Free up space."
+                        } else {
+                            "When you are online, open Ground Control and choose Updates. It works on any connection."
+                        },
                     );
                 }
             }

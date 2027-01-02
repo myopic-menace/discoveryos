@@ -162,6 +162,92 @@ fn empty_folder(p: &Path) -> (u64, usize) {
     (before.saturating_sub(folder_size(p)), failed)
 }
 
+// ------------------------------------------------------------------ room that cannot be used
+
+/// How Btrfs has dealt out the drive, in bytes. It hands out the drive in
+/// pieces of about 1 GB, for file contents or for its own lists (which also
+/// hold small files whole). A drive that was once full has every piece dealt
+/// out to contents, and stays so after much is deleted: each piece is half
+/// empty, none is free for the lists, and saving a small file fails with "no
+/// space left" while half the drive is free (5.187; tests/year.sh).
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+pub struct Pieces {
+    pub total: u64,
+    /// Not dealt out yet.
+    pub left: u64,
+    /// Dealt out to contents, and free there.
+    pub loose: u64,
+    /// Free in the pieces that hold the lists.
+    pub lists: u64,
+}
+
+impl Pieces {
+    /// From `btrfs filesystem usage -b`.
+    pub fn parse(usage: &str) -> Option<Pieces> {
+        let after = |line: &str, what: &str| line.split_once(what)?.1.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse::<u64>().ok();
+        let of = |what: &str| usage.lines().find_map(|l| after(l.trim(), what));
+        // "Data,single: Size:12330205184, Used:6354370560 (51.53%)"
+        let free_in = |kind: &str| -> u64 { usage.lines().filter(|l| l.starts_with(kind)).filter_map(|l| Some(after(l, "Size:")?.saturating_sub(after(l, "Used:")?))).sum() };
+        Some(Pieces { total: of("Device size:")?, left: of("Device unallocated:")?, loose: free_in("Data,"), lists: free_in("Metadata,") })
+    }
+    /// What should be left over for the lists to grow into.
+    fn enough(&self) -> u64 {
+        (self.total / 16).clamp(GB, 4 * GB)
+    }
+    /// Worth evening out at a quiet moment.
+    pub fn uneven(&self) -> bool {
+        self.left < self.enough() && self.loose > 2 * self.enough()
+    }
+    /// Small files may fail soon: now, whatever else goes on.
+    pub fn urgent(&self) -> bool {
+        self.uneven() && self.left < GB && self.lists < GB / 4
+    }
+}
+
+pub fn pieces(path: &Path) -> Option<Pieces> {
+    Pieces::parse(&util::run(&["btrfs", "filesystem", "usage", "-b", util::path_str(path)]).ok().filter(|o| o.code == 0)?.out)
+}
+
+/// Put the contents of a few nearly empty pieces together until enough of
+/// them are free again. The emptiest first, so as little as possible is
+/// written. Nothing is done on a drive that has enough. True: it was needed.
+pub fn even_out(l: &Layout) -> bool {
+    let Some(before) = pieces(&l.top).filter(Pieces::uneven) else { return false };
+    let mut now = before;
+    for full in ["5", "15", "30", "50", "75"] {
+        // A few at a time, so that it ends as soon as it is enough.
+        for _ in 0..4 {
+            let filter = format!("-dusage={full},limit=2");
+            let Ok(o) = util::run(&["btrfs", "balance", "start", &filter, util::path_str(&l.top)]) else { return true };
+            if o.code != 0 {
+                util::log(&format!("space: the drive could not be evened out: {}", o.err.trim()));
+                return true;
+            }
+            let Some(after) = pieces(&l.top) else { return true };
+            let more = after.left > now.left;
+            now = after;
+            if !now.uneven() {
+                break;
+            }
+            if !more {
+                break; // none as empty as this any more
+            }
+        }
+        if !now.uneven() {
+            break;
+        }
+    }
+    util::log(&format!("space: evened out the drive: {} not dealt out, {} before", util::human_size(now.left), util::human_size(before.left)));
+    true
+}
+
+/// Downloaded packages of earlier updates, except the newest of each.
+pub fn clear_old_packages() {
+    if let Ok(o) = util::run(&["paccache", "-rk1", "-q"]) {
+        util::log(&format!("space: older downloaded packages were cleared (exit {})", o.code));
+    }
+}
+
 /// One thing that can be cleared safely.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
@@ -182,6 +268,7 @@ impl Item {
             "aur" => "left-over AUR build files",
             "app-parts" => "parts of store apps",
             "trash" => "the wastebasket",
+            "history" => "earlier copies of files",
             _ => self.title,
         }
     }
@@ -208,8 +295,9 @@ pub fn journal_bytes(disk_usage: &str) -> Option<u64> {
 }
 
 /// What `discovery space free` would clear, with sizes. `trash` is the
-/// wastebasket folder of the person asking, when known.
-pub fn items(trash: Option<&Path>) -> Vec<Item> {
+/// wastebasket folder of the person asking, when known; `short`: room is
+/// short, so the earlier copies of files are offered as well.
+pub fn items(trash: Option<&Path>, short: bool) -> Vec<Item> {
     let journal = util::run(&["journalctl", "--disk-usage"]).ok().and_then(|o| journal_bytes(&format!("{}{}", o.out, o.err)));
     let mut v = vec![
         Item { key: "versions", title: "System versions that are no longer needed", bytes: None },
@@ -219,6 +307,9 @@ pub fn items(trash: Option<&Path>) -> Vec<Item> {
         Item { key: "aur", title: "Left-over AUR build files", bytes: Some(folder_size(Path::new(AUR_WORK))) },
         Item { key: "app-parts", title: "Parts of store apps that nothing uses any more", bytes: None },
     ];
+    if short {
+        v.push(Item { key: "history", title: "Earlier copies of files you changed or deleted", bytes: None });
+    }
     if let Some(t) = trash {
         v.push(Item { key: "trash", title: "The wastebasket (only with --trash)", bytes: Some(folder_size(t)) });
     }
@@ -358,6 +449,22 @@ mod tests {
         assert!(clear("trash", Some(&base)).problem.is_none());
         assert!(!info.exists() && !base.join("files/one").exists());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_drive_that_was_once_full_is_seen() {
+        // As printed by btrfs-progs on a drive where small files no longer fit.
+        let t = "Overall:\n    Device size:\t\t         12884901888\n    Device allocated:\t\t         12883853312\n    Device unallocated:\t\t             1048576\n    Used:\t\t\t          6355255296\n\nData,single: Size:12330205184, Used:6354370560 (51.53%)\n   /dev/loop0\t12330205184\n\nMetadata,DUP: Size:268435456, Used:258682880 (96.37%)\n\nSystem,DUP: Size:8388608, Used:16384 (0.20%)\n";
+        let p = Pieces::parse(t).unwrap();
+        assert_eq!(p, Pieces { total: 12884901888, left: 1048576, loose: 5975834624, lists: 9752576 });
+        assert!(p.uneven() && p.urgent());
+        // Full for real: there is nothing to put together.
+        assert!(!Pieces { loose: GB, ..p }.uneven());
+        // A drive in use for a while, and a large one.
+        assert!(!Pieces { left: 3 * GB, ..p }.uneven());
+        assert!(!Pieces { total: 2000 * GB, left: 5 * GB, loose: 600 * GB, lists: GB }.uneven());
+        assert!(Pieces { total: 2000 * GB, left: 3 * GB, loose: 600 * GB, lists: GB }.uneven());
+        assert_eq!(Pieces::parse("ERROR: not a btrfs filesystem"), None);
     }
 
     #[test]
