@@ -676,6 +676,15 @@ pub fn icon(html: &str, width: u32) -> Result<Vec<u8>, String> {
 /// The page as a PDF. `whole`: one page as big as the page itself (an
 /// infographic); else sheets of paper.
 pub fn pdf(html: &str, whole: Option<u32>) -> Result<Vec<u8>, String> {
+    print(html, whole, false)
+}
+
+/// One sheet lying down, to its very edges.
+pub fn pdf_lying(html: &str) -> Result<Vec<u8>, String> {
+    print(html, None, true)
+}
+
+fn print(html: &str, whole: Option<u32>, lying: bool) -> Result<Vec<u8>, String> {
     let mut s = Session::start(html)?;
     s.view(whole.unwrap_or(900), 800, 1.0)?;
     s.open()?;
@@ -688,6 +697,7 @@ pub fn pdf(html: &str, whole: Option<u32>) -> Result<Vec<u8>, String> {
         None if letter_paper() => (21.59, 27.94, 2.0),
         None => (21.0, 29.7, 2.0),
     };
+    let (w, h, m) = if lying { (h, w, 0.0) } else { (w, h, m) };
     let c = s.context.clone();
     let v = s.call("browsingContext.print", json!({ "context": c, "background": true, "shrinkToFit": whole.is_none(), "page": { "width": w, "height": h }, "margin": { "top": m, "bottom": m, "left": m, "right": m } }))?;
     unbase64(v["data"].as_str().unwrap_or("")).filter(|b| b.starts_with(b"%PDF")).ok_or_else(|| "no PDF came back".into())

@@ -2855,6 +2855,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             let own = own || drawn.is_some();
             keep = drawn.is_some();
             // A drawing of a set width comes out as one page, whole.
+            let hung = Some(()).filter(|_| !own && !picture && ctx.chat.msgs.iter().rev().filter(|m| m.user).take(3).any(|m| { let t = m.text.to_lowercase(); ["certificate", "diploma"].iter().any(|w| t.contains(w)) })).and_then(|_| doc::certificate(&stem, &doc::read(content), page::letter_paper()));
             let whole = own && (picture || drawn.is_some() || fixed_width(content));
             let html = if let Some(h) = drawn { h } else if own || picture { full_page(&stem, content) } else { doc::page(&stem, &doc::read(content), &picture_in(ctx)) };
             let done = if !page::available() {
@@ -2869,6 +2870,8 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                     }
                     Err(e) => Err(e),
                 }
+            } else if let Some(h) = &hung {
+                page::pdf_lying(h)
             } else {
                 page::pdf(&html, None)
             };
