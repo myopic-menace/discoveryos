@@ -434,15 +434,18 @@ mod tests {
     fn on_normal_the_quick_one_writes() {
         let mut all = his();
         all.iter_mut().take(2).for_each(|m| m.experts = true);
-        let who = |q: &str, effort: u8, p: &Prefs, all: &[Model]| {
+        let on = |q: &str, effort: u8, p: &Prefs, all: &[Model], card: u64| {
             let mut c = Chat::new("", "", effort);
             c.msgs.push(Msg::ask(q));
-            localai::auto_with(all, p, &c, 83 << 30, 16 << 30).unwrap().id
+            localai::auto_with(all, p, &c, 83 << 30, card << 30).unwrap().id
         };
+        let who = |q: &str, effort: u8, p: &Prefs, all: &[Model]| on(q, effort, p, all, 16);
         let (plan, p) = ("Plan a week of dinners for two, no dairy", Prefs::default());
         assert_eq!(who(plan, 1, &p, &all), "qwen4:35b-a3b");
         let best = who(plan, 2, &p, &all);
         assert!(best != "qwen4:35b-a3b", "the best one writes itself on Think hard");
+        // A card the better one fits on whole needs no second model.
+        assert_eq!(on(plan, 1, &p, &all, 24), best);
         // Nobody to read it over: as it was.
         let off = Prefs { reviewer: NOBODY.into(), ..Default::default() };
         assert_eq!(who(plan, 1, &off, &all), best);

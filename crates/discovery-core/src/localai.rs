@@ -2335,7 +2335,9 @@ pub fn auto_with(models: &[Model], prefs: &Prefs, chat: &Chat, room: u64, card: 
         return Some(pick);
     }
     let writer = models.iter().filter(|m| !m.online && m.experts && m.tools && m.bytes < BIG_BRAIN && (room == 0 || m.bytes <= room) && capable(m) >= 20 && at_work(m) < at_work(&pick)).min_by_key(|m| at_work(m));
-    Some(writer.filter(|w| review::reader(models, w, prefs).is_some()).cloned().unwrap_or(pick))
+    // A better one that fits the card whole, with room for the chat, is
+    // quick enough by itself, and no second model has to be loaded.
+    Some(writer.filter(|w| review::reader(models, w, prefs).is_some_and(|r| card == 0 || at_work(&r) + (2 << 30) > card)).cloned().unwrap_or(pick))
 }
 
 /// Auto within a chat (5.143): a quick question goes to the bigger model that
