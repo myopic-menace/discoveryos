@@ -91,6 +91,11 @@ pub fn log(msg: &str) {
     if let Ok(mut g) = LOG.lock() {
         if let Some(f) = g.as_mut() {
             let _ = writeln!(f, "[{}] {}", fmt_time(now_unix(), "%Y-%m-%d %H:%M:%S", true), msg);
+        } else if !msg.starts_with("run: ") && std::env::var_os("JOURNAL_STREAM").is_some() {
+            // A background service without a log file of its own: the system's
+            // log has it then. These lines used to go nowhere, and a fault at
+            // every start went unnoticed for months (AppArmor, 5.46 to 5.178).
+            eprintln!("{msg}");
         }
     }
 }
