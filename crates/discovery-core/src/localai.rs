@@ -3106,7 +3106,11 @@ fn long_ones(req: &Request, cache: &ExtractionCache, stop: &AtomicBool) -> Vec<(
 /// the instructions and the answer (about four letters to a token).
 fn file_share(m: &Msg, room: usize) -> usize {
     let files = m.attachments.iter().filter(|a| !a.image).count();
-    (room * 2 / files.max(1)).clamp(2_000, 60_000)
+    // At the smallest context sizes the instruction template, tool schemas
+    // and answer also need room. Long attachments get question-ranked excerpts
+    // instead of consuming half or more of that tiny context on their own.
+    let total = if room <= 4_096 && files == 1 { room / 2 } else { room * 2 };
+    (total / files.max(1)).clamp(2_000, 60_000)
 }
 
 /// How a skill that is called for goes with the question. Told to load it,
@@ -4381,8 +4385,13 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             no_tools = true;
             msgs.push(json!({ "role": "user", "content": ANSWER_NOW }));
         }
-        fit_results(&mut msgs, room_for(m));
         let tl = if m.tools && !no_tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
+        // Tool schemas are part of the same context. On a 4K model they can
+        // consume much of it; leaving them out of the result budget can make
+        // the very next call fail even though the first question fitted.
+        let room = room_for(m);
+        let result_room = attachment_result_room(&req.chat, room, &tl);
+        fit_results(&mut msgs, result_room);
         let mut options = run_options(&m.id);
         if req.chat.exact {
             careful(&mut options);
@@ -4951,6 +4960,38 @@ fn unreadable_call(e: &str) -> bool {
 }
 
 const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering, so it was stopped. Try asking again in other words.";
+
+fn attachment_result_room(chat: &Chat, room: usize, tl: &[Tool]) -> usize {
+    if room <= 4_096 && chat.msgs.len() == 1 && chat.msgs[0].attachments.len() == 1
+        && !chat.msgs[0].attachments[0].image {
+        room.saturating_sub(tokens_of(&tool_defs_ollama(tl).to_string()))
+    } else { room }
+}
+
+#[test]
+fn tiny_document_context_reserves_space_for_tools_and_answer() {
+    let mut chat = Chat::new("", "", 0);
+    let mut msg = Msg::ask("What does the document say?");
+    msg.attachments.push(Attachment { name: "handbook.txt".into(), path: "handbook.txt".into(), image: false });
+    assert_eq!(file_share(&msg, 4_096), 2_048);
+    assert_eq!(file_share(&msg, 8_192), 16_384);
+    chat.msgs.push(msg);
+    let tl = vec![Tool { name: "read_document".into(), group: "project", description: "Read it.".repeat(600), params: json!({}) }];
+    let room = attachment_result_room(&chat, 4_096, &tl);
+    assert!(room < 4_096 && room > 1_000);
+    let mut msgs = vec![json!({"role":"user","content":"original question"}), json!({"role":"tool","content":"evidence ".repeat(2_000)})];
+    fit_results(&mut msgs, room);
+    assert_eq!(msgs[0]["content"], "original question");
+    let text = msgs[1]["content"].as_str().unwrap();
+    assert!(text.starts_with("evidence") && text.contains("cut short") && text.len() + 17 <= room * 3);
+    assert_eq!(attachment_result_room(&chat, 8_192, &tl), 8_192);
+    chat.msgs.push(Msg::ask("And what else?"));
+    assert_eq!(attachment_result_room(&chat, 4_096, &tl), 4_096);
+    chat.msgs.pop();
+    chat.msgs[0].attachments.push(Attachment { name:"other.txt".into(), path:"other.txt".into(), image:false });
+    assert_eq!(file_share(&chat.msgs[0], 4_096), 4_096);
+    assert_eq!(attachment_result_room(&chat, 4_096, &tl), 4_096);
+}
 
 /// Keep what the tools found within the model's memory. Ollama drops the
 /// oldest messages when there is too much, and those hold the question
