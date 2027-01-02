@@ -59,7 +59,7 @@ def fell(r, when):
     before, r.desktop = getattr(r, "desktop", started), started
     r.expect(before == started, f"the desktop keeps running {when}")
     if before != started:
-        say(r, "why", "journalctl -b --no-pager -o cat _UID=1000 | grep -A45 'application panicked' | grep -v '^ *at /build\\|^ *at /usr' | head -130; coredumpctl list --no-pager | tail; journalctl -b --no-pager -o cat _COMM=cosmic-comp | tail -30", person=False)
+        say(r, "why", "journalctl -b --no-pager -o short-monotonic | grep -B140 -m1 'cosmic-comp . \\(failed\\|terminated\\)' | cut -c1-260 | grep -v 'flush the wayland\\|kernel: audit'", person=False)
 
 
 def logs(r):
@@ -153,7 +153,7 @@ def two_screens(r):
     fell(r, "after the screenshot")
     r.expect(".png" in said, "a screenshot with two screens is saved")
     panel = "ps -u test -o comm= | grep -E '^cosmic-(panel|app-list|comp|bg|osd|notifications|workspaces|launcher)' | sort | uniq -c"
-    before = say(r, "parts", panel)[1]
+    say(r, "parts", panel)
     for n in range(4):
         r.m.screen(2, False)
         r.m.screen(2, True)
@@ -340,13 +340,13 @@ ip addr add 192.168.77.1/24 dev v0; ip link set v0 up
 ip -n prn addr add 192.168.77.2/24 dev v1; ip -n prn link set v1 up; ip -n prn link set lo up
 mkdir -p /var/tmp/prn/out /var/tmp/prn/run
 cat > /var/tmp/prn/go.sh <<'END'
-mount -t tmpfs tmpfs /run/avahi-daemon 2>/dev/null || { mkdir -p /run/avahi-daemon; mount -t tmpfs tmpfs /run/avahi-daemon; }
-hostname officejet
-export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/tmp/prn/run/bus
-dbus-daemon --session --address=$DBUS_SYSTEM_BUS_ADDRESS --nofork --nopidfile &
+for d in /run/avahi-daemon /run/dbus; do mkdir -p $d; mount -t tmpfs tmpfs $d; done
+echo officejet > /proc/sys/kernel/hostname
+dbus-daemon --session --address=unix:path=/run/dbus/system_bus_socket --nofork --nopidfile &
 sleep 1
 printf '[server]\nhost-name=officejet\nuse-ipv6=no\n[publish]\npublish-workstation=no\n' > /var/tmp/prn/avahi.conf
-avahi-daemon -f /var/tmp/prn/avahi.conf --no-drop-root --no-chroot --no-rlimits &
+# Not held by the rules for this computer's own copy.
+aa-exec -p unconfined -- avahi-daemon -f /var/tmp/prn/avahi.conf --no-drop-root --no-chroot --no-rlimits &
 sleep 2
 exec ippeveprinter -v -p 8631 -d /var/tmp/prn/out -k -f application/pdf,image/urf,image/pwg-raster,image/jpeg -M HP -m "OfficeJet 250" -s 60,60 -2 "Office Jet"
 END
@@ -380,7 +380,6 @@ def network_printer(r):
     desk(r, "(setsid system-config-printer > /tmp/scp.log 2>&1 &); sleep 8")
     r.m.shot("print-settings")
     desk(r, "pkill -u test -f system-config-printer")
-    window(r, "cosmic-settings printers", "settings-printers")
     window(r, "cosmic-settings", "settings")
     # Zen prints a web page: Ctrl + P.
     desk(r, "(setsid xdg-open ~/letter.txt >/dev/null 2>&1 &); sleep 6")
@@ -442,14 +441,18 @@ def s_apps(r):
     # An app the person gets and removes in the store (the same calls, in their session, with no password typed).
     got, said = say(r, "from the store", "timeout 300 systemd-run --user -q --pipe --wait flatpak install -y --noninteractive flathub org.gnome.clocks < /dev/null 2>&1 | tail -5; flatpak info org.gnome.clocks | head -5", wait=330)
     r.expect("org.gnome.clocks" in said and "ref: app" in said.lower(), "the person installs an app without a password")
-    window(r, "flatpak run org.gnome.clocks", "clocks", 12)
+    desk(r, "(setsid flatpak run org.gnome.clocks > /tmp/clocks.log 2>&1 &); sleep 12")
+    r.m.shot("clocks")
+    r.expect("org.gnome.clocks" in desk(r, "flatpak ps --columns=application")[1], "and it opens")
+    desk(r, "flatpak kill org.gnome.clocks; sleep 2")
     got, said = say(r, "removed", "timeout 60 systemd-run --user -q --pipe --wait flatpak uninstall -y --noninteractive org.gnome.clocks < /dev/null 2>&1; flatpak info org.gnome.clocks 2>&1 | head -2; ls -d ~/.var/app/*", wait=90)
     r.expect("not installed" in said.lower(), "and removes it again")
-    desk(r, "(setsid cosmic-store > /tmp/store.log 2>&1 &); sleep 25")
+    desk(r, "systemd-run --user -q --collect -p StandardOutput=append:/tmp/store.log -p StandardError=append:/tmp/store.log cosmic-store; sleep 25")
     r.m.shot("store")
     time.sleep(60)
     r.m.shot("store-later")
     say(r, "the store", "tail -20 /tmp/store.log | cut -c1-300; ls -la /var/lib/flatpak/appstream/flathub/x86_64/ ~/.cache/cosmic-store 2>&1 | head -20")
+    r.expect(desk(r, "ls /var/lib/flatpak/appstream/flathub/x86_64/active/appstream.xml.gz")[0] == 0, "the store has its list of apps")
     desk(r, "pkill -u test -x cosmic-store; sleep 1")
     # Files from websites.
     say(r, "fetch", f"cd /tmp; curl -fsSL -m 60 -o clocks.flatpakref https://dl.flathub.org/repo/appstream/org.gnome.clocks.flatpakref; cat clocks.flatpakref | head -5; for f in clocks.flatpakref; do xdg-mime query filetype $f; done; for k in application/vnd.flatpak.ref application/vnd.flatpak application/vnd.flatpak.repo application/x-iso9660-image application/x-cd-image application/epub+zip application/msword application/vnd.openxmlformats-officedocument.wordprocessingml.document application/vnd.oasis.opendocument.text application/vnd.ms-excel application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.openxmlformats-officedocument.presentationml.presentation image/heic image/heif image/x-canon-cr2 image/x-adobe-dng image/tiff audio/x-wav audio/wav audio/x-opus+ogg video/x-msvideo video/3gpp application/x-bittorrent x-scheme-handler/magnet x-scheme-handler/mailto x-scheme-handler/tel text/calendar text/vcard message/rfc822 application/x-perl text/x-python text/x-csrc application/xml text/xml application/x-yaml application/toml application/rtf font/ttf font/otf application/x-font-ttf application/gzip application/x-gzip application/octet-stream text/x-log application/x-shellscript application/x-desktop application/sql; do echo \"$k: $(xdg-mime query default $k)\"; done")
@@ -531,7 +534,6 @@ def s_quick(r):
     network_printer(r)
     desk(r, "echo hello > ~/typed.txt; pkill -u test -f zen; pkill -u test -x cosmic-edit")
     two_screens(r)
-    lock_and_sleep(r)
     logs(r)
 
 

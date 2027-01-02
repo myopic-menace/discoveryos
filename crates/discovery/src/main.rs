@@ -493,8 +493,8 @@ fn run(args: &[String]) -> Result<u8> {
         "printer-notice" => printer_notice(),
         // For 95-discovery-ntfs.rules: what the rule should note about the drive.
         "ntfs-check" => {
-            if rest.first().is_some_and(|d| discovery_core::ntfs::left_open(Path::new(d)) == Some(true)) {
-                println!("UDISKS_MOUNT_OPTIONS_NTFS_DRIVERS=ntfs");
+            if let Some(note) = rest.first().and_then(|d| discovery_core::ntfs::left(Path::new(d))).and_then(|l| l.note()) {
+                println!("{note}");
             }
             Ok(0)
         }
