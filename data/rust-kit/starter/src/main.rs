@@ -146,19 +146,40 @@ pub fn folder() -> PathBuf {
     set("APP_DATA").unwrap_or_else(|| set("XDG_DATA_HOME").unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join(app::ID))
 }
 
-/// Read back what `save` kept under this name, or start empty.
+/// Read back what `save` kept under this name, or start empty. What can't be
+/// read stays beside it as NAME.unread1, so the next `save` doesn't end it.
 pub fn saved<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
-    std::fs::read(folder().join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let Ok(bytes) = std::fs::read(folder().join(name)) else { return T::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        eprintln!("{name} couldn't be read: {e}");
+        for aside in (1..100).map(|n| folder().join(format!("{name}.unread{n}"))) {
+            match std::fs::read(&aside) {
+                Ok(before) if before != bytes => {}
+                Ok(_) => break,
+                Err(_) => {
+                    let _ = std::fs::write(aside, &bytes);
+                    break;
+                }
+            }
+        }
+        T::default()
+    })
 }
 
-/// Keep something for the next time the app opens. Written aside first, so
-/// a power cut never leaves half a file.
+/// Keep something for the next time the app opens. Written aside first and
+/// really on the drive, so a power cut never leaves half a file.
 pub fn save<T: serde::Serialize>(name: &str, what: &T) {
+    use std::io::Write;
     let (to, aside) = (folder().join(name), folder().join(format!("{name}.new")));
-    let kept = std::fs::create_dir_all(folder())
-        .and_then(|()| std::fs::write(&aside, serde_json::to_vec_pretty(what).unwrap_or_default()))
-        .and_then(|()| std::fs::rename(&aside, &to));
-    if let Err(e) = kept {
+    let keep = || {
+        let bytes = serde_json::to_vec_pretty(what)?;
+        std::fs::create_dir_all(folder())?;
+        let mut file = std::fs::File::create(&aside)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&aside, &to)
+    };
+    if let Err(e) = keep() {
         eprintln!("{} couldn't be saved: {e}", to.display());
     }
 }

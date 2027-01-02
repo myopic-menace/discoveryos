@@ -394,6 +394,33 @@ fn warmed(warm: &Path, w: &Path) {
     }
 }
 
+/// A Rust file where a saved struct may gain a field later: without the line
+/// this adds, the next version of an app couldn't read what the person had
+/// entered in the one before, started empty and wrote that over it.
+pub(crate) fn grows(text: &str) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len() + 64);
+    for (i, l) in lines.iter().enumerate() {
+        out.push_str(l);
+        let has = |w: &str| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+        if !(l.trim_start().starts_with("#[derive(") && l.trim_end().ends_with(")]") && has("Deserialize") && has("Default")) {
+            continue;
+        }
+        let mut next = lines[i + 1..].iter().map(|x| x.trim());
+        let mut set = false;
+        let what = next.by_ref().find(|x| {
+            set |= x.starts_with("#[serde(") && x.contains("default");
+            !(x.starts_with("#[") || x.starts_with("//") || x.is_empty())
+        });
+        let named = what.is_some_and(|w| w.trim_start_matches("pub(crate) ").trim_start_matches("pub ").starts_with("struct ") && w.contains('{'));
+        if named && !set {
+            out.push_str(&l[..l.len() - l.trim_start().len()]);
+            out.push_str("#[serde(default)]\n");
+        }
+    }
+    out
+}
+
 /// The box the compiler runs in.
 fn compiler(kit: &localai_kit::Kit, w: &Path) -> Sealed {
     let b = Sealed::default().read(&kit.root).write_as(w, Path::new(WORK)).at(&Path::new(WORK).join("app")).env("CARGO_TARGET_DIR", &format!("{WORK}/target")).seconds(LONGEST_BUILD).memory(8192);
@@ -994,6 +1021,24 @@ mod tests {
         let r = Ran { errors: format!("warning: unused\n --> src/x.rs\n{}error: could not compile `x`\n", (0..7).map(e).collect::<String>()), ..Default::default() };
         let m = mistakes(&r);
         assert!(m.contains("a4") && !m.contains("a5") && m.contains("2 more") && !m.contains("unused") && !m.contains("could not"), "{m}");
+    }
+
+    #[test]
+    fn a_saved_struct_may_gain_a_field() {
+        let t = "#[derive(Serialize, Deserialize, Clone, Default)]\npub struct Plant {\n    name: String,\n}\n";
+        let now = grows(t);
+        assert_eq!(now, t.replace("pub struct", "#[serde(default)]\npub struct"));
+        assert_eq!(grows(&now), now);
+        for same in [
+            "#[derive(Serialize, Deserialize)]\nstruct A {\n}\n",
+            "#[derive(Clone, Default)]\nstruct A {\n}\n",
+            "#[derive(Deserialize, Default)]\n#[serde(rename_all = \"lowercase\", default)]\nstruct A {\n}\n",
+            "#[derive(Deserialize, Default)]\nenum A {\n    #[default]\n    B,\n}\n",
+            "#[derive(Deserialize, Default)]\nstruct A(u32);\n",
+            "#[derive(Deserialize, Default)]",
+        ] {
+            assert_eq!(grows(same), same);
+        }
     }
 
     #[test]

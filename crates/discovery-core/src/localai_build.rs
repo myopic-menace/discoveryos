@@ -1249,6 +1249,11 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     if kind == Kind::Native {
         said_twice(&mut out, w);
     }
+    if kind == Kind::Cosmic {
+        for (_, t) in out.iter_mut().filter(|(n, t)| n.ends_with(".rs") && *n != "src/main.rs" && f.get(*n) != Some(t)) {
+            *t = native::grows(t);
+        }
+    }
     (out, wrong)
 }
 
