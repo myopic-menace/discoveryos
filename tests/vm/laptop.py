@@ -84,29 +84,27 @@ def lid(r):
     """Closed, open again."""
     r.m.ok(f"modprobe uinput; echo 0 > /run/lid; echo {base64.b64encode(LID.encode()).decode()} | base64 -d > /run/lid.py; systemd-run --unit=test-lid --quiet python3 /run/lid.py; sleep 3; systemctl is-active test-lid")
     before = sleeps(r)
-    # Wakes by itself after a while with the lid still closed, as a bump in a bag does.
-    r.m.tell("rtcwake -m no -s 25 >/dev/null; echo 1 > /run/lid")
-    time.sleep(60)
-    try:
-        r.m.ok("true", wait=20)
-    except Exception:
-        r.m.qmp("system_wakeup")
-    time.sleep(1)
-    # How long it stays awake with the lid closed.
-    say(r, "the lid", "grep -H . /sys/power/suspend_stats/success; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed; journalctl -b --no-pager -o short-monotonic | grep -iE 'lid |suspend|returned from sleep|PM: ' | tail -40", person=False, wait=200)
-    r.expect(sleeps(r) > before, "closing the lid puts it to sleep")
-    r.m.tell("echo 0 > /run/lid")
-    time.sleep(5)
-    for _ in range(4):
+    # An alarm wakes it every 20 seconds with the lid still closed, as a bump
+    # in a bag does. The computer opens the lid itself after 2 minutes: nobody
+    # outside can wake this kind of sleep.
+    script = "open=$(($(cut -d. -f1 /proc/uptime) + 120)); echo 1 > /run/lid; while [ $(cut -d. -f1 /proc/uptime) -lt $open ]; do rtcwake -m no -s 20; sleep 4; done; echo 0 > /run/lid"
+    r.m.tell(f"systemd-run --unit=test-bag --quiet bash -c '{script}'")
+    time.sleep(125)
+    for _ in range(10):
         try:
             r.m.ok("true", wait=20)
             break
         except Exception:
-            r.m.qmp("system_wakeup")
+            pass
     time.sleep(4)
+    r.m.shot("lid-open-again")
+    say(r, "the lid", "grep -H . /sys/power/suspend_stats/success; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed; journalctl -b --no-pager -o short-monotonic | grep -iE 'lid |suspend|returned from sleep|PM: |test-bag' | tail -60", person=False, wait=200)
+    times = sleeps(r) - before
+    r.expect(times > 0, "closing the lid puts it to sleep")
+    r.expect(times > 1, f"woken in a bag with the lid closed it goes back to sleep ({times} times asleep)")
     r.m.type(PW + "\n")
     time.sleep(6)
-    r.m.shot("lid-open-again")
+    r.m.shot("signed-in-again")
 
 
 def s_laptop(r):
