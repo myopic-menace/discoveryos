@@ -159,6 +159,16 @@ fn a_new_column_gets_its_heading() {
 }
 
 #[test]
+fn headings_within_bars_are_parts() {
+    let t = "style: warm\n\n# Garden 2026\n58 members\n\n---\n\n# Money\nIn and out\n\n## Income\n- Fees: $2,320\n\n### Total income: $3,465\n\n## Expenses\n- Water: $612\n\n---\n\n# Plans\n## For 2027\n- A rain barrel\n";
+    assert_eq!(slides::read(t).slides.len(), 5);
+    let u = parts_within(t).unwrap();
+    assert!(slides::read(&u).slides.len() == 3 && u.contains("### Income\n- Fees: $2,320\n\n- **Total income: $3,465**\n\n### Expenses") && u.contains("# Plans\n## For 2027"), "{u}");
+    assert!(one_slide_less(t)[0] == u && parts_within(&u).is_none());
+    assert!(parts_within("# A\nx\n\n## B\ny\n\n## C\nz\n").is_none());
+}
+
+#[test]
 fn a_sheet_has_one_total() {
     let t = "Item,Cost\nRent,1250\nPower,96\nTotal,1346\n";
     assert_eq!(at_the_end(t, "Gym,35\nTotal,1886", true), "Item,Cost\nRent,1250\nPower,96\nGym,35\nTotal,1346\n");
@@ -1272,8 +1282,10 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // The table was put into commas when it was saved; the model still has
     // it as it typed it.
     let plain = sheet && !text.contains('|') && !text.contains("  ");
-    let in_order = if ext_of(&name_of(&from)) == "pptx" { asked_order(&text, &asked).or_else(|| other_order(&text, changes)) } else { None };
-    let in_order = in_order.or_else(|| asked_swap(&text, &asked).filter(|_| matches!(ext_of(&name_of(&from)).as_str(), "pptx" | "docx" | "pdf" | "md" | "txt")));
+    // Once an answer: a swap done twice is undone again.
+    let first = !ctx.trail.borrow().made.iter().any(|m| m.0 == from);
+    let in_order = if ext_of(&name_of(&from)) == "pptx" { asked_order(&text, &asked).filter(|_| first).or_else(|| other_order(&text, changes)) } else { None };
+    let in_order = in_order.or_else(|| asked_swap(&text, &asked).filter(|_| first && matches!(ext_of(&name_of(&from)).as_str(), "pptx" | "docx" | "pdf" | "md" | "txt")));
     let changes = if let Some(t) = in_order { text = t; &[] } else { changes };
     for (n, (f, r)) in changes.iter().enumerate() {
         let typed = plain && !text.contains(f.as_str()) && (f.contains('|') || f.trim().contains("  "));
@@ -1560,6 +1572,36 @@ fn slide_places(text: &str) -> Vec<(usize, usize, String)> {
     all
 }
 
+/// A deck with bars between its slides, and headings within them: "##" there
+/// is a part of its slide, where it otherwise begins one of its own. Six
+/// slides counted as nine were sent back three times over.
+fn parts_within(text: &str) -> Option<String> {
+    let mut slides: Vec<Vec<&str>> = vec![vec![]];
+    let mut fence = false;
+    for l in text.lines() {
+        fence ^= l.trim_start().starts_with("```");
+        if !fence && l.trim().len() > 2 && l.trim().bytes().all(|b| b == b'-') { slides.push(vec![]) } else { slides.last_mut()?.push(l) }
+    }
+    if slides.len() < 3 {
+        return None;
+    }
+    let mut any = false;
+    let out: Vec<String> = slides.iter().map(|s| {
+        let of = |w: &str| s.iter().filter(|l| l.trim_start().starts_with(w)).count();
+        let under = |i: usize| s[..i].iter().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with("# "));
+        let parts: Vec<usize> = (0..s.len()).filter(|i| s[*i].trim_start().starts_with("## ") && !under(*i)).collect();
+        if of("# ") != 1 || of("```") > 0 || parts.is_empty() || parts.len() > 4 {
+            return s.join("\n");
+        }
+        any = true;
+        s.iter().enumerate().map(|(i, l)| {
+            let t = l.trim_start();
+            if parts.contains(&i) { format!("#{t}") } else if let Some(r) = t.strip_prefix("### ") { format!("- **{}**", r.trim().trim_matches('*')) } else { l.to_string() }
+        }).collect::<Vec<_>>().join("\n")
+    }).collect();
+    any.then(|| out.iter().map(|s| s.trim_matches('\n')).collect::<Vec<_>>().join("\n\n---\n\n") + "\n")
+}
+
 /// The deck with one slide less, the best ways first: without a last "Any
 /// questions?", else with two short slides beside each other on one.
 fn one_slide_less(text: &str) -> Vec<String> {
@@ -1572,7 +1614,7 @@ fn one_slide_less(text: &str) -> Vec<String> {
         let rest = parts[1..].iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join("\n\n---\n\n");
         format!("{}{}{rest}\n", parts[0], if parts[0].is_empty() || rest.is_empty() { "" } else if style { "\n\n" } else { "\n\n---\n\n" })
     };
-    let mut out = Vec::new();
+    let mut out: Vec<String> = parts_within(text).into_iter().collect();
     if let Some((a, b, name)) = all.last().filter(|_| all.len() > 2) {
         let n = name.to_lowercase();
         if ["question", "thank", "the end", "q&a"].iter().any(|w| n.contains(w)) && text[*a..*b].len() < name.len() + 120 {
@@ -1782,6 +1824,9 @@ fn other_order(text: &str, changes: &[(String, String)]) -> Option<String> {
 fn whole_slide(text: &str, find: &str, put: &str, asked: &str) -> Option<String> {
     if find.trim().is_empty() {
         let new = put.trim().trim_matches('-').trim();
+        let first = put.lines().map(str::trim).find(|l| l.trim_matches('-') != "").unwrap_or("");
+        // Its title without the sign for one.
+        let new = if !first.is_empty() && first.chars().count() < 80 && !first.starts_with(['#', '-', '*', '|', '>', '`', '!', '\u{2022}']) && new.lines().count() > 1 { format!("# {new}") } else { new.to_string() };
         return new.starts_with('#').then(|| format!("{}\n\n---\n\n{new}\n", text.trim_end().trim_end_matches("\n---").trim_end()));
     }
     let q = asked.to_lowercase();
@@ -1962,6 +2007,8 @@ fn a_slide_goes_by_its_title() {
     let more = whole_slide(out, "", "# Volunteers\n\n- For the compost", q).unwrap();
     assert_eq!(slides::read(&more).slides.len(), 4);
     assert_eq!(slides::read(&whole_slide(&more, "Volunteers", "", q).unwrap()).slides.len(), 3);
+    assert_eq!(slides::read(&whole_slide(out, "", "---\n\nVolunteers\n- For the compost", q).unwrap()).slides.last().unwrap().title.iter().map(|x| x.text.as_str()).collect::<String>(), "Volunteers");
+    assert!(whole_slide(out, "", "- For the compost\n- And the gate", q).is_none());
     assert!(whole_slide(d, "Our year", "", q).unwrap().starts_with("style: clean\n\n# What went well"));
     assert!(whole_slide(d, "- Snails", "", q).is_none() && whole_slide(d, "What didn't", "What we learned", q).is_none() && whole_slide(d, "", "", q).is_none());
     // Without bars between them.
@@ -2360,6 +2407,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                     has if most => format!("{n} slides at most were asked for and this has {has}. Put two that belong together on one, or leave out the one that says least: call save_file again with the whole deck."),
                     // Small models send a deck slide by slide.
                     has if has * 2 < n => format!("{n} slides were asked for and this has only {has}. save_file writes the whole file each time: call it again with all {n} slides in one go, a line with only --- between them."),
+                    has if has < n => format!("{n} slides were asked for and this has {has}. Call edit_file with {} change{}, each with find empty and one whole new slide in replace: its title first, after a #, then what is on it, from what they told you.", n - has, if n - has == 1 { "" } else { "s" }),
                     has => format!("{n} slides were asked for and this has {has}. Put them right with edit_file, with --- between slides."),
                 });
             }
@@ -2775,6 +2823,27 @@ mod tests {
 
     /// A letter with its own look, changed twice: the look and the second
     /// change stay, and theirs isn't touched.
+    #[test]
+    fn slides_swapped_stay_swapped() {
+        let first = Chat { msgs: vec![localai::Msg::ask("Make a three-slide deck")], ..Default::default() };
+        with("pptx", &first, |ctx| {
+            let m = save(ctx, "party.pptx", "# Party\nJune 12\n\n---\n\n# Food\n- A dish each\n\n---\n\n# Music\n- Leo's band\n").unwrap();
+            for (ask, titles) in [("Swap the food and the music.", "# Party # Music # Food"), ("Change Leo to Leo Brandt", "Leo Brandt's band"), ("Move slide 1 to the end", "# Food # Music # Party")] {
+                let mut chat = first.clone();
+                chat.msgs.push(localai::Msg { files: vec![m.path.display().to_string()], user: false, text: "Made.".into(), ..Default::default() });
+                chat.msgs.push(localai::Msg::ask(ask));
+                let ctx = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+                // What the model sends is beside the point, and it may send more.
+                let change = |f: &str, t: &str| edit(&ctx, "party.pptx", &[(f.to_string(), t.to_string())]);
+                change("# Food", "# Music").unwrap();
+                let m = change("- A dish each", "- One dish each").unwrap();
+                let t = fs::read_to_string(written(&m.path).unwrap()).unwrap();
+                let found = t.lines().filter(|l| l.starts_with("# ")).collect::<Vec<_>>().join(" ");
+                assert!((found == titles || t.contains(titles)) && t.contains("One dish") && !t.contains("Brandt Brandt"), "{ask}: {t}");
+            }
+        });
+    }
+
     #[test]
     fn a_dropped_word_file_is_changed_where_it_lies() {
         with("docx", &Chat::default(), |ctx| {
