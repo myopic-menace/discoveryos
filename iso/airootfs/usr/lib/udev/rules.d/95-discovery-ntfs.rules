@@ -2,5 +2,5 @@
 # ejected opens all the same: crates/discovery-core/src/ntfs.rs says how.
 # Asked again whenever the drive is let go, so the usual way is back after that.
 # (Two lines: within one, udev asks first and sets afterwards.)
-ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="ntfs", ENV{UDISKS_MOUNT_OPTIONS_NTFS_DRIVERS}="", ENV{UDISKS_MOUNT_OPTIONS_NTFS:NTFS3_DEFAULTS}=""
+ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="ntfs", ENV{UDISKS_MOUNT_OPTIONS_NTFS_DRIVERS}="", ENV{UDISKS_MOUNT_OPTIONS_DEFAULTS}="", ENV{UDISKS_MOUNT_OPTIONS_ALLOW}=""
 ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="ntfs", IMPORT{program}="/usr/bin/discovery ntfs-check $devnode"

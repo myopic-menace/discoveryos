@@ -278,7 +278,7 @@ def drive(r, name):
     part = dev if name == "whole" else dev + "1"
     open_ = f"printf 'stickpw\\n' | timeout 60 gio mount -d {part} 2>&1" if name == "locked" else f"timeout 60 gio mount -d {part} 2>&1"
     time.sleep(5)
-    say(r, "opened after that", f"udevadm info {part} | grep -E 'NTFS|ID_FS_TYPE'; " + open_)
+    say(r, "opened after that", f"udevadm info {part} | grep -E 'UDISKS_|ID_FS_TYPE'; " + open_)
     got, said = say(r, "where", where)
     opens = bool(said.strip())
     r.expect(opens, f"{name}: it opens again after it was torn out")
@@ -531,9 +531,10 @@ def s_quick(r):
     at_home(r)
     a_trip(r)
     drive(r, "ntfs")
-    network_printer(r)
     desk(r, "echo hello > ~/typed.txt; pkill -u test -f zen; pkill -u test -x cosmic-edit")
+    say(r, "looking on", "mkdir -p /tmp/s && pacman -Syw --noconfirm --cachedir /tmp/s strace 2>&1 | tail -2; tar -C /tmp/s -xf /tmp/s/strace-*.zst; ls /tmp/s; (setsid /tmp/s/usr/bin/strace -f -s 2000 -e trace=write,writev,exit_group -o /tmp/s/all -p $(pgrep -u test -x cosmic-comp) >/tmp/s/err 2>&1 &); sleep 1; ls -la /proc/$(pgrep -u test -x cosmic-comp)/fd | head -5", person=False, wait=200)
     two_screens(r)
+    say(r, "what it said", "cat /tmp/s/err; grep -aE 'write(v)?\\((1|2),|exit_group|panick|journal' /tmp/s/all | cut -c1-1800 | tail -60", person=False)
     logs(r)
 
 

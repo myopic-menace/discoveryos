@@ -70,7 +70,9 @@ impl Left {
         match self {
             Left::Closed => None,
             Left::ByWindows => Some("UDISKS_MOUNT_OPTIONS_NTFS_DRIVERS=ntfs"),
-            Left::ByLinux => Some("UDISKS_MOUNT_OPTIONS_NTFS:NTFS3_DEFAULTS=uid=$UID,gid=$GID,force"),
+            // For any driver, as a note can't name one of them (udev refuses the ":").
+            // The list of what is allowed is udisks' own, and "force".
+            Left::ByLinux => Some("UDISKS_MOUNT_OPTIONS_DEFAULTS=force\nUDISKS_MOUNT_OPTIONS_ALLOW=force,exec,noexec,nodev,nosuid,atime,noatime,nodiratime,relatime,strictatime,lazytime,ro,rw,sync,dirsync,noload,acl,nosymfollow"),
         }
     }
 }
