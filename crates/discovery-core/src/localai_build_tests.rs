@@ -556,7 +556,7 @@ fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);
     let fix = [first[0].clone(), first[1].clone(), msg("assistant", "y".repeat(5000)), msg("user", format!("It breaks.\n{PUT_RIGHT} First one short line"))];
-    assert!((11_000..11_200).contains(&most_written(&fix)), "{}", most_written(&fix));
+    assert!((10_000..10_100).contains(&most_written(&fix)), "{}", most_written(&fix));
 }
 
 #[test]

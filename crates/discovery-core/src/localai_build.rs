@@ -1635,13 +1635,13 @@ fn turns(thought: &str) -> usize {
     thought.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| ["hmm", "hmmm", "wait", "alternatively", "reconsider", "restructure", "ugh"].contains(w)).count()
 }
 
-/// Letters an answer may have that only puts something right: all that it was
-/// shown and half a file more. Without it a small model weighed two slips of
+/// Letters an answer may have that only puts something right: all that it
+/// wrote before and some tests more. Without it a small model weighed two slips of
 /// a page for 40 minutes, writing the same file again and again.
 fn most_written(msgs: &[Value]) -> usize {
     let of = |m: &Value| m["content"].as_str().unwrap_or("").len();
     match msgs.last() {
-        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] != "system").map(of).sum::<usize>() + 6_000,
+        Some(m) if m["content"].as_str().unwrap_or("").contains(PUT_RIGHT) => msgs.iter().filter(|m| m["role"] == "assistant").map(of).sum::<usize>() + 5_000,
         _ => usize::MAX,
     }
 }
