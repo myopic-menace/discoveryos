@@ -39,7 +39,7 @@ pub struct Settings {
 }
 
 pub fn settings(home: &Path) -> Settings {
-    util::read_opt(&localai::data_dir(home).join("code.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::localai_mend::object(&localai::data_dir(home).join("code.json"))
 }
 
 pub fn keep_settings(home: &Path, s: &Settings) -> Result<(), String> {

@@ -1218,9 +1218,6 @@ fn home() -> Option<PathBuf> {
 }
 
 /// The person's own Local AI settings file.
-fn ai_file() -> Option<PathBuf> {
-    home().map(|h| h.join(".config/discovery/ai.json"))
-}
 
 fn autostart_file() -> Option<PathBuf> {
     home().map(|h| h.join(".config/autostart/org.discoveryos.Welcome.desktop"))
@@ -1574,9 +1571,12 @@ impl App {
         self.size.width - bar < NARROW
     }
 
-    /// Keep a Local AI change. The file helper reads it again for every question.
-    fn save_backup_pick(&mut self) {
-        let saved = home().map(|h| self.backup_pick.save(&h).is_ok()).unwrap_or(false);
+    /// Change what is backed up, in the file as it is now.
+    fn change_backup_pick(&mut self, edit: impl FnOnce(&mut discovery_core::backup::Choice)) {
+        let Some(h) = home() else { return };
+        let r = discovery_core::backup::Choice::change(&h, edit);
+        let saved = r.is_ok();
+        self.backup_pick = r.unwrap_or_else(|_| discovery_core::backup::Choice::for_home(&h));
         self.note = Some(if saved {
             (Page::Backup, format!("Saved. The next backup copies {}.", self.backup_pick.words()), true)
         } else {
@@ -1584,11 +1584,13 @@ impl App {
         });
     }
 
-    fn save_ai(&mut self) {
-        if let (Some(s), Some(f)) = (&self.ai, ai_file()) {
-            let saved = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && s.save(&f).is_ok();
-            self.note = Some(if saved { (Page::Ai, "Saved. It applies to the next question you ask.".into(), true) } else { (Page::Ai, "That could not be saved.".into(), false) });
-        }
+    /// Change which folders are shared, in the file as it is now.
+    fn change_ai(&mut self, edit: impl FnOnce(&mut discovery_core::ai::Settings)) {
+        let (true, Some(h)) = (self.ai.is_some(), home()) else { return };
+        let r = discovery_core::ai::Settings::change(&h, edit);
+        let saved = r.is_ok();
+        self.ai = Some(r.unwrap_or_else(|_| discovery_core::ai::Settings::for_user(&h)));
+        self.note = Some(if saved { (Page::Ai, "Saved. It applies to the next question you ask.".into(), true) } else { (Page::Ai, "That could not be saved.".into(), false) });
     }
 
     fn first_task(&self) -> Task<Msg> {
@@ -2558,14 +2560,13 @@ impl App {
             }
             Msg::Look => {}
             Msg::AiFolder(f, on) => {
-                if let Some(s) = &mut self.ai {
+                self.change_ai(|s| {
                     s.folders.retain(|x| x != &f);
                     if on {
                         s.folders.push(f);
                         s.files = true;
                     }
-                }
-                self.save_ai();
+                });
             }
             Msg::AiPick(never) => {
                 let title = if never { "A folder the assistant must never look in" } else { "A folder the assistant may look in" };
@@ -2585,7 +2586,7 @@ impl App {
                 if plain_path(Path::new(&f)).is_none() {
                     return Task::none();
                 }
-                if let Some(s) = &mut self.ai {
+                self.change_ai(|s| {
                     s.folders.retain(|x| x != &f);
                     s.never.retain(|x| x != &f);
                     if never {
@@ -2594,23 +2595,18 @@ impl App {
                         s.folders.push(f);
                         s.files = true;
                     }
-                }
-                self.save_ai();
+                });
             }
             Msg::AiNever(f) => {
-                if let Some(s) = &mut self.ai {
-                    s.never.retain(|x| x != &f);
-                }
-                self.save_ai();
+                self.change_ai(|s| s.never.retain(|x| x != &f));
             }
             Msg::AiEdit(f, on) => {
                 let mut flipped = false;
-                if let Some(s) = &mut self.ai {
+                self.change_ai(|s| {
                     let before = !s.editable().is_empty();
                     s.set_edit(&f, on);
                     flipped = before != !s.editable().is_empty();
-                }
-                self.save_ai();
+                });
                 // The chat page learns whether it may change files at all
                 // when the files service starts (as `discovery ai edit`).
                 if flipped {
@@ -2627,17 +2623,16 @@ impl App {
                 return pick_path(title, folder, Msg::RestorePicked);
             }
             Msg::BackupFolder(f, on) => {
-                let p = &mut self.backup_pick;
-                p.folders.retain(|x| x != &f);
-                if on {
-                    p.folders.push(f);
-                }
-                p.everything = false;
-                self.save_backup_pick();
+                self.change_backup_pick(|p| {
+                    p.folders.retain(|x| x != &f);
+                    if on {
+                        p.folders.push(f);
+                    }
+                    p.everything = false;
+                });
             }
             Msg::BackupEverything(on) => {
-                self.backup_pick.everything = on;
-                self.save_backup_pick();
+                self.change_backup_pick(|p| p.everything = on);
             }
             Msg::BackupPick => return pick_path("A folder to back up", true, Msg::BackupPicked),
             Msg::BackupPicked(None) => {}
@@ -2646,11 +2641,12 @@ impl App {
                 let rel = path.strip_prefix(&h).ok().map(|r| r.to_string_lossy().to_string());
                 match rel.as_deref().and_then(discovery_core::backup::clean_folder) {
                     Some(f) => {
-                        if !self.backup_pick.folders.contains(&f) {
-                            self.backup_pick.folders.push(f);
-                        }
-                        self.backup_pick.everything = false;
-                        self.save_backup_pick();
+                        self.change_backup_pick(|p| {
+                            if !p.folders.contains(&f) {
+                                p.folders.push(f);
+                            }
+                            p.everything = false;
+                        });
                     }
                     None => self.note = Some((Page::Backup, "Pick a folder inside your home folder. Other drives are never backed up.".into(), false)),
                 }

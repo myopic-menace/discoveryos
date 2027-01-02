@@ -1987,6 +1987,8 @@ fn backup_folders(rest: &[String]) -> Result<u8> {
         bail!("run this without sudo: it changes your own choice");
     }
     let h = home_dir()?;
+    // Ground Control changes the same file: one after the other.
+    let _turn = if rest.is_empty() { None } else { Some(discovery_core::localai_mend::turn(&backup::Choice::file(&h).with_extension("lock"))?) };
     let mut c = backup::Choice::for_home(&h);
     let cwd = std::env::current_dir().unwrap_or_else(|_| h.clone());
     let named = |p: &str| -> Result<String> {
@@ -4452,6 +4454,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         } else {
             Check::good(format!("Your files were backed up to {} {}", c.name(), backup::ago(c.last_ok, now)))
         });
+    } else if backup::lost(l) {
+        out.push(Check::note("Backups have stopped", "The note of which drive they go to is damaged. Choose the drive again in Ground Control \u{203a} Back up your files. The copies on it are kept."));
     }
     let undo_n = undo::list(l).len();
     if undo_n > 0 {
@@ -7834,6 +7838,8 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     }
     let home = home_dir()?;
     let own = home.join(".config/discovery/ai.json");
+    // Ground Control and Local AI change the same file: one after the other.
+    let _turn = if ["share", "unshare", "never", "edit"].contains(&word) { Some(discovery_core::localai_mend::turn(&own.with_extension("lock"))?) } else { None };
     let mut s = Settings::for_user(&home);
     let units = ["discovery-ai-files.service", "discovery-ai-webui.service"];
     match word {

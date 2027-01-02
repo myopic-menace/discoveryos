@@ -98,7 +98,15 @@ impl Choice {
     /// The account's choice, or the default when it has made none.
     pub fn for_home(home: &Path) -> Choice {
         let Some(t) = crate::about::small_plain(&Self::file(home), 256 << 10) else { return Choice::default() };
-        let Ok(mut c) = serde_json::from_str::<Choice>(&t) else { return Choice::default() };
+        // Damaged: every folder that can still be read is copied, and the
+        // usual ones with them. A folder too many is better than one missing.
+        let mut c = match crate::localai_mend::object_in::<Choice>(t.as_bytes()) {
+            (c, None) => c,
+            (mut c, Some(_)) => {
+                c.folders.extend(DEFAULT_FOLDERS.iter().map(|s| s.to_string()));
+                c
+            }
+        };
         let mut clean: Vec<String> = Vec::new();
         for f in c.folders.iter().filter_map(|f| clean_folder(f)) {
             if !clean.contains(&f) {
@@ -107,6 +115,16 @@ impl Choice {
         }
         c.folders = clean;
         c
+    }
+
+    /// Change the choice as it is now: Ground Control may have been open
+    /// since before the command added a folder.
+    pub fn change(home: &Path, edit: impl FnOnce(&mut Choice)) -> Result<Choice> {
+        let _turn = crate::localai_mend::turn(&Self::file(home).with_extension("lock"))?;
+        let mut c = Choice::for_home(home);
+        edit(&mut c);
+        c.save(home)?;
+        Ok(c)
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
@@ -264,6 +282,7 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// The chosen drive's file system id.
+    #[serde(default)]
     pub uuid: String,
     #[serde(default)]
     pub label: String,
@@ -307,7 +326,14 @@ pub fn file(l: &Layout) -> PathBuf {
 }
 
 pub fn load(l: &Layout) -> Option<Config> {
-    serde_json::from_str::<Config>(&util::read_opt(&file(l))?).ok().filter(|c| !c.uuid.is_empty())
+    // One damaged entry doesn't end the backups without a word.
+    let c: Config = crate::localai_mend::object_in(&fs::read(file(l)).ok()?).0;
+    Some(c).filter(|c| !c.uuid.is_empty())
+}
+
+/// A drive was chosen, but which one can't be read any more.
+pub fn lost(l: &Layout) -> bool {
+    file(l).exists() && load(l).is_none()
 }
 
 pub fn save(l: &Layout, c: &Config) -> Result<()> {
@@ -2343,6 +2369,46 @@ mod tests {
         fs::remove_file(Choice::file(&home)).unwrap();
         assert!(util::run(&["mkfifo", util::path_str(&Choice::file(&home))]).unwrap().code == 0);
         assert_eq!(Choice::for_home(&home), Choice::default());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_damaged_note_of_the_drive_still_names_it() {
+        let root = std::env::temp_dir().join(format!("discovery-drive-damaged-{}", std::process::id()));
+        let l = Layout { state: root.clone(), ..Layout::from_env() };
+        fs::create_dir_all(&root).unwrap();
+        assert!(load(&l).is_none() && !lost(&l));
+        fs::write(file(&l), "{\"uuid\": \"1234-ABCD\", \"label\": \"Copies\", \"skip\": [\"al/raw\"], \"last_ok\": \"x\", \"folder\": \"pc\"}").unwrap();
+        let c = load(&l).unwrap();
+        assert_eq!((c.uuid.as_str(), c.label.as_str(), c.folder.as_str(), c.skip.len(), c.last_ok), ("1234-ABCD", "Copies", "pc", 1, 0));
+        fs::write(file(&l), "{\"uuid\": \"1234-ABCD\", \"label\": \"Cop").unwrap();
+        assert_eq!(load(&l).unwrap().uuid, "1234-ABCD");
+        fs::write(file(&l), "").unwrap();
+        assert!(load(&l).is_none() && lost(&l));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_choice_still_copies_the_folders_it_names() {
+        let home = std::env::temp_dir().join(format!("discovery-choice-damaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        Choice::change(&home, |c| c.folders.push("Recipes".into())).unwrap();
+        // Two windows, each with the other's folder unseen.
+        std::thread::scope(|t| {
+            for i in 0..10 {
+                let h = &home;
+                t.spawn(move || Choice::change(h, |c| c.folders.push(format!("F{i}"))).unwrap());
+            }
+        });
+        let all = Choice::for_home(&home).folders;
+        assert_eq!(all.len(), DEFAULT_FOLDERS.len() + 11);
+        for bad in ["{\"folders\": [\"Recipes\", 5], \"everything\": false}", "{\"folders\": [\"Recipes\"], \"everything\": fa"] {
+            fs::write(Choice::file(&home), bad).unwrap();
+            let c = Choice::for_home(&home);
+            assert!(c.folders.contains(&"Recipes".to_string()) && c.folders.contains(&"Documents".to_string()), "{bad}: {c:?}");
+        }
+        fs::write(Choice::file(&home), "{\"folders\": 3, \"everything\": true}").unwrap();
+        assert!(Choice::for_home(&home).everything);
         let _ = fs::remove_dir_all(&home);
     }
 

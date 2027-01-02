@@ -2724,6 +2724,28 @@ mod tests {
     }
 
     #[test]
+    fn starting_fresh_stays_picked_while_a_locked_drive_opens() {
+        use bring::Do;
+        let opened = || {
+            let mut s = bring::demo_sources(false).remove(0);
+            s.luks_uuid = "demo-lock".into();
+            s.people.truncate(1);
+            s
+        };
+        let mut a = App::new();
+        let _ = a.update(Msg::Bring(Do::Found(Ok(bring::demo_sources(true)))));
+        let _ = a.update(Msg::Bring(Do::Lock("demo-lock".into())));
+        let _ = a.update(Msg::Bring(Do::Fresh));
+        let _ = a.update(Msg::Bring(Do::Opened(Ok(opened()))));
+        assert!(a.bring_pick().is_none() && a.user.is_empty(), "the answer came after Start fresh");
+        assert!(a.bring_offered() && !a.bring_waits());
+        // Still waited for: picked at once.
+        let _ = a.update(Msg::Bring(Do::Lock("demo-lock".into())));
+        let _ = a.update(Msg::Bring(Do::Opened(Ok(opened()))));
+        assert!(a.bring_pick().is_some() && !a.bring_waits());
+    }
+
+    #[test]
     fn a_build_that_could_not_be_picked_is_not_announced() {
         let mut a = App::new();
         a.rep.note = "That build starts the next time this computer starts. Take out the USB stick when you restart.".into();

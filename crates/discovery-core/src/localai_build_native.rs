@@ -386,6 +386,9 @@ fn warmed(warm: &Path, w: &Path) {
     let (half, done) = (w.join("target.half"), w.join("target"));
     let _ = fs::remove_dir_all(&half).or_else(|_| fs::remove_file(&half));
     let whole = Command::new("cp").args(["-r", "--reflink=auto", "--preserve=timestamps"]).arg(warm).arg(&half).status().is_ok_and(|s| s.success());
+    // On the drive before it has the name that says it is whole: a power cut
+    // left the crates there by name only, and empty.
+    crate::util::settle_on(w);
     if !whole || fs::rename(&half, &done).is_err() {
         let _ = fs::remove_dir_all(&half);
     }
@@ -875,6 +878,24 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool, asi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_crates_are_whole_after_a_power_cut() {
+        crate::util::power::cut(
+            "warm",
+            |m| {
+                fs::create_dir_all(m.join("warm/deps")).unwrap();
+                fs::create_dir_all(m.join("work")).unwrap();
+                fs::write(m.join("warm/deps/a.rlib"), vec![b'a'; 9000]).unwrap();
+            },
+            |m| warmed(&m.join("warm"), &m.join("work")),
+            |m| {
+                if m.join("work/target").exists() {
+                    assert_eq!(fs::metadata(m.join("work/target/deps/a.rlib")).unwrap().len(), 9000);
+                }
+            },
+        );
+    }
 
     #[test]
     fn compiled_crates_come_whole_or_not_at_all() {

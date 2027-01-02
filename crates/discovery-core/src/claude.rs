@@ -288,7 +288,7 @@ pub fn this_month() -> String {
 impl Usage {
     pub fn load(home: &Path) -> Usage {
         let month = this_month();
-        let v = util::read_opt(&usage_path(home)).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+        let v = Value::Object(util::read_opt(&usage_path(home)).map(|t| crate::localai_mend::object_in(t.as_bytes()).0).unwrap_or_default());
         if v["month"].as_str() == Some(month.as_str()) {
             Usage { month, spent: v["spent"].as_f64().unwrap_or(0.0), asked: v["asked"].as_u64().unwrap_or(0) }
         } else {

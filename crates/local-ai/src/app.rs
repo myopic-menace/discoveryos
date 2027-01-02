@@ -1517,12 +1517,13 @@ impl App {
     }
 
     /// The shared folders, written where Ground Control › AI helpers keeps them.
-    fn save_folders(&mut self) {
-        let f = self.home.join(".config/discovery/ai.json");
-        let ok = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && self.folders.save(&f).is_ok();
-        if !ok {
-            self.folders = discovery_core::ai::Settings::for_user(&self.home);
-            self.notice = Some("That couldn't be saved.".into());
+    fn change_folders(&mut self, edit: impl FnOnce(&mut discovery_core::ai::Settings)) {
+        match discovery_core::ai::Settings::change(&self.home, edit) {
+            Ok(s) => self.folders = s,
+            Err(_) => {
+                self.folders = discovery_core::ai::Settings::for_user(&self.home);
+                self.notice = Some("That couldn't be saved.".into());
+            }
         }
     }
 
@@ -5201,16 +5202,16 @@ impl App {
                 }
             }
             Msg::FolderEdit(f, on) => {
-                self.folders.set_edit(&f, on);
-                self.save_folders();
+                self.change_folders(|s| s.set_edit(&f, on));
             }
             Msg::FolderShare(f, on) => {
-                self.folders.folders.retain(|x| x != &f);
-                if on {
-                    self.folders.folders.push(f);
-                    self.folders.files = true;
-                }
-                self.save_folders();
+                self.change_folders(|s| {
+                    s.folders.retain(|x| x != &f);
+                    if on {
+                        s.folders.push(f);
+                        s.files = true;
+                    }
+                });
             }
             Msg::FolderPick => return Task::perform(pick_folder(), Msg::FolderPicked),
             Msg::FolderPicked(None) => {}
