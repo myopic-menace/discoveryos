@@ -112,6 +112,8 @@ pub struct Trail {
     pub done: std::collections::HashMap<String, Value>,
     /// Actual readable web pages from this answer (not search snippets).
     web_pages: Vec<String>,
+    /// What those pages say, to tell which one an answer is from.
+    web_says: Vec<(String, String)>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -291,10 +293,12 @@ impl Trail {
         if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
             if name == "open_web_page" && result["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                 self.read_page(&result["url"], true);
+                self.web_says.push((result["url"].as_str().unwrap_or("").into(), result["text"].as_str().unwrap_or("").to_lowercase()));
             } else if name == "web_search" {
                 for r in result["results"].as_array().into_iter().flatten().take(100) {
                     if r["page"].is_null() && r["page_says"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                         self.read_page(&r["url"], false);
+                        self.web_says.push((r["url"].as_str().unwrap_or("").into(), r["page_says"].as_str().unwrap_or("").to_lowercase()));
                     }
                 }
             }
@@ -350,6 +354,38 @@ impl Trail {
             }
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// An answer from the web that forgot to say from where: the pages that
+    /// have its figures and names, which the question didn't have already.
+    pub fn sources_left_out(&self, chat: &localai::Chat, answer: &str) -> Option<String> {
+        let low = answer.to_lowercase();
+        if self.web_pages.is_empty() || low.contains("http") || low.contains("sources:") || self.web_pages.iter().filter_map(|u| url_host(u)).any(|h| low.contains(h.trim_start_matches("www."))) {
+            return None;
+        }
+        let asked = own_words(chat).next_back().unwrap_or("").to_lowercase();
+        let told = |t: &str| -> Vec<String> {
+            t.split(|c: char| !c.is_alphanumeric() && !matches!(c, ':' | '.' | ',')).map(|w| w.trim_matches([':', '.', ',']))
+                .filter(|w| w.chars().count() > 1 && w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())).map(str::to_lowercase).collect()
+        };
+        let mut want: Vec<String> = told(answer).into_iter().filter(|w| !asked.contains(w.as_str()) && !["the", "they", "their", "this", "it", "is", "no", "yes", "if", "in", "on", "there", "you", "based", "here", "for", "but", "and"].contains(&w.as_str())).collect();
+        want.sort();
+        want.dedup();
+        let fits = |says: &str| {
+            let has: Vec<&str> = says.split(|c: char| !c.is_alphanumeric() && !matches!(c, ':' | '.' | ',')).map(|w| w.trim_matches([':', '.', ','])).collect();
+            want.iter().filter(|w| has.contains(&w.as_str())).map(|w| if w.starts_with(|c: char| c.is_ascii_digit()) { 2 } else { 1 }).sum::<usize>()
+        };
+        let mut found: Vec<(usize, &str)> = Vec::new();
+        for (u, says) in self.web_says.iter().filter(|(u, _)| self.web_pages.contains(u)) {
+            let n = fits(says);
+            if n >= 2 && !found.iter().any(|f| f.1 == u) {
+                found.push((n, u));
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let most = found.first()?.0;
+        let list: Vec<String> = found.iter().filter(|f| f.0 * 2 >= most).take(2).filter_map(|(_, u)| Some(format!("[{}](<{u}>)", url_host(u)?))).collect();
+        (!list.is_empty()).then(|| format!("\n\nSources: {}", list.join(", ")))
     }
 
     fn brought(&self, name: &str, result: &Value) -> Vec<String> {
@@ -728,6 +764,13 @@ pub fn search_words(chat: &crate::localai::Chat) -> Option<String> {
     (words.len() >= 3 && short.len() <= 200).then_some(short)
 }
 
+/// What a search without its "query" was to look for: the same under another
+/// name, or the person's own question.
+fn searched_for(ctx: &Ctx, args: &Value) -> Option<String> {
+    let given = ["q", "queries", "search", "text", "question", "keywords"].iter().find_map(|k| args[*k].as_str().or_else(|| args[*k][0].as_str()));
+    given.map(str::to_string).or_else(|| search_words(ctx.chat)).filter(|w| !w.trim().is_empty())
+}
+
 /// Offline, asked for last night's score: what has to be said then, since a
 /// small model makes up a game.
 pub fn cannot_be_known(text: &str) -> &'static str {
@@ -1044,7 +1087,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let out = run_one(ctx, name, args);
     let why = out.result["error"].as_str().unwrap_or("");
     let looked = match out.words.as_str() {
-        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set"),
+        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set") && !why.starts_with("Say what"),
         "Couldn't open the page" => why.contains("Is the computer online?"),
         _ => false,
     };
@@ -1266,6 +1309,8 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             }
             Err(e) => err(&e, "Couldn't open the page"),
         },
+        // Called with nothing to search for, or with that under another name.
+        "web_search" if a("query").is_empty() && searched_for(ctx, args).is_some() => run_one(ctx, name, &json!({ "query": searched_for(ctx, args) })),
         "web_search" => match web_search(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search, ctx.stop) {
             Ok(mut v) => {
                 read_found(&mut v, &format!("{} {}", a("query"), own_words(ctx.chat).next_back().unwrap_or("")), ctx.stop);
@@ -3878,6 +3923,10 @@ mod tests {
         ]}));
         trail.note("open_web_page", &json!({"url":"https://current.example/item","text":"Current price 79"}));
         trail.note("open_web_page", &json!({"url":"https://private.example/oops","error":"Refused"}));
+        // Not asked for and left out: only the page that says it.
+        assert_eq!(trail.sources_left_out(&chat, "It costs $79 now.").unwrap(), "\n\nSources: [current.example](<https://current.example/item>)");
+        assert_eq!(trail.sources_left_out(&chat, "It costs $79, says current.example."), None);
+        assert_eq!(trail.sources_left_out(&chat, "I couldn't find a price."), None);
         let footer = trail.source_footer(&chat, "It costs $79.").unwrap();
         assert!(footer.contains("Pages I read") && footer.contains("https://current.example/item"));
         assert!(footer.find("current.example").unwrap() < footer.find("old.example").unwrap());

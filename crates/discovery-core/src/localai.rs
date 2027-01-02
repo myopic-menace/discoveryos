@@ -4616,7 +4616,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if cut {
                 emit(Event::CutShort);
             } else if !stop.load(Ordering::Relaxed) {
-                if let Some(footer) = ctx.trail.borrow().source_footer(&req.chat, &text) {
+                let trail = ctx.trail.borrow();
+                if let Some(footer) = trail.source_footer(&req.chat, &text).or_else(|| trail.sources_left_out(&req.chat, &text)) {
                     emit(Event::Text(footer));
                 }
             }
