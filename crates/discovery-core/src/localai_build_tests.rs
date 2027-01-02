@@ -627,6 +627,10 @@ fn a_form_without_its_first_values_saves() {
     f.insert("tests-01.js".into(), "test('it goes', async t => {\n  await t.tap('Add');\n  await t.fill('Name', 'Hat');\n  await t.tap('Save');\n  await t.see('Hat');\n});\n".into());
     let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // One that comes up by being drawn is said to be the app's fault.
+    f.insert("a.js".into(), "addScreen({ id: 'a', name: 'List', icon: 'list', title: 'List', draw() { form('New', [{ name: 'name', label: 'Name' }], () => {}); }, actions: () => button('Add', () => {}) });\n".into());
+    let t = try_page(&std::env::temp_dir().join("forge-form"), &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.failed[0].1.contains("form() is called in the onclick of a button") && steps_righted(&f["tests-01.js"], &[t.failed[0].1.as_str()]).is_none(), "{t:?}");
 }
 
 #[test]
