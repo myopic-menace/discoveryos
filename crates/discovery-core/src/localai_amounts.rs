@@ -85,7 +85,11 @@ fn times(ask: &str, body: &str) -> Option<(f64, String)> {
     if w.windows(3).any(|p| p[0] == "or" && (count(&p[1]).is_some() || p[1] == "for" && count(&p[2]).is_some())) {
         return None;
     }
-    let wanted: Vec<f64> = mine.iter().filter(|x| !x.1).map(|x| x.0).collect();
+    let mut wanted: Vec<f64> = mine.iter().filter(|x| !x.1).map(|x| x.0).collect();
+    // "A recipe for 2 people ... What is it for 4?"
+    if let ([a, b], true) = (&mine[..], wanted.is_empty()) {
+        wanted.extend((a.0 != b.0).then_some(b.0));
+    }
     if let (Some(b), [n]) = (base, &wanted[..]) {
         return (*n != b).then(|| (n / b, format!("for {} instead of {}", short(*n), short(b))));
     }
