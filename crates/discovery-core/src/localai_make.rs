@@ -966,6 +966,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     // Sorted by find and replace: the rows were put in and the old ones left.
     let again = more_often(&before, &text).filter(|_| sheet);
     // "Add a column and a total at the bottom": the column came, no total.
+    let still = if ext_of(&name_of(&from)) == "pptx" { slide_left_in(&asked, slides::read(&before).slides.len(), slides::read(&text).slides.len()) } else { None };
     let lost = dropped_by(&asked, &before, &text).filter(|_| !sheet);
     let bare = no_total(&name_of(&from), &text, &asked.to_lowercase()).map(|w| format!("{w} Use edit_file: find the last row, and replace it with itself and the new row under it."));
     // A total that was right and isn't any more.
@@ -977,6 +978,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
+        m.problems.extend(still.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(lost.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(bare.clone().filter(|_| !tried_enough(ctx, &m.path)));
         m.problems.extend(again.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -1045,6 +1047,23 @@ fn without_row(text: &str, start: &str) -> Option<String> {
         return None;
     }
     Some(text.lines().enumerate().filter(|(n, l)| *n == 0 || !fits(l)).map(|(_, l)| format!("{l}\n")).collect())
+}
+
+/// "Add a last slide, and take out the one about what didn't go well": the
+/// answer said it was gone, and the deck still had it.
+fn slide_left_in(asked: &str, was: usize, is: usize) -> Option<String> {
+    let q = asked.to_lowercase();
+    let w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // The verb, and the slide it is about, with nothing smaller between.
+    let about = |from: usize| w[from..].iter().take(7).take_while(|x| !["from", "on", "in", "bullet", "line", "word", "words", "picture", "title", "sentence", "point", "of", "and", "add", "slides"].contains(x)).any(|x| *x == "slide" || *x == "one" && q.contains("slide"));
+    let out = (0..w.len()).any(|i| match w[i] {
+        "remove" | "delete" | "drop" => about(i + 1),
+        "take" if w[i + 1..].iter().take(7).any(|x| *x == "out") => about(i + 1),
+        _ => false,
+    });
+    let adds = (0..w.len()).any(|i| ["add", "insert"].contains(&w[i]) && about(i + 1));
+    let most = (was + usize::from(adds)).saturating_sub(1);
+    (out && is > most && was > 1).then(|| format!("They asked to take a slide out, and the deck had {was} slides before and has {is} now, so it is still in there. To take it out, put the slide's whole text in find, from its # line to the --- after it, and leave replace empty."))
 }
 
 /// "Add that she can stay in March", and the six weeks that stood in the
@@ -1122,6 +1141,11 @@ fn broken_row(before: &str, after: &str) -> Option<String> {
 
 #[test]
 fn notes_left_out_are_noticed() {
+    let q = "Add a last slide that asks for volunteers for the compost, and take out the one about what didn't go well if there is one.";
+    assert!(slide_left_in(q, 6, 6).is_none() && slide_left_in(q, 5, 6).is_some() && slide_left_in("Remove the slide about snails", 5, 5).is_some() && slide_left_in("Remove the slide about snails", 5, 4).is_none());
+    for no in ["Remove the second bullet on slide 3", "Take out the picture on the first slide", "Make the slide about snails shorter", "Add a slide about snails"] {
+        assert!(slide_left_in(no, 5, 5).is_none(), "{no}");
+    }
     let (a, b) = ("# Kitchen\n- Start: February 15 (6 weeks)\n- Cost: 18,400\n", "# Our new kitchen\n- Start: February 15\n- She can stay all of March\n- Cost: 18,400\n");
     assert!(dropped_by("Call it \"Our new kitchen\" and add that she can stay", a, b).unwrap().contains("February 15 (6 weeks)"));
     assert!(dropped_by("Take the weeks out and add that she can stay", a, b).is_none() && dropped_by("Add a line", a, &format!("{a}- x\n")).is_none());
