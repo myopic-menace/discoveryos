@@ -579,6 +579,7 @@ pub fn queue_due(home: &Path, now: i64) -> usize {
 /// once it is on the jobs list: noted before, a power cut in between lost it
 /// without a word.
 fn put_due(home: &Path, now: i64) -> (usize, bool) {
+    let _turn = queue_turn(home);
     let jobs = extras::jobs(home);
     // Or is it the clock of now that is wrong (an empty clock battery)?
     let right = cfg!(test) || Path::new("/run/systemd/timesync/synchronized").exists();
@@ -630,6 +631,7 @@ fn put_due(home: &Path, now: i64) -> (usize, bool) {
 
 /// Do a job now, whatever its time.
 pub fn run_now(home: &Path, id: &str) -> Result<(), String> {
+    let _turn = queue_turn(home);
     let s = all(home).into_iter().find(|s| s.id == id).ok_or("That job isn't there any more.")?;
     if extras::jobs(home).iter().any(|j| !j.done && j.schedule == s.id) {
         return Ok(());
@@ -643,6 +645,13 @@ pub fn run_now(home: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Seeing that a job isn't on the list yet and putting it there is one thing:
+/// the timer's run and the window could both do it, and it ran twice.
+fn queue_turn(home: &Path) -> Option<fs::File> {
+    crate::localai_mend::turn(&localai::data_dir(home).join("queue.lock")).ok()
+}
+
+/// Only with `queue_turn`.
 fn queue(home: &Path, s: &Schedule, slot: i64) -> Result<(), String> {
     let now = util::now_unix();
     let mut j = extras::Job { id: localai::new_id("j"), task: s.task.clone(), made: now, title: s.title.clone(), schedule: s.id.clone(), slot, tools_off: s.tools_off.clone(), outside: s.outside, ..Default::default() };
@@ -954,6 +963,25 @@ mod tests {
         // Removed, the one that waited goes too.
         remove(&h, &s.id).unwrap();
         assert!(all(&h).is_empty() && !extras::jobs(&h).iter().any(|j| !j.done));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The timer's run and Run now, or two presses, at the same moment.
+    #[test]
+    fn a_job_pressed_from_two_places_at_once_runs_once() {
+        let h = home("twice-at-once");
+        let (s, _) = save_from(&h, "", "Poem", "Write a poem", When { time: 1020, days: vec![4], ..Default::default() }, "", &[], false).unwrap();
+        for _ in 0..30 {
+            extras::change_jobs(&h, |js| js.clear()).unwrap();
+            let all = std::sync::Barrier::new(6);
+            std::thread::scope(|t| {
+                for _ in 0..6 {
+                    t.spawn(|| { all.wait(); run_now(&h, &s.id).unwrap() });
+                }
+            });
+            assert_eq!(extras::jobs(&h).len(), 1);
+        }
+        assert_eq!(localai::list_chats(&h).len(), 1, "and there is one chat for it");
         let _ = fs::remove_dir_all(&h);
     }
 

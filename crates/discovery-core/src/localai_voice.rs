@@ -18,6 +18,7 @@
 //!   out to be its own words (or nothing) lets it carry on.
 
 use crate::localai_addons as addons;
+use crate::localai_turns::{Turn, Turns, FRAME};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
@@ -27,14 +28,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 16_000;
-/// The longest anyone talks without a pause, in seconds (30 until 5.159: a
-/// long thought was cut off there and the rest of it was lost).
-const LONGEST_TURN: usize = 180;
 /// No sound at all for this long, not even quiet: the microphone was
 /// unplugged or switched off.
 const GONE: Duration = Duration::from_secs(3);
-/// One listening step: 20 ms of sound.
-const FRAME: usize = 320;
 
 /// Kokoro's English voices, in the order of its speaker numbers.
 pub const VOICES: [(&str, &str); 11] = [
@@ -112,32 +108,65 @@ pub(crate) fn threads() -> String {
 
 /// Speech heard, as text ("" when nothing was understood).
 pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
+    // One at a time: said one after the other, they come back in that order.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let parts = in_pieces(wav);
+    let tidy = |files: &[PathBuf]| files.iter().filter(|p| *p != wav).for_each(|p| drop(fs::remove_file(p)));
+    let o = run_ear(home, &parts);
+    let mut out = o.as_ref().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    // What it passed over in the middle is given to it once more.
+    if let (Ok(o), Some(holes)) = (&o, crate::localai_sound::missed(&parts, &out).filter(|h| !h.is_empty())) {
+        let files: Vec<PathBuf> = holes.iter().enumerate().map(|(n, _)| wav.with_extension(format!("again-{n}.wav"))).collect();
+        if o.status.success() && holes.iter().zip(&files).all(|(h, f)| write_wav(f, &h.sound).is_ok()) {
+            if let Some(more) = run_ear(home, &files).ok().filter(|o| o.status.success()) {
+                out = crate::localai_sound::filled_in(&out, &holes, &String::from_utf8_lossy(&more.stdout));
+            }
+        }
+        tidy(&files);
+    }
+    tidy(&parts);
+    let o = o.map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
+    if !o.status.success() {
+        let why = note_failure(home, "hearing", &o.status, &o.stderr);
+        return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
+    }
+    let t = heard_text(&out);
+    if t.is_empty() {
+        note_failure(home, "hearing: no words", &o.status, &[o.stdout.as_slice(), b"\n", o.stderr.as_slice()].concat());
+    }
+    Ok(t)
+}
+
+/// The engine, once over these files.
+fn run_ear(home: &Path, files: &[PathBuf]) -> std::io::Result<std::process::Output> {
     let f = addons::voice_files(home);
     let p = &f.parakeet;
-    let parts = in_pieces(wav);
-    let o = Command::new(&f.stt)
+    Command::new(&f.stt)
         .arg(format!("--tokens={}", p.join("tokens.txt").display()))
         .arg(format!("--encoder={}", p.join("encoder.int8.onnx").display()))
         .arg(format!("--decoder={}", p.join("decoder.int8.onnx").display()))
         .arg(format!("--joiner={}", p.join("joiner.int8.onnx").display()))
         .arg("--model-type=nemo_transducer")
         .arg(format!("--num-threads={}", threads()))
-        .args(&parts)
+        .args(files)
         .stdin(Stdio::null())
-        .output();
-    parts.iter().filter(|p| *p != wav).for_each(|p| {
-        let _ = fs::remove_file(p);
-    });
-    let o = o.map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
-    if !o.status.success() {
-        let why = note_failure(home, "hearing", &o.status, &o.stderr);
-        return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
-    }
-    let t = heard_text(&String::from_utf8_lossy(&o.stdout));
-    if t.is_empty() {
-        note_failure(home, "hearing: no words", &o.status, &[o.stdout.as_slice(), b"\n", o.stderr.as_slice()].concat());
-    }
-    Ok(t)
+        .output()
+}
+
+/// Did they stop for thought in the middle of a sentence? The engine writes
+/// a full stop where a sentence sounds finished, and none where it doesn't.
+pub fn unfinished(t: &str) -> bool {
+    let t = t.trim_end();
+    t.split_whitespace().count() > 2 && !t.ends_with(['.', '!', '?', '\u{3002}', '\u{2026}']) || t.ends_with(',')
+}
+
+/// Spoken words as they go between what stands before and after them.
+pub fn fitted(before: Option<char>, words: &str, after: Option<char>) -> String {
+    let apart = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    let lead = if apart(before) && !before.is_some_and(|c| "([{\u{201c}\"/".contains(c)) { " " } else { "" };
+    let trail = if apart(after) && !after.is_some_and(|c| ")]},.;:!?\u{201d}\"".contains(c)) { " " } else { "" };
+    format!("{lead}{}{trail}", words.trim())
 }
 
 /// Something long that was said, cut at its pauses: the engine is made for
@@ -207,41 +236,12 @@ pub enum Heard {
     Started,
     /// They stopped: the speech, as a WAV file.
     Done(PathBuf),
+    /// It was told that this is enough, and nobody had said anything.
+    Ended,
     /// What started was too short to be words (a cough, a knock, its own voice).
     Nothing,
     /// The microphone couldn't be opened, in plain words.
     Failed(String),
-}
-
-/// Tells speech from quiet, 20 ms at a time.
-#[derive(Debug, Clone)]
-pub struct Turns {
-    /// The room's own hum, as a loudness (RMS of 16-bit samples).
-    floor: f32,
-    talking: bool,
-    loud_frames: u32,
-    quiet_frames: u32,
-    /// Frames of this turn that sounded like speech.
-    voiced: u32,
-    /// What has been said so far, with a little from before it started.
-    said: Vec<i16>,
-    before: std::collections::VecDeque<i16>,
-    /// Quiet this long ends a turn.
-    pub end_after_ms: u32,
-    /// The microphone comes through echo cancelling.
-    pub echo_cancelled: bool,
-    /// How loud its own voice comes back while it speaks.
-    echo: f32,
-    /// Frames since it last spoke (its voice lingers in the room a moment).
-    since_spoke: u32,
-    /// Frames it has been speaking, this time.
-    spoke_for: u32,
-}
-
-impl Default for Turns {
-    fn default() -> Turns {
-        Turns { floor: 300.0, talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, said: Vec::new(), before: std::collections::VecDeque::new(), end_after_ms: 700, echo_cancelled: false, echo: 0.0, since_spoke: 1000, spoke_for: 0 }
-    }
 }
 
 pub fn rms(frame: &[i16]) -> f32 {
@@ -251,98 +251,7 @@ pub fn rms(frame: &[i16]) -> f32 {
     (frame.iter().map(|s| (*s as f32) * (*s as f32)).sum::<f32>() / frame.len() as f32).sqrt()
 }
 
-/// Loudness without the frame's steady offset: some microphones sit well
-/// away from zero, and that offset is not sound anyone made.
-pub fn ac_rms(frame: &[i16]) -> f32 {
-    if frame.is_empty() {
-        return 0.0;
-    }
-    let mean = frame.iter().map(|s| *s as f32).sum::<f32>() / frame.len() as f32;
-    (frame.iter().map(|s| (*s as f32 - mean).powi(2)).sum::<f32>() / frame.len() as f32).sqrt()
-}
-
-impl Turns {
-    /// Take one frame. `over_speech`: it is speaking now, so only clearly
-    /// louder, longer speech counts. Gives Started once, then the turn when it ends.
-    pub fn take(&mut self, frame: &[i16], speaking: bool) -> Option<Heard> {
-        let level = ac_rms(frame);
-        self.since_spoke = if speaking { 0 } else { self.since_spoke.saturating_add(1) };
-        // Its voice still rings in the room for most of a second after it stops.
-        let over_speech = self.since_spoke * 20 < 800;
-        self.spoke_for = if over_speech { self.spoke_for.saturating_add(speaking as u32) } else { 0 };
-        if !over_speech {
-            self.echo *= 0.98;
-        }
-        let (bar, min_ms) = if !over_speech {
-            ((self.floor * 3.0).max(150.0), 120)
-        } else if self.echo_cancelled {
-            // What is left of its voice after echo cancelling is faint.
-            ((self.floor * 5.0).max(self.echo * 2.5).max(900.0), 240)
-        } else {
-            ((self.floor * 6.0).max(self.echo * 3.0).max(3000.0), 400)
-        };
-        let loud = level > bar;
-        if speaking && !self.talking && (self.spoke_for * 20 <= 600 || !loud) {
-            // How loud its own voice comes back: learnt from the start of
-            // what it says, then only from what isn't someone talking over it.
-            self.echo = if level > self.echo { self.echo * 0.7 + level * 0.3 } else { self.echo * 0.995 + level * 0.005 };
-        }
-        if !self.talking {
-            // The hum follows the room slowly upward and quickly downward,
-            // but not from its own voice.
-            if !over_speech {
-                self.floor = if level < self.floor { self.floor * 0.9 + level * 0.1 } else { self.floor * 0.995 + level * 0.005 };
-                self.floor = self.floor.clamp(30.0, 4000.0);
-            }
-            self.before.extend(frame.iter().copied());
-            while self.before.len() > (RATE as usize * 3 / 10) {
-                self.before.pop_front();
-            }
-            self.loud_frames = if loud { self.loud_frames + 1 } else { 0 };
-            if self.loud_frames * 20 >= min_ms {
-                self.talking = true;
-                self.quiet_frames = 0;
-                self.voiced = self.loud_frames;
-                self.said = self.before.drain(..).collect();
-                return Some(Heard::Started);
-            }
-            return None;
-        }
-        self.said.extend_from_slice(frame);
-        let still = level > self.floor * 2.0 && level > 120.0;
-        self.quiet_frames = if still { 0 } else { self.quiet_frames + 1 };
-        if still {
-            self.voiced += 1;
-        }
-        let long = self.said.len() > RATE as usize * LONGEST_TURN;
-        if self.quiet_frames * 20 >= self.end_after_ms || long {
-            return self.end();
-        }
-        None
-    }
-
-    /// The turn is over: what was said, when it was words.
-    fn end(&mut self) -> Option<Heard> {
-        if !std::mem::take(&mut self.talking) {
-            return None;
-        }
-        self.loud_frames = 0;
-        let samples = std::mem::take(&mut self.said);
-        // Too short to be words (a cough, a click).
-        if self.voiced * 20 < 300 {
-            return Some(Heard::Nothing);
-        }
-        let p = work_dir().join(format!("heard-{}.wav", crate::util::now_unix_ms()));
-        Some(match write_wav(&p, &samples) {
-            Ok(()) => Heard::Done(p),
-            Err(e) => Heard::Failed(e.to_string()),
-        })
-    }
-
-    pub fn talking(&self) -> bool {
-        self.talking
-    }
-}
+pub use crate::localai_turns::ac_rms;
 
 const EC_SOURCE: &str = "discovery_ai_mic";
 const EC_SINK: &str = "discovery_ai_voice";
@@ -468,10 +377,26 @@ fn open_mic(echo_cancelled: bool) -> std::io::Result<Child> {
         .spawn()
 }
 
-/// Listen until `stop`; `speaking` says whether an answer is being said
+/// What was said, as a file for the engine.
+fn heard(t: Turn) -> Heard {
+    match t {
+        Turn::Started => Heard::Started,
+        Turn::Nothing => Heard::Nothing,
+        Turn::Done(said) => {
+            let p = work_dir().join(format!("{}.wav", crate::localai::new_id("heard-")));
+            match write_wav(&p, &said) {
+                Ok(()) => Heard::Done(p),
+                Err(e) => Heard::Failed(format!("What you said couldn't be kept ({e}).")),
+            }
+        }
+    }
+}
+
+/// Listen until `stop`; `enough` ends it too, but what was said so far
+/// counts (the microphone button pressed again when they have finished). `speaking` says whether an answer is being said
 /// right now. `one_turn`: stop after the first stretch of speech (the
 /// microphone button) instead of listening on (voice mode).
-pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_after_ms: u32, on: &mut dyn FnMut(Heard)) {
+pub fn listen(stop: &AtomicBool, enough: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_after_ms: u32, on: &mut dyn FnMut(Heard)) {
     // Both ways of talking hear through PipeWire's echo cancelling (5.103):
     // voice mode so its own voice is taken out of the microphone, and the
     // microphone button because that path also takes out the steady hum
@@ -496,13 +421,17 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         let _ = child.wait();
         return on(Heard::Failed("The microphone couldn't be prepared. Try opening it again.".into()));
     }
-    let mut turns = Turns { end_after_ms, echo_cancelled: ec.is_some(), ..Default::default() };
+    let mut turns = Turns::new(end_after_ms, ec.is_some());
     let mut buf = vec![0u8; FRAME * 2];
     let mut n = 0u32;
     let mut filled = 0usize;
     let started = Instant::now();
     let mut last = Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        if enough.load(Ordering::Relaxed) {
+            on(turns.end().map(heard).filter(|h| *h != Heard::Nothing).unwrap_or(Heard::Ended));
+            break;
+        }
         if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) && !stop.load(Ordering::Relaxed) {
             // Say what is wrong when the sound settings show it (5.108).
             let why = crate::mic::state().and_then(|st| st.problem()).map(|p| p.say());
@@ -525,7 +454,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
             // It went away in the middle of a sentence: what was said until
             // then counts. Waiting for the rest would be waiting for good.
             Err(e) if e.kind() == ErrorKind::WouldBlock && last.elapsed() > GONE && turns.talking() => {
-                let said = turns.end();
+                let said = turns.end().map(heard);
                 let done = matches!(said, Some(Heard::Done(_)));
                 said.into_iter().for_each(&mut *on);
                 if one_turn && done {
@@ -559,7 +488,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         if n % 3 == 0 {
             on(Heard::Level((rms(&frame) / 6000.0).min(1.0)));
         }
-        if let Some(h) = turns.take(&frame, speaking.load(Ordering::Relaxed)) {
+        if let Some(h) = turns.take(&frame, speaking.load(Ordering::Relaxed)).map(heard) {
             let done = matches!(h, Heard::Done(_));
             on(h);
             if done && one_turn {
@@ -869,102 +798,6 @@ mod tests {
         (0..RATE as usize * ms / 1000).map(|i| if i % 2 == 0 { level } else { -level }).collect()
     }
 
-    fn feed(t: &mut Turns, s: &[i16], over: bool) -> Vec<Heard> {
-        s.chunks(FRAME).filter_map(|f| t.take(f, over)).collect()
-    }
-
-    #[test]
-    fn a_quiet_microphone_is_still_heard() {
-        // A desk or webcam microphone: a still room near 40, speech near 400.
-        let mut t = Turns::default();
-        let mut got = feed(&mut t, &tone(40, 1500), false);
-        got.extend(feed(&mut t, &tone(400, 900), false));
-        got.extend(feed(&mut t, &tone(40, 1000), false));
-        assert_eq!(got.first(), Some(&Heard::Started));
-        assert!(matches!(got.last(), Some(Heard::Done(_))), "{got:?}");
-    }
-
-    #[test]
-    fn a_microphone_with_an_offset_is_still_heard() {
-        // The microphone button heard nothing: a raw microphone sitting at
-        // +1500 made the hum look loud, so speech never stood out from it.
-        let off = |v: Vec<i16>| v.into_iter().map(|x| x.saturating_add(1500)).collect::<Vec<_>>();
-        let mut t = Turns { end_after_ms: 1500, ..Default::default() };
-        let mut got = feed(&mut t, &off(tone(40, 1500)), false);
-        assert!(got.is_empty(), "the offset is not speech: {got:?}");
-        got.extend(feed(&mut t, &off(tone(600, 1200)), false));
-        got.extend(feed(&mut t, &off(tone(40, 2000)), false));
-        assert_eq!(got.first(), Some(&Heard::Started));
-        assert!(matches!(got.last(), Some(Heard::Done(_))), "{got:?}");
-    }
-
-    #[test]
-    fn a_turn_starts_with_speech_and_ends_with_quiet() {
-        let mut t = Turns::default();
-        assert!(feed(&mut t, &tone(100, 1000), false).is_empty(), "the room's hum is not speech");
-        let h = feed(&mut t, &tone(5000, 1200), false);
-        assert_eq!(h, vec![Heard::Started]);
-        let h = feed(&mut t, &tone(100, 900), false);
-        assert!(matches!(h.as_slice(), [Heard::Done(_)]), "{h:?}");
-        if let [Heard::Done(p)] = h.as_slice() {
-            let len = fs::metadata(p).unwrap().len();
-            assert!(len > 44 + RATE as u64 * 2, "the speech was kept, with a little from before");
-            let _ = fs::remove_file(p);
-        }
-    }
-
-    #[test]
-    fn a_cough_is_not_a_question() {
-        let mut t = Turns::default();
-        feed(&mut t, &tone(100, 500), false);
-        let h = feed(&mut t, &tone(5000, 160), false);
-        let h2 = feed(&mut t, &tone(100, 900), false);
-        assert_eq!(h, vec![Heard::Started]);
-        assert_eq!(h2, vec![Heard::Nothing]);
-    }
-
-    #[test]
-    fn its_own_voice_does_not_interrupt_it_but_talking_over_it_does() {
-        let mut t = Turns::default();
-        feed(&mut t, &tone(100, 500), true);
-        // Its own voice coming back from the speakers: moderate, steady.
-        assert!(feed(&mut t, &tone(1500, 800), true).is_empty());
-        let mut t = Turns::default();
-        feed(&mut t, &tone(100, 1500), true);
-        assert_eq!(feed(&mut t, &tone(9000, 500), true), vec![Heard::Started]);
-    }
-
-    #[test]
-    fn loud_laptop_speakers_do_not_interrupt_it() {
-        // Speakers right beside the microphone: its own voice comes back loud.
-        let mut t = Turns::default();
-        feed(&mut t, &tone(100, 500), false);
-        assert!(feed(&mut t, &tone(4000, 3000), true).is_empty());
-        // Someone clearly louder than that does.
-        assert_eq!(feed(&mut t, &tone(16000, 600), true), vec![Heard::Started]);
-    }
-
-    #[test]
-    fn the_pause_between_sentences_and_the_rooms_ring_do_not_count() {
-        let mut t = Turns::default();
-        feed(&mut t, &tone(100, 500), false);
-        feed(&mut t, &tone(2000, 1000), true);
-        // It stopped a moment ago, its voice still ringing in the room.
-        assert!(feed(&mut t, &tone(1200, 400), false).is_empty());
-        // Well after, normal speech counts again.
-        feed(&mut t, &tone(100, 1000), false);
-        assert_eq!(feed(&mut t, &tone(1200, 400), false), vec![Heard::Started]);
-    }
-
-    #[test]
-    fn with_echo_cancelling_normal_speech_interrupts() {
-        let mut t = Turns { echo_cancelled: true, ..Default::default() };
-        feed(&mut t, &tone(100, 500), false);
-        // What is left of its voice after cancelling.
-        assert!(feed(&mut t, &tone(300, 1000), true).is_empty());
-        assert_eq!(feed(&mut t, &tone(2500, 400), true), vec![Heard::Started]);
-    }
-
     #[test]
     fn its_own_words_heard_back_are_known() {
         let said = "Tomatoes like warm soil. Start them indoors in late March, then move them out.";
@@ -1013,6 +846,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_without_an_end_is_not_finished() {
+        for t in ["Yeah, I would change the", "And just the other comment about", "First of all,", "Um, so"] {
+            assert_eq!(unfinished(t), t != "Um, so", "{t}");
+        }
+        for t in ["What's the weather tomorrow?", "Stop", "Yes please", "It is 3.5.", ""] {
+            assert!(!unfinished(t), "{t}");
+        }
+        assert_eq!(fitted(Some('a'), " b c ", Some('d')), " b c ");
+        assert_eq!(fitted(None, "b", None), "b");
+        assert_eq!(fitted(Some('\n'), "b", Some('.')), "b");
+        assert_eq!(fitted(Some('('), "b", Some(')')), "b");
+    }
+
+    #[test]
     fn heard_words_are_read_from_sherpa() {
         assert_eq!(heard_text("{\"lang\": \"\", \"text\": \" What's the weather like?\", \"tokens\": []}\n"), "What's the weather like?");
         assert_eq!(heard_text("garbage\n"), "");
@@ -1036,7 +883,7 @@ mod tests {
         fs::write(dir.join("mic.raw"), raw).unwrap();
         std::env::set_var("DISCOVERY_TEST_MIC", format!("cat {}", dir.join("mic.raw").display()));
         let mut got = Vec::new();
-        listen(&AtomicBool::new(false), &AtomicBool::new(false), true, 700, &mut |h| {
+        listen(&AtomicBool::new(false), &AtomicBool::new(false), &AtomicBool::new(false), true, 700, &mut |h| {
             if !matches!(h, Heard::Level(_)) {
                 got.push(h)
             }

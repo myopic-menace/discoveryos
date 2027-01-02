@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="tv everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab bad-session power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 old-5.76 old-5.144 net-drops package-cuts full-packages silent-hang silent-kernel silent-image silent-drivers damaged-record damaged-drive repair-hands"
+          all="tv everyday evening second minimize rust-kit android-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab bad-session power-cuts backups bring-back recovery wrong-password ground-control local-ai models models-usb models-windows computer show wear wear-work secure-boot windows repair install-again released-5.92 released-5.121 newcomer newcomer-small newcomer-windows old-5.76 old-5.144 net-drops package-cuts full-packages silent-hang silent-kernel silent-image silent-drivers damaged-record damaged-drive repair-hands"
           # The long ones (tests/vm/stress.py): on Sundays, or when named.
           [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands sys-cuts"
           # A push can name the ones it is about in tests/vm/only.
@@ -72,12 +72,12 @@ jobs:
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri libegl1 >/dev/null
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng ntfs-3g dosfstools xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri libegl1 >/dev/null
           # Ubuntu only lets swtpm (the security chip) write in a few places.
           sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
-          # released-5.111 and old-5.111 start from that release instead.
-          name='${{ matrix.scenario }}'; tag=; case "$name" in released-5.*|old-5.*) tag="v${name#*-}";; esac
+          # released-5.111, old-5.111 and newcomer-update-5.111 start from that release instead.
+          name='${{ matrix.scenario }}'; tag=; case "$name" in released-*|old-5.*|newcomer*-5.*) tag="v5.${name##*-5.}" ;; esac
           # The connection breaks off now and then.
           for n in 1 2 3; do gh release download $tag --clobber --pattern '*.iso*' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 3 ]; sleep 20; done
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > /mnt/vm/latest.json

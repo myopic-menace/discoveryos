@@ -9,6 +9,34 @@ use discovery_core::ai;
 use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
+/// Told when the computer comes online or goes offline: the installer opens
+/// before a cable is ready, and Wi-Fi can be joined from the panel too.
+pub fn connection() -> iced::Subscription<Msg> {
+    iced::Subscription::run_with_id(
+        "connection",
+        iced::stream::channel(4, |mut out| async move {
+            let (tx, mut rx) = iced::futures::channel::mpsc::unbounded::<bool>();
+            std::thread::spawn(move || {
+                let mut was = None;
+                while !tx.is_closed() {
+                    let now = Some(crate::probe::online());
+                    if now != was && tx.unbounded_send(now == Some(true)).is_err() {
+                        return;
+                    }
+                    was = now;
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+            });
+            use iced::futures::{SinkExt, StreamExt};
+            while let Some(online) = rx.next().await {
+                if out.send(Msg::Net(online)).await.is_err() {
+                    return;
+                }
+            }
+        }),
+    )
+}
+
 /// Everything repair mode keeps track of.
 #[derive(Debug, Clone, Default)]
 pub struct Repair {
@@ -73,14 +101,15 @@ impl App {
         let worst = checks.iter().map(|c| c.0).max().unwrap_or(0);
         let count = checks.iter().filter(|c| c.0 > 0).count();
         let (words, color) = match (worst, count) {
-            (0, _) => ("This computer is ready.".to_string(), GREEN),
+            (0, _) => ("This computer is ready".to_string(), GREEN),
             (_, 1) => ("One thing to check first.".to_string(), AMBER),
             (_, n) => (format!("{n} things to check first."), AMBER),
         };
         let mut col = Column::new().spacing(8).push(
             row![
                 text(words).font(BOLD).size(15).color(color),
-                button(text(if self.checks_open { "Hide details" } else { "Details" }).size(14.5)).padding(0).style(style::link).on_press(Msg::Checks)
+                horizontal_space(),
+                button(text(if self.checks_open { "Hide" } else { "Something wrong?" }).size(14.5)).padding(0).style(style::link).on_press(Msg::Checks)
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -181,22 +210,9 @@ impl App {
         if self.firmware {
             adds.push("firmware updates");
         }
-        let summary = if adds.is_empty() { "Nothing extra is added.".to_string() } else { format!("Adds {} after you restart.", adds.join(" and ")) };
-        let title = format!("Found in this computer: {gfx}");
-        let mut col = Column::new().spacing(10).push(
-            button(
-                row![
-                    text(if self.hw_open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(soft()).width(14),
-                    column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 2])
-            .width(Length::Fill)
-            .style(style::ghost)
-            .on_press(Msg::HwOpen),
-        );
+        let summary = if adds.is_empty() { String::new() } else { format!("Adds {}", adds.join(" and ")) };
+        let head = self.press("This computer's hardware", summary, MUTED, vec![super::quiet::plus(self.hw_open)], Msg::HwOpen);
+        let mut col = Column::new().spacing(10).push(text(format!("Found in this computer: {gfx}")).size(14).color(TEXT2));
         if self.hw_open {
             if self.hw.nvidia_new {
                 col = col.push(switch_card(
@@ -228,7 +244,11 @@ impl App {
                 col = col.push(mark(0, format!("Also found: {d}")));
             }
         }
-        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(style::card), style::R_S).into()
+        let mut rows = column![head];
+        if self.hw_open {
+            rows = rows.push(super::quiet::under(col));
+        }
+        super::quiet::lines(vec![rows.into()])
     }
 
     /// Under Local AI: what downloads, and where the rest is set up.

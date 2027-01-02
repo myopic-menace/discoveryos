@@ -33,7 +33,8 @@ notices exactly that and clears the list; Repair on the USB stick does the
 same, puts a damaged superblock back from its copies, and opens a drive that
 is worse off for reading only, so files can be copied. The record of versions
 (`state.json`) has a copy beside it and is made anew from the drive when both
-are damaged.
+are damaged. A damaged startup image on the startup partition (the boot
+loader would pass over it without a word) is written again from its version.
 
 **Drive lock.** The drive is encrypted with LUKS2 using your password. The
 unlock screen uses the keyboard layout chosen in the installer. Three designs
