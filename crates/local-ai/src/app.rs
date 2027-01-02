@@ -2075,7 +2075,7 @@ impl App {
         if !self.auto() {
             return self.model().cloned();
         }
-        ai::auto_for(&self.models, chat, self.run_room, self.room)
+        ai::auto_with(&self.models, &self.prefs, chat, self.run_room, self.room)
     }
 
     /// Keep web restrictions in the request even if prefs.json becomes unreadable.
