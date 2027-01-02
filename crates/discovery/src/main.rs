@@ -478,6 +478,7 @@ fn run(args: &[String]) -> Result<u8> {
         // Run by the system, not by people.
         "finalize" => internal(&l, || finalize(&l)),
         "health" => health(&l),
+        "desk-watch" => desk_watch(&l),
         "publish-startup-image" => internal(&l, || publish(&l)),
         "guard" => guard(&l, rest),
         "home-snapshot" => internal(&l, || {
@@ -3367,6 +3368,94 @@ fn person_session(text: &str) -> bool {
 /// tries are still being counted, and a version that counts as good is there.
 fn restart_helps(entries: &[deploy::Entry], booted: &str) -> bool {
     entries.iter().any(|e| e.id == booted && e.tries_left.is_some()) && entries.iter().any(|e| e.id != booted && !e.staged && e.tries_left.is_none())
+}
+
+/// The open sessions of people who signed in on the screen: their names here
+/// and when they began. Not those of a terminal or from another computer.
+fn desktops_open(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|f| {
+            let t = util::read_opt(&f.path())?;
+            let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim_matches('"').to_string();
+            let screen = matches!(get("SERVICE=").as_str(), "greetd" | "cosmic-greeter" | policy::ONCE_SERVICE);
+            (person_session(&t) && screen && get("STATE=") != "closing").then(|| format!("{} {}", f.file_name().to_string_lossy(), get("REALTIME=")))
+        })
+        .collect()
+}
+
+/// What the sign-ins on a version nobody has worked in yet say about it.
+#[derive(Default)]
+struct Desks {
+    /// Open now, and since which second.
+    open: std::collections::BTreeMap<String, u64>,
+    /// When a desktop was gone again within a minute.
+    short: Vec<u64>,
+}
+
+impl Desks {
+    /// True: a desktop stayed, this version is good. False: three in a row
+    /// were gone within a minute, all of them in the last ten.
+    fn look(&mut self, now: u64, open: &[String]) -> Option<bool> {
+        let gone: Vec<String> = self.open.keys().filter(|k| !open.contains(k)).cloned().collect();
+        for k in gone {
+            if now - self.open.remove(&k).unwrap_or(now) < 60 {
+                self.short.push(now);
+            } else {
+                self.short.clear();
+            }
+        }
+        for k in open {
+            self.open.entry(k.clone()).or_insert(now);
+        }
+        if self.open.values().any(|since| now - since >= 180) {
+            return Some(true);
+        }
+        self.short.retain(|t| now - t < 600);
+        (self.short.len() >= 3).then_some(false)
+    }
+}
+
+/// An update whose sign-in screen works but whose desktop is gone the moment
+/// someone signs in counted as good, and nothing led out of it but the menu
+/// at the start of the computer, which nobody knows about (5.179). Until a
+/// desktop has stayed for three minutes in this version, this watches; after
+/// three that fell shut it writes the version off, as the boot loader does
+/// with one that does not start, and restarts into the one before.
+fn desk_watch(l: &Layout) -> Result<u8> {
+    let booted = deploy::booted_id()?;
+    let good = l.state_file().with_file_name("desk-good");
+    let mut known: Vec<String> = util::read_opt(&good).unwrap_or_default().lines().map(String::from).collect();
+    if known.contains(&booted) {
+        return Ok(0);
+    }
+    let mut desks = Desks::default();
+    let begun = std::time::Instant::now();
+    loop {
+        match desks.look(begun.elapsed().as_secs(), &desktops_open(Path::new("/run/systemd/sessions"))) {
+            Some(true) => {
+                known.push(booted);
+                let from = known.len().saturating_sub(20);
+                util::write_atomic(&good, (known[from..].join("\n") + "\n").as_bytes(), 0o644)?;
+                return Ok(0);
+            }
+            Some(false) => break,
+            None => std::thread::sleep(Duration::from_secs(2)),
+        }
+    }
+    // Switching off also ends desktops.
+    if util::run(&["systemctl", "is-system-running"]).is_ok_and(|o| o.out.trim() == "stopping") {
+        return Ok(0);
+    }
+    deploy::ensure_esp(l)?;
+    let _rw = readonly::Unlocked::take();
+    if !deploy::write_off(l, &booted)? {
+        util::log("desktop: it fell shut three times in a row, but there is no earlier version to go back to");
+        return Ok(0);
+    }
+    util::log("desktop: it fell shut three times in a row in a new version; restarting into the one before");
+    util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+    Ok(0)
 }
 
 /// Seconds a new version's sign-in screen may take to appear, on the slowest
@@ -8357,6 +8446,40 @@ mod exit_code_tests {
         assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
         assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
         assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
+    }
+
+    #[test]
+    fn three_desktops_that_fall_shut_speak_against_a_version() {
+        let (none, a, b): (&[String], _, _) = (&[], ["1 5".to_string()], ["2 9".to_string()]);
+        let mut d = Desks::default();
+        for t in [10, 40, 70] {
+            assert_eq!(d.look(t, &a), None);
+            assert_eq!(d.look(t + 8, none), (t == 70).then_some(false), "{t}");
+        }
+        // One that stays a while in between starts the count again.
+        let mut d = Desks::default();
+        for (t, open) in [(0, &a[..]), (9, none), (10, &b[..]), (19, none), (20, &a[..]), (100, none), (110, &b[..]), (115, none), (120, &a[..]), (122, none)] {
+            assert_eq!(d.look(t, open), None, "{t}");
+        }
+        assert_eq!(d.look(130, &b), None);
+        assert_eq!(d.look(310, &b), Some(true));
+        // Spread over an evening they mean nothing.
+        let mut d = Desks::default();
+        for t in [0, 400, 800, 1200] {
+            d.look(t, &a);
+            assert_eq!(d.look(t + 5, none), None);
+        }
+    }
+
+    #[test]
+    fn only_desktops_of_people_are_watched() {
+        let dir = std::env::temp_dir().join(format!("desks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, class, service, state) in [("1", "greeter", "greetd", "active"), ("2", "user", "login", "active"), ("3", "user", "greetd", "active"), ("4", "user", "greetd", "closing"), ("5", "manager", "systemd-user", "active")] {
+            std::fs::write(dir.join(n), format!("UID=1000\nSTATE={state}\nCLASS={class}\nSERVICE={service}\nREALTIME=77\n")).unwrap();
+        }
+        assert_eq!(desktops_open(&dir), ["3 77"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

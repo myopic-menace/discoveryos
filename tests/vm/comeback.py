@@ -336,6 +336,47 @@ def silent(what):
     return go
 
 
+def s_bad_session(r):
+    """A version with a sign-in screen whose desktop is gone the moment someone signs in: after three goes the old one comes back."""
+    on_this_build(r)
+    old = r.version()
+    new = r.stage()
+    r.m.ok("discovery >/dev/null; printf '#!/bin/sh\\nsleep 2\\nexit 1\\n' > /run/discovery/top/@sys/" + new + "/usr/bin/cosmic-session; sync")
+    r.restart()
+    r.check(r.version() == new, "the version with the broken desktop runs")
+    for n in range(8):
+        try:
+            time.sleep(12)
+            r.m.type(PW + "\n")
+            r.say(f"signed in ({n + 1})")
+            time.sleep(4)
+            r.m.shot(f"signed-in-{n + 1}")
+            # It starts over when it has seen enough.
+            heard = r.m.wait_for("@ASK", wait=12)
+        except Trouble:
+            heard = None
+        if heard:
+            r.m.buf = heard.encode() + b"\n" + r.m.buf
+            break
+    else:
+        print(r.m.run("journalctl -b --no-pager -u discovery-desk-watch -u greetd -u display-manager | tail -40; cat /run/systemd/sessions/*; ls /efi/EFI/Linux")[1])
+        r.check(False, "the computer leaves the version with the broken desktop")
+    r.booted()
+    r.check(r.version() == old, "the version before is back")
+    r.files_ok("after a broken desktop")
+    r.healthy("after a broken desktop")
+    r.check("did not start properly" in r.m.run("discovery failed-update")[1], "it says that the update did not start")
+    r.m.ok("discovery cleanup --after-boot", wait=300)
+    r.check(not any(new in e for e in r.entries()), "the broken version is gone")
+    # In a good one it stops watching once someone has worked in it.
+    time.sleep(5)
+    r.m.type(PW + "\n")
+    time.sleep(200)
+    r.m.shot("old-desktop")
+    r.expect(old in r.m.run("cat /var/lib/discovery/desk-good")[1], "a desktop that stays speaks for its version")
+    r.expect(r.m.run("systemctl is-active discovery-desk-watch")[1].strip() == "inactive", "and the watching ends")
+
+
 def s_damaged_record(r):
     """The record of versions is damaged or gone: updates, going back and Repair go on."""
     on_this_build(r)
@@ -513,5 +554,5 @@ def s_damaged_drive(r):
 SCENARIOS = {
     "old": s_old, "net-drops": s_net_drops, "package-cuts": s_package_cuts, "full-packages": s_full_packages,
     **{f"silent-{k}": silent(k) for k in SILENT},
-    "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive, "repair-hands": s_repair_hands,
+    "bad-session": s_bad_session, "damaged-record": s_damaged_record, "damaged-drive": s_damaged_drive, "repair-hands": s_repair_hands,
 }

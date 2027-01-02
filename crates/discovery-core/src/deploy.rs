@@ -338,6 +338,22 @@ pub fn read_entries(l: &Layout) -> Result<Vec<Entry>> {
     Ok(v)
 }
 
+/// Marks a version as one whose tries are used up, the way the boot loader
+/// does: it is never picked again, the next start takes the newest good one,
+/// and from there on everything goes as after an update that did not start.
+/// False: there is no other version that counts as good.
+pub fn write_off(l: &Layout, id: &str) -> Result<bool> {
+    let ents = read_entries(l)?;
+    if !ents.iter().any(|e| e.id.as_str() < id && !e.staged && e.tries_left.is_none() && l.version_root(&e.id).is_dir()) {
+        return Ok(false);
+    }
+    for e in ents.iter().filter(|e| e.id == id && !e.staged) {
+        fs::rename(&e.file, l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+0-3.efi"))).ctx("could not write this version off")?;
+    }
+    let _ = util::run(&["sync", "-f", util::path_str(&l.entries_dir())]);
+    Ok(true)
+}
+
 /// The boot loader can start this version. A version whose only entry is a
 /// waiting one (".staged") cannot be started; unless it is the update that
 /// is waiting, it is what a preparation that was cut short left behind.
@@ -2268,6 +2284,28 @@ mod tests {
         gone.sort();
         assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join(&mine), dir.join("discovery.tmp")]);
         assert!(keep.is_file() && dir.join(".hidden").is_file());
+    }
+
+    #[test]
+    fn a_version_written_off_is_told_about_and_never_the_last_one() {
+        let dir = std::env::temp_dir().join(format!("write-off-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let l = Layout { top: dir.join("top"), esp: dir.join("efi"), state: dir.join("state"), logdir: dir.join("log"), run: dir.join("run") };
+        let (old, new) = ("20261201.100000", "20261208.100000");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        for id in [old, new] {
+            fs::create_dir_all(l.version_root(id)).unwrap();
+        }
+        fs::write(l.entries_dir().join(format!("discovery-{new}.efi")), "new").unwrap();
+        fs::write(l.entries_dir().join(format!("discovery-{old}+0-3.efi")), "old").unwrap();
+        assert!(!write_off(&l, new).unwrap(), "the other one does not start either");
+        fs::rename(l.entries_dir().join(format!("discovery-{old}+0-3.efi")), l.entries_dir().join(format!("discovery-{old}.efi"))).unwrap();
+        assert!(!write_off(&l, old).unwrap(), "nothing came before it");
+        assert!(write_off(&l, new).unwrap());
+        let ents = entries(&l);
+        assert!(ents.iter().any(|e| e.id == new && e.failed()) && ents.iter().any(|e| e.id == old && e.tries_left.is_none()));
+        assert_eq!(rollback_of(&State::default(), &ents, old).unwrap().failed, new);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
