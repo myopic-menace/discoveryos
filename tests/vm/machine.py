@@ -63,6 +63,7 @@ class Machine:
         # A graphics card that draws for itself (virgl). It needs a screen to
         # draw on: run under xvfb-run. Without it, the desktop finds no
         # graphics card it can use, and COSMIC draws with the processor.
+        self.tablet = False  # a pointer that goes straight to a place (comeback.py)
         self.graphics = False
         self.proc = None
         self.buf = b""
@@ -101,7 +102,7 @@ class Machine:
              "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
-             "-device", "qemu-xhci,id=xhci",
+             "-device", "qemu-xhci,id=xhci", *(["-device", "usb-tablet,bus=xhci.0"] if self.tablet else []),
              *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",

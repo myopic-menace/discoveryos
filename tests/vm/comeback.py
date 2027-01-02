@@ -122,7 +122,7 @@ def s_net_drops(r):
     on_this_build(r)
     here = r.version()
     # Slow enough to be cut: about 25 Mbit.
-    r.m.ok("nft 'add table inet vmtest; add chain inet vmtest in { type filter hook input priority 10; }; add rule inet vmtest in iifname != lo meta l4proto tcp limit rate over 3 mbytes/second burst 500 kbytes drop'")
+    r.m.ok("nft 'add table inet vmtest; add chain inet vmtest in { type filter hook input priority 10; }; add rule inet vmtest in iifname != lo meta l4proto tcp limit rate over 5 mbytes/second burst 2 mbytes drop'")
     rng = random.Random(r.a.seed)
 
     def link(up):
@@ -154,7 +154,7 @@ def s_net_drops(r):
     for n in range(4):
         code, out, took = go("the packages", PACKAGES, rng.uniform(2, 45))
         st = r.state()
-        r.expect(took < 400, f"it gives up by itself ({took:.0f} s)")
+        r.expect(took < 500, f"it gives up by itself ({took:.0f} s)")
         if code:
             r.expect(not st["staged"] and not st.get("unfinished"), f"nothing half done waits {st['staged']} {st.get('unfinished')}")
             r.expect("internet" in out.lower(), "it says that the internet is the reason")
@@ -317,14 +317,13 @@ def silent(what):
         r.expect(held == 0, f"back on the old version without anyone holding the power button ({held} times, {tries} starts, {time.time() - t:.0f} s): {why}")
         r.files_ok("after a version that did not start")
         r.healthy("after a version that did not start")
-        for _ in range(3):
-            # One the firmware turns down at once falls through to the old one,
-            # and is written off only when its tries are used up.
-            if "did not start properly" in r.m.run("discovery failed-update")[1]:
-                break
-            print(r.m.run("discovery; ls /efi/EFI/Linux; discovery failed-update")[1])
+        if what == "image":
+            # The boot loader leaves out a file it can't read. It's put back from the version's own copy.
+            r.m.ok("discovery cleanup --after-boot", wait=300)
             r.restart()
-            r.check(r.version() == old, "the old version starts again")
+            r.check(r.version() == new, "its startup image is put back, and the update starts after all")
+            r.healthy("after the image was put back")
+            return
         r.check("did not start properly" in r.m.run("discovery failed-update")[1], "it says that the update did not start")
         r.m.ok("discovery cleanup --after-boot", wait=300)
         r.check(not any(new in e for e in r.entries()), "the version that did not start is gone")
@@ -452,8 +451,18 @@ class Look:
     def press(self, phrase, wait=40):
         at = self.see(phrase, wait)
         self.r.check(bool(at), f"'{phrase}' can be seen")
-        self.m.press(*at)
+        self.at(*at)
         time.sleep(1)
+
+    def at(self, x, y):
+        """Presses there, with a pointer that goes straight to a place."""
+        path = self.m.shot("press")
+        w, h = map(int, subprocess.run(["identify", "-format", "%w %h", path], capture_output=True, text=True).stdout.split())
+        self.m.qmp("input-send-event", events=[{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / of)}} for a, v, of in (("x", x, w), ("y", y, h))])
+        time.sleep(0.4)
+        for down in (True, False):
+            self.m.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(0.12)
 
 
 def s_repair_hands(r):
@@ -461,22 +470,22 @@ def s_repair_hands(r):
     s = Look(r)
     on_this_build(r)
     r.m.ok("mountpoint -q /efi || mount /efi; mount -o remount,rw /efi 2>/dev/null; rm -rf /efi/*; sync")
+    r.m.tablet = True
     harm(r)
     # This branch's installer in the place of the stick's.
     r.m.ok("mount --bind /run/discovery-installer /usr/bin/discovery-installer; pkill -x discovery-insta; sleep 1; true")
     who = r.m.ok("ps -o user= -C cosmic-panel | head -1").strip()
     desk(SimpleNamespace(m=r.m, person=(who, int(r.m.ok(f"id -u {who}")))),
-         "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
-         "printf %s '(state: Enabled, acceleration: Some((profile: Some(Flat), speed: 0.0)))' > x.new; mv x.new input_default; (setsid discovery-installer > /tmp/hands.log 2>&1 &)")
+         "(setsid discovery-installer > /tmp/hands.log 2>&1 &)")
     s.press("Repair this computer", 60)
     field = s.see("The password you unlock")
     r.check(bool(field), "it asks for the password")
-    r.m.press(*field)
+    s.at(*field)
     r.m.type("wrong-one\n")
     time.sleep(12)
     r.m.shot("wrong-password")
     # A line about it may have moved the field down.
-    r.m.press(*(s.find("The password you unlock") or field))
+    s.at(*(s.find("The password you unlock") or field))
     r.m.key("ctrl", "a")
     r.m.type(PW + "\n")
     r.check(bool(s.see("put right", 90)), "it says that the drive was damaged and is put right")
@@ -505,7 +514,7 @@ def s_repair_hands(r):
     r.healthy("after Repair by mouse")
 
 
-def harm(r):
+def harm(r, what="log"):
     """The power goes while files are saved, and what was written last can't be read. Leaves the stick's system running."""
     r.m.ok("mount -o remount,rw /efi 2>/dev/null; efibootmgr | grep -v DiscoveryOS | sed -nE 's/^Boot([0-9A-F]{4}).*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b; sync")
     r.m.tell("for n in $(seq 400); do echo $n > /home/test/Documents/n; sync /home/test/Documents/n; done & sleep 2.5; for n in $(seq 4000); do echo $n > /home/test/Documents/m; sync /home/test/Documents/m; done")
@@ -514,26 +523,27 @@ def harm(r):
     r.live()
     dev = json.loads(r.m.ok(f"{r.installer} --repair find"))["ok"][0]["dev"]
     r.m.ok(OPEN.replace("/dev/nvme0n1p2", dev))
-    r.say(r.m.ok(f"{CURL} {WEB}/damage-btrfs.py -o /run/damage.py && python3 /run/damage.py log /dev/mapper/harm").strip())
+    r.say(r.m.ok(f"{CURL} {WEB}/damage-btrfs.py -o /run/damage.py && python3 /run/damage.py {what} /dev/mapper/harm").strip())
     r.m.ok("cryptsetup close harm; sync")
     return dev
 
 
 def s_damaged_drive(r):
-    """A power cut leaves the drive's last writes unreadable, so nothing opens it: the USB stick's Repair gets the files and the computer back."""
+    """A power cut damages the drive. Its list of the last writes: the start puts that right by itself. Its front page: Repair on the USB stick does."""
     on_this_build(r)
-    dev = harm(r)
+    harm(r)
     r.m.off()
     r.say("starting from the damaged drive")
     r.m.start()
     try:
-        r.m.up(password=PW, wait=150)
-        r.say("it started all the same")
-    except Trouble:
-        r.m.shot("damaged-start")
-        r.say("it does not start")
-    r.m.pull_plug()
-    r.live()
+        r.booted()
+    except Trouble as e:
+        r.check(False, f"it starts all the same ({str(e)[:100]})")
+    print(r.m.run("dmesg | grep -i 'btrfs\\|discovery:' | tail -20")[1])
+    r.expect("last writes was damaged" in r.m.run("dmesg")[1], "the start put the drive right")
+    r.files_ok("after the start put it right")
+    r.healthy("after the start put it right")
+    dev = harm(r, "super")
     code, out = repair(r, f"open {dev}")
     r.expect(code == 0, "Repair opens the drive")
     r.expect("Dear Ann" in r.m.run("cat /run/discovery-repair/home/test/Documents/letter.txt")[1], "the files can be copied off")

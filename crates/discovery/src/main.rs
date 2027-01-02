@@ -3204,6 +3204,9 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
         let versions: Vec<String> = std::fs::read_dir(l.sys_dir()).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
         settings::start_was_good(l, &booted, &versions);
         discovery_core::appdrive::clear_leftovers(l);
+        if let Err(e) = deploy::mend_images(l) {
+            util::log(&format!("a damaged startup image could not be put back: {e}"));
+        }
         // Recovery in the startup menu starts the version that just proved itself.
         if let Err(e) = recovery::write_entry(l) {
             util::log(&format!("could not write the recovery entry: {e}"));
@@ -3449,6 +3452,8 @@ fn desk_watch(l: &Layout) -> Result<u8> {
     if util::run(&["systemctl", "is-system-running"]).is_ok_and(|o| o.out.trim() == "stopping") {
         return Ok(0);
     }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    deploy::ensure_top(l)?;
     deploy::ensure_esp(l)?;
     let _rw = readonly::Unlocked::take();
     if !deploy::write_off(l, &booted)? {
@@ -3462,7 +3467,7 @@ fn desk_watch(l: &Layout) -> Result<u8> {
 
 /// Seconds a new version's sign-in screen may take to appear, on the slowest
 /// of computers (the unit's own limit is longer).
-const SIGN_IN_WAIT: u64 = 300;
+const SIGN_IN_WAIT: u64 = 180;
 
 fn started_well() -> Result<u8> {
     let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();

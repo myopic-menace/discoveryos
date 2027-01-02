@@ -354,6 +354,49 @@ pub fn write_off(l: &Layout, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// A whole startup image, as far as its first page and its length tell.
+fn whole_image(file: &Path, at_least: u64) -> bool {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let Ok(f) = fs::File::open(file) else { return false };
+    if f.metadata().map(|m| m.len()).unwrap_or(0) < at_least || f.take(4096).read_to_end(&mut b).is_err() || b.len() < 64 || !b.starts_with(b"MZ") {
+        return false;
+    }
+    let at = u32::from_le_bytes([b[60], b[61], b[62], b[63]]) as usize;
+    b.get(at..at + 4) == Some(b"PE\0\0")
+}
+
+/// Puts startup images that are damaged on the startup partition back from
+/// the copy each version carries. The boot loader leaves out a file it can't
+/// read and says nothing: an update never started, without a word, and an
+/// earlier version was not there on the day it was needed (5.179).
+pub fn mend_images(l: &Layout) -> Result<Vec<String>> {
+    let mut mended = Vec::new();
+    for e in read_entries(l)?.into_iter().filter(|e| !e.staged && !e.failed()) {
+        let own = l.version_root(&e.id).join(UKI_IN_ROOT);
+        let len = fs::metadata(&own).map(|m| m.len()).unwrap_or(0);
+        if whole_image(&e.file, len) {
+            continue;
+        }
+        if !whole_image(&own, 1) {
+            util::log(&format!("the startup image of {} is damaged and there is no good copy of it", e.id));
+            continue;
+        }
+        let tmp = l.entries_dir().join(format!(".{ENTRY_PREFIX}{}.efi.new", e.id));
+        util::copy_flush_rename(&own, &tmp)?;
+        if secure::keys_exist() {
+            if let Err(why) = secure::sign(&tmp) {
+                let _ = fs::remove_file(&tmp);
+                return Err(why);
+            }
+        }
+        util::move_into_place(&tmp, &e.file)?;
+        util::log(&format!("the startup image of {} was damaged and was put back", e.id));
+        mended.push(e.id);
+    }
+    Ok(mended)
+}
+
 /// The boot loader can start this version. A version whose only entry is a
 /// waiting one (".staged") cannot be started; unless it is the update that
 /// is waiting, it is what a preparation that was cut short left behind.
@@ -1091,6 +1134,40 @@ fn cancel_staged_unless_running(l: &Layout, running: Option<&str>) -> Result<Opt
     Ok(Some(id))
 }
 
+/// Too little room is left for anything to go on.
+fn drive_full(l: &Layout) -> bool {
+    !layout::scratch_mode() && util::free_bytes(&l.top).is_ok_and(|n| n < 700 << 20)
+}
+
+fn archive_answers() -> bool {
+    let base = archive_base();
+    !base.starts_with("http") || util::run(&["curl", "-sI", "--max-time", "8", "-o", "/dev/null", &base]).is_ok_and(|o| o.code == 0)
+}
+
+fn internet_back(secs: u64) -> bool {
+    let begun = std::time::Instant::now();
+    while begun.elapsed().as_secs() < secs {
+        progress::within(0.02, "waiting for the internet");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if archive_answers() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why the package manager gave up, when that is one of the two things a
+/// person can do something about. Its own words say neither plainly.
+fn known_reason(l: &Layout) -> Option<String> {
+    if drive_full(l) {
+        Some("The drive is full. Nothing was changed. Delete some files, or use Free up space in Ground Control, then update again.".into())
+    } else if !archive_answers() {
+        Some("The internet connection stopped. Nothing was changed. Update again once it is back; what had arrived is kept.".into())
+    } else {
+        None
+    }
+}
+
 /// What to do inside the fresh copy of the system.
 pub enum Work<'a> {
     /// Bring every package up to the copy's package date.
@@ -1228,7 +1305,15 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
             if let Err(e2) = drop_version(l, &mut st, &id) {
                 util::log(&format!("clean-up after a failed attempt also failed: {e2}"));
             }
-            let _ = st.save(l);
+            // On a full drive there is room for the record only once the
+            // drive has let go of the copy, a moment later.
+            for _ in 0..10 {
+                if st.save(l).is_ok() {
+                    break;
+                }
+                let _ = util::run(&["btrfs", "filesystem", "sync", util::path_str(&l.top)]);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             Err(e)
         }
     }
@@ -1412,28 +1497,39 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             // Each step gets a second go by itself. A download cut short by a
             // power cut or a poor connection stays in the package folder; the
             // package manager finds it damaged, throws it away and gives up,
-            // and only the next go fetches it again.
-            let again = |code: i32, argv: &[&str], kind: Watch| -> Result<i32> {
-                if code == 0 {
-                    return Ok(0);
+            // and only the next go fetches it again. While the internet is
+            // away, the next go waits for it a little (5.179).
+            let again = |argv: &[&str], kind: Watch| -> Result<i32> {
+                let mut code = in_stage_watched(&stage, argv, kind)?;
+                for go in 2..=4 {
+                    if code == 0 || drive_full(l) {
+                        break;
+                    }
+                    let away = !archive_answers();
+                    if (away && !internet_back(90)) || (go > 2 && !away) {
+                        break;
+                    }
+                    util::log(&format!("the package manager returned {code}; going again ({go})"));
+                    code = in_stage_watched(&stage, argv, kind)?;
                 }
-                util::log(&format!("the package manager returned {code}; going again once"));
-                in_stage_watched(&stage, argv, kind)
+                Ok(code)
             };
-            let code = again(in_stage_watched(&stage, refresh, Watch::Refresh)?, refresh, Watch::Refresh)?;
+            let code = again(refresh, Watch::Refresh)?;
             if code != 0 {
-                bail!("could not refresh the package list (the package manager returned {code})");
+                let why = format!("could not refresh the package list (the package manager returned {code})");
+                return Err(Error(known_reason(l).unwrap_or(why)));
             }
             let mut upgrade = vec!["pacman", "-Su"];
             if !o.interactive {
                 upgrade.push("--noconfirm");
             }
-            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(in_stage_watched(&stage, &upgrade, Watch::Pacman)?, &upgrade, Watch::Pacman)? };
+            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { again(&upgrade, Watch::Pacman)? };
             if code != 0 {
-                bail!(
+                let why = format!(
                     "the package manager could not finish (it returned {code}). Nothing was changed. \
                      Running 'discovery update --ask' lets you answer its questions yourself."
                 );
+                return Err(Error(known_reason(l).unwrap_or(why)));
             }
             add_overlay(new_root, o, say)?;
         }
@@ -2284,6 +2380,32 @@ mod tests {
         gone.sort();
         assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join(&mine), dir.join("discovery.tmp")]);
         assert!(keep.is_file() && dir.join(".hidden").is_file());
+    }
+
+    #[test]
+    fn a_damaged_startup_image_is_put_back_from_its_version() {
+        let l = scratch_layout("mend-images");
+        let (a, b, c, d) = ("20261201.100000", "20261208.100000", "20261215.100000", "20261222.100000");
+        let mut image = vec![7u8; 9000];
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&128u32.to_le_bytes());
+        image[128..132].copy_from_slice(b"PE\0\0");
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let entry = |id: &str, more: &str| l.entries_dir().join(format!("discovery-{id}{more}.efi"));
+        for id in [a, b, c, d] {
+            fs::create_dir_all(l.version_root(id).join("boot")).unwrap();
+            fs::write(l.version_root(id).join(UKI_IN_ROOT), &image).unwrap();
+        }
+        fs::write(entry(a, ""), &image).unwrap();
+        fs::write(entry(b, "+3"), vec![0u8; 9000]).unwrap();
+        fs::write(entry(c, ""), &image[..5000]).unwrap();
+        fs::write(entry(d, ""), "nothing").unwrap();
+        fs::write(l.version_root(d).join(UKI_IN_ROOT), "nothing either").unwrap();
+        assert_eq!(mend_images(&l).unwrap(), [b, c]);
+        assert_eq!(fs::read(entry(b, "+3")).unwrap(), image);
+        assert_eq!(fs::read(entry(c, "")).unwrap(), image);
+        assert_eq!(fs::read(entry(d, "")).unwrap(), b"nothing");
+        assert!(mend_images(&l).unwrap().is_empty());
     }
 
     #[test]
