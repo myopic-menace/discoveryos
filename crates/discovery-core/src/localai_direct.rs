@@ -755,7 +755,7 @@ fn on(d: &Desk, ctx: &Ctx, args: &Value) -> Outcome {
     };
     let a = match if set { to_set(d, &what, &to) } else { to_open(d, &what, &with) } {
         Ok(a) => a,
-        Err(e) => return err(&format!("{e} Nothing was done."), if set { "Couldn't change that setting" } else { "Couldn't open that" }),
+        Err(e) => return err(&format!("{}. Nothing was done.", e.trim_end_matches('.')), if set { "Couldn't change that setting" } else { "Couldn't open that" }),
     };
     let outside = crate::localai_computer::chat_read_outside(ctx.chat, ctx.trail.borrow().read_outside());
     let own = crate::localai_tools::own_words(ctx.chat).next_back().unwrap_or("").to_string();

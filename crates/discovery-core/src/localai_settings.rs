@@ -326,6 +326,9 @@ pub fn meant(s: &Setting, said: &str, now: Option<&str>) -> Result<String, Strin
             "on" | "true" | "yes" | "enable" | "enabled" | "1" | "unmuted" | "unmute" => Ok("on".into()),
             "off" | "false" | "no" | "disable" | "disabled" | "0" | "muted" | "mute" => Ok("off".into()),
             "toggle" | "switch" => now.map(|n| on_off(n == "off")).ok_or_else(|| NOT_HERE.into()),
+            // A small model names the clock it wants instead of on or off.
+            _ if s.id == "clock_24h" && (number() == Some(24) || t.contains("military")) => Ok("on".into()),
+            _ if s.id == "clock_24h" && (number() == Some(12) || t == "am/pm") => Ok("off".into()),
             _ => Err(format!("{} can be on or off", s.name)),
         },
         Kind::Percent => {
@@ -500,6 +503,10 @@ pub(crate) mod tests {
     #[test]
     fn values_are_read_as_people_say_them() {
         let m = |id: &str, t: &str, now: &str| meant(named(id).unwrap(), t, Some(now));
+        for (said, is) in [("clock_24h", "on"), ("24 hours", "on"), ("military time", "on"), ("12-hour", "off"), ("off", "off")] {
+            assert_eq!(m("clock_24h", said, "off").as_deref(), Ok(is), "{said}");
+        }
+        assert!(m("clock_24h", "blue", "off").is_err());
         for (id, t, now, want) in [("volume", "30", "40%", "30%"), ("volume", "up", "95%", "100%"), ("volume", "down 20", "50%", "30%"), ("volume", "half", "", "50%"), ("brightness", "0%", "", "1%"), ("look", "dark mode", "", "dark"), ("look", "Auto", "", "automatic"), ("bluetooth", "toggle", "on", "off"), ("power", "power-saver", "", "battery saver"), ("screen_off", "10 min", "", "10 minutes"), ("screen_off", "1 hour", "", "60 minutes"), ("screen_off", "never", "", "never"), ("mic", "muted", "", "off")] {
             assert_eq!(m(id, t, now).as_deref(), Ok(want), "{id} {t}");
         }
