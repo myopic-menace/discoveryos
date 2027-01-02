@@ -46,7 +46,7 @@ jobs:
       - name: Pages in a real browser
         env: { DISCOVERY_PAGE_BROWSER: firefox }
         run: |
-          nice cargo test --profile pressing --locked -p local-ai --no-run > pressing.log 2>&1 & pressing=$!
+          nice cargo test --profile quick --locked -p local-ai --no-run > pressing.log 2>&1 & pressing=$!
           cargo test --workspace --locked --lib -- localai_page localai_make localai_apk localai_build localai_guides
           wait "$pressing" || { cat pressing.log; exit 1; }
           rm pressing.log
@@ -64,8 +64,8 @@ jobs:
           path: *parts
           key: ${{ steps.parts.outputs.key }}
 
-  # The same for "Virtual computers", which compiles as a release does and
-  # never runs on main by itself. Seconds when they are there already.
+  # The same for "Virtual computers", which seldom runs on main. Seconds when
+  # they are there already.
   parts:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -73,11 +73,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: parts
-        run: bash tools/ci/build-parts.sh key release
+        run: bash tools/ci/build-parts.sh key quick
       - id: kept
         uses: actions/cache/restore@v4
         with:
-          path: &release |
+          path: &quick |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git
@@ -88,10 +88,10 @@ jobs:
         run: |
           bash tools/ci/apt.sh libxkbcommon-dev
           bash tools/ci/build-parts.sh ready
-          cargo build --release --locked
+          cargo build --profile quick --locked
           bash tools/ci/build-parts.sh trim
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: *release
+          path: *quick
           key: ${{ steps.parts.outputs.key }}

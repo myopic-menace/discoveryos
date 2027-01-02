@@ -37,9 +37,9 @@ strip = true
 # (util::end_at_a_fault, first thing in each main).
 panic = "unwind"
 
-# For the thousands of random presses (tests/run-all.sh): the code as released,
-# without the long linking.
-[profile.pressing]
+# The code as released without the long linking, a quarter of the time: for the
+# thousands of random presses (tests/run-all.sh) and for trying a change in a
+# virtual computer (.github/workflows/vm.yml).
+[profile.quick]
 inherits = "release"
 lto = "off"
-strip = false

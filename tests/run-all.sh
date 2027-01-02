@@ -51,7 +51,7 @@ group_programs() {
     # With an empty home and no programs to start. PRESSING=20 goes on for longer.
     # As released: a debug build stops at things that do no harm.
     part "pressing everything: thousands of random presses in Local AI" \
-        cargo test --profile pressing --quiet --locked -p local-ai -- --ignored pressing_everything
+        cargo test --profile quick --quiet --locked -p local-ai -- --ignored pressing_everything
 }
 group_drives() {
     part "updates, going back, clean-up (scratch Btrfs)" bash tests/versions.sh target/debug/discovery
@@ -192,7 +192,7 @@ bash tests/android.sh | tail -1
 echo "== compiling"
 cargo test --workspace --locked --quiet --no-run
 cargo build --locked --quiet
-cargo test --profile pressing --quiet --locked -p local-ai --no-run
+cargo test --profile quick --quiet --locked -p local-ai --no-run
 echo "  ok"
 
 # ------------------------------------------------------------------ the rest
