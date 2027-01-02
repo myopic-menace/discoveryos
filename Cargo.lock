@@ -2440,6 +2440,7 @@ name = "ground-control"
 version = "0.1.0"
 dependencies = [
  "discovery-core",
+ "image 0.25.10",
  "libcosmic",
  "serde_json",
 ]

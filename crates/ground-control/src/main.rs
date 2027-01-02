@@ -15,6 +15,11 @@ mod app;
 mod svgpath;
 mod tour_art;
 mod ui;
+/// Local AI's check of a whole window: reading it, and reaching what is in it.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../local-ai/src/looks.rs"]
+mod window_looks;
 
 use std::path::Path;
 

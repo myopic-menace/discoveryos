@@ -939,16 +939,10 @@ fn moments() -> Vec<(&'static str, Box<dyn Fn() -> App>)> {
     v
 }
 
-/// Pictures of every screen the way the person's own desktop draws it:
-/// DRAW=folder, and a HOME that has the shipped look in it. ONLY=word draws
-/// just the screens with that word in their name.
-#[test]
-#[ignore = "pictures"]
-fn draw_every_screen() {
-    let out = std::path::PathBuf::from(std::env::var("DRAW").unwrap());
-    let only = std::env::var("ONLY").unwrap_or_default();
-    std::fs::create_dir_all(&out).unwrap();
-    type Make = Box<dyn Fn() -> App>;
+type Make = Box<dyn Fn() -> App>;
+
+/// Every screen there is, by name: how to get there, and what is pressed last.
+fn screens() -> Vec<(String, Make, Option<Msg>)> {
     let mut all: Vec<(String, Make, Option<Msg>)> = vec![
         ("new".into(), Box::new(|| super::tests::app("draw")), None),
         ("empty".into(), Box::new(|| used("draw")), None),
@@ -1056,10 +1050,63 @@ fn draw_every_screen() {
     for (name, make) in moments() {
         all.push((name.into(), make, Some(Msg::Focus(true))));
     }
+    all
+}
+
+/// Every screen with the largest words Ctrl and + give.
+#[test]
+fn the_largest_words_fit() {
+    let mut out = Vec::new();
+    for (name, make, then) in screens() {
+        let mut a = make();
+        a.prefs.text_scale = 1.6;
+        ui::set_text_size(1.6);
+        let mut c = looks::in_window(a, Size::new(1366.0, 700.0));
+        if let Some(m) = then { let _ = c.app.update(m); }
+        for size in [(1366.0, 2000.0), (910.0, 2000.0), (683.0, 2000.0)] {
+            let size = Size::new(size.0, size.1);
+            looks::resize(&mut c, size);
+            out.extend(looks::faults(&name, &c, size));
+        }
+    }
+    looks::none(out);
+}
+
+/// What is wrong with reading and reaching every screen (see `draw_every_screen`).
+#[test]
+#[ignore = "a long look"]
+fn read_and_reach_every_screen() {
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let what = std::env::var("WHAT").unwrap_or("faint reach".into());
+    for (name, make, then) in screens().iter().filter(|x| x.0.contains(&only)) {
+        if what.contains("faint") {
+            for light in [false, true] {
+                for l in looks::faint(name, make(), then.clone(), Size::new(1366.0, 1600.0), light) { println!("{l}"); }
+            }
+        }
+        if what.contains("reach") {
+            for l in looks::only_mouse(name, make(), then.clone(), Size::new(1100.0, 2200.0)) { println!("{l}"); }
+        }
+    }
+}
+
+/// Pictures of every screen the way the person's own desktop draws it:
+/// DRAW=folder, and a HOME that has the shipped look in it. ONLY=word draws
+/// just the screens with that word in their name.
+#[test]
+#[ignore = "pictures"]
+fn draw_every_screen() {
+    let out = std::path::PathBuf::from(std::env::var("DRAW").unwrap());
+    let only = std::env::var("ONLY").unwrap_or_default();
+    std::fs::create_dir_all(&out).unwrap();
+    let all = screens();
     // PART=2/4 draws every fourth screen, to share the work between several runs.
     let (part, of) = std::env::var("PART").ok().and_then(|p| p.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))).unwrap_or((0, 1));
     for (_, (name, make, then)) in all.iter().filter(|x| x.0.contains(&only)).enumerate().filter(|(n, _)| n % of == part) {
-        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (1100.0, 760.0, 1.0, false), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
+        // BIG=1 only draws them in the largest words.
+        let big = [(1366.0, 860.0, 1.6, false), (683.0, 700.0, 1.6, true)];
+        let usual = [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (1100.0, 760.0, 1.0, false), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)];
+        for &(w, h, scale, light) in if std::env::var_os("BIG").is_some() { &big[..] } else { &usual[..] } {
             let mut a = make();
             a.prefs.text_scale = scale;
             ui::set_text_size(scale);

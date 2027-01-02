@@ -1607,7 +1607,12 @@ impl App {
     }
 
     fn narrow(&self) -> bool {
-        self.beside_chats() < NARROW
+        self.beside_chats() < ui::room(NARROW)
+    }
+
+    /// Hardly room for a name and two buttons: large words in a small window.
+    fn tight(&self) -> bool {
+        self.beside_chats() < ui::px(310.0)
     }
 
     /// With room for both, what opens beside the chat stands next to it;

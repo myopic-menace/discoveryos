@@ -9,7 +9,8 @@ use crate::repair;
 use crate::style::{self, soft, BOLD, DISPLAY, MUTED, TEXT2};
 use discovery_core::bringback::{Pick, Someone, Source};
 use iced::futures::SinkExt;
-use iced::widget::{button, column, container, row, text, text_input, toggler, Column, Row};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, text, text_input, toggler, Column, Row};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use std::collections::BTreeSet;
 
@@ -490,7 +491,7 @@ impl App {
             col = col.push(
                 row![
                     column![text("The other apps you had added").font(BOLD).size(14.5), text(shown).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
-                    toggler(self.bring.others).on_toggle(|on| Msg::Bring(Do::Others(on))).size(24).style(style::switch)
+                    keys::press(toggler(self.bring.others).on_toggle(|on| Msg::Bring(Do::Others(on))).size(24).style(style::switch))
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),

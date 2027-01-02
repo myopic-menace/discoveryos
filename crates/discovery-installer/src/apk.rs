@@ -5,7 +5,8 @@
 //! the person says yes, 1 when they don't.
 
 use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use crate::keys::{self, button};
+use iced::widget::{column, container, row, scrollable, text, Space};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +14,7 @@ static YES: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 enum Msg {
+    Tab(bool),
     Yes,
     No,
 }
@@ -23,6 +25,9 @@ struct Ask {
 }
 
 fn update(_: &mut Ask, m: Msg) -> Task<Msg> {
+    if let Msg::Tab(back) = m {
+        return keys::go(back);
+    }
     YES.store(matches!(m, Msg::Yes), Ordering::SeqCst);
     iced::exit()
 }
@@ -61,6 +66,7 @@ pub fn run(file: &str) -> bool {
     let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.to_string());
     let first = !std::path::Path::new("/var/lib/waydroid/images/system.img").exists() || std::process::Command::new("waydroid").arg("status").output().map(|o| !discovery_core::android::session_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true);
     let r = iced::application("Install into Android", update, view)
+        .subscription(|_| keys::tabs(Msg::Tab))
         .theme(|_| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])

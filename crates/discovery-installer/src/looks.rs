@@ -122,6 +122,25 @@ fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+pub fn renderer() -> iced::Renderer {
+    fonts();
+    iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::style::BODY, Pixels(16.0)))
+}
+
+/// A picture of a window as it stands.
+pub fn picture<M>(ui: &mut iced_runtime::UserInterface<'_, M, iced::Theme, iced::Renderer>, r: &mut iced::Renderer, size: Size, to: &std::path::Path) {
+    use iced::advanced::Renderer as _;
+    r.clear();
+    ui.draw(r, &crate::style::theme(), &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Unavailable);
+    let iced::Renderer::Secondary(r) = r else { unreachable!() };
+    let (w, h) = (size.width as u32, size.height as u32);
+    let (mut px, mut mask) = (tiny_skia::Pixmap::new(w, h).unwrap(), tiny_skia::Mask::new(w, h).unwrap());
+    let none: [&str; 0] = [];
+    r.draw(&mut px.as_mut(), &mut mask, &Viewport::with_physical_size(Size::new(w, h), 1.0), &[Rectangle::with_size(size)], crate::style::VOID, &none);
+    px.data_mut().chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    px.save_png(to).unwrap();
+}
+
 /// Everything wrong with this screen at this size, in words.
 pub fn faults<M: 'static>(name: &str, size: Size, view: Element<'_, M>) -> Vec<String> {
     fonts();

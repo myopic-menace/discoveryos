@@ -15,6 +15,9 @@ impl App {
     pub(super) fn line<'a>(&self, name: impl Into<String>, say: impl Into<String>, tone: Tone, right: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
         let say: String = say.into();
         let few = (!say.is_empty()).then(|| small(say).tone(tone));
+        if self.tight() && right.len() > 1 {
+            return Column::new().spacing(6).width(Length::Fill).push(body(name)).push_maybe(few).push(ui::buttons(right)).into();
+        }
         let mut r = Row::new().spacing(6).align_y(Alignment::Center).width(Length::Fill);
         r = if self.narrow() {
             r.push(Column::new().spacing(2).push(body(name)).push_maybe(few).width(Length::Fill))
@@ -93,7 +96,9 @@ impl App {
                     c = c.push(section("Your apps", rows));
                 }
                 const SIZES: [(f32, &str); 4] = [(0.9, "Smaller"), (1.0, "Normal"), (1.2, "Bigger"), (1.4, "Biggest")];
-                let size = SIZES.iter().position(|(z, _)| (self.prefs.text_scale - z).abs() < 0.05);
+                // Ctrl with + and - goes in smaller steps, and further: the nearest.
+                let far = |z: f32| (self.prefs.text_scale - z).abs();
+                let size = (0..SIZES.len()).min_by(|a, b| far(SIZES[*a].0).total_cmp(&far(SIZES[*b].0)));
                 let mut rows = vec![
                     self.listed("Text size", ui::choose(SIZES.iter().map(|s| s.1).collect(), size, |i| Msg::TextSize(SIZES[i].0)), None),
                     self.about("Help with words in any app", words::SHORTCUT, "Highlight them and press the keys: fix, shorten, explain or translate.", vec![]),
@@ -131,7 +136,7 @@ impl App {
                         self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(row![
                             // COSMIC's slider can't be reached with Tab; these can.
                             icon_btn("list-remove-symbolic", "Slower", false, (self.prefs.speed > 0.71).then(|| Msg::PrefSpeed((self.prefs.speed - 0.05).max(0.7)))),
-                            container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200),
+                            container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(ui::room(200.0)),
                             icon_btn("list-add-symbolic", "Faster", false, (self.prefs.speed < 1.39).then(|| Msg::PrefSpeed((self.prefs.speed + 0.05).min(1.4)))),
                         ].spacing(4).align_y(Alignment::Center).into())),
                     ]));
@@ -243,7 +248,7 @@ impl App {
                 if *id == "other" {
                     add = add.push(small("Any service that speaks the ChatGPT way works, like Together, Fireworks, Perplexity or one at work."));
                     add = add.push(row![
-                        ui::named("online-name", field("Its name", &f.name).on_input(Msg::OnName).width(150)),
+                        ui::named("online-name", field("Its name", &f.name).on_input(Msg::OnName).width(ui::room(150.0))),
                         ui::named("online-url", field("https://\u{2026}/v1", &f.url).on_input(Msg::OnUrl)),
                     ].spacing(6));
                     add = add.push(small(*at));
@@ -307,7 +312,7 @@ impl App {
         // Side by side only where the longer hint fits on its line.
         let target = ui::named("mcp-target", field("Command or https:// address", &f.target).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd));
         let name = field("Name", &f.name).on_input(Msg::McpName);
-        col = col.push(if self.narrow() { Element::from(column![ui::named("mcp-name", name), target].spacing(6)) } else { row![ui::named("mcp-name", name.width(130)), target].spacing(6).into() });
+        col = col.push(if self.narrow() { Element::from(column![ui::named("mcp-name", name), target].spacing(6)) } else { row![ui::named("mcp-name", name.width(ui::room(130.0))), target].spacing(6).into() });
         if discovery_core::localai_mcp::is_web(f.target.trim()) {
             col = col.push(ui::named("mcp-token", secret("Its key, if it needs one", &f.token).on_input(Msg::McpToken)));
         }
@@ -357,7 +362,7 @@ impl App {
             if self.narrow() {
                 Element::from(column![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName)), row![address(), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center)].spacing(6))
             } else {
-                row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), address(), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center).into()
+                row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(ui::room(110.0))), address(), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center).into()
             },
             btn("Add a tool file\u{2026}", Some(Msg::AddToolFile)),
         ]
@@ -880,10 +885,10 @@ impl App {
                     }
                     form = form.push(column![days.wrap(), row![ui::flush("Every day", Msg::PlanDays((0..7).collect())), ui::flush("Weekdays", Msg::PlanDays((0..5).collect()))].spacing(18)].spacing(6));
                 }
-                Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
-                Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(200)].spacing(6)),
+                Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(ui::room(120.0))].spacing(6)),
+                Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(ui::room(200.0))].spacing(6)),
             }
-            form = form.push(column![body("Time"), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(200)].spacing(6));
+            form = form.push(column![body("Time"), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(ui::room(200.0))].spacing(6));
             // What it comes to, while it is being written.
             let come = f.when().ok().map(|w| match w.next(now) {
                 Some(t) => format!("{}. Next: {}.", w.words(), jobs::moment(t, now)),
@@ -1008,9 +1013,9 @@ impl App {
                     col = col.push(ui::named("mail-password", secret(if f.preset == "proton" { "The password Bridge shows" } else { "App password" }, &f.password).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave)));
                     if f.preset == "proton" {
                         col = col.push(if td::bridge_installed() {
-                            row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center)
+                            row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center).into()
                         } else {
-                            row![small("Proton Mail Bridge isn't on this computer yet.").width(Length::Fill), btn("Get Proton Mail Bridge", Some(Msg::GetBridge))].spacing(8).align_y(Alignment::Center)
+                            ui::beside(self.narrow(), small("Proton Mail Bridge isn't on this computer yet.").into(), Some(btn("Get Proton Mail Bridge", Some(Msg::GetBridge))))
                         });
                     }
                     if f.preset == "other" || f.preset == "proton" {

@@ -23,6 +23,9 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 mod job;
+/// Local AI's: a page follows Tab, arrows go through an open menu.
+#[path = "../../local-ai/src/app/keys.rs"]
+mod keys;
 #[cfg(test)]
 mod looks;
 mod pages;
@@ -396,6 +399,11 @@ pub enum Msg {
     Open(String),
     /// Open or close a row's three dots, by its key; something picked in them.
     Dots(Option<String>),
+    /// Tab went on: what it went to, scrolled into sight once it is known.
+    Tabbed,
+    InSight,
+    /// An arrow in an open menu.
+    Walk(bool),
     Picked(Box<Msg>),
     /// Settings › Microphone (5.108): listen for a few seconds, each
     /// moment's level, what it heard; unmute or turn up; pick another.
@@ -2198,6 +2206,9 @@ impl App {
                 }
             }
             Msg::Dots(key) => self.dots = key,
+            Msg::Tabbed => return Task::perform(async { std::thread::sleep(Duration::from_millis(30)) }, |_| Msg::InSight),
+            Msg::InSight => return keys::show(),
+            Msg::Walk(down) => return keys::walk(down),
             Msg::Picked(msg) => {
                 self.dots = None;
                 return self.update_page(*msg);
@@ -2944,6 +2955,18 @@ impl App {
                 _ => None,
             }),
         ];
+        // Tab is COSMIC's own; the page only follows it.
+        subs.push(iced::event::listen_with(|e, _, _| match e {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Tab), modifiers, .. }) if !modifiers.control() => Some(Msg::Tabbed),
+            _ => None,
+        }));
+        if self.dots.is_some() {
+            subs.push(keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowDown), .. } => Some(Msg::Walk(true)),
+                keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowUp), .. } => Some(Msg::Walk(false)),
+                _ => None,
+            }));
+        }
         if self.tour.is_some() {
             subs.push(keyboard::listen().filter_map(|e| match e {
                 keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::ArrowRight), .. } => Some(Msg::TourNext),
@@ -3112,6 +3135,7 @@ impl cosmic::Application for App {
 
     fn on_escape(&mut self) -> cosmic::app::Task<Msg> {
         self.dots = None;
+        self.android_reset_ask = false;
         Task::none()
     }
 
