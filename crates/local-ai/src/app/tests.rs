@@ -1211,6 +1211,52 @@ fn the_model_gets_ready_while_the_question_is_typed() {
 }
 
 #[test]
+fn the_first_letter_loads_the_model_when_auto_has_one_for_both() {
+    let letter = |a: &mut App, c: char| { let _ = a.update(Msg::Draft(text_editor::Action::Edit(text_editor::Edit::Insert(c)))); };
+    let m = |id: &str, gb: u64, experts: bool| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, experts, ..Default::default() };
+    let mut a = app("first-letter");
+    // Qwen4 answers quick questions, and hard ones too while Muse Glimmer
+    // reads them over: one model either way.
+    a.models = vec![m("qwen4:35b-a3b", 35, true), m("muse-glimmer:1.5-30b", 16, false)];
+    (a.room, a.run_room) = (16 << 30, 80 << 30);
+    a.chat.model = "auto".into();
+    letter(&mut a, 'T');
+    let (key, _, stop) = a.ready.clone().expect("loading from the first letter");
+    assert!(key.contains("|qwen4:35b-a3b|"));
+    for c in "hank you, that helps ".chars() {
+        letter(&mut a, c);
+    }
+    assert!(!stop.load(Ordering::Relaxed), "the same reading goes on");
+    // On Think hard it is the other one.
+    let mut b = app("first-letter-hard");
+    (b.models, b.room, b.run_room) = (a.models.clone(), a.room, a.run_room);
+    (b.chat.model, b.chat.effort) = ("auto".into(), 2);
+    letter(&mut b, 'W');
+    assert!(b.ready.as_ref().unwrap().0.contains("|muse-glimmer:1.5-30b|"));
+    // Two that would share the work: no guess at one letter.
+    let mut c = app("first-letter-two");
+    c.models = vec![m("big", 12, false), m("small", 3, false)];
+    (c.room, c.run_room) = (16 << 30, 40 << 30);
+    c.chat.model = "auto".into();
+    letter(&mut c, 'W');
+    assert!(c.ready.is_none());
+    for a in [&a, &b, &c] {
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+#[test]
+fn a_document_is_read_as_soon_as_it_is_added() {
+    let mut a = app("read-early");
+    a.models = vec![Model { id: "m".into(), name: "m".into(), bytes: 3 << 30, tools: true, ..Default::default() }];
+    a.chat.model = "m".into();
+    let f = ai::Attachment { name: "lease.txt".into(), path: "/tmp/lease.txt".into(), image: false };
+    let _ = a.update(Msg::CopiedFiles(a.attachment_epoch, vec![f], Vec::new()));
+    assert!(a.ready.as_ref().expect("reading ahead").0.contains("lease.txt"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_model_stays_while_the_answer_is_read() {
     let mut a = app("stay");
     a.focused = true;

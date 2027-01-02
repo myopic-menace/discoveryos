@@ -1067,6 +1067,8 @@ pub struct App {
     offer_computer: bool,
     /// The window was just opened: the question box gets the keyboard with it.
     just_opened: bool,
+    /// And the model is got ready with it, once (see `begin_early`).
+    early: bool,
     /// The window was closed while an answer or a download was going: it is
     /// finished without one, then Local AI ends (5.148).
     away: bool,
@@ -1279,6 +1281,7 @@ impl App {
             told: None,
             offer_computer: false,
             just_opened: true,
+            early: true,
             away: false,
             awake: None,
             awake_for: (false, false),
@@ -1474,6 +1477,12 @@ impl App {
         self.scanning = true;
         let home = self.home.clone();
         let prefs = self.prefs.clone();
+        // What getting ready looks at too (see `begin_early`): the first look
+        // at their apps takes a moment, which the window shouldn't wait for.
+        if !cfg!(test) {
+            let home = home.clone();
+            std::thread::spawn(move || discovery_core::localai_apps::apps(&home).len());
+        }
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || { let _ = tx.send(ai::models(&home, &prefs)); });
         Task::perform(rx, |result| Msg::Loaded(result.unwrap_or_default()))
@@ -2150,9 +2159,29 @@ impl App {
     }
 
     /// Would Auto pick this model too if the question turned out a hard one?
+    /// At the effort the chat has: on Think hard it is another one that answers.
     fn either_way(&self, chat: &Chat, model: &Model) -> bool {
-        let hard = Chat { effort: 2, ..chat.clone() };
+        let mut hard = chat.clone();
+        if let Some(q) = hard.msgs.last_mut() {
+            q.text = format!("Explain {}", q.text);
+        }
         self.model_for(&hard).is_some_and(|m| m.id == model.id)
+    }
+
+    /// The window was opened to ask something: the model that will answer is
+    /// loaded before the first letter. Only where a graphics card does the
+    /// work and the computer is plugged in; anywhere else the first letter
+    /// does it.
+    fn begin_early(&mut self) {
+        const A_CARD: u64 = 4 << 30;
+        if !self.early || !self.focused || self.models.is_empty() {
+            return;
+        }
+        self.early = false;
+        if discovery_core::setup::max_vram(Path::new("/sys/class/drm")) >= A_CARD && !on_battery() && self.typing() {
+            let typed = ai::from_box(self.draft.text().trim());
+            self.get_ready(&typed, false);
+        }
     }
 
     /// While the person reads an answer or thinks about the next question, the
@@ -2688,6 +2717,7 @@ impl App {
                         return self.ask_from_panel(q);
                     }
                 }
+                self.begin_early();
                 if self.place.shown.as_os_str().is_empty() || self.models.iter().filter(|m| !m.online).count() != self.place.models {
                     return self.read_place();
                 }
@@ -2848,8 +2878,10 @@ impl App {
             Msg::Draft(a) => {
                 let typed_space = matches!(a, text_editor::Action::Edit(text_editor::Edit::Insert(' ')));
                 let pasted = matches!(a, text_editor::Action::Edit(text_editor::Edit::Paste(_)));
+                // Loading takes longest: the first letter begins it.
+                let first = matches!(a, text_editor::Action::Edit(_)) && self.draft.is_empty();
                 self.draft.perform(a);
-                if typed_space || pasted {
+                if first || typed_space || pasted {
                     let typed = ai::from_box(self.draft.text().trim());
                     if !typed.is_empty() {
                         self.get_ready(&typed, false);
@@ -3107,6 +3139,8 @@ impl App {
                         if !failed && !stopped && self.notebook.reading.is_none() {
                             self.sum_up_ahead();
                         }
+                        // Looked at something else meanwhile: when they are back.
+                        self.early |= !self.focused;
                         return Task::batch([back, look, learn, self.follow_end(), self.stay_ready()]);
                     }
                 }
@@ -3275,6 +3309,11 @@ impl App {
                 if epoch == self.attachment_epoch {
                     self.pending.extend(files);
                     if !errors.is_empty() { self.notice = Some(errors.join("\n")); }
+                    // Read while the question about it is typed.
+                    if !self.pending.is_empty() && self.copy_queue.is_empty() {
+                        let typed = ai::from_box(self.draft.text().trim());
+                        self.get_ready(&typed, false);
+                    }
                 } else {
                     for f in files { let _ = std::fs::remove_file(f.path); }
                 }
@@ -4417,6 +4456,7 @@ impl App {
                     self.take_in_jobs();
                 }
                 let stay = if f { self.stay_ready() } else { Task::none() };
+                self.begin_early();
                 // Typed right away, also when the window comes back with a card.
                 if f && std::mem::take(&mut self.just_opened) && self.typing() {
                     return Task::batch([stay, keyboard_in(ASK)]);
@@ -5943,7 +5983,7 @@ impl App {
         }
         if desk::bring_up() {
             pc::window_is(true);
-            self.just_opened = true;
+            (self.just_opened, self.early) = (true, true);
             self.focused = true;
             return Task::batch([self.follow_end(), later(900, Msg::Glass)]);
         }
@@ -6622,7 +6662,7 @@ impl App {
     fn open_window(&mut self) -> Task<Msg> {
         pc::window_is(true);
         (self.away, self.shut) = (false, false);
-        self.just_opened = true;
+        (self.just_opened, self.early) = (true, true);
         let (id, open) = window::open(window::Settings {
             size: Size::new(self.width, self.window_height),
             min_size: Some(LEAST),
