@@ -1428,7 +1428,10 @@ fn without_kit_parts(js: &str) -> String {
         };
         takes == *n
     };
-    let lines: Vec<&str> = js.lines().collect();
+    // `const all = () => all();`: meant as the one in another file, and it
+    // would only ever call itself.
+    let itself = |l: &str| l.strip_prefix("const ").and_then(|r| r.split_once(" = () => ")).is_some_and(|(n, r)| r.trim_end().trim_end_matches(';') == format!("{n}()"));
+    let lines: Vec<&str> = js.lines().filter(|l| !itself(l)).collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -1447,7 +1450,7 @@ fn without_kit_parts(js: &str) -> String {
         out.push(lines[i]);
         i += 1;
     }
-    if out.len() == lines.len() { js.into() } else { out.join("\n") + "\n" }
+    if out.len() == js.lines().count() { js.into() } else { out.join("\n") + "\n" }
 }
 
 /// A piece's tests with the ones written anew in the place of those of the

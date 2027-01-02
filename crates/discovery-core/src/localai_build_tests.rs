@@ -534,6 +534,7 @@ fn what_the_kit_has_is_not_written_again() {
     assert_eq!(without_kit_parts(js), "const all = () => load('packing', []);\nconst save = () => store(all());\nconst list = () => load('books', []);\naddScreen({ id: 'a' });\n");
     let own = "const all = () => load('a', []);\nconst loaded = 1;\nconst today = today();\n";
     assert_eq!(without_kit_parts(own), own);
+    assert_eq!(without_kit_parts("const items = () => all();\nconst all = () => all();\n"), "const items = () => all();\n");
     // An app that has kept its things its own way all along goes on so.
     let w = |t: &str| Written { whole: vec![("a.js".into(), t.into())], ..Default::default() };
     let put = |f: &Files| put_in(Kind::Desktop, f, &w(js), "tests-01.js", &|_| None).0["a.js"].clone();
