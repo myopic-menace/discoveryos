@@ -2044,7 +2044,7 @@ fn usb_firefox_goes(mark: &Path) {
     }
     if util::run(&["pacman", "-Q", "firefox"]).map(|o| o.code == 0).unwrap_or(false) {
         if program_open(Path::new("/proc"), &["firefox", "firefox-bin"]) {
-            util::log("Zen is installed; the USB stick's Firefox is open, so it stays until it is closed (looked at again at the next start)");
+            util::log("Zen is installed; the USB stick's Firefox may still be open, so it stays for now (looked at again at the next start)");
             return;
         }
         if let Err(e) = crate::pkg::run_ok(&["pacman", "-Rns", "--noconfirm", "firefox"]) {
@@ -2056,13 +2056,27 @@ fn usb_firefox_goes(mark: &Path) {
     let _ = std::fs::remove_file(mark);
 }
 
-/// Whether a program with one of these names is running, for anyone
-/// (`proc`: /proc).
+/// Whether a program with one of these names might still be running, for
+/// anyone (`proc`: /proc). An incomplete check must not authorise removal.
 fn program_open(proc: &Path, names: &[&str]) -> bool {
-    let Ok(rd) = std::fs::read_dir(proc) else { return false };
-    rd.flatten()
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .any(|e| std::fs::read_to_string(e.path().join("comm")).map(|c| names.contains(&c.trim())).unwrap_or(false))
+    let Ok(rd) = std::fs::read_dir(proc) else { return true };
+    let mut seen = false;
+    for e in rd {
+        let Ok(e) = e else { return true };
+        if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let path = e.path();
+        match std::fs::read_to_string(path.join("comm")) {
+            Ok(c) if names.contains(&c.trim()) => return true,
+            Ok(_) => seen = true,
+            // A process that exited during the scan is not a blocker.
+            Err(_) if matches!(path.try_exists(), Ok(false)) => {}
+            Err(_) => return true,
+        }
+    }
+    // A mounted /proc always has at least one process, including us.
+    !seen
 }
 
 /// How much a local AI model may keep in mind at once (its "context"), in
@@ -2219,7 +2233,18 @@ mod tests {
         assert!(!program_open(&proc, &["zen", "zen-bin"]));
         // Only real processes count, not other folders in /proc.
         assert!(!program_open(&proc, &["firefox-esr"]));
-        assert!(!program_open(&proc.join("none"), &["firefox"]));
+        // An incomplete process check must not be taken as proof that
+        // the browser is closed, since it may still be in use.
+        assert!(program_open(&proc.join("none"), &["firefox"]));
+        std::fs::create_dir_all(proc.join("empty")).unwrap();
+        assert!(program_open(&proc.join("empty"), &["firefox"]));
+        std::fs::remove_dir_all(proc.join("4100")).unwrap();
+        assert!(!program_open(&proc, &["firefox"]));
+        std::fs::create_dir_all(proc.join("1234/comm")).unwrap();
+        assert!(program_open(&proc, &["firefox"]), "a process could not be inspected");
+        std::fs::remove_dir_all(proc.join("1234")).unwrap();
+        std::fs::create_dir_all(proc.join("1234")).unwrap();
+        assert!(program_open(&proc, &["firefox"]), "a still-listed process with missing comm is not proof");
         let _ = std::fs::remove_dir_all(&proc);
     }
 
