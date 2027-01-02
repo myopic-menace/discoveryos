@@ -64,13 +64,37 @@ pub(crate) fn begin(home: &Path, p: &mut Project) -> Result<(), String> {
     put(home, p, g.files("look"))
 }
 
+/// The topics for a piece: what it is called and all it does. Many lines
+/// together say a little of everything, so one of them has to ask for a topic
+/// by itself. Half of 50 pieces of real plans got an example that had nothing
+/// to do with them, and a small model follows it all the same.
+fn picked(g: &Guides, kind: Kind, words: &str) -> Vec<guides::Topic> {
+    let mut l = g.pick(words, EXAMPLES);
+    let asks: Vec<String> = words.lines().flat_map(|w| g.pick(w, EXAMPLES)).map(|t| t.name).collect();
+    l.retain(|t| asks.contains(&t.name));
+    if kind.web() {
+        let low = words.to_lowercase();
+        let has = |w: &[&str]| w.iter().any(|w| low.contains(w));
+        l.retain(|t| match t.name.as_str() {
+            // From before `form` had lines to add and boxes that come and go:
+            // 40 lines by hand for what is one line now.
+            "many-rows" => false,
+            // A box called Note is no journal.
+            "notes" => has(&["journal", "diary", "diaries", "writ", "essay", "as they type", "saves itself"]),
+            "tables" => has(&["csv", "spreadsheet", "excel", "file"]),
+            _ => true,
+        });
+    }
+    l
+}
+
 /// The examples for a piece, for the question that asks for it, and their
 /// ready files put into the app.
 pub(crate) fn examples(home: &Path, p: &mut Project, i: usize) -> Result<String, String> {
     let Some(g) = p.guided.then(|| of(home, p.kind)).flatten() else { return Ok(String::new()) };
     let it = &p.pieces[i];
     let words = format!("{}\n{}", it.title, it.does.join("\n"));
-    let topics = g.pick(&words, EXAMPLES);
+    let topics = picked(&g, p.kind, &words);
     let mut s = String::new();
     for t in &topics {
         put(home, p, g.files(&t.name))?;
@@ -128,6 +152,21 @@ pub(crate) fn lay(home: &Path, p: &Project, f: &Files, to: &Path) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packing list: "items" in every sentence, and nothing with lines
+    /// to add in it.
+    #[test]
+    fn a_plain_list_gets_no_form_by_hand() {
+        let web = Guides::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/forge/web"));
+        let piece = "Core List\nOpens with the main list of items.\nShows items sorted by newest first.\nButton 'Add' opens a form to add a new item.\nButton 'Delete' removes an item.";
+        assert!(web.pick(piece, EXAMPLES).iter().any(|t| t.name == "many-rows"), "then the filter can go");
+        let left = picked(&web, Kind::Desktop, piece);
+        assert!(!left.iter().any(|t| t.name == "many-rows"), "{:?}", left.iter().map(|t| &t.name).collect::<Vec<_>>());
+        let names = |t: &str| picked(&web, Kind::Desktop, t).into_iter().map(|t| t.name).collect::<Vec<_>>();
+        assert!(names("Save recipes\nA recipe has a name, a time to cook and a note.\nNot saved without a name.").iter().all(|n| n != "notes" && n != "timer"));
+        assert_eq!(names("Journal\nWrites an entry for today that saves itself.\nShows older entries."), ["notes"]);
+        assert_eq!(names("Knitting timer\nButton Start begins a stopwatch.\nButton Pause stops it."), ["timer"]);
+    }
 
     #[test]
     fn ready_files_are_whole_after_a_power_cut() {

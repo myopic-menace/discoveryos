@@ -47,7 +47,15 @@
   // Pages opened from a folder can share one store in a browser, so each app
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
-  const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
+  const load = (key, fallback) => {
+    try {
+      const v = localStorage.getItem(PRE + key);
+      if (v !== null) return JSON.parse(v);
+      // A list that starts with a few things is kept at once: with id() in it each reading would give them new ones, and a tick would find none of them.
+      if (Array.isArray(fallback) && fallback.some(x => x && x.id)) localStorage.setItem(PRE + key, JSON.stringify(fallback));
+    } catch { /* then as if nothing was kept */ }
+    return structuredClone(fallback);
+  };
   let saves = 0, draws = 0, drawn = 0;
   const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
@@ -107,9 +115,10 @@
     // A switch written like a box of a form: { name, on, onchange }.
     if (o.onswitch && typeof o.onswitch === 'object') { const w = o.onswitch; o = { ...o, on: w.on ?? w.checked ?? w.value ?? o.on, onswitch: w.onchange || w.onclick || w.onswitch || w.fn || (() => {}), named: w.label || w.name }; }
     const flip = o.onswitch ? h('input', { type: 'checkbox', role: 'switch', class: 'flip', 'aria-label': String(o.named || o.title), checked: !!o.on, onclick: e => e.stopPropagation(), onchange: e => o.onswitch(e.target.checked) }) : null;
+    // A press on the line; one on a button in it is that button's alone.
     const press = o.onclick || (flip ? () => flip.click() : null);
     if (o.info) right.push(info(o.info, 'About ' + o.title)); if (more) right.push(more); if (flip) right.push(flip);
-    const e = h('div', { class: 'item' + (press ? ' tap' : ''), ...(press ? { role: flip ? null : 'button', tabindex: flip ? null : 0, onclick: press, onkeydown: k => { if ((k.key === 'Enter' || k.key === ' ') && k.target === e) { k.preventDefault(); press(k); } } } : {}) }, o.left ? h('div', { class: 'left' }, o.left) : null, h('div', { class: 'words' }, h('div', null, o.title), o.detail ? h('div', { class: 'soft' }, o.detail) : null), o.value === undefined || o.value === null || o.value === '' ? null : h('div', { class: 'value' + (o.late ? ' late' : '') }, o.value), right.length ? h('div', { class: 'right' }, right) : null); return e;
+    const e = h('div', { class: 'item' + (press ? ' tap' : ''), ...(press ? { role: flip ? null : 'button', tabindex: flip ? null : 0, onclick: x => { const b = x.target.closest('button,a,input,select,label'); if (!b || b === e || !e.contains(b)) press(x); }, onkeydown: k => { if ((k.key === 'Enter' || k.key === ' ') && k.target === e) { k.preventDefault(); press(k); } } } : {}) }, o.left ? h('div', { class: 'left' }, o.left) : null, h('div', { class: 'words' }, h('div', null, o.title), o.detail ? h('div', { class: 'soft' }, o.detail) : null), o.value === undefined || o.value === null || o.value === '' ? null : h('div', { class: 'value' + (o.late ? ' late' : '') }, o.value), right.length ? h('div', { class: 'right' }, right) : null); return e;
   };
   // Where every line's second half is short, it stands beside the name instead of under it.
   const list = (items, draw) => { const all = items.map((x, i) => { const r = draw ? draw(x, i) : x; return r instanceof Node ? r : typeof r === 'object' && r ? r : { title: String(r) }; }); const one = all.every(r => r instanceof Node || !r.detail || (typeof r.detail !== 'object' && String(r.detail).length <= 28 && (r.value ?? '') === '')); return h('div', { class: 'list' + (one ? ' one' : '') }, all.map(r => r instanceof Node ? r : row(r))); };
@@ -166,6 +175,8 @@
   }, true);
   let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); then(undo); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
+  // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
+  const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
   const form = (title, fields, values, onsave, more) => {
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
@@ -228,7 +239,7 @@
     };
     const rest = later.length ? h('div', { class: 'later', hidden: true }, later.map(make)) : null, opener = rest ? h('button', { type: 'button', class: 'item tap opener', onclick: () => unfold(rest.hidden) }, h('div', { class: 'words' }, 'More details'), h('div', { class: 'value' }, later.map(f => f.label).join(', ')), icon('down')) : null;
     const unfold = on => { rest.hidden = !on; opener.setAttribute('aria-expanded', String(on)); };
-    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
+    const d = dialog(h('form', { novalidate: true, onsubmit: done, oninput: () => { d.typed = true; sort(); }, onchange: sort }, h('h2', null, title), asked.map(make), opener, rest, wrong, buttons(more && more.remove && !nothing(more.remove) ? button(more.removeText || 'Delete', () => { d.close(); then(() => more.remove()); }, 'danger') : null, button('Cancel', () => d.close(), 'quiet'), h('button', { type: 'submit', class: 'btn main' }, (more && more.save) || 'Save'))));
     sort(); return d;
   };
 

@@ -516,11 +516,88 @@ fn a_thought_that_turns_round_is_enough() {
 }
 
 #[test]
+fn style_nobody_asked_for_is_not_planned() {
+    let piece = |files: &[&str]| Piece { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+    let mut p = vec![piece(&["travel.js", "travel.css"]), piece(&["defaults.js"]), piece(&["travel.css"])];
+    without_styling(&mut p);
+    assert_eq!(p.iter().map(|p| p.files.clone()).collect::<Vec<_>>(), [["travel.js"], ["defaults.js"]]);
+    let said = r#"{"pieces":[{"title":"List","does":["Shows what to pack.","File: travel.js"],"files":["travel.js"]}]}"#;
+    assert_eq!(read_plan(said, 3, Kind::Desktop).unwrap().1[0].does, ["Shows what to pack."]);
+    let mut p = vec![piece(&["a.css"])];
+    without_styling(&mut p);
+    assert_eq!(p[0].files, ["a.css"]);
+}
+
+#[test]
+fn what_the_kit_has_is_not_written_again() {
+    let js = "const all = () => load('packing', []);\nconst today = () => new Date().toISOString().split('T')[0];\nconst addDays = (d, n) => {\n  const date = new Date(d);\n  return date.toISOString().split('T')[0];\n};\nconst id = () => Math.random().toString(36).substr(2, 9);\nfunction load(key, fallback) {\n  try {\n    return JSON.parse(localStorage.getItem(key)) || fallback;\n  } catch (e) { return fallback; }\n}\nconst save = () => store(all());\nconst list = () => load('books', []);\naddScreen({ id: 'a' });\n";
+    assert_eq!(without_kit_parts(js), "const all = () => load('packing', []);\nconst save = () => store(all());\nconst list = () => load('books', []);\naddScreen({ id: 'a' });\n");
+    let own = "const all = () => load('a', []);\nconst loaded = 1;\nconst today = today();\n";
+    assert_eq!(without_kit_parts(own), own);
+    assert_eq!(without_kit_parts("const items = () => all();\nconst all = () => all();\n"), "const items = () => all();\n");
+    // An app that has kept its things its own way all along goes on so.
+    let w = |t: &str| Written { whole: vec![("a.js".into(), t.into())], ..Default::default() };
+    let put = |f: &Files| put_in(Kind::Desktop, f, &w(js), "tests-01.js", &|_| None).0["a.js"].clone();
+    assert!(!put(&Files::new()).contains("JSON.parse"));
+    assert!(put(&Files::from([("a.js".into(), js.replace("books", "book"))])).contains("JSON.parse"));
+}
+
+#[test]
+fn a_bracket_too_many_is_taken_out() {
+    let bad = "addScreen({\n  draw(el) {\n    if (!l.length) return el.append(button('Add', () => form('Add', [{ name: 'a' }], {}, v => { put(v); }, { remove() { /* no } undo */ } }) }, 'main'));\n    el.append(`${l.map(x => `{${x}`)}) items`, /[)}]/.test(a / b) ? ')' : \"}\");\n  },\n  actions: () => iconButton('add', 'Add', () => form('Add', [], {}, v => { put(v); }) }, 'main')\n});\n";
+    let good = bad.replace("}) }, 'main')", "}) , 'main')");
+    assert_ne!(good, bad);
+    assert_eq!(closed_right(bad).as_deref(), Some(good.as_str()));
+    assert_eq!(closed_right("f(a, [1, 2);\n").as_deref(), Some("f(a, [1, 2]);\n"));
+    assert!(closed_right(&good).is_none() && closed_right("function a() {\n").is_none());
+}
+
+#[test]
+fn only_the_tests_that_change_are_written_again() {
+    let was = "const add = async t => { await t.tap('Add'); };\ntest('a', async t => {\n  await add(t);\n});\ntest('b', async t => { await t.see('1'); });\ntest('c', async t => {});\n";
+    assert_eq!(tests_joined(was, "test('b', async t => { await t.see('2'); });"), was.replace("'1'", "'2'"));
+    // All of them, or quite others: as they come.
+    for new in ["test('x', async t => {});\n", &was.replace("'a'", "'z'")] {
+        assert_eq!(tests_joined(was, new), new);
+    }
+    let edits = "<<<<<<< SEARCH\ntest('b', async t => { await t.see('1'); });\n=======\ntest('b', async t => { await t.see('2'); });\n>>>>>>> REPLACE\n\n<<<<<<< SEARCH\n  await add(t);\n=======\n  await add(t); await add(t);\n>>>>>>> REPLACE\n";
+    assert_eq!(tests_joined(was, edits), was.replace("'1'", "'2'").replace("  await add(t);", "  await add(t); await add(t);"));
+    let both = tests_joined(was, "const one = 1;\ntest('c', async t => { one; });\ntest('d', async t => {});");
+    assert!(both.starts_with("const add = ") && both.contains("\nconst one = 1;\ntest('a'") && both.ends_with("one; });\ntest('d', async t => {});\n"), "{both}");
+}
+
+#[test]
+fn a_change_with_a_stray_end_of_code_loses_nothing() {
+    let said = |open: &str| format!("### EDIT: a.js\n{open}<<<<<<< SEARCH\none\n```\n=======\ntwo\n```\n\n### FILE: b.js\n```js\nconst b = 1;\n```\n\n### TESTS\n```js\ntest('b', async t => {{}});\n```\n");
+    for open in ["", "```js\n"] {
+        let w = read_answer(&said(open), true);
+        assert!(w.edits == [("a.js".to_string(), vec![("one\n".to_string(), "two\n".to_string())])] && w.whole.len() == 1 && w.tests.is_some(), "{w:?}");
+    }
+}
+
+#[test]
+fn a_function_in_two_files_is_there_once() {
+    let f = |t: &[(&str, &str)]| t.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Files>();
+    let was = f(&[("data.js", "const all = () => load('a', []);\nfunction put(x) {\n  save('a', x);\n}\n")]);
+    let mut now = was.clone();
+    now.insert("a-screen.js".into(), "const all = () => load('a', []);\nfunction put(x) {\n  save('a', x);\n}\nconst one = 1;\n".into());
+    said_once(&was, &mut now);
+    assert_eq!(now["a-screen.js"], "const one = 1;\n");
+    assert_eq!(now["data.js"], was["data.js"]);
+    // Two that differ are for the model to settle, who is told where they are.
+    now.insert("a-screen.js".into(), "const all = () => load('b', []);\n".into());
+    let had = now.clone();
+    said_once(&was, &mut now);
+    assert_eq!(now, had);
+    assert_eq!(in_two_files("SyntaxError: redeclaration of const all", &now).as_deref(), Some("a-screen.js and data.js"));
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);
     let fix = [first[0].clone(), first[1].clone(), msg("assistant", "y".repeat(5000)), msg("user", format!("It breaks.\n{PUT_RIGHT} First one short line"))];
-    assert!((11_000..11_200).contains(&most_written(&fix)), "{}", most_written(&fix));
+    assert!((10_000..10_100).contains(&most_written(&fix)), "{}", most_written(&fix));
 }
 
 #[test]
@@ -563,6 +640,31 @@ fn small_things_go_as_a_person_means_them() {
     // A line's switch written like a box of a form, and a test that ticks by name.
     f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list([{ title: 'Hat' }], i => ({ title: i.title, value: load('on', false) ? 'Always' : 'Once', onclick: () => toast('Opened'), onswitch: { name: 'Always take', on: load('on', false), onchange: on => { save('on', on); redraw(); } } })) });\n".into());
     f.insert("tests-01.js".into(), "test('ticked', async t => { await t.see('Once'); await t.check('Always take', true); await t.see('Always'); t.same(load('on'), true); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // A list that starts with a few things: a tick finds the one it's for.
+    f.insert("a-screen.js".into(), "const all = () => load('things', [{ id: id(), name: 'Passport' }, { id: id(), name: 'Phone' }]);\naddScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(all(), i => ({ title: i.name, value: i.on ? 'In' : 'Out', onclick: () => { const l = all(); l.find(x => x.id === i.id).on = true; save('things', l); redraw(); } })) });\n".into());
+    f.insert("tests-01.js".into(), "test('kept', async t => { await t.tap('Phone'); await t.see('In'); t.same(all().map(i => !!i.on), [false, true]); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // A button on a line is that button's alone, and what it changed is seen.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Hat'], i => ({ title: i, value: load('in', false) ? 'Packed' : 'Waiting', onclick: () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}), right: button('Pack', () => save('in', true), 'quiet') })) });\n".into());
+    f.insert("tests-01.js".into(), "test('packed', async t => { await t.tap('Pack'); await t.see('Packed'); await t.gone('Change'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.passed == 1 && t.fine(), "{t:?}");
+    // What only comes up behind a line is told with the way to it.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => list(['Hat'], i => ({ title: i, right: button('Pack', () => {}), onclick: () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() { toast('Gone'); } }) })) });\n".into());
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Pack'); await t.tap('Delete'); });\ntest('b', async t => { await t.tap('Fold'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.failed[0].1.contains("once the line \u{201c}Hat\u{201d} is pressed") && !t.failed[0].1.contains("Mind:") && t.failed[1].1.contains("nothing called"), "{t:?}");
+    // A form that closed had nothing missing.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => button('Add', () => form('New', [{ name: 'k', label: 'Category', type: 'select', options: ['Misc'], required: true }], {}, () => {})) });\n".into());
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add'); await t.tap('Save'); await t.see('Category'); });\n".into());
+    let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+    assert!(t.failed[0].1.contains("nothing was missing there"), "{t:?}");
+    // Delete with nothing behind it isn't shown.
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'A', icon: 'music', draw: () => [button('Add', () => form('Add', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove() { /* none yet */ } })), button('Change', () => form('Change', [{ name: 'n', label: 'Name' }], {}, () => {}, { remove: () => toast('Gone') }))] });\n".into());
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add'); await t.see('Cancel'); await t.gone('Delete'); await t.tap('Cancel'); await t.tap('Change'); await t.tap('Delete'); await t.see('Gone'); });\n".into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();
     assert!(t.passed == 1 && t.fine(), "{t:?}");
     // Several of a kind in one form: a new line comes by itself, empty ones aren't kept.
@@ -922,7 +1024,7 @@ fn a_function_written_whole_over_its_first_lines() {
 #[test]
 fn an_answer_that_only_talks_is_noticed() {
     let talk = "Wait, the row is reset on saving. ".repeat(160);
-    assert!(all_talk(&talk) && !all_talk(&talk[..4000]) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
+    assert!(all_talk(&talk) && !all_talk(&talk[..2900]) && all_talk(&format!("### Cause Analysis\n{talk}")) && !all_talk(&format!("{talk}\n### TESTS\n")) && all_talk(&format!("{talk}\n```java\nstore.save();\n```\n")));
 }
 
 #[test]
