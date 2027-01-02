@@ -3196,6 +3196,25 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     answer(req, stop, prefs, images, emit)
 }
 
+/// The end of an answer that is to be taken back, and what comes in its
+/// place: the line that says it is from memory goes when the answer is from
+/// something that was read, and else stands on a line of its own.
+fn doubt_put_right(whole: &str, read: bool) -> Option<(String, String)> {
+    let end = whole.trim_end();
+    let low = end.to_ascii_lowercase();
+    let at = low.rfind("from memory, not checked against a source")?;
+    if end.len() - at > 50 {
+        return None;
+    }
+    let start = end[..at].trim_end_matches(['_', '*', '(', ' ']).trim_end();
+    if start.is_empty() {
+        return None;
+    }
+    let old = &whole[start.len()..];
+    let new = if read { "" } else { "\n\n_From memory, not checked against a source._" };
+    (old.trim_end() != new).then(|| (old.to_string(), new.to_string()))
+}
+
 fn code_on(p: &Prefs) -> bool {
     p.tool_on("code") && tools::sandbox_ready()
 }
@@ -3354,6 +3373,19 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
+    // "The lease doesn't mention it. _From memory, not checked against a
+    // source._" under something it just read, or stuck to the last sentence.
+    let read = used.iter().any(|t| ["search_my_files", "web_search", "open_web_page", "look_up_offline", "recalled_chats"].contains(&t.as_str()) || t.starts_with("read_") || t.starts_with("find_")) || req.chat.msgs.last().is_some_and(|m| m.user && !m.attachments.is_empty());
+    if let Some((old, new)) = doubt_put_right(&whole, read).filter(|_| result.is_ok() && !cut && !req.carry_on) {
+        whole.truncate(whole.len() - old.len());
+        whole.push_str(&new);
+        if !hold {
+            emit(Event::TakeBack(old));
+            if !new.is_empty() {
+                emit(Event::Text(new));
+            }
+        }
+    }
     // Its own math and code, looked over before the answer stands.
     let mut verdict = check::Verdict::default();
     if result.is_ok() && !cut && !made && !job && !req.carry_on && !req.chat.exact && !stop.load(Ordering::Relaxed) {
@@ -6150,6 +6182,18 @@ mod tests {
         let p = Prefs { default_model: "small".into(), ..Default::default() };
         assert_eq!(default_model(&all, &p, 16 << 30).unwrap().id, "small");
         assert!(default_model(&[], &Prefs::default(), 0).is_none());
+    }
+
+    #[test]
+    fn from_memory_is_said_only_when_it_is() {
+        let line = "_From memory, not checked against a source._";
+        let go = |t: &str, read| { let (old, new) = doubt_put_right(t, read)?; Some(t.strip_suffix(&old)?.to_string() + &new) };
+        assert_eq!(go(&format!("It doesn't mention that.{line}"), true).unwrap(), "It doesn't mention that.");
+        assert_eq!(go(&format!("It was 1974.{line}\n"), false).unwrap(), format!("It was 1974.\n\n{line}"));
+        assert_eq!(go(&format!("It was 1974.\n\n{line}"), false), None);
+        assert_eq!(go("\u{c9}t\u{e9} 1974 *(From memory, not checked against a source.)*", true).unwrap(), "\u{c9}t\u{e9} 1974");
+        assert_eq!(go(line, true), None, "nothing else would be left");
+        assert_eq!(go(&format!("{line} But here is a long answer that goes on well after that line was written."), true), None);
     }
 
     #[test]
