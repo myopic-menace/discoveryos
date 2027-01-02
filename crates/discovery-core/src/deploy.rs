@@ -2522,14 +2522,14 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_could_not_be_removed_is_not_reported_removed() {
+    fn a_folder_in_the_way_of_an_entry_starts_nothing() {
         let l = scratch_layout("unremovable-startup");
         let id = "20261208.100000";
         let path = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi"));
-        // A damaged/unexpected entry: remove_file fails. is_file is false,
-        // but the name is still present and must not be treated as gone.
+        // No startup manager starts a folder: an update that can't be
+        // switched to because of one is still set aside (tests/versions.sh).
         fs::create_dir_all(&path).unwrap();
-        assert!(remove_entries(&l, id).is_err());
+        remove_entries(&l, id).unwrap();
         assert!(path.is_dir());
         fs::remove_dir(&path).unwrap();
         fs::write(&path, "image").unwrap();
