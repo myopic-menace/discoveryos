@@ -1,0 +1,34 @@
+# Qwen4's drafts for tests/local-ai-review, written on GitHub's computers.
+# Only for the night of Jan 2 2027; not for main.
+name: Try reviews
+on:
+  push:
+    branches: ['claude/project-thread-miim5m']
+    paths: ['.github/workflows/try-review.yml']
+permissions:
+  contents: read
+jobs:
+  drafts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        tasks: ['letter,schedule,regex,sql,menu', 'lease,bash,notes,meds,zones', 'rota,js,email,phones,compare,puzzle']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model and engine
+        run: |
+          df -h / /mnt; free -g; nproc
+          sudo mkdir -p /mnt/m && sudo chown $USER /mnt/m && cd /mnt/m
+          A=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9); if [ "$A" -lt 40 ]; then sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache /usr/local/.ghcup; df -h / /mnt; fi
+          curl -sL --retry 5 -o qwen4.gguf https://registry.ollama.ai/v2/library/qwen4/blobs/sha256:daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5
+          ls -la; curl -sL https://github.com/ggml-org/llama.cpp/releases/download/b13808/llama-b13808-bin-ubuntu-x64.tar.gz | tar xz
+      - name: Answers
+        run: |
+          nohup /mnt/m/llama-b13808/llama-server -m /mnt/m/qwen4.gguf -np 2 -c 24576 -t 4 --no-repack --load-mode mmap --cache-ram 0 --jinja --host 127.0.0.1 --port 8099 > /tmp/s.log 2>&1 &
+          for i in $(seq 300); do curl -s http://127.0.0.1:8099/health | grep -q ok && break; sleep 1; done
+          export OUT=/tmp/out.jsonl; touch $OUT
+          timeout 300m python3 -u tests/local-ai-review/run.py q1 1 2 '${{ matrix.tasks }}' || true
+          echo BEGIN-OUT; gzip -c $OUT | base64 -w 120; echo END-OUT
