@@ -1454,7 +1454,14 @@ impl App {
             },
             Msg::Restart => {
                 if !self.demo {
-                    let _ = Command::new("systemctl").arg("reboot").status();
+                    // Straight away: everything is written and the new drive is
+                    // closed. Where the stick's system didn't fit in memory, an
+                    // orderly shutdown still reads from the stick, and the page
+                    // says to pull that out: it then hung on a black screen (5.177).
+                    let now = Command::new("sudo").args(["-n", "systemctl", "reboot", "--force", "--force"]).status();
+                    if !now.is_ok_and(|s| s.success()) {
+                        let _ = Command::new("systemctl").arg("reboot").status();
+                    }
                 }
                 return iced::exit();
             }

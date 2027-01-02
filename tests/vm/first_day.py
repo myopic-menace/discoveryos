@@ -109,6 +109,20 @@ class Screen:
         self.press(at[0] + dx, at[1] + dy, times=times, button=button)
         return True
 
+    def away(self):
+        """The pointer out of the way: a button under it is drawn another way, and the reader can't see it."""
+        self.move(int(self.size[0]) - 3, int(self.size[1]) // 2)
+        time.sleep(0.5)
+
+    def dark(self, wait=20):
+        """Until the screen goes dark, as the last page of the installer says."""
+        until = time.time() + wait
+        while time.time() < until:
+            p = self.m.shot("look")
+            if p and float(subprocess.run(["convert", p, "-colorspace", "Gray", "-format", "%[fx:mean]", "info:"], capture_output=True, text=True).stdout or 1) < 0.004: return True
+            time.sleep(0.3)
+        return False
+
     def see(self, phrase, wait=30):
         until = time.time() + wait
         while time.time() < until:
@@ -171,9 +185,14 @@ def account(r, s):
     s.show("account-filled")
 
 
+def begin(s):
+    """The first page's big button. Its words are in the window's title too, so it is found by the one beside it."""
+    s.click("Keep Exploring", dx=-int(int(s.size[0]) * 0.36))
+
+
 def install(r, s, picks=(), look=True):
     """Every page with what it suggests, as someone in a hurry does."""
-    s.click("About 10 minutes")
+    begin(s)
     time.sleep(2)
     for page in ("keyboard", "region", "drive"):
         s.show(page)
@@ -227,7 +246,7 @@ def first_start(r, s, leave_stick=True):
     r.check(bool(at), "it says to restart")
     s.press(333, at[1] + 85)
     if not leave_stick:
-        time.sleep(3)
+        r.expect(s.dark(), "the screen goes dark")
         r.m.qmp("device_del", id="stick")
     got = r.m.wait_for("@ASK", "@HELLO", wait=200)
     r.expect(bool(got) and got.startswith("@ASK"), f"after the restart it asks for the drive's password, stick {'still in' if leave_stick else 'out'}: {got}")
@@ -269,15 +288,18 @@ def close(r):
 
 def tour(r, s):
     s.show("first-desktop")
+    at = s.find("Next")
+    if not at:
+        r.expect(False, "the tour opens by itself")
+        return
     for n in range(8):
-        if not s.click("Next", must=False, wait=4):
-            break
-        time.sleep(2)
+        s.press(*at)
+        s.away()
+        time.sleep(1)
         s.show(f"tour-{n + 1}")
-    for word in ("Done", "Start using DiscoveryOS", "Finish", "Get started"):
-        if s.click(word, must=False, wait=2):
+        if not s.find("Back"):
             break
-    time.sleep(3)
+    time.sleep(2)
     s.show("after-tour")
 
 
@@ -287,6 +309,23 @@ def password_asked(r, s):
     s.show("password-window")
     r.m.type(PW + "\n")
     time.sleep(4)
+
+
+def office_look(r, s):
+    """Which theme LibreOffice draws itself in."""
+    print(sam(r, """gsettings get org.gnome.desktop.interface gtk-theme; gsettings get org.gnome.desktop.interface color-scheme
+        flatpak list --runtime --columns=ref; ls -la ~/.config/gtk-3.0 ~/.config/gtk-3.0/cosmic
+        gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.ReadAll "['org.gnome.desktop.interface','org.freedesktop.appearance']"
+        flatpak run --command=sh org.libreoffice.LibreOffice -c 'ls /usr/share/themes /usr/share/runtime/share/themes /usr/share/runtime/share/themes/*; ls -la $XDG_CONFIG_HOME $XDG_CONFIG_HOME/gtk-3.0/; env | grep -i gtk'""")[1], flush=True)
+    launch(r, s, "libreoffice writer", 30)
+    sam(r, "flatpak kill org.libreoffice.LibreOffice")
+    sh(r, "flatpak install --system --noninteractive flathub org.gtk.Gtk3theme.adw-gtk3 org.gtk.Gtk3theme.adw-gtk3-dark; flatpak list --runtime --columns=ref", 400)
+    for name, env in (("theme", ""), ("theme-dark", "--env=GTK_THEME=adw-gtk3-dark")):
+        sam(r, f"(setsid flatpak run {env} org.libreoffice.LibreOffice --writer --norestore > /tmp/lo.log 2>&1 &)")
+        time.sleep(25)
+        s.show("office-" + name)
+        sam(r, "flatpak kill org.libreoffice.LibreOffice")
+        time.sleep(3)
 
 
 # ------------------------------------------------------------ situations
@@ -339,8 +378,7 @@ def s_newcomer(r):
     print(sam(r, "find ~ -name 'letter*' -not -path '*/.*'; ls -la ~")[1])
     launch(r, s, "files")
     close(r)
-    launch(r, s, "libreoffice writer", 30)
-    close(r)
+    office_look(r, s)
     launch(r, s, "store", 25)
     close(r)
     launch(r, s, "wallpaper")
@@ -400,14 +438,24 @@ def s_newcomer_update(r):
     s.click("Updates", must=False)
     time.sleep(20)
     s.show("updates")
-    r.check(s.click("Upgrade now", must=False, wait=60), "Ground Control offers the newer build")
-    password_asked(r, s)
+    if r.a.staged:
+        # A build that isn't out yet: GitHub can't offer it, so it is put in beside the one that runs.
+        r.fetch_upgrade()
+        r.stage()
+        close(r)
+        launch(r, s, "ground control")
+        s.show("home-with-update")
+        s.click("Updates", must=False)
+    else:
+        r.check(s.click("Upgrade now", must=False, wait=60), "Ground Control offers the newer build")
+        password_asked(r, s)
     t = time.time()
     n = 0
     while time.time() - t < 1500 and not s.find("Restart now"):
         n += 1
         if n % 4 == 1:
             s.show(f"upgrading-{n}")
+        s.away()
         time.sleep(10)
     s.show("upgraded")
     r.say(f"the upgrade took {int(time.time() - t)} s")
@@ -432,10 +480,12 @@ def s_newcomer_update(r):
     password_asked(r, s)
     t = time.time()
     while time.time() - t < 1500:
+        s.away()
         if s.find("Restart now") or s.find("You're up to date") or s.find("Try again"):
             break
         time.sleep(15)
     s.show("weekly-update")
+    print("staged:", r.state().get("staged"), f"after {int(time.time() - t)} s", flush=True)
     r.healthy("after the upgrade")
     sh(r, "discovery; discovery doctor; journalctl -b -p err --no-pager | tail -30")
 
@@ -486,7 +536,7 @@ def s_newcomer_windows(r):
     sh(r, "pkill discovery-install; sleep 1; udevadm settle; lsblk -f")
     launch(r, s, "install discoveryos")
     s.show("welcome-again")
-    s.click("About 10 minutes")
+    begin(s)
     time.sleep(2)
     s.click("Continue")
     time.sleep(2)

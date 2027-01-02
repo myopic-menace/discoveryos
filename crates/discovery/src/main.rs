@@ -3734,6 +3734,19 @@ fn marker_path(key: &str) -> PathBuf {
         .join("discovery")
         .join(key.replace('/', "_"))
 }
+
+/// Zen's place in the panel once it is here, and the end of the place the
+/// USB stick's Firefox had once that is gone (5.164, 5.177). Runs at sign-in
+/// and when apps come or go (discovery-app-permissions.path).
+fn panel_browser(home: &Path) {
+    if discovery_core::icons::pin_zen_once_here(home, Path::new("/"), &marker_path("zen-pin-waits")) {
+        discovery_core::icons::refresh_pins();
+    }
+    if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(home, Path::new("/")) {
+        set_marker("firefox-unpinned");
+    }
+}
+
 fn marker_exists(key: &str) -> bool {
     marker_path(key).exists()
 }
@@ -3916,10 +3929,7 @@ fn notify(l: &Layout) -> Result<u8> {
             discovery_core::look::light_font_once(&home);
             set_marker("look-light-font");
         }
-        // The USB stick's Firefox is gone: so is its place in the panel (5.164).
-        if !marker_exists("firefox-unpinned") && discovery_core::icons::unpin_gone_firefox(&home, Path::new("/")) {
-            set_marker("firefox-unpinned");
-        }
+        panel_browser(&home);
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
         let _ = discovery_core::names::apply_default(&home);
@@ -4330,6 +4340,9 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if recovery::target_efi(l).is_some() {
         out.push(if recovery::entry_ok(l) {
             Check::good("Recovery is in the startup menu")
+        } else if health::up_for() < 20 * 60 && !recovery::entry_file(l).exists() {
+            // A new computer's first minutes (discovery-cleanup.timer).
+            Check::good("Recovery joins the startup menu in a few minutes")
         } else {
             Check::note("Recovery is not in the startup menu yet", "It is added after the next good startup, or now with the fix.").with_fix("boot-entry")
         });
@@ -4345,10 +4358,12 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         }
     }
     match (secure::keys_exist(), secure::secure_boot_on()) {
-        (false, _) => out.push(Check::note(
-            "Secure Boot is not set up",
-            "It stops a changed system from starting on this computer. Optional: Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it.",
-        )),
+        // No note: every new computer said "All good, with a note" for ever
+        // over something that is a choice (5.177).
+        (false, _) => out.push(Check {
+            detail: "It stops a changed system from starting on this computer. Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it.".into(),
+            ..Check::good("Secure Boot is not set up (optional)")
+        }),
         (true, on) => {
             let bad = secure::unsigned(l);
             if !bad.is_empty() {
@@ -4413,7 +4428,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         util::now_unix(),
         !stale || unit_is("is-active", "discovery-home-snapshot.timer", "active"),
         stale && homesnap::short_of_room(l),
-        stale && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
+        (stale || snaps == 0) && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
+        health::up_for(),
     ));
     // Files that come back from an earlier computer's backup (5.153).
     if let Some(j) = discovery_core::bringback::pending(l) {
@@ -6349,6 +6365,7 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         ["refresh"] => {
+            panel_browser(&home);
             let r = perms::refresh(root, &home)?;
             for id in &r.asking {
                 util::log(&format!("permissions: {id} asks first"));

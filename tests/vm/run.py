@@ -2097,6 +2097,7 @@ def main():
     p.add_argument("--iso", required=True)
     p.add_argument("--upgrade", required=True, help="discovery-upgrade-buildN.tar.gz")
     p.add_argument("--installer", help="use this discovery-installer in place of the ISO's")
+    p.add_argument("--staged", action="store_true", help="newcomer-update: put --upgrade in, instead of what GitHub offers")
     p.add_argument("--latest", help="GitHub's answer about the newest release, asked beforehand")
     p.add_argument("--work", default="/tmp/discovery-vm")
     p.add_argument("--disk-gb", type=int, default=40)

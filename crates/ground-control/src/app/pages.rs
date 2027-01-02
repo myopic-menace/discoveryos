@@ -342,7 +342,10 @@ impl App {
             // Not "Up to date" right after an update that did not finish.
             None if self.upd.failed.is_some() => ("Last one didn't finish".to_string(), Tone::Warn),
             None if u.held.is_some() => ("Waiting for your OK".to_string(), Tone::Warn),
-            None => (format!("Up to date, build {}", self.release.version), Tone::Plain),
+            None => match self.newer_build() {
+                Some(v) => (format!("Build {v} is out"), Tone::Accent),
+                None => (format!("Up to date, build {}", self.release.version), Tone::Plain),
+            },
         };
         let history = if self.file_history { ("Every hour".to_string(), Tone::Plain) } else { ("Not keeping copies".to_string(), Tone::Warn) };
         let ai = match &self.ai {
@@ -399,6 +402,8 @@ impl App {
                     u.held_reminder.as_deref().map(|r| format!(" {r}")).unwrap_or_default()
                 ),
             ),
+            // Not "You're up to date" above a newer build's button (5.177).
+            UpdState::UpToDate if self.newer_build().is_some() => ("A newer build is out".into(), "Upgrade whenever it suits you.".into()),
             UpdState::UpToDate => (
                 "You're up to date".into(),
                 when_next,

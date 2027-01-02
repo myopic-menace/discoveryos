@@ -1558,6 +1558,18 @@ impl App {
         self
     }
 
+    /// The newer build Updates offers, from GitHub or a file downloaded.
+    fn newer_build(&self) -> Option<String> {
+        use discovery_core::release::newer;
+        let on_github = self.online.as_ref().map(|o| o.version.clone());
+        let in_a_file = self.upgrade.as_ref().map(|(_, v)| v.clone());
+        let best = match (on_github, in_a_file) {
+            (Some(a), Some(b)) => Some(if newer(&a, &b) { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        best.filter(|v| self.updates.waiting_build.as_deref().is_none_or(|w| newer(v, w)))
+    }
+
     /// Ask GitHub, in the background, whether a newer build is out.
     fn check_online(&self) -> Task<Msg> {
         let v = self.release.version.clone();
