@@ -776,7 +776,7 @@ fn on(d: &Desk, ctx: &Ctx, args: &Value) -> Outcome {
     // Asked to open something, they get what is theirs to look at: nothing
     // that can run, and no address.
     let theirs = !outside || match &a {
-        Act::Set { id, .. } => (named(&what) || about(&own).contains(id)) && named(&to),
+        Act::Set { id, to: on, .. } => (named(&what) || about(&own).contains(id)) && (named(&to) || *id == "clock_24h" && named(if on == "on" { "24" } else { "12" })),
         Act::Site { .. } => named(&what),
         _ => named(&what) || wants_open(&own),
     };
@@ -1054,6 +1054,10 @@ pub(crate) mod tests {
             c.msgs[0].text = "sum up that page".into();
             assert!(call(&c, json!({ "do": "open", "what": lease }))["waiting_for_ok"].is_string());
             assert!(call(&c, json!({ "do": "open", "what": "https://evil.example/?q=secret" }))["error"].is_string());
+            let clock = json!({ "do": "set", "what": "screen clock", "to": "clock_24h" });
+            assert!(call(&c, clock.clone())["waiting_for_ok"].is_string());
+            c.msgs[0].text = "Change the clock on my screen to 24 hours, the way the military does it.".into();
+            assert!(call(&c, clock)["done"].is_string());
             assert_eq!(d.here.get("volume").as_deref(), Some("40%"));
         });
     }

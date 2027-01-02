@@ -41,7 +41,7 @@ pub const ALL: [Setting; 16] = [
     Setting { id: "power", name: "The power mode", called: &["power mode", "power profile", "power"], kind: Kind::OneOf(&["battery saver", "balanced", "performance"]) },
     Setting { id: "do_not_disturb", name: "Do not disturb", called: &["do not disturb", "dnd", "focus mode"], kind: Kind::Switch },
     Setting { id: "tiling", name: "Window tiling", called: &["tiling", "window tiling", "auto tiling", "autotiling", "tile windows"], kind: Kind::Switch },
-    Setting { id: "clock_24h", name: "The 24-hour clock", called: &["24 hour clock", "24 hour time", "24h clock", "military time"], kind: Kind::Switch },
+    Setting { id: "clock_24h", name: "The 24-hour clock", called: &["24 hour clock", "24 hour time", "24h clock", "military time", "screen clock", "clock format", "time format", "clock display"], kind: Kind::Switch },
     Setting { id: "screen_off", name: "Turning the screen off", called: &["screen off time", "screen timeout", "screen off"], kind: Kind::Minutes },
     Setting { id: "sleep_plugged_in", name: "Sleep when plugged in", called: &["sleep when plugged in", "sleep time", "sleep"], kind: Kind::Minutes },
     Setting { id: "sleep_on_battery", name: "Sleep on battery", called: &["sleep on battery"], kind: Kind::Minutes },
