@@ -121,7 +121,7 @@
     const beside = e => { const b = d.getBoundingClientRect(); return e.target === d && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom); };
     d.addEventListener('pointerdown', e => { out = beside(e); }); d.addEventListener('click', e => { if (out && beside(e) && !d.typed) d.close(); out = false; }); D.body.append(d); d.showModal(); return d; };
   // Something was changed in a window or taken back, and the screen still shows it as it was: drawn again.
-  const then = async f => { const s = saves, n = draws, r = f(); if (r instanceof Promise) await r; if (saves !== s && draws === n) redraw(); };
+  const then = f => { const s = saves, n = draws, look = () => { if (saves !== s && draws === n) redraw(); }, r = f(); r instanceof Promise ? r.then(look) : look(); };
   let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); then(undo); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
   const form = (title, fields, values, onsave, more) => {
