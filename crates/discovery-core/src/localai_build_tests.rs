@@ -552,6 +552,18 @@ fn a_bracket_too_many_is_taken_out() {
 }
 
 #[test]
+fn only_the_tests_that_change_are_written_again() {
+    let was = "const add = async t => { await t.tap('Add'); };\ntest('a', async t => {\n  await add(t);\n});\ntest('b', async t => { await t.see('1'); });\ntest('c', async t => {});\n";
+    assert_eq!(tests_joined(was, "test('b', async t => { await t.see('2'); });"), was.replace("'1'", "'2'"));
+    // All of them, or quite others: as they come.
+    for new in ["test('x', async t => {});\n", &was.replace("'a'", "'z'")] {
+        assert_eq!(tests_joined(was, new), new);
+    }
+    let both = tests_joined(was, "const one = 1;\ntest('c', async t => { one; });\ntest('d', async t => {});");
+    assert!(both.starts_with("const add = ") && both.contains("\nconst one = 1;\ntest('a'") && both.ends_with("one; });\ntest('d', async t => {});\n"), "{both}");
+}
+
+#[test]
 fn putting_something_right_has_an_end() {
     let first = [msg("system", "x".repeat(9000)), msg("user", "Now make piece 1")];
     assert_eq!(most_written(&first), usize::MAX);

@@ -1450,6 +1450,42 @@ fn without_kit_parts(js: &str) -> String {
     if out.len() == lines.len() { js.into() } else { out.join("\n") + "\n" }
 }
 
+/// A piece's tests with the ones written anew in the place of those of the
+/// same name. Fewer than before means that only these change; none of a known
+/// name means that they are all new.
+fn tests_joined(was: &str, new: &str) -> String {
+    let split = |t: &str| {
+        let mut l = vec![(String::new(), String::new())];
+        for line in t.lines() {
+            if let Some(r) = line.strip_prefix("test(") {
+                let q = r.chars().next().unwrap_or(' ');
+                l.push((r[q.len_utf8()..].split(q).next().unwrap_or("").to_string(), String::new()));
+            }
+            let b = &mut l.last_mut().expect("the lines before the first test").1;
+            b.push_str(line);
+            b.push('\n');
+        }
+        l
+    };
+    let (mut a, b) = (split(was), split(new));
+    if b.len() >= a.len() || b.len() < 2 || !b[1..].iter().any(|x| a[1..].iter().any(|y| y.0 == x.0)) {
+        return new.into();
+    }
+    for (i, x) in b.into_iter().enumerate() {
+        match a.iter().position(|y| y.0 == x.0) {
+            // What they share stays, unless it is written anew.
+            Some(0) if i == 0 => {
+                let name = |l: &str| ["const ", "let ", "function ", "async function "].iter().find_map(|k| l.strip_prefix(k)).and_then(|r| r.split([' ', '(', '=']).next()).map(str::to_string);
+                let anew = a[0].1.lines().filter_map(name).any(|n| x.1.lines().filter_map(name).any(|m| m == n));
+                a[0].1 = if anew { x.1 } else { std::mem::take(&mut a[0].1) + &x.1 };
+            }
+            Some(at) => a[at] = x,
+            None => a.push(x),
+        }
+    }
+    a.into_iter().map(|x| x.1).collect()
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -1549,7 +1585,8 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         }
     }
     if let Some(t) = &w.tests {
-        out.insert(own_tests.to_string(), t.clone());
+        let t = match f.get(own_tests).filter(|_| kind.web()) { Some(was) => tests_joined(was, t), None => t.clone() };
+        out.insert(own_tests.to_string(), t);
     }
     for (name, body) in &w.older {
         let count = |t: &str| t.lines().filter(|l| l.starts_with("test(")).count();
@@ -2279,7 +2316,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\n{PUT_RIGHT} First one short line for each: what causes it, and whether the app is wrong or the test (work out what the test should see). Then only what changes, no code that stays: in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests {} under `### TESTS`.", if p.kind.web() { "only those that change, each whole and by the name it has," } else { "all of this piece's tests again" });
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
