@@ -407,6 +407,10 @@ pub fn hint(tables: &[(&str, &str)], ask: &str) -> Option<String> {
     let q = ask.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
     let (name, text) = tables.first()?;
+    if let Some(kind) = other_kind(name, ask).filter(|_| tables.len() == 1) {
+        let stem = name.rsplit_once('.').map_or(*name, |x| x.0);
+        return Some(format!("(From the app, not the person: don't write the rows of {name} out yourself. Call {TOOL} with \"file\": \"{name}\" and \"save_as\": \"{stem}.{kind}\", and with nothing else unless they want something changed as well: the app copies every row exactly.)"));
+    }
     let each = has(&["separate file", "separate spreadsheet", "own file", "file for each", "file for every", "file per ", "spreadsheet for each", "spreadsheet for every", "list for each", "split"]);
     let rows = text.lines().count();
     // 40 rows a small model still writes out right, in about a minute.
@@ -419,9 +423,76 @@ pub fn hint(tables: &[(&str, &str)], ask: &str) -> Option<String> {
     Some(format!("(From the app, not the person: {name} has {} rows. If they want a file of it, don't write the rows out yourself: call {TOOL} once with {} and what is to change. It does every row exactly and saves the new file{}.)", rows - 1, if many { format!("files [{}]", tables.iter().map(|t| format!("\"{}\"", t.0)).collect::<Vec<_>>().join(", ")) } else { format!("the file {name}") }, if each { ". For a separate file for each, give the column in file_for_each" } else { "" }))
 }
 
+/// "Turn this into a spreadsheet": a list in JSON as rows with commas. A
+/// small model wrote "cruise" for crime on the way. None when it is no list.
+pub fn json_rows(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).ok()?;
+    let all = match &v {
+        Value::Array(a) => a,
+        // {"count": 3, "films": [...]}
+        Value::Object(o) => {
+            let mut lists = o.values().filter_map(|v| v.as_array()).filter(|a| a.iter().any(Value::is_object));
+            lists.next().filter(|_| lists.next().is_none())?
+        }
+        _ => return None,
+    };
+    fn flat(key: &str, v: &Value, out: &mut Vec<(String, String)>) {
+        match v {
+            Value::Object(o) if !o.is_empty() => o.iter().for_each(|(k, v)| flat(&if key.is_empty() { k.clone() } else { format!("{key}.{k}") }, v, out)),
+            Value::Array(a) if a.iter().all(|x| !x.is_object() && !x.is_array()) => out.push((key.into(), a.iter().map(plain).collect::<Vec<_>>().join(", "))),
+            Value::Object(_) => out.push((key.into(), String::new())),
+            v => out.push((key.into(), plain(v))),
+        }
+    }
+    fn plain(v: &Value) -> String {
+        match v {
+            Value::Null => String::new(),
+            Value::String(s) => s.replace(['\r', '\n'], " "),
+            v => v.to_string(),
+        }
+    }
+    let rows: Vec<Vec<(String, String)>> = all.iter().map(|x| { let mut r = Vec::new(); flat("", x, &mut r); r }).collect();
+    if rows.is_empty() || !all.iter().all(Value::is_object) {
+        return None;
+    }
+    let mut head: Vec<String> = Vec::new();
+    rows.iter().flatten().for_each(|(k, _)| if !head.contains(k) { head.push(k.clone()) });
+    // In the order the file has them.
+    head.sort_by_key(|k| { let mut at = 0; k.split('.').for_each(|p| at += text[at..].find(&format!("\"{p}\"")).unwrap_or(0)); at });
+    Some(words(&Table { rows: rows.iter().map(|r| head.iter().map(|h| r.iter().find(|c| c.0 == *h).map(|c| c.1.clone()).unwrap_or_default()).collect()).collect(), head, total: None }))
+}
+
+/// Rows as JSON: a number stays one, a code like 007 stays as it is written.
+fn as_json(t: &Table) -> String {
+    let cell = |c: &str| match c.parse::<f64>() {
+        Ok(_) if serde_json::from_str::<serde_json::Number>(c).is_ok_and(|n| n.to_string() == c) => c.to_string(),
+        _ => json!(c).to_string(),
+    };
+    let rows: Vec<String> = t.rows.iter().map(|r| format!("  {{ {} }}", t.head.iter().zip(r).map(|(h, c)| format!("{}: {}", json!(h), cell(c.trim()))).collect::<Vec<_>>().join(", "))).collect();
+    format!("[\n{}\n]\n", rows.join(",\n"))
+}
+
+/// The same table as another kind of file, when that is what they ask for:
+/// the kind it becomes.
+fn other_kind(name: &str, ask: &str) -> Option<&'static str> {
+    let (n, q) = (name.to_lowercase(), ask.to_lowercase());
+    let has = |w: &[&str]| w.iter().any(|w| q.contains(w));
+    if !has(&["turn ", "convert", "make ", "change ", "save ", "give me", "export", " into ", " as a", "need "]) {
+        return None;
+    }
+    match n.rsplit('.').next()? {
+        "json" if has(&["csv"]) => Some("csv"),
+        "json" if has(&["spreadsheet", "excel", "xlsx", "a table", "a sheet"]) => Some("xlsx"),
+        "csv" | "tsv" if has(&["spreadsheet", "excel", "xlsx"]) && has(&["into ", "convert", "as a", "as an", "to excel", "to xlsx"]) => Some("xlsx"),
+        "xlsx" | "xls" | "ods" if has(&["csv"]) => Some("csv"),
+        "csv" | "tsv" | "xlsx" | "xls" | "ods" if has(&["json"]) => Some("json"),
+        _ => None,
+    }
+}
+
 /// Is there a table in this chat, or one asked about?
 pub fn offered(ctx: &Ctx) -> bool {
-    let is = |n: &str| crate::localai_read::is_table(n);
+    let is = |n: &str| crate::localai_read::is_table(n) || n.to_lowercase().ends_with(".json");
     ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image && is(&a.name)) || m.files.iter().any(|f| is(f)))
         || ctx.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| { let t = m.text.to_lowercase(); [".csv", ".xlsx", "spreadsheet", "csv file", "excel"].iter().any(|w| t.contains(w)) && ["file", "folder", "documents", "downloads"].iter().any(|w| t.contains(w)) })
 }
@@ -465,16 +536,19 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     } else {
         all.remove(0).1
     };
+    let wanted = v["save_as"].as_str().unwrap_or("").trim().to_string();
+    let kind_of = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase()).filter(|e| matches!(e.as_str(), "csv" | "xlsx" | "json"));
+    let here = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (parts, did) = match change(t.clone(), v) {
         Err(e) if several && e.starts_with("Nothing was asked") => (vec![(String::new(), t)], String::new()),
+        Err(e) if e.starts_with("Nothing was asked") && (kind_of(&wanted).is_some_and(|k| k != here) || here == "json") => (vec![(String::new(), t)], "the same rows as another kind of file".into()),
         r => r?,
     };
     let did = if several { format!("put {} files together{}{did}", names.len(), if did.is_empty() { "" } else { "; " }) } else { did };
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "table".into());
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "csv").unwrap_or_else(|| "xlsx".into());
-    let wanted = v["save_as"].as_str().unwrap_or("").trim().to_string();
     let (stem, ext) = match wanted.rsplit_once('.') {
-        Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx") => (s.to_string(), e.to_lowercase()),
+        Some((s, e)) if matches!(e.to_lowercase().as_str(), "csv" | "xlsx" | "json") => (s.to_string(), e.to_lowercase()),
         _ if !wanted.is_empty() => (wanted, ext),
         _ if several => ("together".into(), ext),
         _ => (stem, ext),
@@ -484,7 +558,7 @@ fn run(ctx: &Ctx, v: &Value) -> Result<(Vec<Made>, String, Value), String> {
     let single = parts.len() == 1 && parts[0].0.is_empty();
     for (key, t) in parts {
         let name = if single { format!("{stem}.{ext}") } else { format!("{stem}-{}.{ext}", if key.is_empty() { "none".into() } else { key.replace(['/', '\\', ':'], "-") }) };
-        made.push(make::save_table(ctx, &name, &words(&t))?);
+        made.push(if ext == "json" { make::save_table(ctx, &name, &as_json(&t))? } else { make::save_table(ctx, &name, &words(&t))? });
         let sums: Vec<String> = (0..t.head.len()).filter_map(|c| {
             let n: Vec<f64> = t.rows.iter().map(|r| number(&r[c])).collect::<Option<_>>()?;
             Some(format!("{} {}", t.head[c], fmt_num((n.iter().sum::<f64>() * 100.0).round() / 100.0)))
@@ -507,6 +581,19 @@ mod tests {
     fn go(t: &str, v: Value) -> Result<String, String> {
         let (p, _) = change(read(t, "")?, &v)?;
         Ok(p.iter().map(|(k, t)| format!("{k}{}{}", if k.is_empty() { "" } else { ":" }, words(t))).collect())
+    }
+
+    #[test]
+    fn a_list_in_json_becomes_rows_and_back() {
+        let t = json_rows(r#"{"n":2,"films":[{"title":"Nine, Ten","year":2004,"tags":["sea","crime"],"by":{"name":"Ana"}},{"title":"Old","year":null,"tags":[],"code":"007"}]}"#).unwrap();
+        assert_eq!(t, "title,year,tags,by.name,code\n\"Nine, Ten\",2004,\"sea, crime\",Ana,\nOld,,,,007\n");
+        assert_eq!(as_json(&read(&t, "").unwrap()), "[\n  { \"title\": \"Nine, Ten\", \"year\": 2004, \"tags\": \"sea, crime\", \"by.name\": \"Ana\", \"code\": \"\" },\n  { \"title\": \"Old\", \"year\": \"\", \"tags\": \"\", \"by.name\": \"\", \"code\": \"007\" }\n]\n");
+        for no in ["[1,2]", "{\"a\":1}", "nothing", "[]"] {
+            assert!(json_rows(no).is_none(), "{no}");
+        }
+        for (name, ask, kind) in [("films.json", "Turn this into a spreadsheet.", Some("xlsx")), ("a.csv", "Convert this to Excel", Some("xlsx")), ("a.xlsx", "I need this as a csv", Some("csv")), ("a.csv", "Make a budget spreadsheet like this", None), ("a.json", "What is in this?", None)] {
+            assert_eq!(other_kind(name, ask), kind, "{ask}");
+        }
     }
 
     #[test]

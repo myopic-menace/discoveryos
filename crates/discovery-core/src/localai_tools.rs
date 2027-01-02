@@ -1009,7 +1009,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("make_book", "save", "Turn a PDF into an EPUB, a book for an e-reader app, with the PDF's own cover, its chapters and its pictures. The only way to make an EPUB. For a PDF in this chat, or one in the person's shared folders by its full path (search_files finds it).", obj(json!({ "pdf": s("The PDF's file name, or its full path; empty for the newest in this chat") }), &[]));
     }
     if crate::localai_tables::offered(ctx) {
-        add(crate::localai_tables::TOOL, "save", "Make a new file from a whole table (.csv or .xlsx) of this chat or of their folders: the app does every row exactly, however many there are. You only say what. Use it to pick rows, sort, take out doubles, work a column out for every row, add up for each kind, make a separate file for each kind, or put files together. Fill in only what was asked for.", obj(json!({
+        add(crate::localai_tables::TOOL, "save", "Make a new file from a whole table (.csv, .xlsx or .json) of this chat or of their folders: the app does every row exactly, however many there are. You only say what. Use it to pick rows, sort, take out doubles, work a column out for every row, add up for each kind, make a separate file for each kind, put files together, or turn one kind of file into the other. Fill in only what was asked for.", obj(json!({
             "file": s("The table's file name, or its whole path in their folders"),
             "files": { "type": "array", "items": { "type": "string" }, "description": "Instead of file: several to put together, one under the other" },
             "column_with_file_name": s("With files: the name of a first column that says which file each row is from, like Month"),
@@ -1023,7 +1023,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             "first_rows_only": { "type": "integer" },
             "columns": { "type": "array", "items": { "type": "string" }, "description": "Only these columns, in this order" },
             "file_for_each": s("A column: a separate file for each thing in it"),
-            "save_as": s("Optional: the new file's name")
+            "save_as": s("Optional: the new file's name, ending in .xlsx, .csv or .json")
         }), &[]));
     }
     if crate::localai_cues::offered(ctx) {

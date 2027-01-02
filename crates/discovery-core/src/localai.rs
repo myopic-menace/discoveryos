@@ -3245,6 +3245,8 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
                 let sums = crate::localai_amounts::per_unit(&m.text, &x).filter(|_| crate::localai_read::is_table(&a.name)).or_else(|| crate::localai_read::worked_out(&a.name, &x, &ask)).or_else(|| crate::localai_amounts::recipe(&m.text, &x)).or_else(|| crate::localai_amounts::earlier(&x));
                 if crate::localai_read::is_table(&a.name) && x.len() < 200_000 {
                     tables.push((&a.name, x.clone()));
+                } else if a.name.to_lowercase().ends_with(".json") && x.len() < 2_000_000 {
+                    tables.extend(crate::localai_tables::json_rows(&x).map(|t| (a.name.as_str(), t.into())));
                 }
                 let ends = crate::localai_days::runs_out(&m.text, &x, asked_on);
                 let x = crate::localai_read::fitting(&x, &m.text, most, tools.then_some(a.name.as_str()));

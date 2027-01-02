@@ -2684,7 +2684,7 @@ fn their_sheet(ctx: &Ctx, p: &Path) -> Option<String> {
 /// A table of this chat by its name, or one in their shared folders by its
 /// path, as text.
 pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
-    let table = |p: &Path| crate::localai_read::is_table(&name_of(p));
+    let table = |p: &Path| crate::localai_read::is_table(&name_of(p)) || ext_of(&name_of(p)) == "json";
     let here = if name.trim().is_empty() { files(ctx).into_iter().find(|p| table(p)).ok_or_else(|| "Say which file, by its name.".to_string()) } else { find(ctx, name) };
     let p = match here {
         Ok(p) => p,
@@ -2695,12 +2695,16 @@ pub fn table_text(ctx: &Ctx, name: &str) -> Result<(PathBuf, String), String> {
         Err(e) => return Err(format!("{e} For one in their folders give the whole path, as search_files says it.")),
     };
     if !table(&p) {
-        return Err(format!("{} isn't a table: this is for .csv and .xlsx files.", name_of(&p)));
+        return Err(format!("{} isn't a table: this is for .csv, .xlsx and .json files.", name_of(&p)));
     }
     let text = match written(&p).filter(|_| !ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| Path::new(&a.path) == p))) {
         Some(w) => fs::read_to_string(w).map_err(|e| e.to_string())?,
         None => their_sheet(ctx, &p).ok_or_else(|| format!("{} can't be read.", name_of(&p)))?,
     };
+    if ext_of(&name_of(&p)) == "json" {
+        let rows = crate::localai_tables::json_rows(&text).ok_or_else(|| format!("{} isn't a list of things with the same parts, so it makes no table.", name_of(&p)))?;
+        return Ok((p, rows));
+    }
     Ok((p, text))
 }
 
