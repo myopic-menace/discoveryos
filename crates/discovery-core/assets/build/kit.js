@@ -47,7 +47,15 @@
   // Pages opened from a folder can share one store in a browser, so each app
   // keeps its things under its own name.
   const OWN = K.APP_ID ? K.APP_ID + ':' : '', PRE = 'app:' + OWN;
-  const load = (key, fallback) => { try { const v = localStorage.getItem(PRE + key); return v === null ? structuredClone(fallback) : JSON.parse(v); } catch { return structuredClone(fallback); } };
+  const load = (key, fallback) => {
+    try {
+      const v = localStorage.getItem(PRE + key);
+      if (v !== null) return JSON.parse(v);
+      // A list that starts with a few things is kept at once: with id() in it each reading would give them new ones, and a tick would find none of them.
+      if (Array.isArray(fallback) && fallback.some(x => x && x.id)) localStorage.setItem(PRE + key, JSON.stringify(fallback));
+    } catch { /* then as if nothing was kept */ }
+    return structuredClone(fallback);
+  };
   let saves = 0, draws = 0, drawn = 0;
   const save = (key, value) => { saves++; try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
