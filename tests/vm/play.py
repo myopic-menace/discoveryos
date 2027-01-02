@@ -91,6 +91,7 @@ def s_play(r):
     r.m.ok("rm /tmp/pad")
     r.expect(until(r, f"! {unit}", 60), "the watching ends when the controller is gone")
 
+    desk(r, "rm -r ~/.config/cosmic/com.system76.CosmicIdle")
     # ---- what games are given
     r.expect(desk(r, "test -r /dev/ntsync && test -w /dev/ntsync")[0] == 0, "Windows games find the kernel's ntsync")
     r.expect(r.m.run("systemctl is-active switcheroo-control")[0] != 0, "nothing chooses between graphics cards where there is one")
