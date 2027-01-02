@@ -1111,7 +1111,7 @@ const edit = b => form('Change book', [{ name: 'name', label: 'Name', required: 
 addScreen({ id: 'books', name: 'Books', icon: 'book', title: 'Books', actions: () => [iconButton('add', 'Add a book', () => edit({})), menu([['Export all', () => toast('Exported')]])],
   draw: () => [card('Books', list(books(), b => ({ title: b.name, detail: 'Page ' + b.page, right: [button('Read', () => toast('Reading'), 'main'), iconButton('edit', 'Edit', () => edit(b)), iconButton('trash', 'Delete', () => drop(b))] }))),
     list([{ title: 'Reminders', on: load('on', false), onswitch: on => { save('on', on); redraw(); }, info: 'Every evening at eight.' }, { title: 'Backup', value: load('on', false) ? 'On' : 'Off', more: [['Forget it', () => sure('Forget it?', () => {}, 'Forget')]] }]),
-    fold('History', books().length, () => list(books(), b => ({ title: 'Opened ' + b.name }))), fold('Numbers', null, h('p', null, 'All pages: 42')) ] });
+    fold('History', books().length, () => list(books(), b => ({ title: 'Opened ' + b.name }))), fold('Numbers', null, h('p', null, 'All pages: 42')), list([{ title: load('kept', false) ? 'Kept' : 'Not yet', right: button('Keep', () => save('kept', true)) }]) ] });
 "#.into());
     f.insert("tests-01.js".into(), r#"
 test('dots, folds and switches', async t => {
@@ -1121,8 +1121,8 @@ test('dots, folds and switches', async t => {
   await t.tap('Delete', 1); await t.gone('Dracula'); await t.tap('Undo'); await t.see('Dracula');
   await t.tap('Export all'); await t.see('Exported'); await t.tap('Forget it'); await t.tap('Cancel');
   await t.gone('Opened Dracula'); await t.tap('History'); await t.see('Opened Dracula'); redraw(); await t.see('Opened Dracula'); await t.tap('History'); await t.gone('Opened Dracula');
-  t.same(document.querySelectorAll('#screen > .list').length, 2, 'folds are one list');
-  await t.tap('Reminders'); t.same(load('on'), true); await t.see('On'); await t.tap('About Reminders'); await t.see('Every evening'); await t.tap('OK');
+  t.same(document.querySelectorAll('#screen > .list').length, 3, 'folds are one list');
+  await t.tap('Keep'); await t.see('Kept'); await t.tap('Reminders'); t.same(load('on'), true); await t.see('On'); await t.tap('About Reminders'); await t.see('Every evening'); await t.tap('OK');
 });
 "#.into());
     let t = try_page(&home, &p, &f, &AtomicBool::new(false)).unwrap();

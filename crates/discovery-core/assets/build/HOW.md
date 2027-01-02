@@ -14,6 +14,7 @@ load('key', fallback) and save('key', value) keep things for good (any JSON). Al
 list(items, x => ({title, value, onclick, right, more, left, detail})) is a list with one line for each thing: title on the left, value (short, like '30 days') on the right. right is the one button used every day. more:[['Change', fn], ['Delete', fn]] are the rare things, behind three dots. detail is a second line, only for words that are needed there. {title, on:true, onswitch: on => {...}} is a line with a switch. A list may also be plain: list([{title:'Backup', value:'Off', onclick:fn}, fold(...)]).
 fold('Readings', 3, el => [...]) is a line that opens when pressed: its name, a short value or null, and what is inside, as a function that gives elements. For details, history and settings.
 menu([['Export', fn], ['Clear all', fn]]) is a three dots button; give it in actions for what the whole screen rarely needs. info('One or two sentences.') is a small i that shows an explanation.
+steps('This week', back, next) is the title of a day, week or month with an arrow on each side.
 card(title, ...children)   empty('No meals yet.', button(...))
 button('Add', fn, 'main' or 'quiet' or 'danger' or '')   iconButton('edit','Edit',fn)   buttons(b1, b2)   checkbox('Done', true, on => {...})
 chips([['all','All'],['today','Today']], chosen, value => {...})   stats(stat('72','Beats a minute'), stat('3','Meals'))   progress(3, 8)   grid(...)

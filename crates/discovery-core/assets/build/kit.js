@@ -111,6 +111,7 @@
   };
   // Where every line's second half is short, it stands beside the name instead of under it.
   const list = (items, draw) => { const all = items.map((x, i) => { const r = draw ? draw(x, i) : x; return r instanceof Node ? r : typeof r === 'object' && r ? r : { title: String(r) }; }); const one = all.every(r => r instanceof Node || !r.detail || (typeof r.detail !== 'object' && String(r.detail).length <= 28 && (r.value ?? '') === '')); return h('div', { class: 'list' + (one ? ' one' : '') }, all.map(r => r instanceof Node ? r : row(r))); };
+  const steps = (title, before, after) => h('div', { class: 'steps' }, iconButton('back', 'Previous', before), h('div', null, title), iconButton('next', 'Next', after));
   const empty = (text, act, pic) => h('div', { class: 'empty' }, icon(pic || 'list'), h('p', null, text), act || null);
   const stat = (number, label) => h('div', { class: 'stat' }, h('b', null, number), h('span', { class: 'soft' }, label));
   const stats = (...s) => h('div', { class: 'stats' }, ...s);
@@ -156,6 +157,11 @@
     d.addEventListener('pointerdown', e => { out = beside(e); }); d.addEventListener('click', e => { if (out && beside(e) && !d.typed) d.close(); out = false; }); D.body.append(d); d.showModal(); return d; };
   // Something was changed in a window or taken back, and the screen still shows it as it was: drawn again.
   const then = f => { const s = saves, n = draws, look = () => { if (saves !== s && draws === n) redraw(); }, r = f(); r instanceof Promise ? r.then(look) : look(); };
+  // The same for a button on a line of a list, unless something is being typed or played there.
+  for (const kind of ['click', 'change']) K.addEventListener(kind, e => {
+    const s = saves, n = draws, at = D.getElementById('screen'); if (!at || !e.target.closest?.('#screen .list')) return;
+    setTimeout(() => { if (saves !== s && draws === n && at.isConnected && !at.querySelector('input:not([type=checkbox]),select,textarea,canvas,audio,video')) redraw(); });
+  }, true);
   let gone; const toast = (text, undo) => { clearTimeout(gone); D.getElementById('toast')?.remove(); const t = h('div', { id: 'toast', role: 'status' }, text, undo ? h('button', { type: 'button', onclick: () => { t.remove(); then(undo); } }, 'Undo') : null); D.body.append(t); gone = setTimeout(() => t.remove(), undo ? 7000 : 3500); };
   const sure = (text, onYes, yes) => { const d = dialog(h('div', { class: 'in' }, h('h2', null, text), buttons(button('Cancel', () => d.close(), 'quiet'), button(yes || 'Yes', () => { d.close(); then(onYes); }, 'main')))); };
   const form = (title, fields, values, onsave, more) => {
@@ -250,6 +256,7 @@
     const tidy = () => {
       const h1 = t.textContent.trim().toLowerCase(), h2 = el.querySelector('h2'); if (h2 && h2.textContent.trim().toLowerCase() === h1 && h2.parentElement.matches('.card,#screen')) h2.remove();
       for (const l of el.querySelectorAll('.list')) if (l.querySelectorAll('.item').length > 1) for (const b of l.querySelectorAll('.item .btn.main')) b.classList.remove('main');
+      for (const b of [...el.children]) if (b.matches('button.btn')) { const p = b.previousElementSibling; if (p && p.beside) p.append(b); else if (b.nextElementSibling?.matches('button.btn')) { const l = buttons(); l.beside = true; b.replaceWith(l); l.append(b); } }
       // Lines that open, one after the other, are one list.
       for (const f of [...el.children]) if (f.className === 'fold') { const p = f.previousElementSibling; if (p && p.folds) p.append(f); else { const l = h('div', { class: 'list' }); l.folds = true; f.replaceWith(l); l.append(f); } }
     };
@@ -276,5 +283,5 @@
     // On a phone they pick where it goes first, and can think better of it.
     Promise.resolve(went).then(ok => ok === false ? 0 : keptFiles().then(l => said(l.length), () => said(0)), () => toast('The copy could not be saved.')); };
   const restore = async () => { const [f] = await pickFiles('.json,application/json'); if (!f) return; try { const v = JSON.parse(await f.text()); if (v.app !== D.title || !v.kept) return toast('That is not a copy made by this app.'); sure('Replace everything here with the copy?', () => { const was = kept(); try { keepAll(v.kept); } catch { keepAll(was); return toast('There is no room for that copy. Nothing was changed.'); } location.reload(); }, 'Replace'); } catch { toast('That file could not be read.'); } };
-  Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, menu, fold, info, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
+  Object.assign(K, { h, icon, load, save, id, keepFile, keptFiles, fileBlob, fileUrl, forgetFile, pickFiles, saveAs, button, iconButton, buttons, card, row, list, menu, fold, info, steps, empty, stat, stats, grid, progress, chips, checkbox, chart, today, addDays, daysBetween, niceDate, niceTime, lastDays, weekOf, mmss, dialog, toast, sure, form, go, back, redraw, leaving, addScreen, start });
 })();
