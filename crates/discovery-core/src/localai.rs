@@ -4242,7 +4242,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // thing once, and told plainly when it still doesn't come.
         if calls.is_empty() && !cut && !req.carry_on && !stop.load(Ordering::Relaxed) {
             let planned = crate::localai_actions::pending(&req.home, &req.chat.id).is_some();
-            let again = || (plan_failed && !planned && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
+            // A plan sent back with "save_file makes that", and it did: done.
+            let again = || (plan_failed && !planned && !made_file && !text.trim_end().ends_with('?')).then_some(NotDone::PlanAgain);
             if let Some(n) = not_done(&text, &req.chat, &asked, planned).or_else(again).filter(|n| n.group().is_some_and(|g| m.tools && ctx.prefs.tool_on(g)) || tl.iter().any(|t| t.name == n.tool() || *n == NotDone::Change && t.name == "save_file") && !(*n == NotDone::File && crate::localai_make::written_out(&req.chat, &text).is_some())) {
                 let spoken = Some(n).filter(|n| *n == NotDone::Change).and_then(|_| spoken_change(&req.chat, &text));
                 if let Some((rest, args)) = spoken {

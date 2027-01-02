@@ -541,6 +541,8 @@ fn as_commas(text: &str) -> Option<String> {
         }
         l.trim().replace('\t', "  ").split("  ").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
     };
+    // "Total: £1,451 per month" under a table with bars is no row of it.
+    let text = if bars { &text[..text.rfind('|').map_or(text.len(), |i| i + text[i..].find('\n').unwrap_or(text.len() - i))] } else { text };
     let mut rows: Vec<Vec<String>> = text.lines().filter(|l| !l.trim().is_empty()).map(cells).filter(|r| !r.iter().all(|c| c.chars().all(|x| matches!(x, '-' | ':' | '=')))).collect();
     // One line above the table is its title, which the file's name says.
     if rows.first().is_some_and(|r| r.len() == 1) {
@@ -577,6 +579,7 @@ fn a_table_typed_with_spaces_or_bars_gets_its_columns() {
     assert_eq!(as_commas("Item | Amount\n---|---\nRent | $1,340.00\nPhone | $25.00\nTotal | $1,365.00").unwrap(), want);
     assert_eq!(as_commas("Bill | When | Cost\nRent | Monthly | $1,340\nPhone | Monthly | $25\n   | Total | $1,365").unwrap(), "Bill,When,Cost ($)\nRent,Monthly,1340\nPhone,Monthly,25\n,Total,1365\n");
     assert_eq!(as_commas("\u{c9}cole budget\n\n| Item | Amount |\n|---|---|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| Total | $1,365.00 |").unwrap(), want);
+    assert_eq!(as_commas("Monthly Bills Summary\n\n| Item | Amount |\n|---|---|\n| Rent | $1,340.00 |\n| Phone | $25.00 |\n| **Total** | **$1,365.00** |\n\nTotal: $1,365 per month").unwrap(), want);
     assert_eq!(row_as_commas("| Phone | $25.00 |\n| Net | 45 |"), "Phone,25.00\nNet,45");
     assert_eq!(row_as_commas("Phone        $1,025.00"), "Phone,1025.00");
     for as_is in ["Item,Amount\nRent,1340\nPhone,25\n", "a,  b\nc,  d\ne,  f\n", "Dear Ana\nHello  there\nBye", "Item  Amount\nRent  1\nTax  2  3\n"] {
