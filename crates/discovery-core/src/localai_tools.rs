@@ -2531,7 +2531,7 @@ fn not_done(e: std::io::Error) -> String {
 
 fn curl_get(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<String, String> {
     let child = Command::new("curl")
-        .args(["-sSL", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA])
+        .args(["-gsSL", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA])
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2804,7 +2804,7 @@ pub(crate) fn fetch_public(url: &str, secs: u32, stop: &std::sync::atomic::Atomi
         }
         let child = Command::new("curl")
             .args(&held)
-            .args(["-sS", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA, "--write-out", "\n\x1eDISCOVERY %{remote_ip} %{http_code} %{redirect_url}"])
+            .args(["-gsS", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA, "--write-out", "\n\x1eDISCOVERY %{remote_ip} %{http_code} %{redirect_url}"])
             .arg(&url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
