@@ -1413,6 +1413,23 @@ fn say_it_is_here(ctx: &Ctx, question: &str, result: &mut Value) {
     if let Some(a) = ctx.chat.msgs.iter().flat_map(|m| m.attachments.iter()).find(|a| low.contains(&a.name.to_lowercase())).filter(|_| result.is_object()) {
         result["in_this_chat"] = json!(format!("{} was dropped into this chat: its text is with the person's message, read_document reads more of it, and edit_file changes it.", a.name));
     }
+    // Nothing in their files, and they said it an hour ago: in a long chat,
+    // a model with only notes on the start of it went looking in the folders
+    // for who comes to the birthday dinner.
+    let none = ["matches", "passages"].iter().any(|k| result[*k].as_array().is_some_and(|m| m.is_empty()));
+    let want = crate::localai_read::telling(question);
+    if !none || want.is_empty() {
+        return;
+    }
+    let before = ctx.chat.msgs.iter().rposition(|m| m.user).unwrap_or(0);
+    let said: Vec<String> = ctx.chat.msgs[..before].iter().filter(|m| m.user && !m.not_theirs).filter(|m| {
+        let t = crate::localai_read::plain(&m.text);
+        want.iter().filter(|w| t.contains(w.as_str())).count() * 2 >= want.len()
+    }).map(|m| crate::library::clip(m.text.trim(), 400).0).collect();
+    if !said.is_empty() && said.len() <= 12 {
+        result["the_person_said_in_this_chat"] = json!(said[said.len().saturating_sub(5)..]);
+        result["about_that"] = json!("Oldest first; where two of them disagree, the later one counts. If that answers it, don't search any further.");
+    }
 }
 
 fn dropped_in(ctx: &Ctx, name: &str) -> bool {
@@ -3743,6 +3760,31 @@ mod tests {
         assert_eq!(r[0]["url"], "https://example.com/a?b=1");
         assert_eq!(r[0]["title"], "Example page");
         assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn what_was_said_in_this_chat_is_found_by_a_search() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-said-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        let mut chat = localai::Chat::new("", "m", 1);
+        for t in ["For my birthday dinner I'm inviting Ana, Tom and Leo.", "How do I sharpen a knife?", "About the birthday dinner: Tom can't come, and Priya comes instead.", "Make a CSV file of everyone who comes to my birthday dinner."] {
+            chat.msgs.push(localai::Msg::ask(t));
+            chat.msgs.push(localai::Msg { text: "Fine.".into(), ..Default::default() });
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs { offline: true, ..Default::default() };
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let mut v = json!({ "matches": [] });
+        say_it_is_here(&ctx, "birthday dinner guests", &mut v);
+        let said = v["the_person_said_in_this_chat"].as_array().unwrap();
+        assert!(said.len() == 2 && said[1].as_str().unwrap().contains("Priya"), "{v}");
+        for (q, found) in [("tax return", json!([])), ("birthday dinner", json!([{ "path": "x" }]))] {
+            let mut v = json!({ "matches": found });
+            say_it_is_here(&ctx, q, &mut v);
+            assert!(v["the_person_said_in_this_chat"].is_null(), "{q}: {v}");
+        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
