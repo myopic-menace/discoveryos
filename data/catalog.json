@@ -7,7 +7,7 @@
       {"id": "librewolf", "name": "LibreWolf", "flatpak": "io.gitlab.librewolf-community", "text": "Firefox with privacy settings turned all the way up", "mb": 115},
       {"id": "mullvad", "name": "Mullvad Browser", "flatpak": "net.mullvad.MullvadBrowser", "text": "Built so websites can't tell you apart from others", "mb": 120},
       {"id": "brave", "name": "Brave", "flatpak": "com.brave.Browser", "text": "Blocks ads and trackers out of the box", "mb": 160},
-      {"id": "chrome", "name": "Google Chrome", "flatpak": "com.google.Chrome", "text": "For sites that only work in Chrome", "like": "Chrome", "mb": 170, "acct": true},
+      {"id": "chrome", "name": "Google Chrome", "flatpak": "com.google.Chrome", "text": "For sites that only work in Chrome", "mb": 170, "acct": true},
       {"id": "vivaldi", "name": "Vivaldi", "flatpak": "com.vivaldi.Vivaldi", "text": "Packed with settings and built-in tools", "mb": 180} ] },
     { "id": "work", "name": "Office and email", "apps": [
       {"id": "collabora", "name": "Collabora Office", "flatpak": "com.collaboraoffice.Office", "text": "Documents, spreadsheets and slides. Opens Microsoft Office files", "like": "Word, Excel, PowerPoint", "mb": 420},

@@ -125,6 +125,8 @@ pub enum Msg {
     PickOne(String, String, String),
     HwOpen,
     Open(String),
+    /// The COSMIC Store, where apps are removed.
+    Store,
     Backend(Event),
     Restart,
     CloseRequested,
@@ -513,6 +515,13 @@ impl App {
     /// Use case parts picked now that are not set up yet.
     fn new_parts(&self) -> Vec<String> {
         self.chosen_parts().into_iter().filter(|k| !self.have_parts.contains(k)).collect()
+    }
+
+    /// Something of this use case is on the computer. Nothing is removed in
+    /// Change your apps, so it can't be switched off there (5.187: it could,
+    /// and nothing came of it).
+    pub(super) fn has_case(&self, id: &str) -> bool {
+        self.have_parts.iter().any(|k| k.split('/').next() == Some(id))
     }
 
     /// Apps picked now that are not installed yet.
@@ -1074,6 +1083,11 @@ impl App {
                     let _ = Command::new("gnome-disks").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                 }
             }
+            Msg::Store => {
+                if !self.demo && Command::new("gtk-launch").arg("com.system76.CosmicStore").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_err() {
+                    self.apps_note = "The COSMIC Store could not be opened.".into();
+                }
+            }
             Msg::HwReport => {
                 // Saved in Downloads/discovery-reports and opened in the text editor.
                 if !self.demo {
@@ -1411,7 +1425,7 @@ impl App {
                 }
                 if on {
                     self.extras.insert(id);
-                } else {
+                } else if !self.has_case(&id) {
                     self.extras.remove(&id);
                 }
             }
@@ -1422,7 +1436,7 @@ impl App {
                 }
                 if on {
                     self.parts.insert(key);
-                } else {
+                } else if !self.have_parts.contains(&key) {
                     self.parts.remove(&key);
                 }
             }
@@ -2087,7 +2101,7 @@ impl App {
         }
         rows.push(self.one("Only Rust apps", "", MUTED, vec![toggler(self.rust_only).on_toggle(Msg::RustOnly).size(24).style(style::switch).into()]));
         if self.apps_only {
-            rows.push(self.about("i:remove", "Removing an app", "", MUTED, "What you already have is ticked, and nothing is removed here. To remove an app, use the app store.", Space::with_width(0).into()));
+            rows.push(self.press("Remove an app", "In the COSMIC Store", MUTED, vec![quiet::onward()], Msg::Store));
         }
         column![h1(if self.apps_only { "Change your apps" } else { "Pick your apps" }), tabs.wrap(), list, quiet::lines(rows)].spacing(18).into()
     }
@@ -2190,13 +2204,14 @@ fn fold_body<'a>(app: &'a App, e: &'a catalog::Extra) -> Element<'a, Msg> {
         let mut chips = Row::new().spacing(8);
         if g.one() {
             let mut any = false;
+            let there = e.in_group(&g.id).any(|p| app.have_parts.contains(&key(p)));
             for p in e.in_group(&g.id) {
                 let picked = app.parts.contains(&key(p));
                 any |= picked;
                 let label: Element<'static, Msg> = row![text(p.name.clone()).size(14.5), text(p.text.clone()).size(13).color(MUTED)].spacing(8).align_y(Alignment::Center).into();
                 chips = chips.push(chip(label, picked, Msg::PickOne(e.id.clone(), g.id.clone(), p.id.clone())));
             }
-            chips = chips.push(chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new())));
+            chips = chips.push_maybe((!there).then(|| chip(text("None").size(14.5).into(), !any, Msg::PickOne(e.id.clone(), g.id.clone(), String::new()))));
         } else {
             for p in e.in_group(&g.id) {
                 let k = key(p);
@@ -2223,7 +2238,7 @@ fn fold_body<'a>(app: &'a App, e: &'a catalog::Extra) -> Element<'a, Msg> {
         let checked = app.parts.contains(&k);
         let cell = container(
             column![
-                checkbox(p.name.as_str(), checked).on_toggle(move |v| Msg::Part(k.clone(), v)).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick),
+                checkbox(p.name.as_str(), checked).on_toggle_maybe((!app.have_parts.contains(&key(p))).then(|| move |v| Msg::Part(k.clone(), v))).size(18).spacing(10).text_size(14.5).font(BOLD).style(style::tick),
                 text(&p.text).size(13.5).color(TEXT2)
             ]
             .spacing(4),
