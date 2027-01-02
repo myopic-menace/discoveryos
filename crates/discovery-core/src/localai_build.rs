@@ -35,6 +35,10 @@ pub(crate) mod own;
 const KIT_JS: &str = include_str!("../assets/build/kit.js");
 const KIT_CSS: &str = include_str!("../assets/build/kit.css");
 const TRY_JS: &str = include_str!("../assets/build/try.js");
+/// Looks of ready parts that are newer than the look a guide brings.
+/// The width: in Brave a row of numbers stood twice as high without it.
+const MORE_CSS: &str = ".stats,.grid{width:100%}div.field{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.94rem}.rows{display:flex;flex-direction:column;gap:8px}.rows .line{display:flex;gap:6px;align-items:center}.rows .line>*{min-width:0}.rows .line>input,.rows .line>select{flex:1 1 0;font-weight:400}.rows .line>:first-child{flex-grow:2}.rows input[type=number]{appearance:textfield}.rows input::-webkit-inner-spin-button{display:none}\
+.item{position:relative}.value{color:var(--soft);text-align:right;min-width:0;max-width:60%;overflow-wrap:anywhere}.value.late{color:var(--bad);font-weight:500}button.item{font:inherit;color:inherit;border:0;background:none;width:100%;text-align:left}.list.one .words{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 16px}.list .fold+.fold>.item::before,.list .item+.fold>.item::before,.list>.fold+.item::before{content:'';position:absolute;top:0;left:20px;right:20px;height:1px;background:var(--line)}.fold>.item>svg,.opener>svg{flex:none;width:20px;height:20px;color:var(--soft);transition:rotate .2s}[aria-expanded=true]>svg{rotate:180deg}.fold>.inside{padding:4px 20px 18px;display:flex;flex-direction:column;gap:14px}.fold>.inside[hidden],.later[hidden]{display:none}.inside>.list,.inside>.card{background:none;box-shadow:none;border:0;padding:0;margin:0 -20px}.inside>.card{margin:0}.card:has(>h2:first-child+.buttons:last-child){flex-direction:row;align-items:center;justify-content:space-between;padding-top:8px;padding-bottom:8px}.steps{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:500;text-align:center}.opener{padding-left:0;padding-right:0}.opener .value{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.later{display:flex;flex-direction:column;gap:16px}dialog.near{width:max-content;min-width:200px;max-width:min(380px,calc(100vw - 28px));padding:10px}dialog.near .in{gap:2px}dialog.near p{padding:8px 10px}dialog.near::backdrop{background:#0003;backdrop-filter:none}.way{min-height:46px;padding:8px 14px;border:0;border-radius:10px;background:none;text-align:left}.way:hover,.way:focus-visible{background:var(--fill)}.way.last{color:var(--bad)}input[type=checkbox].flip.flip{appearance:none;flex:none;display:block;position:relative;width:48px;height:28px;min-height:0;margin:0;border:0;border-radius:99px;background:var(--fill);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer}input[type=checkbox].flip.flip::after{content:'';position:absolute;top:4px;left:4px;width:20px;height:20px;border:0;border-radius:50%;background:var(--soft);transform:none;transition:translate .2s}input[type=checkbox].flip.flip:checked{background:var(--accent)}input[type=checkbox].flip.flip:checked::after{translate:20px 0;background:var(--on)}.stats:has(>.stat:nth-child(4)){display:flex;flex-direction:column;gap:0;background:var(--glass,var(--card));border-radius:var(--r);padding:4px 0}.stats>.stat:nth-child(n+5),.stats:has(>.stat:nth-child(4))>.stat{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:16px;min-height:52px;padding:8px 20px;background:none;box-shadow:none;border:0;border-radius:0}.stats:has(>.stat:nth-child(4))>.stat b{font-size:17px;font-weight:500}.stats:has(>.stat:nth-child(4))>.stat .soft{font-size:16px;color:var(--ink)}";
 const HOW: &str = include_str!("../assets/build/HOW.md");
 
 /// Most pieces a plan may have, for a new app and for a change to one.
@@ -551,7 +555,7 @@ fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) 
     };
     let mut s = String::from("<!DOCTYPE html>");
     s.push_str(crate::localai_make::SEALED);
-    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n", esc(&p.name)));
+    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n{MORE_CSS}\n", esc(&p.name)));
     let mut names: Vec<&String> = p.order.iter().filter(|n| f.contains_key(*n)).collect();
     names.extend(f.keys().filter(|n| !p.order.contains(n) && !is_test(n)));
     for n in names.iter().filter(|n| n.ends_with(".css")) {
@@ -695,6 +699,8 @@ fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tr
     out.broken.truncate(6);
     for (name, why, at) in t.failed {
         let own = f.iter().find(|(n, t)| is_test(n) && [format!("'{name}'"), format!("\"{name}\""), format!("`{name}`")].iter().any(|q| t.contains(q.as_str()))).map(|x| x.0.clone()).unwrap_or_default();
+        // The newest piece has to put it right, and stands for it if it can't.
+        let own = if name == page::AT_RANDOM { f.keys().rfind(|n| is_test(n)).cloned().unwrap_or_default() } else { own };
         let at = at.into_iter().find_map(|l| place(&html, &lines, l)).map(|w| format!(" ({w})")).unwrap_or_default();
         out.failed.push((own, format!("Test \u{201c}{name}\u{201d}: {why}{at}")));
     }
@@ -805,6 +811,12 @@ fn read_answer(text: &str, web: bool) -> Written {
                     take(w, c);
                 }
                 code = None;
+            } else if let Some(w) = head(l).filter(|_| !bare && l.starts_with("### ")) {
+                // The name stands inside the code block, above what it's for.
+                if let (Some(w), Some(c)) = (&now, code.take().filter(|c| !c.trim().is_empty())) {
+                    take(w, c);
+                }
+                (now, code) = (Some(w), Some(String::new()));
             } else {
                 c.push_str(l);
                 c.push('\n');
@@ -817,6 +829,13 @@ fn read_answer(text: &str, web: bool) -> Written {
             (code, bare) = (Some(format!("{l}\n")), true);
         } else if let Some(w) = head(l) {
             now = Some(w);
+            // Its code goes on right below, and only its end is marked.
+            let next = |from: usize| lines[from..].iter().position(|x| !x.trim().is_empty()).map(|k| from + k);
+            if let (Some(a), Some(z)) = (next(i + 1), lines[i + 1..].iter().position(|x| x.trim_start().starts_with("```") || x.starts_with("### ") || x.starts_with("<<<<<<<")).map(|k| i + 1 + k)) {
+                if a < z && lines[z].trim_end() == "```" && next(z + 1).is_none_or(|k| lines[k].starts_with("### ")) {
+                    code = Some(String::new());
+                }
+            }
         }
     }
     // Cut off inside a file: half a file is worse than none.
@@ -1002,7 +1021,8 @@ fn swap_parts(file: &str, body: &str) -> Option<String> {
         let l = l.trim().to_lowercase();
         ["//", "/*", "#"].iter().any(|c| l.starts_with(c)) && (l.contains("...") || l.contains('\u{2026}')) && ["existing", "rest", "unchanged", "same", "as before"].iter().any(|w| l.contains(w))
     };
-    if new.iter().any(|(_, a, b)| lines[*a..*b].iter().any(|l| cut(l))) {
+    // One that isn't closed is a beginning shown to say where: the rest would be gone just so.
+    if new.iter().any(|(_, a, b)| lines[*a..*b].iter().any(|l| cut(l)) || braces(&lines[*a..*b].join("\n")).0 != 0) {
         return None;
     }
     let does = |l: &[String]| -> Vec<String> { l.iter().filter_map(|x| x.trim_start().trim_start_matches("pub ").strip_prefix("fn ")?.split(['(', '<']).next().map(String::from)).collect() };
@@ -1230,6 +1250,8 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
         };
         match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)) {
             Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
+            // It was said beside it, in marks that fit.
+            _ if w.edits.iter().any(|e| e.0 == *name) => {}
             _ => wrong.push(format!("The edit of {name} didn't say which lines it is for. Write the lines as they are now between <<<<<<< SEARCH and =======, and the new ones between ======= and >>>>>>> REPLACE.")),
         }
     }
@@ -1428,7 +1450,7 @@ fn rules(home: &Path, kind: Kind, guide: &str, words: &str) -> String {
         _ => String::new(),
     };
     let guide = if guide.is_empty() { String::new() } else { format!("\n\n{guide}") };
-    if kind.web() { format!("{start}\n\n{HOW}{phone}{guide}") } else { format!("{start}\n\n{}{guide}", native::how(home, kind)) }
+    if kind.web() { format!("{start}\n\n{HOW}{phone}{guide}") } else { format!("{start} {}\n\n{}{guide}", page::CALM, native::how(home, kind)) }
 }
 
 /// The same for an app that is there, and one of its pieces.
@@ -1449,7 +1471,7 @@ fn like(kind: Kind) -> (&'static str, &'static str) {
 
 fn plan_shape(most: usize, new: bool) -> Value {
     let words = |n: usize| json!({ "type": "string", "maxLength": n });
-    let piece = json!({ "type": "object", "properties": { "title": words(70), "does": { "type": "array", "minItems": 1, "maxItems": 6, "items": words(240) }, "files": { "type": "array", "minItems": 1, "maxItems": 4, "items": words(50) } }, "required": ["title", "does", "files"] });
+    let piece = json!({ "type": "object", "properties": { "title": words(70), "does": { "type": "array", "minItems": 1, "maxItems": 6, "items": words(320) }, "files": { "type": "array", "minItems": 1, "maxItems": 4, "items": words(50) } }, "required": ["title", "does", "files"] });
     let mut p = json!({ "pieces": { "type": "array", "minItems": 1, "maxItems": most, "items": piece } });
     let mut need = vec!["pieces"];
     if new {
@@ -1473,7 +1495,7 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
         }
         let list = |k: &str| x[k].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
         let files = list("files").into_iter().map(|n| if kind.web() { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n }).filter(|n| fits(kind, n).is_ok()).collect();
-        out.push(Piece { title, does: list("does").iter().map(|d| clean(d, 240)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
+        out.push(Piece { title, does: list("does").iter().map(|d| whole_words(d, 320)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
     }
     (!out.is_empty()).then_some((v, out))
 }
@@ -1512,6 +1534,15 @@ fn tidy(s: &str, most: usize, ask: &str) -> String {
 /// menu entry.
 fn clean(s: &str, most: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
+}
+
+/// `clean`, and what ran into the limit in the middle of a word ends before it.
+fn whole_words(s: &str, most: usize) -> String {
+    let t = clean(s, most);
+    if t.chars().count() < most || t.ends_with(['.', '!', '?', ')']) {
+        return t;
+    }
+    t.rfind(' ').map_or(t.clone(), |i| t[..i].trim_end_matches([',', ';', ' ']).to_string())
 }
 
 /// How the work stands, for the person and for the model.
@@ -1602,7 +1633,7 @@ impl Work<'_> {
 
     fn plan(&mut self, kind: Kind, ask: &str) -> Result<Project, String> {
         let sys = rules(self.home, kind, &guide::basics(self.home, kind), ask);
-        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, 3 to {MOST_PIECES} of them: as many as it takes, a small app needs few. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nSettle the pieces and the data once, briefly, without writing the answer out beforehand. Answer with JSON only, like this: {{\"name\":\"\",\"summary\":\"what it is for, in a sentence\",\"accent\":\"#\",\"data\":\"\",\"pieces\":[{{\"title\":\"\",\"does\":[\"\"],\"files\":[\"\"]}}]}}", like(kind).1);
+        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, at most {MOST_PIECES}: only as many as what they asked for takes. A small app is done in 2 or 3; never make one up to have more. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- Its screens are quiet: 1 to 4 of them, each for one thing. What is rarely needed is a line that opens or behind three dots, not a screen or a card of its own. Never plan explanations, tips or a welcome.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it. What belongs to a day is kept under its date ({{\"2026-12-29\": \u{2026}}}), never under \"mon\" or as \"this week\" alone: the next week would write over it, and nobody could look back.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nSettle the pieces and the data once, briefly, without writing the answer out beforehand. Answer with JSON only, like this: {{\"name\":\"\",\"summary\":\"what it is for, in a sentence\",\"accent\":\"#\",\"data\":\"\",\"pieces\":[{{\"title\":\"\",\"does\":[\"\"],\"files\":[\"\"]}}]}}", like(kind).1);
         let shape = plan_shape(MOST_PIECES, true);
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the app")?;
@@ -1674,7 +1705,7 @@ impl Work<'_> {
             return Ok(Vec::new());
         }
         self.seen.extend(new.iter().map(|b| (*b).clone()));
-        let q = format!("These are pictures of the app \u{201c}{}\u{201d} ({}), taken after a test filled something in. The newest piece is \u{201c}{}\u{201d}. Look at each closely, as a picky person would. List only what is plainly wrong to see: words cut off or on top of each other, something outside its box or off the edge, unreadable colors, \u{201c}undefined\u{201d}, \u{201c}NaN\u{201d} or code on the screen, a chart that shows nothing though there are entries, numbers that can't be right, a button with no words or sign. Not a matter of taste, and nothing about missing features. For each: which screen, what is wrong, where. If nothing is, the list is empty. Answer with JSON only.", p.name, p.summary, it.title);
+        let q = format!("These are pictures of the app \u{201c}{}\u{201d} ({}), taken after a test filled something in. The newest piece is \u{201c}{}\u{201d}. Look at each closely, as a picky person would. List only what is plainly wrong to see: words cut off or on top of each other, something outside its box or off the edge, unreadable colors, \u{201c}undefined\u{201d}, \u{201c}NaN\u{201d} or code on the screen, a chart that shows nothing though there are entries, numbers that can't be right, a button with no words or sign{}. Not a matter of taste, and nothing about missing features. For each: which screen, what is wrong, where. If nothing is, the list is empty. Answer with JSON only.", p.name, p.summary, it.title, if p.kind.web() { "" } else { ", several bright buttons on one screen, sentences that explain how the app works, the same words twice" });
         let shape = json!({ "type": "object", "properties": { "problems": { "type": "array", "maxItems": 4, "items": { "type": "string", "maxLength": 240 } } }, "required": ["problems"] });
         let mut m = msg("user", q);
         m["images"] = new.iter().map(|b| json!(localai::base64_pub(b))).collect();
@@ -1760,6 +1791,10 @@ impl Work<'_> {
                 } else if nothing && told.is_empty() {
                     told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
                 }
+                // Without this it was told what breaks in an app of nothing but tests.
+                if p.kind.web() && !nothing && told.is_empty() && next.keys().all(|n| is_test(n)) {
+                    told.push(format!("Only the tests came through, none of the app's files. Write each under a line `### FILE: {file}` of its own, outside of the code block, with its code in a block below it."));
+                }
                 let mut tried = None;
                 let before = best.as_ref().map(|b| b.0.score());
                 if !nothing {
@@ -1775,6 +1810,9 @@ impl Work<'_> {
                             t = self.tried(p, &now)?.without(&known);
                         }
                     }
+                    // Too much on a screen is told once: it works all the same.
+                    t.looks.retain(|l| !l.contains(page::TOO_MUCH) || !self.seen.contains(&l.as_bytes().to_vec()));
+                    self.seen.extend(t.looks.iter().filter(|l| l.contains(page::TOO_MUCH)).map(|l| l.as_bytes().to_vec()));
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
                         t.looks = self.look(p, it, &t, &doing("looking at it"))?;
                         if p.kind == Kind::Own {
