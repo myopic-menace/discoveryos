@@ -591,6 +591,7 @@ pub enum Msg {
     CheckEveryStep(bool),
     ComputerListens(bool),
     ComputerLead(bool),
+    PrefReviewer(String),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -2074,7 +2075,7 @@ impl App {
         if !self.auto() {
             return self.model().cloned();
         }
-        ai::auto_for(&self.models, chat, self.run_room, self.room)
+        ai::auto_with(&self.models, &self.prefs, chat, self.run_room, self.room)
     }
 
     /// Keep web restrictions in the request even if prefs.json becomes unreadable.
@@ -4342,6 +4343,13 @@ impl App {
             Msg::ComputerListens(on) => {
                 let mut next = self.prefs.clone();
                 next.computer_deaf = !on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
+            Msg::PrefReviewer(who) => {
+                let mut next = self.prefs.clone();
+                next.reviewer = who;
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                 }

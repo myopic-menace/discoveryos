@@ -910,6 +910,11 @@ impl Look<'_> {
         }
     }
 
+    /// The answer once more, with what a bigger model found wrong in it.
+    pub(crate) fn with_these(&self, text: &str, wrong: &str) -> Option<String> {
+        self.again(text, &format!("{FROM}The person hasn't got your answer yet. Someone who read it over found this wrong:\n{wrong}\nHold each of these against the question. {AGAIN} If none of them is right, write only KEEP."), false)
+    }
+
     /// The answer once more, with what was found. Only "KEEP" when it stands.
     fn again(&self, text: &str, ask: &str, think: bool) -> Option<String> {
         let new = if self.req.model.online {
@@ -1053,7 +1058,7 @@ fn holds(r: &Ran) -> bool {
     r.state == "fine" && r.failed.is_empty() && r.off.is_empty()
 }
 
-fn works(text: &str, stop: &AtomicBool) -> bool {
+pub(crate) fn works(text: &str, stop: &AtomicBool) -> bool {
     let parts = python_in(text);
     if parts.is_empty() {
         return false;

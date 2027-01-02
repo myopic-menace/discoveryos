@@ -12,6 +12,7 @@
 
 use crate::localai_lesson::{Learn, Lesson};
 use crate::localai_check as check;
+use crate::localai_review as review;
 use crate::localai_mend as mend;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
@@ -1013,6 +1014,9 @@ pub struct Prefs {
     /// The model for overnight jobs ("": the best one here, see localai_night).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub night_model: String,
+    /// Who reads answers over: empty picks a better model that is here, "off" nobody.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reviewer: String,
     /// Don't listen while it uses the computer (it listens by default, so
     /// the person can steer it or say stop, when the voice add-on is there).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1077,7 +1081,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, corrections_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), night_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), recall_chats: false, voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, corrections_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), long_model: String::new(), reviewer: String::new(), night_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -2315,6 +2319,26 @@ fn auto_pick_on(models: &[Model], text: &str, effort: u8, pictures: bool, room: 
 
 /// How an answer from a model that Auto picked is signed.
 pub const AUTO_SIGN: &str = "Auto \u{00b7} ";
+
+/// Auto for the next answer of a chat. On Normal a quick good model writes
+/// where a clearly better one is there to read it over, which takes less
+/// waiting (Everett, Jan 2 2027). On Think hard the best one writes itself:
+/// that beats its review.
+pub fn auto_with(models: &[Model], prefs: &Prefs, chat: &Chat, room: u64, card: u64) -> Option<Model> {
+    let pick = auto_for(models, chat, room, card)?;
+    let q = chat.msgs.iter().rev().find(|m| m.user)?;
+    if chat.effort != 1 || chat.spoken || q.attachments.iter().any(|a| a.image) || !looks_hard(&q.text, 1) {
+        return Some(pick);
+    }
+    // One that is in memory from the answer before goes on.
+    if chat.msgs.iter().any(|m| !m.user && m.by.strip_prefix(AUTO_SIGN).unwrap_or(&m.by) == pick.label()) {
+        return Some(pick);
+    }
+    let writer = models.iter().filter(|m| !m.online && m.experts && m.tools && m.bytes < BIG_BRAIN && (room == 0 || m.bytes <= room) && capable(m) >= 20 && at_work(m) < at_work(&pick)).min_by_key(|m| at_work(m));
+    // A better one that fits the card whole, with room for the chat, is
+    // quick enough by itself, and no second model has to be loaded.
+    Some(writer.filter(|w| review::reader(models, w, prefs).is_some_and(|r| card == 0 || at_work(&r) + (2 << 30) > card)).cloned().unwrap_or(pick))
+}
 
 /// Auto within a chat (5.143): a quick question goes to the bigger model that
 /// gave the last answer, as long as that one fits the graphics card (`card`,
@@ -3584,9 +3608,19 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
         let offered = if req.model.tools && !req.model.online { tool_defs_ollama(&tools::available(&ctx, library_ready, &wanted)) } else { Value::Null };
         let look = check::Look { req, stop, prompt, tools: offered, code_on: code_on(&prefs), used };
         verdict = look.over(&whole, &mut |w| emit(Event::Status(w.into())));
-    }
-    if let Some(words) = verdict.done {
-        emit(check::mark(words));
+        if let Some(words) = verdict.done {
+            emit(check::mark(words));
+        }
+        // A bigger model reads over what a quick one wrote.
+        let now = verdict.instead.as_deref().unwrap_or(&whole);
+        if !hold && review::worth(req, now) {
+            if let Some(reader) = review::reader(&models(&req.home, &prefs), &req.model, &prefs) {
+                let looked_up: Vec<String> = ctx.trail.borrow().done.values().map(Value::to_string).collect();
+                let over = review::over(&look, &reader, now, &looked_up, &mut *emit);
+                verdict.instead = over.instead.or(verdict.instead);
+                verdict.note = verdict.note.or(over.note);
+            }
+        }
     }
     if let Some(new) = verdict.instead {
         if !hold {
@@ -4374,6 +4408,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         recall::add_to_question(&mut msgs, recall::nothing_brought(req, ctx.prefs));
     }
     let mut effort = thinks(&req.chat);
+    // A better model does the thinking when it reads the answer over.
+    if effort == 1 && review::will(req, ctx.prefs) {
+        effort = 0;
+    }
     if req.carry_on {
         if let Some(rest) = left_off(req) {
             // Handed its own words back, a model on this computer goes on from
