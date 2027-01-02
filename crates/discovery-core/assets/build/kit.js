@@ -60,9 +60,15 @@
   // One list saved over something with several lists in it: the rest is gone, and every screen breaks somewhere else.
   const shape = {}; let lost = '';
   const parts = v => v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).some(Array.isArray) ? Object.keys(v) : null;
-  const gives = (key, was) => { lost = `save('${key}', …) was given a list, and what is kept there is an object with ${was.join(', ')}: all of that is gone then. Save the whole: save('${key}', { ...load('${key}', {}), ${was[0]}: the new list })`; };
-  const load = (key, fallback) => { const v = stored(key, fallback); shape[key] = parts(v); if (Array.isArray(v) && parts(fallback)) gives(key, parts(fallback)); return v; };
-  const save = (key, value) => { saves++; if (shape[key] && Array.isArray(value)) gives(key, shape[key]); try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
+  // The lines of the page that led here: the builder says which of the app's it is.
+  const at = () => ' @at[' + String(new Error().stack).split('\n').map(l => l.match(/:(\d+):\d+\)?$/)).filter(Boolean).map(m => m[1]).join(' ') + ']';
+  const gives = (key, was, saved) => { lost = `save('${key}', …) was given a list, and what is kept there is an object with ${was.join(', ')}: all of that is gone then. Save the whole: save('${key}', { ...load('${key}', {}), ${was[0]}: the new list })`; if (saved && K.TRYING) lost += at(); };
+  // What is kept lacks a list the app starts with (nothing saved yet and load(key, {}), or a list that came with a later piece): it gets that list, as it starts.
+  const starts = {};
+  // While it is tried out: which id goes with which name.
+  const named = new Map(), know = v => { for (const l of Array.isArray(v) ? [v] : v && typeof v === 'object' ? Object.values(v).filter(Array.isArray) : []) for (const x of l) if (x && x.id !== undefined && (x.name || x.title)) named.set(String(x.name || x.title), String(x.id)); };
+  const load = (key, fallback) => { const v = stored(key, fallback); if (parts(fallback)) starts[key] = { ...starts[key], ...fallback }; if (starts[key] && v && typeof v === 'object' && !Array.isArray(v)) for (const k of Object.keys(starts[key])) if (!(k in v) && Array.isArray(starts[key][k])) v[k] = structuredClone(starts[key][k]); shape[key] = parts(v); if (!lost && Array.isArray(v) && parts(fallback)) gives(key, parts(fallback)); if (K.TRYING) know(v); return v; };
+  const save = (key, value) => { saves++; if (shape[key] && Array.isArray(value)) gives(key, shape[key], true); try { localStorage.setItem(PRE + key, JSON.stringify(value)); return value; } catch { toast('There is no room left to save this.'); return value; } };
   const db = () => new Promise((yes, no) => { const r = indexedDB.open(OWN + 'files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
   const inDb = async (mode, f) => { const d = await db(); try { return await new Promise((yes, no) => { const t = d.transaction('files', mode), r = f(t.objectStore('files')); t.oncomplete = () => yes(r && r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -183,11 +189,16 @@
   // `remove() { /* nothing to remove yet */ }` in the form that adds one: no button for it.
   const nothing = f => /^[^{]*\{\s*(\/\*[^]*?\*\/|\/\/[^\n]*)?\s*\}$/.test(String(f));
   // A form in draw() is the screen itself: a window there stood in front of everything and came up again with each change.
-  const inPlace = f => { const d = h('div', { class: 'card' }, f); d.place = true; d.close = () => { if (d.isConnected) redraw(); }; D.getElementById('screen').append(d); return d; };
+  const inPlace = f => { const d = h('div', { class: 'card' }, f); d.place = true; const here = now, alone = () => d.parentElement.children.length < 2; d.close = was => { if (now !== here || !(was ?? d.isConnected)) return; if (!(was ?? alone())) return redraw(); if (past.length) back(); else if (came) go(...came); else redraw(); }; d.alone = () => d.isConnected && alone(); D.getElementById('screen').append(d); return d; };
   const form = (title, fields, values, onsave, more) => {
     // `form('New', fields, v => …)`: nothing filled in yet, left out.
     if (typeof values === 'function') [values, onsave, more] = [{}, values, onsave];
     values = values || {}; const boxes = {}, whole = {}, wrong = h('div', { class: 'wrong', role: 'alert' });
+    // The names of things offered where their id is meant: the name is kept then, and nothing is found by it.
+    for (const f of K.TRYING ? [fields].flat().filter(f => f && f.options && f.options.length) : []) {
+      const l = f.options.map(o => String(choice(o)[0])), v = String(values[f.name] ?? f.value ?? '');
+      if (l.every(n => named.has(n) && named.get(n) !== n) && (/id$/i.test(f.name) || [...named.values()].includes(v))) throw new Error(`The box “${f.label || f.name}” of the form “${title}” offers names (${l.slice(0, 2).join(', ')}), and ${f.name} is an id: the name is saved then, and nothing is found by it. Give it both, options: the list.map(x => [x.id, x.name]), and as its value the id.` + at());
+    }
     const box = (f, v, p) => f.type === 'select' || f.options ? h('select', p, (f.options || []).map(o => { const [a, t] = choice(o); return h('option', { value: a, selected: String(a) === String(v) }, t); }))
       : f.type === 'textarea' ? h('textarea', { ...p, value: v })
       : h('input', { ...p, type: f.type || 'text', value: v, min: f.min ?? null, max: f.max ?? null, step: f.step ?? (f.type === 'number' ? 'any' : null), inputmode: f.type === 'number' ? 'decimal' : null });
@@ -236,6 +247,15 @@
     };
     // Boxes with a `when` are there only while it holds.
     const sort = () => { const now = {}; for (const [n, [f, b]] of Object.entries(boxes)) now[n] = f.type === 'rows' ? b.read()[0] || [] : f.type === 'checkbox' ? b.checked : f.type === 'number' ? (b.value === '' ? null : +b.value) : b.value; for (const [n, [f]] of Object.entries(boxes)) if (f.when) whole[n].hidden = !f.when(now); };
+    // While it is tried out: a box that is filled in, and what is in it is never looked at.
+    const from = K.TRYING ? at() : '', reads = out => {
+      // Handed on whole, or used only now and then: then it is used.
+      const src = String(onsave), v = /^(?:async\s*)?(?:function\s*\w*\s*)?\(?\s*([\w$]+)/.exec(src)?.[1], rest = src.slice(src.search(/=>|\{/) + 1);
+      if (!v || new RegExp('(^|[^\\w$.])' + v.replace(/\$/g, '\\$&') + '(?![\\w$.?]|\\s*=>)').test(rest)) return () => {};
+      const left = new Set(Object.keys(boxes).filter(n => !whole[n].hidden && !new RegExp('\\b' + n + '\\b').test(rest)));
+      for (const n of [...left]) { let v = out[n]; Object.defineProperty(out, n, { enumerable: true, configurable: true, get() { left.delete(n); return v; }, set(x) { v = x; } }); }
+      return () => { if (left.size) throw new Error(`The form “${title}” asks for ${[...left].map(n => '“' + (boxes[n][0].label || n) + '”').join(' and ')}, and what is filled in there is never used: ${[...left].map(n => 'v.' + n).join(', ')} is missing where it is saved.` + from); };
+    };
     const done = e => {
       e.preventDefault(); const out = { ...values };
       for (const [n, [f, b]] of Object.entries(boxes)) {
@@ -244,7 +264,7 @@
         if (no) { wrong.textContent = no; if (rest && rest.contains(at)) unfold(true); at.focus(); return; }
         out[n] = v;
       }
-      let no; then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } d.close(); if (d.place && !D.getElementById('toast')) toast('Saved');
+      const unused = K.TRYING ? reads(out) : null; let no; const alone = d.place && d.alone(); then(() => no = onsave(out)); if (typeof no === 'string') { wrong.textContent = no; return; } if (unused) Promise.resolve(no).then(() => setTimeout(unused, 30)); alone ? d.close(true) : d.close(); if (d.place && !D.getElementById('toast')) toast('Saved');
     };
     const rest = later.length ? h('div', { class: 'later', hidden: true }, later.map(make)) : null, opener = rest ? h('button', { type: 'button', class: 'item tap opener', onclick: () => unfold(rest.hidden) }, h('div', { class: 'words' }, 'More details'), h('div', { class: 'value' }, later.map(f => f.label).join(', ')), icon('down')) : null;
     const unfold = on => { rest.hidden = !on; opener.setAttribute('aria-expanded', String(on)); };
@@ -269,7 +289,7 @@
     const t = h('h1', null, typeof s.title === 'function' ? s.title(given) : s.title || s.name); head.append(t);
     let ways = [];
     if (s.actions) {
-      let l = [s.actions(given)].flat().filter(Boolean); const mine = l.filter(b => b.ways); l = l.filter(b => !b.ways); ways = mine.flatMap(b => b.ways); const sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
+      let l = [s.actions(given)].flat().filter(Boolean); if (past.length) l = l.filter(b => b.dataset?.sign !== 'back'); const mine = l.filter(b => b.ways); l = l.filter(b => !b.ways); ways = mine.flatMap(b => b.ways); const sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
       head.append(...l.filter(b => !same(b)));
       // Several with one sign can't be told apart: those get their words, in a row below.
       const alike = l.filter(same); for (const b of alike) { b.className = 'btn'; b.replaceChildren(b.title); }
@@ -287,7 +307,9 @@
     try { const r = s.draw(el, given); if (r instanceof Node) el.append(r); else if (Array.isArray(r)) put(el, r); else if (r && r.then) r.then(x => { if (el.isConnected && x instanceof Node) el.append(x); else if (el.isConnected && Array.isArray(x)) put(el, x); tidy(); }).catch(e => say(bare(s, e))); } catch (e) { say(bare(s, e)); }
     tidy();
   };
-  const go = (to, data) => { const s = all.find(x => x.id === to); if (!s) throw new Error('There is no screen "' + to + '". There are: ' + all.map(x => x.id).join(', ')); if (s.hidden || s.under) past.push([now, given]); else past = []; now = to; given = data; draw(); D.getElementById('main').scrollTop = 0; };
+  // A form that is all of a screen, once saved or cancelled, leads back to where it was opened from.
+  let came = null;
+  const go = (to, data) => { const s = all.find(x => x.id === to); if (!s) throw new Error('There is no screen "' + to + '". There are: ' + all.map(x => x.id).join(', ')); if (s.hidden || s.under) past.push([now, given]); else past = []; came = now && now !== to ? [now, given] : null; now = to; given = data; draw(); D.getElementById('main').scrollTop = 0; };
   const back = () => { const p = past.pop(); if (p) { [now, given] = p; draw(); } };
   const redraw = () => { const m = D.getElementById('main'), y = m ? m.scrollTop : 0; draw(); if (m) m.scrollTop = y; };
   const leaving = f => after.push(f);
@@ -296,8 +318,16 @@
   const start = first => {
     const name = D.title;
     D.getElementById('app')?.remove();
+    // A page about one thing (draw(el, car)) that another page opens with it, and that has no answer to nothing given, is empty in the menu: it stays out, and gets a back button.
+    const text = [...D.scripts].filter(x => !['kit.js', 'try.js'].includes(x.dataset.file)).map(x => x.textContent).join('\n'), plain = s => s.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&');
+    const aboutOne = (s, i) => {
+      const src = String(s.draw), given = s.draw.length > 1 && /^(?:async\s+)?(?:function\s*)?\w*\s*\(\s*[\w$]+\s*,\s*([\w$]+)\s*\)/.exec(src)?.[1]; if (!i || !given) return false;
+      const rest = src.slice(src.indexOf(')') + 1), g = plain(given);
+      return new RegExp('\\b' + g + '\\b').test(rest) && !new RegExp('\\b' + g + '\\s*(\\?|\\|\\||&&|\\)\\s*(return|\\{)|[!=]==?)|!' + g + '\\b').test(rest) && new RegExp('\\bgo\\(\\s*[\'"`]' + plain(s.id) + '[\'"`]\\s*,').test(text);
+    };
+    all.forEach((s, i) => { if (!s.hidden && !s.under && aboutOne(s, i)) s.under = (all.find(x => !x.hidden && !x.under) || all[0]).id; });
     const tabs = all.filter(s => !s.hidden && !s.under);
-    const nav = h('nav', { id: 'nav' }, h('div', { class: 'name' }, name), tabs.map(s => h('button', { type: 'button', dataset: { id: s.id }, onclick: () => go(s.id) }, icon(s.icon), h('span', null, s.name))));
+    const nav = h('nav', { id: 'nav' }, h('div', { class: 'name' }, name), tabs.map(s => h('button', { type: 'button', dataset: { id: s.id }, onclick: () => { go(s.id); came = null; } }, icon(s.icon), h('span', null, s.name))));
     D.body.prepend(h('div', { id: 'app' }, tabs.length > 1 ? nav : null, h('main', { id: 'main' }, h('header', { id: 'head' }), h('div', { id: 'screen' }))));
     past = []; go(first && all.some(s => s.id === first) ? first : (tabs[0] || all[0]).id);
   };
