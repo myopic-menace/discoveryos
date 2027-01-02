@@ -1234,6 +1234,31 @@ fn shares_make_a_hundred() {
 /// and the tax and the total went by that. The right numbers are told at
 /// once. None for a table that isn't plainly one.
 fn wrong_bill(rows: &[Vec<String>]) -> Option<String> {
+    // Numbers in different currencies cannot be multiplied and compared
+    // as if they were in the same unit. Leave conversion and exchange
+    // rates to the document rather than giving a false correction.
+    let mut currencies = std::collections::BTreeSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        for cell in row {
+            for symbol in ["$", "\u{20ac}", "\u{a3}"] {
+                if cell.contains(symbol) {
+                    currencies.insert(symbol);
+                }
+            }
+            // A currency in a heading or next to an amount may be spelled
+            // out as a code. Don't interpret words in descriptions as codes.
+            if i == 0 || amount_in(cell).is_some() {
+                for word in cell.split(|c: char| !c.is_ascii_alphabetic()) {
+                    if ["USD", "EUR", "GBP", "CAD", "AUD", "NZD", "JPY", "CHF", "CNY", "INR", "SEK", "NOK", "DKK"].contains(&word) {
+                        currencies.insert(word);
+                    }
+                }
+            }
+            if currencies.len() > 1 {
+                return None;
+            }
+        }
+    }
     let bare = |c: &str| c.trim().trim_matches(['*', '_', ':', ' ']).to_lowercase();
     let head: Vec<Vec<String>> = rows.first()?.iter().map(|h| bare(h).split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect()).collect();
     let col = |w: &[&str], not: &[usize]| (0..head.len()).find(|c| !not.contains(c) && head[*c].iter().any(|x| w.contains(&x.as_str())));
@@ -3185,6 +3210,25 @@ mod tests {
         assert!(replace_one(t, " \n ", "y").is_err());
         assert_eq!(next_version("a-v9.html"), "a-v10.html");
         assert_eq!(next_version("tv.html"), "tv-v2.html");
+    }
+
+    #[test]
+    fn a_mixed_currency_bill_is_not_automatically_corrected() {
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs.push(localai::Msg { user: true, text: "Save this exact invoice as a Markdown file.".into(), ..Default::default() });
+        let bill = "# Invoice (amounts in USD, €1 = $1.10)\n\n| Description | Quantity | Rate | Amount |\n|---|---|---|---|\n| Parts | 2 | €50 | $110 |\n| Local shipping | 1 | $10 | $10 |\n| Total Due | | | $120 |\n";
+        with("bill-currency", &chat, |ctx| {
+            for (name, text) in [("converted.md", bill.to_string()), ("currency-codes.md", bill.replace("€50", "50 EUR").replace("$110", "110 USD").replace("$10", "10 USD").replace("$120", "120 USD"))] {
+                let made = save(ctx, name, &text).unwrap();
+                assert!(made.problems.is_empty(), "no automatic arithmetic corrections across currencies: {:?}", made.problems);
+                assert_eq!(fs::read_to_string(&made.path).unwrap(), text);
+            }
+            let headings = "| Description | Quantity | Rate (EUR) | Amount (USD) |\n|---|---|---|---|\n| Parts | 2 | 50 | 110 |\n| Total Due | | | 110 |\n";
+            assert!(wrong_bill_in(headings).is_none(), "{:?}", wrong_bill_in(headings));
+            let wrong = bill.replace("€50", "$50");
+            let made = save(ctx, "incorrect.md", &wrong).unwrap();
+            assert!(made.problems.iter().any(|p| p.contains("2 x 50 = 100.00, not 110.00")), "{:?}", made.problems);
+        });
     }
 
     #[test]
