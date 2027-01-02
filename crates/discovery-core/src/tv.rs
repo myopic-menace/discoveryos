@@ -14,6 +14,7 @@
 //!   open, and another program that uses the same port isn't let through.
 
 use crate::bail;
+use crate::net::fields;
 use crate::tv_services::{KIWIX, KIWIX_INSIDE};
 use crate::util::{self, Result};
 use serde_json::Value;
@@ -126,20 +127,6 @@ impl State {
 
 fn ask(argv: &[&str]) -> String {
     util::run(argv).ok().filter(|o| o.code == 0).map(|o| o.out).unwrap_or_default()
-}
-
-/// A line of `nmcli -t`, where a ":" inside a value is written "\:".
-fn fields(line: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => out.last_mut().unwrap().extend(chars.next()),
-            ':' => out.push(String::new()),
-            c => out.last_mut().unwrap().push(c),
-        }
-    }
-    out
 }
 
 /// The Wi-Fi chips in `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device`.

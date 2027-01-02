@@ -44,7 +44,8 @@ pub struct Status {
     /// Big downloads left for a Wi-Fi network that isn't a phone hotspot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<String>,
-    /// How far the current download is, in words ("1.2 GB of 4.1 GB").
+    /// How far the current download is, in words ("1.2 GB of 4.1 GB"); while
+    /// waiting, why there is no internet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
@@ -2039,7 +2040,9 @@ fn work_through(l: &Layout) -> Result<Status> {
     } else {
         "attention"
     };
-    let s = Status { deferred, ..Status::of(&q, state, "") };
+    // Waiting for the internet: why there is none, in words.
+    let detail = if state == "waiting" && online_now == Some(false) { crate::net::why_or("") } else { String::new() };
+    let s = Status { deferred, detail, ..Status::of(&q, state, "") };
     s.save(l);
     Ok(s)
 }

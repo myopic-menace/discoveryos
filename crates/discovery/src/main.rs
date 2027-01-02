@@ -114,7 +114,7 @@ fn run(args: &[String]) -> Result<u8> {
     }
     match cmd {
         "status" => status(&l),
-        "update" => as_root(args, || update(&l, rest)),
+        "update" => as_root(args, || update_noted(&l, rest)),
         "back" | "rollback" => as_root(args, || back(&l, rest)),
         "cleanup" => as_root(args, || cleanup(&l, rest)),
         "space" => as_root(args, || space_cmd(&l, rest)),
@@ -1072,6 +1072,23 @@ fn status(l: &Layout) -> Result<u8> {
 
 // ------------------------------------------------------------------ update
 
+/// The weekly run leaves a note while it is still owed: put off (offline, on
+/// battery), or cut short by a shutdown. Its wait of three hours ends with a
+/// restart, and a laptop used an hour at a time lost its week (5.187). Coming
+/// online starts it again (NetworkManager/dispatcher.d/50-discovery-setup).
+fn update_noted(l: &Layout, rest: &[String]) -> Result<u8> {
+    let note = l.state.join("weekly-update-waits");
+    let weekly = rest.iter().any(|a| a == "--background");
+    if weekly {
+        let _ = util::write_atomic(&note, b"", 0o644);
+    }
+    let r = update(l, rest);
+    if weekly && !matches!(r, Ok(75)) {
+        let _ = std::fs::remove_file(&note);
+    }
+    r
+}
+
 fn update(l: &Layout, rest: &[String]) -> Result<u8> {
     let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false, anyway: false };
     let mut cancel = false;
@@ -1221,7 +1238,8 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             // The weekly run, cut short by a connection that dropped or a lid
             // closed mid-download: once more in three hours (answer 75),
             // instead of losing the week (5.56). A failure that repeats ends there.
-            if background && policy::retry_once(&retried, util::now_unix()) {
+            // While the internet is away that go isn't used up: nothing was tried.
+            if background && (!deploy::archive_answers() || policy::retry_once(&retried, util::now_unix())) {
                 util::log(&format!("background update did not finish ({e}); it is tried once more in a few hours"));
                 println!("Not finished: {e}\nIt is tried once more in a few hours.");
                 return Ok(75);

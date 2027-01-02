@@ -6550,7 +6550,8 @@ you.</li>
 <li><strong>Store apps (Flatpaks) update on their own,</strong>
 separately, as before.</li>
 <li>If the computer is offline at that moment (just woken, Wi-Fi still
-connecting), it tries again a few hours later.</li>
+connecting), it goes ahead once the internet is back, also when the
+computer was restarted in between.</li>
 <li>The computer doesn't fall asleep in the middle of an update or
 upgrade you started, and big downloads wait for the connection to come
 back after sleep or a Wi-Fi change.</li>
@@ -8393,10 +8394,14 @@ href="#125-sharing-the-drive-with-another-account">12.5</a>.</li>
 and the hardening built in</h3>
 <ul>
 <li>The <strong>firewall</strong> is on by default and blocks unexpected
-incoming connections. Syncthing's ports are opened automatically if
-picked.</li>
+incoming connections. Syncthing works through it all the same, by way of
+its relays. For a direct, quicker connection at home, open its port:
+<code>sudo firewall-cmd --permanent --add-service=syncthing</code>, then
+<code>sudo firewall-cmd --reload</code>.</li>
 <li><strong>Proton VPN</strong> is offered in the installer. Its kill
 switch blocks traffic if the VPN drops.</li>
+<li><strong>Another VPN:</strong> Settings → Network → VPN adds the file you
+were given, WireGuard (.conf) or OpenVPN (.ovpn).</li>
 <li><strong>Mild kernel hardening</strong> is on: kernel addresses and
 logs are hidden from regular programs, and some risky network behavior
 is turned off. Nothing that affects Steam, Flatpak, Podman or

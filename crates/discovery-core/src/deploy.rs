@@ -557,7 +557,7 @@ pub fn pick_day(choice: DateChoice) -> Result<Day> {
             return Ok(d);
         }
     }
-    bail!("could not reach the package archive. Check the internet connection and try again.")
+    bail!("{}.", crate::net::why_or("The package archive could not be reached. Check the internet connection and try again"))
 }
 
 // ------------------------------------------------------------------ subvolumes
@@ -1161,7 +1161,7 @@ fn drive_full(l: &Layout) -> bool {
     !layout::scratch_mode() && util::free_bytes(&l.top).is_ok_and(|n| n < 700 << 20)
 }
 
-fn archive_answers() -> bool {
+pub fn archive_answers() -> bool {
     let base = archive_base();
     !base.starts_with("http") || util::run(&["curl", "-sI", "--max-time", "8", "-o", "/dev/null", &base]).is_ok_and(|o| o.code == 0)
 }
@@ -1184,7 +1184,7 @@ fn known_reason(l: &Layout) -> Option<String> {
     if drive_full(l) {
         Some("The drive is full. Nothing was changed. Delete some files, or use Free up space in Ground Control, then update again.".into())
     } else if !archive_answers() {
-        Some("The internet connection stopped. Nothing was changed. Update again once it is back; what had arrived is kept.".into())
+        Some(format!("{}. Nothing was changed. Update again once it is back; what had arrived is kept.", crate::net::why_or("The internet connection stopped")))
     } else {
         None
     }

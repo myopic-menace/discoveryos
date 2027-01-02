@@ -28,6 +28,9 @@ fastfetch
 plymouth
 zram-generator
 networkmanager
+# So a VPN file from work or a VPN service (.ovpn) connects (5.187): COSMIC
+# Settings takes such files, and nothing here could use them. WireGuard needs none.
+networkmanager-vpn-plugin-openvpn
 # Hands out addresses on a hotspot this computer makes (5.168); without it
 # NetworkManager can't start one
 dnsmasq
@@ -104,6 +107,8 @@ gvfs-mtp
 gvfs-gphoto2
 gvfs-afc
 gvfs-smb
+# Storage and Macs at home show up by themselves under Networks in Files (5.187)
+gvfs-dnssd
 udisks2
 gst-plugins-good
 gst-plugins-bad

@@ -178,7 +178,18 @@ check "unplugging while connectivity is checked defers the update" '[ ! -e "$T/f
 rm -f "$T/on-battery" "$B/nmcli"
 check "the app update service looks again a few hours after being offline" 'grep -qx "Restart=on-failure" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service && grep -qx "RestartPreventExitStatus=1" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service'
 # shellcheck disable=SC2016
-check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1|2\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
+# The Wi-Fi country, from the time zone.
+CR="$T/country"; mkdir -p "$CR/etc/conf.d" "$CR/usr/share/zoneinfo"
+printf 'AD\t+4230\tEurope/Andorra\nUS\t+340308\tAmerica/Los_Angeles\tPacific\n' > "$CR/usr/share/zoneinfo/zone.tab"
+echo "L America/Los_Angeles US/Pacific" > "$CR/usr/share/zoneinfo/tzdata.zi"
+printf '#!/bin/sh\necho "$*" > "%s/iw.log"\n' "$T" > "$B/iw"; chmod +x "$B/iw"
+country() { rm -f "$T/iw.log"; ln -sfn "../usr/share/zoneinfo/$1" "$CR/etc/localtime"; DISCOVERY_ROOT="$CR" PATH="$B:$PATH" sh iso/airootfs/usr/lib/discovery/bin/wifi-country; cat "$T/iw.log" 2>/dev/null; true; }
+check "the Wi-Fi learns its country from the time zone, by an older name of it too" '[ "$(country America/Los_Angeles)" = "reg set US" ] && [ "$(country US/Pacific)" = "reg set US" ] && [ "$(country Europe/Andorra)" = "reg set AD" ]'
+check "a time zone that is no place says no country" '[ -z "$(country UTC)" ]'
+echo 'WIRELESS_REGDOM="DE"' > "$CR/etc/conf.d/wireless-regdom"
+check "a country set by hand stays" '[ -z "$(country America/Los_Angeles)" ]'
+
+check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1|2\".*updates-go-on charger" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
 # shellcheck disable=SC2016
 check "idle power never touches USB, USB4/Thunderbolt, storage, network, graphics, sound, PCIe bridges or the management engine" 'grep -q "ATTR{class}==\"0x01\*|0x02\*|0x03\*|0x04\*|0x0604\*|0x0780\*|0x0c03\*|0x0c0a\*\", GOTO=\"discovery_pci_pm_end\"" iso/airootfs/usr/lib/udev/rules.d/91-discovery-pci-pm.rules'
 check "the setup timer has no fixed wake-up at startup and is stopped by the run" '! grep -q OnBootSec iso/airootfs/usr/lib/systemd/system/discovery-setup.timer && grep -q "stop\", \"discovery-setup.timer\"" crates/discovery/src/main.rs'
@@ -196,6 +207,35 @@ printf '{"state":"done","current":"","done":5,"total":5,"failed":[],"deferred":[
 check "once everything is set up, waking or changing Wi-Fi starts nothing" '[ ! -e "$T/systemctl.log" ]'
 printf '{"state":"attention","current":"","done":4,"total":5,"failed":["x"],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook connectivity-change
 check "nor when what is left needs a person" '[ ! -e "$T/systemctl.log" ]'
+# 5.187: looking for the internet again after Proton VPN's kill switch.
+mkdir -p "$NR/var/lib/NetworkManager"; printf '[connectivity]\n.set.enabled=false\n' > "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"
+printf '#!/bin/sh\ncat "%s/kinds"\n' "$T" > "$B/nmcli"; printf '#!/bin/sh\necho "$*" >> "%s/busctl.log"\n' "$T" > "$B/busctl"; chmod +x "$B/nmcli" "$B/busctl"
+printf '802-11-wireless\ndummy\n' > "$T/kinds"; nmhook up; nmhook down
+check "while a kill switch is there, NetworkManager keeps from looking" '[ ! -e "$T/busctl.log" ]'
+rm "$T/kinds"; nmhook up
+check "nor when it can't be asked" '[ ! -e "$T/busctl.log" ]'
+echo 802-11-wireless > "$T/kinds"; nmhook down
+check "without one it looks for the internet and sign-in pages again" 'grep -q "ConnectivityCheckEnabled b true" "$T/busctl.log"'
+rm "$T/busctl.log" "$NR/var/lib/NetworkManager/NetworkManager-intern.conf"; nmhook up
+check "and a choice in the settings files is left alone" '[ ! -e "$T/busctl.log" ]'
+rm "$B/nmcli" "$B/busctl"
+# 5.187: updates that were put off while offline.
+rm -f "$NR/var/lib/discovery/setup-queue.json"
+printf '#!/bin/sh\ncase "$1" in show) [ "$4" = "$(cat "%s/waits" 2>/dev/null)" ] && echo auto-restart || echo dead ;; is-enabled) [ ! -e "%s/weekly-off" ] ;; *) echo "$*" >> "%s/systemctl.log" ;; esac\n' "$T" "$T" "$T" > "$B/systemctl"
+export DISCOVERY_GO_ON="$PWD/iso/airootfs/usr/lib/discovery/bin/updates-go-on"; chmod +x "$DISCOVERY_GO_ON"
+nmhook up
+check "with no update put off, getting online starts nothing" '[ ! -e "$T/systemctl.log" ]'
+echo discovery-flatpak-update.service > "$T/waits"; nmhook connectivity-change
+check "app updates that wait for their next try go on once online" '[ "$(cat "$T/systemctl.log")" = "restart --no-block discovery-flatpak-update.service" ]'
+touch "$NR/var/lib/discovery/weekly-update-waits"; rm "$T/waits"; nmhook up
+check "a weekly update still owed after a restart starts" '[ "$(cat "$T/systemctl.log")" = "start --no-block discovery-auto-update.service" ]'
+echo discovery-auto-update.service > "$T/waits"; nmhook up
+check "and one that waits three hours doesn't wait them out" '[ "$(cat "$T/systemctl.log")" = "restart --no-block discovery-auto-update.service" ]'
+touch "$T/weekly-off"; nmhook up
+check "but not with weekly updates switched off" '[ ! -e "$T/systemctl.log" ]'
+rm -f "$T/weekly-off" "$T/systemctl.log"; echo discovery-flatpak-update.service > "$T/waits"; DISCOVERY_ROOT="$NR" PATH="$B:$PATH" sh "$DISCOVERY_GO_ON" charger
+check "a charger starts both, also app updates that wait for their next try" '[ "$(cat "$T/systemctl.log")" = "$(printf "restart --no-block discovery-flatpak-update.service\\nstart --no-block discovery-auto-update.service")" ]'
+rm -f "$T/waits"; unset DISCOVERY_GO_ON; rm "$NR/var/lib/discovery/weekly-update-waits"
 rm -f "$B/systemctl"
 check "the note the hook reads is written the way it expects" 'grep -q "serde_json::to_string(self)" crates/discovery-core/src/setup.rs && grep -q "setup-status.json" crates/discovery-core/src/setup.rs'
 # 5.51: after waking, accounts are only asked to start Solaar over when a Logitech device is connected.

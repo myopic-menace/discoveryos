@@ -1315,7 +1315,8 @@ struct SetupJob {
     now: bool,
     /// Left for Wi-Fi that isn't a phone hotspot (a big download).
     deferred: bool,
-    /// How far its download is, while it is the one being set up.
+    /// How far its download is, while it is the one being set up; why there
+    /// is no internet, while all of them wait for it.
     detail: String,
 }
 
@@ -1339,7 +1340,7 @@ fn read_jobs() -> Vec<SetupJob> {
                 && !j.done
                 && (st.current == j.name || (st.current == discovery_core::setup::SMALL_BATCH && j.attempts < discovery_core::setup::MAX_ATTEMPTS && discovery_core::setup::estimate_mb(j) < discovery_core::setup::SMALL_MB)),
             deferred: !j.done && st.deferred.contains(&j.name),
-            detail: if st.current == j.name { st.detail.clone() } else { String::new() },
+            detail: if st.current == j.name || (st.state == "waiting" && !j.done) { st.detail.clone() } else { String::new() },
         })
         .collect()
 }
