@@ -499,12 +499,13 @@ def s_repair_hands(r):
     s.press("Fix it")
     time.sleep(60)
     r.m.shot("fixed")
-    for _ in range(8):
-        if s.find("Lock it again"):
-            break
-        r.m.qmp("input-send-event", events=[{"type": "btn", "data": {"down": d, "button": "wheel-down"}} for d in (True, False)] * 6)
-        time.sleep(1)
-    s.press("Lock it again")
+    # The round button's spaced letters can't be read off its colours: it is
+    # right under the last card.
+    r.m.qmp("input-send-event", events=[{"type": "btn", "data": {"down": d, "button": "wheel-down"}} for d in (True, False)] * 20)
+    time.sleep(2)
+    last = s.see("For experienced users")
+    r.check(bool(last), "the last card can be seen")
+    s.at(last[0], last[1] + 59)
     time.sleep(8)
     r.m.shot("closed")
     print(r.m.run("tail -n 40 /var/log/discovery-install.log")[1])

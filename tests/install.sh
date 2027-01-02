@@ -176,6 +176,7 @@ check "the whole system is mounted for a terminal" '[ -f "$T/repair/target/etc/h
 rm -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
 FIXED=$(rp fix-boot)
 check "fixing the startup menu puts the loader and the startup image back" 'echo "$FIXED" | grep -q "\"ok\"" && [ -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/repair/esp/EFI/Linux/discovery-$NOW.efi" ]'
+check "and lists the builds to start again" 'rp builds | grep -q "\"id\":\"$NOW\""'
 truncate -s 1000000 "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
 rp fix-boot >/dev/null
 check "a startup image that was cut short is put back whole" 'cmp -s "$T/repair/target/boot/discovery.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"'

@@ -7,6 +7,7 @@
 //!   open DEV        unlock (password on standard input) and mount it
 //!   start ID        make an earlier build the one that starts next
 //!   fix-boot        put the startup menu back
+//!   builds          the builds that can be started now
 //!   close           unmount and lock everything again
 
 use discovery_core::deploy::{self, State};
@@ -511,6 +512,7 @@ pub fn main(args: &[String]) -> u8 {
         (Some("open"), Some(dev)) => reply(open(dev)),
         (Some("start"), Some(id)) => reply(start(id)),
         (Some("fix-boot"), _) => reply(fix_boot()),
+        (Some("builds"), _) => reply(need_open(&layout_here()).map(|()| builds(&layout_here()))),
         (Some("close"), _) => reply(Ok(close())),
         _ => 2,
     }

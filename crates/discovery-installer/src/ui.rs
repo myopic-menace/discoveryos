@@ -186,6 +186,7 @@ pub enum Msg {
     RepStart(String),
     RepFix,
     RepFixed(Result<String, String>),
+    RepBuilds(Result<Vec<repair::Build>, String>),
     RepFiles,
     RepTerminal,
     RepClose,
@@ -1294,8 +1295,15 @@ impl App {
                     Ok(done) => {
                         self.rep.note = done;
                         self.rep.error.clear();
+                        // An emptied startup partition had none to start before.
+                        return Task::perform(async { repair::call::<Vec<repair::Build>>(&["builds"], None) }, Msg::RepBuilds);
                     }
                     Err(why) => self.rep.error = why,
+                }
+            }
+            Msg::RepBuilds(r) => {
+                if let (Ok(builds), Some(o)) = (r, &mut self.rep.opened) {
+                    o.builds = builds;
                 }
             }
             Msg::RepFiles => {
