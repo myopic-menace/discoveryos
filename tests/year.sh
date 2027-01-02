@@ -96,6 +96,12 @@ check "and file history goes on" '[ "$(count @home-history)" -gt 2 ]'
 # The same at once, when asked for.
 fallocate -l 6G "$T/top/@home/al/film"; at $((21 * H)) "$BIN" home-snapshot; rm "$T/top/@home/al/film"
 check "held once more" '[ "$(room)" -lt 1000 ]'
+# No fresh copy can be made, for a reason that isn't room: the earlier ones are all there is.
+mkdir -p "$T/stub"; real="$(command -v btrfs)"
+printf '#!/bin/sh\ncase "$*" in "subvolume snapshot -r"*) echo "ERROR: Read-only file system" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$real" > "$T/stub/btrfs"; chmod +x "$T/stub/btrfs"
+had="$(count @home-history)"
+PATH="$T/stub:$PATH" "$BIN" space free --yes > "$T/out" 2>&1 || true
+check "when no fresh copy can be made, the earlier ones stay" 'grep -q "Earlier copies.*not cleared\|but they could not" "$T/out" && [ "$(count @home-history)" = "$had" ]'
 "$BIN" space free --yes > "$T/out" 2>&1 || { cat "$T/out"; fail "space free ran"; }
 check "Free up space gives it back at once, and keeps a copy of today's files" 'grep -q "Earlier copies of files you changed or deleted: 6.* cleared" "$T/out" && [ "$(room)" -gt 6000 ] && [ "$(count @home-history)" = 1 ]'
 check "with plenty of room it leaves file history alone" '"$BIN" home-snapshot; rm "$T/top/@home/al/more"; "$BIN" space free --yes > "$T/out" 2>&1; ! grep -q "Earlier copies of files you" "$T/out"'

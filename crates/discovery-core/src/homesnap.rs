@@ -212,6 +212,31 @@ fn snapshot(l: &Layout, now: i64) -> Result<Option<PathBuf>> {
     Ok(Some(dest))
 }
 
+/// A copy could not be made because there is no room to note it down, and for
+/// no other reason.
+fn no_room(error: &str, measured: Option<(u64, u64)>) -> bool {
+    error.contains("No space left on device") || measured.is_some_and(|(free, _)| free < 16 << 20)
+}
+
+/// Make a copy. Only when there is no room even for that do the earlier ones
+/// go first (the second answer: they did). After any other failure they are
+/// all there is, and they stay.
+fn made_or_cleared(
+    make: &mut dyn FnMut() -> Result<Option<PathBuf>>,
+    no_room: &dyn Fn(&str) -> bool,
+    clear: &mut dyn FnMut(),
+) -> Result<(Option<PathBuf>, bool)> {
+    match make() {
+        Ok(made) => Ok((made, false)),
+        Err(e) if no_room(&e.to_string()) => {
+            util::log(&format!("file history: {e}; the earlier copies go first"));
+            clear();
+            Ok((make()?, true))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// One copy of the files as they are now in place of all earlier ones: the
 /// room held by what was changed or deleted since comes back. Every hour when
 /// room is short (`take`, only the last one left), and when the person asks
@@ -220,18 +245,17 @@ pub fn renew(l: &Layout, now: i64) -> Result<Option<PathBuf>> {
     crate::deploy::ensure_top(l)?;
     let in_use = crate::backup::copying_from(l);
     let before = list(l);
-    let (made, before) = match snapshot(l, now) {
-        Ok(made) => (made, before),
-        // Not even room to note down a new one: the earlier ones go first.
-        Err(e) => {
-            util::log(&format!("file history: {e}; the earlier copies go first"));
+    let (made, cleared) = made_or_cleared(
+        &mut || snapshot(l, now),
+        &|e| no_room(e, measured(&l.home_subvol())),
+        &mut || {
             for (_, p) in before.iter().filter(|x| Some(x.1.as_path()) != in_use.as_deref()) {
                 delete(p);
             }
             crate::deploy::wait_cleaned(l);
-            (snapshot(l, now)?, list(l))
-        }
-    };
+        },
+    )?;
+    let before = if cleared { list(l) } else { before };
     let mut gone = 0;
     for (_, p) in before.iter().filter(|x| Some(x.1.as_path()) != in_use.as_deref() && Some(&x.1) != made.as_ref()) {
         // Nothing new was taken (one of this very second): that one stays.
@@ -318,6 +342,28 @@ mod tests {
         }
         assert_eq!(measured(Path::new("/nonexistent/discovery-homesnap")), None);
         assert!(measured(&std::env::temp_dir()).is_some());
+    }
+
+    #[test]
+    fn earlier_copies_go_first_only_for_lack_of_room() {
+        const GB: u64 = 1 << 30;
+        let room = Some((9 * GB, 100 * GB));
+        assert!(no_room("ERROR: Could not create subvolume: No space left on device", room));
+        assert!(no_room("anything", Some((0, 100 * GB))));
+        assert!(!no_room("ERROR: Could not create subvolume: Read-only file system", room));
+        assert!(!no_room("ERROR: Could not create subvolume: Input/output error", None));
+        for (why, goes) in [("No space left on device", true), ("Read-only file system", false)] {
+            let (mut tries, mut cleared) = (0, 0);
+            let r = made_or_cleared(
+                &mut || {
+                    tries += 1;
+                    if tries == 1 { Err(util::Error(why.into())) } else { Ok(Some(PathBuf::from("new"))) }
+                },
+                &|e| no_room(e, room),
+                &mut || cleared += 1,
+            );
+            assert_eq!((r.is_ok(), tries, cleared), if goes { (true, 2, 1) } else { (false, 1, 0) }, "{why}");
+        }
     }
 
     #[test]
